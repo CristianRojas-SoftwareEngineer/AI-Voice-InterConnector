@@ -2852,7 +2852,7 @@ fn the_cleanup_final_message_carries_the_duration_of_the_sweep() {
 }
 
 /// `cleanup --model --yes` sin daemon activo abre con su cabecera, tiene una
-/// sola etapa (sin línea de etapa ni `[n/N]`, ni `Parada del daemon`) y cierra
+/// sola etapa (sin línea de etapa ni `[n/N]`, ni `Deteniendo el daemon…`) y cierra
 /// con `✓ Limpieza completada`; su stderr es el mismo con y sin `--json`.
 #[test]
 fn cleanup_model_yes_without_daemon_has_a_single_stage_and_the_same_stderr_with_json() {
@@ -2877,7 +2877,7 @@ fn cleanup_model_yes_without_daemon_has_a_single_stage_and_the_same_stderr_with_
         );
         assert!(stderr.contains("✓ Limpieza completada en "), "{stderr}");
         assert!(
-            !stderr.contains("Parada del daemon") && !stderr.contains("[1/"),
+            !stderr.contains("Deteniendo el daemon…") && !stderr.contains("[1/"),
             "sin daemon no hay etapa de parada ni numeración: {stderr}"
         );
         stderrs.push(stderr);
@@ -4582,8 +4582,8 @@ mod tts {
                 "la cabecera sale aunque no se sintetice: {stderr}"
             );
             assert!(
-                stderr.contains("[1/2] ○ Síntesis · ya existía")
-                    && stderr.contains("[2/2] ○ Guardado · ya existía"),
+                stderr.contains("\n  [1/2] ○ Sintetizando…            · ya existía\n")
+                    && stderr.contains("\n  [2/2] ○ Guardando…               · ya existía\n"),
                 "{route}: {stderr}"
             );
             assert!(
@@ -4891,8 +4891,8 @@ mod tts {
         assert!(!wav.exists());
     }
 
-    /// `speech remove --yes` pinta la cabecera, el plan, la etapa única `Borrado` sin línea
-    /// propia y el cierre con su duración; con `--json` el stderr es el mismo y el envelope
+    /// `speech remove --yes` pinta la cabecera, el plan, la etapa única `removing` sin línea
+    /// `✓` propia y el cierre con su duración; con `--json` el stderr es el mismo y el envelope
     /// lleva `context`, `total_ms` y la etapa.
     #[test]
     fn speech_remove_yes_renders_single_stage_and_keeps_stderr_with_json() {
@@ -4934,9 +4934,16 @@ mod tts {
             Some(format!("✓ Audio sintetizado {label} de la voz default borrado en <t>").as_str()),
             "{text_stderr}"
         );
-        assert!(
-            !text_stderr.contains("✓ Borrado"),
-            "la etapa única no deja línea propia: {text_stderr}"
+        assert_eq!(
+            text_stderr,
+            format!(
+                "Borrado del audio sintetizado {label} · voz default\n\
+                 Se borrará el audio sintetizado {label} de la voz default:\n  \
+                 <sandbox>\\speech\\default\\{label}.wav (46 B)\n\
+                 ● Borrando…\n\
+                 ✓ Audio sintetizado {label} de la voz default borrado en <t>\n"
+            ),
+            "la etapa única no deja línea ✓ propia"
         );
 
         let envelope: Value = serde_json::from_str(json_stdout.trim())
@@ -7535,7 +7542,7 @@ mod tts {
     }
 
     /// `daemon start` con el puerto ocupado falla tras la cabecera con
-    /// `✗ Arranque` y escribe el mismo stderr con y sin `--json`.
+    /// la etapa `starting` fallida y escribe el mismo stderr con y sin `--json`.
     #[test]
     fn daemon_start_port_in_use_has_the_same_stderr_with_and_without_json() {
         let (stderr, stdout) =
@@ -7548,7 +7555,10 @@ mod tts {
                 ((inst, decoy, holder), envs)
             });
         assert!(stderr.starts_with("Daemon · 127.0.0.1:"), "{stderr}");
-        assert!(stderr.contains("✗ Arranque"), "{stderr}");
+        assert!(
+            stderr.contains("\n  [1/2] ✗ Iniciando el daemon…  "),
+            "{stderr}"
+        );
         assert!(stderr.contains("Error:"), "{stderr}");
         let envelope: Value = serde_json::from_str(stdout.trim()).expect("stdout JSON");
         assert_eq!(envelope["reason"], "port_in_use", "{envelope}");
@@ -7573,7 +7583,7 @@ mod tts {
         assert!(stderr.contains("Error:"), "{stderr}");
     }
 
-    /// `daemon start` ante un daemon degradado lo para bajo `Parada del daemon`,
+    /// `daemon start` ante un daemon degradado lo para bajo la etapa `stopping`,
     /// avisa con `⚠` debajo de esa etapa y sigue con el arranque; el puerto
     /// ocupado lo hace fallar después. El stderr es el mismo con y sin `--json`.
     #[cfg(windows)]
@@ -7591,16 +7601,19 @@ mod tts {
                 ((inst, daemon, closed, holder), envs)
             });
         let stop = stderr
-            .find("Parada del daemon")
+            .find("  [1/3] ✓ Daemon detenido  ")
             .unwrap_or_else(|| panic!("falta la etapa de parada: {stderr}"));
         let warning = stderr
             .find("⚠ El daemon que estaba en marcha no respondía bien")
             .unwrap_or_else(|| panic!("falta el aviso de degradado: {stderr}"));
         assert!(stop < warning, "el aviso va bajo la parada: {stderr}");
-        assert!(stderr.contains("✗ Arranque"), "{stderr}");
+        assert!(
+            stderr.contains("\n  [2/3] ✗ Iniciando el daemon…  "),
+            "{stderr}"
+        );
     }
 
-    /// `daemon stop` con una parada que no concluye deja `✗ Parada del daemon`,
+    /// `daemon stop` con una parada que no concluye deja `✗ Deteniendo el daemon…`,
     /// el separador y `Error:` también con `--json`, y sale con 5.
     #[test]
     fn daemon_stop_still_running_has_the_same_stderr_with_and_without_json() {
@@ -7610,7 +7623,7 @@ mod tts {
                 seed_unstoppable_daemon(sandbox.path());
                 (sandbox, envs)
             });
-        assert!(stderr.contains("✗ Parada del daemon"), "{stderr}");
+        assert!(stderr.contains("\n✗ Deteniendo el daemon…  "), "{stderr}");
         assert!(
             stderr.contains("\nError: El daemon no se apagó"),
             "{stderr}"
@@ -7632,7 +7645,7 @@ mod tts {
                 (sandbox, envs)
             });
         assert!(stderr.contains("Error: Falta el modelo"), "{stderr}");
-        assert!(!stderr.contains("Parada del daemon"), "{stderr}");
+        assert!(!stderr.contains("Deteniendo el daemon…"), "{stderr}");
 
         let (sandbox, envs) = sandbox_unique_state("restart-sin-modelo-pidfile");
         seed_unstoppable_daemon(sandbox.path());
@@ -8978,7 +8991,7 @@ fn speech_denoise_dry_run_emits_a_single_envelope_without_model() {
     let lines: Vec<&str> = text_stderr.lines().collect();
     assert_eq!(
         lines.first().copied(),
-        Some("Limpieza de ruido · 1 archivo"),
+        Some("Eliminación de ruido · 1 archivo"),
         "{text_stderr}"
     );
     assert_eq!(
@@ -10463,7 +10476,7 @@ fn uninstall_real_run_has_the_same_stderr_with_and_without_json() {
         "etapas numeradas sin daemon: {stderr}"
     );
     assert!(
-        !stderr.contains("Parada del daemon"),
+        !stderr.contains("Deteniendo el daemon…"),
         "sin daemon no hay etapa de parada: {stderr}"
     );
     assert!(stderr.contains("✓ Desinstalación completada"), "{stderr}");
@@ -10586,7 +10599,7 @@ fn dub_daemon_success_reports_first_audio_and_stalls() {
     let fake = FakeDaemon::start_events(vec![
         serde_json::json!({ "event": "started", "text_length": 4 }),
         // El daemon real anuncia la síntesis antes de entregar audio; sin este
-        // evento la etapa `Síntesis` no se abre y no hay origen del primer audio.
+        // evento la etapa `synthesizing` no se abre y no hay origen del primer audio.
         serde_json::json!({ "event": "progress", "stage": "synthesis" }),
         silent_audio_event(1),
         silent_audio_event(1),
@@ -10815,10 +10828,8 @@ fn synthesize_daemon_persists_translated_text() {
 }
 
 /// Con el motor calentándose, `speech synthesize --daemon` muestra la espera como
-/// texto vivo de la síntesis: sin terminal anuncia «● Calentando el motor…», no
-/// escribe «Motor calentado» ni una línea terminada de síntesis. Sin `--play` y sin
-/// traducción la síntesis es la única etapa del comando, así que tampoco deja su
-/// línea «✓ Voz sintetizada» y queda solo el cierre.
+/// detalle de la etapa de síntesis: sin terminal anuncia
+/// `● Sintetizando… · calentando el motor` y la espera no deja una etapa propia.
 #[test]
 fn synthesize_daemon_warming_wait_is_live_text_of_the_synthesis() {
     let (sandbox, envs) = contract_sandbox("synthesize-warming-wait");
@@ -10848,22 +10859,27 @@ fn synthesize_daemon_warming_wait_is_live_text_of_the_synthesis() {
         &envs,
     );
     assert_eq!(code, 0, "{stderr}");
-    assert!(
-        !stderr.contains("Motor calentado"),
-        "la espera no es una etapa terminada: {stderr}"
-    );
-    assert!(
-        stderr.contains("● Calentando el motor…"),
-        "la espera se anuncia como texto de la síntesis: {stderr}"
-    );
-    assert!(
-        !stderr.contains("✓ Voz sintetizada"),
-        "la etapa única no deja su línea terminada: {stderr}"
+    assert_eq!(
+        normalize_times(&stderr, dir),
+        "Síntesis es · voz default · etiqueta espera-calentando · daemon\n\
+         Voz → Guardado\n\
+         \n\
+         Voz\n  \
+         [1/2] ● Sintetizando… · calentando el motor\n  \
+         [1/2] ✓ Audio sintetizado  <t>\n\
+         Guardado\n  \
+         [2/2] ● Guardando…\n  \
+         [2/2] ✓ Audio guardado     <t>\n        \
+         │ Audio: <sandbox>\\data\\speech\\default\\espera-calentando.wav\n\
+         ──────────────────────────────────────────────────\n\
+         ✓ Síntesis completada en <t> · <t> de audio\n  \
+         Voz <t> · Guardado <t>\n",
+        "la espera se anuncia como detalle de la síntesis"
     );
 }
 
 /// `translate` por el daemon es de etapa única: deja solo el cierre «Traducción
-/// completada» y no la línea «✓ Traducción» de su etapa, y el stderr es el mismo con
+/// completada» y no una línea `✓` de su etapa `translating`, y el stderr es el mismo con
 /// y sin `--json` (el modo máquina solo cambia stdout).
 #[test]
 fn translate_daemon_single_stage_leaves_only_the_closing_line() {
@@ -10898,13 +10914,13 @@ fn translate_daemon_single_stage_leaves_only_the_closing_line() {
                 .any(|line| line.starts_with("✓ Traducción completada en ")),
             "el cierre da el resultado: {stderr}"
         );
-        assert!(
-            !stderr.contains("✓ Traducción  "),
-            "la etapa única no deja su línea: {stderr}"
-        );
-        assert!(
-            stderr.contains("│ Traducción: Hello"),
-            "el resultado sale etiquetado: {stderr}"
+        assert_eq!(
+            normalize_times(&stderr, dir),
+            "Traducción es → en · daemon\n\
+             ● Traduciendo…\n  \
+             │ Traducción: Hello\n\
+             ✓ Traducción completada en <t>\n",
+            "la etapa única no deja línea ✓ propia"
         );
         if json {
             let envelope: Value = serde_json::from_str(stdout.trim())
@@ -11336,11 +11352,11 @@ fn synthesize_daemon_renders_phases_and_keeps_stderr_with_json() {
     assert_eq!(lines[2], "", "{text_stderr}");
     for expected in [
         "Texto",
-        "  [1/3] ✓ Traducción  <t>",
+        "  [1/3] ✓ Texto traducido    <t>",
         "Voz",
-        "  [2/3] ✓ Síntesis    <t>",
+        "  [2/3] ✓ Audio sintetizado  <t>",
         "Guardado",
-        "  [3/3] ✓ Guardado    <t>",
+        "  [3/3] ✓ Audio guardado     <t>",
         "        │ Audio: <sandbox>",
     ] {
         assert!(
@@ -11351,8 +11367,8 @@ fn synthesize_daemon_renders_phases_and_keeps_stderr_with_json() {
     // La traducción sale bajo su etapa, no al terminar el stream.
     let translating = lines
         .iter()
-        .position(|line| line.starts_with("  [1/3] ✓ Traducción"))
-        .expect("etapa Traducción");
+        .position(|line| line.starts_with("  [1/3] ✓ Texto traducido"))
+        .expect("etapa translating");
     assert_eq!(
         lines[translating + 1],
         "        │ Traducción: Hello there",
@@ -11419,8 +11435,8 @@ fn synthesize_daemon_renders_phases_and_keeps_stderr_with_json() {
         ],
         "{envelope}"
     );
-    // `Guardado` está cerrado antes de emitir el envelope, con fin posterior
-    // a su inicio, y `Síntesis` y `Guardado` no se solapan.
+    // `saving` está cerrada antes de emitir el envelope, con fin posterior
+    // a su inicio, y `synthesizing` y `saving` no se solapan.
     let saving = stages
         .iter()
         .find(|stage| stage["stage"] == "saving")
@@ -11467,7 +11483,7 @@ fn transcribe_empty_events() -> Vec<Value> {
     ]
 }
 
-/// Con `--denoise`, `speech transcribe` por daemon declara y pinta `Limpieza`
+/// Con `--denoise`, `speech transcribe` por daemon declara y pinta `denoising`
 /// como segunda etapa del recorrido, igual que en la vía local.
 #[cfg(feature = "native-denoise")]
 #[test]
@@ -11482,12 +11498,12 @@ fn transcribe_daemon_with_denoise_renders_the_cleaning_stage() {
         transcribe_against_fake_daemon_with("transcribe-denoise", false, events, &["--denoise"]);
     assert_eq!(code, 0, "{stderr}");
     for expected in [
-        "  [1/3] ✓ Lectura",
-        "  [2/3] ✓ Limpieza",
-        "  [3/3] ✓ Transcripción",
+        "  [1/3] ✓ Audio leído           <t>",
+        "  [2/3] ✓ Ruido eliminado       <t>",
+        "  [3/3] ✓ Audio transcrito      <t>",
     ] {
         assert!(
-            stderr.lines().any(|line| line.starts_with(expected)),
+            stderr.lines().any(|line| line == expected),
             "falta `{expected}` en:\n{stderr}"
         );
     }
@@ -11554,9 +11570,9 @@ fn transcribe_daemon_renders_phases_and_keeps_stderr_with_json() {
     assert_eq!(lines[2], "", "{text_stderr}");
     for expected in [
         "Entrada",
-        "  [1/2] ✓ Lectura        <t>",
+        "  [1/2] ✓ Audio leído        <t>",
         "Texto",
-        "  [2/2] ✓ Transcripción  <t>",
+        "  [2/2] ✓ Audio transcrito   <t>",
         "        │ Transcripción: Hola, mi nombre es Cristian.",
         "✓ Transcripción completada en <t>",
         "  Entrada <t> · Texto <t>",
@@ -11603,7 +11619,7 @@ fn transcribe_daemon_renders_phases_and_keeps_stderr_with_json() {
     );
 }
 
-/// Un `empty_transcript` deja `✗ Transcripción`, el separador y el error, y el
+/// Un `empty_transcript` deja `✗ Transcribiendo…`, el separador y el error, y el
 /// JSON de error lleva sus `stages` con la etapa fallida; el stderr es el mismo
 /// con y sin `--json`.
 #[test]
@@ -11613,8 +11629,8 @@ fn transcribe_daemon_empty_transcript_leaves_a_failed_stage() {
         transcribe_against_fake_daemon("transcribe-empty-text", false, events.clone());
     assert_eq!(code, 2, "{text_stderr}");
     let failed = text_stderr
-        .find("✗ Transcripción")
-        .unwrap_or_else(|| panic!("falta `✗ Transcripción`:\n{text_stderr}"));
+        .find("  [2/2] ✗ Transcribiendo…    <t>")
+        .unwrap_or_else(|| panic!("falta `✗ Transcribiendo…`:\n{text_stderr}"));
     let rule = text_stderr.find(&"─".repeat(50)).expect("separador");
     let error = text_stderr.find("Error:").expect("error");
     assert!(failed < rule && rule < error, "{text_stderr}");
@@ -11688,7 +11704,7 @@ fn clone_against_fake_daemon(
 }
 
 /// `voice clone` por daemon con una referencia de 3 s pinta `Entrada → Voz`,
-/// avisa de la referencia corta bajo `Lectura` y emite `status: "cloned"` con
+/// avisa de la referencia corta bajo `reading` y emite `status: "cloned"` con
 /// el contexto y las etapas; su stderr es el mismo con y sin `--json`.
 #[test]
 fn voice_clone_daemon_renders_phases_and_warns_on_a_short_reference() {
@@ -11706,10 +11722,10 @@ fn voice_clone_daemon_renders_phases_and_warns_on_a_short_reference() {
     assert_eq!(lines[2], "", "{text_stderr}");
     for expected in [
         "Entrada",
-        "  [1/3] ✓ Lectura",
+        "  [1/3] ✓ Audio leído        <t>",
         "Voz",
-        "  [2/3] ✓ Clonación",
-        "  [3/3] ✓ Guardado",
+        "  [2/3] ✓ Voz clonada        <t>",
+        "  [3/3] ✓ Voz guardada       <t>",
         "✓ Voz t028-clone clonada en <t>",
         "  Entrada <t> · Voz <t>",
     ] {
@@ -11718,12 +11734,12 @@ fn voice_clone_daemon_renders_phases_and_warns_on_a_short_reference() {
             "falta `{expected}` en:\n{text_stderr}"
         );
     }
-    // El aviso sale debajo de la línea terminada de `Lectura`; la normalización
+    // El aviso sale debajo de la línea terminada de `reading`; la normalización
     // de tiempos sustituye por `<t>` las duraciones `3,0 s` y `5 s`.
     let reading = lines
         .iter()
-        .position(|line| line.starts_with("  [1/3] ✓ Lectura"))
-        .expect("etapa Lectura");
+        .position(|line| line.starts_with("  [1/3] ✓ Audio leído"))
+        .expect("etapa reading");
     assert!(
         lines[reading + 1].contains("⚠ La referencia dura <t>; se recomienda al menos <t> de habla continua para una huella de voz fiable."),
         "{text_stderr}"
@@ -11787,7 +11803,7 @@ fn voice_clone_daemon_does_not_warn_with_a_long_enough_reference() {
     assert_eq!(envelope["warnings"], serde_json::json!([]), "{envelope}");
 }
 
-/// Con `--denoise`, `voice clone` por daemon declara y pinta `Limpieza` como
+/// Con `--denoise`, `voice clone` por daemon declara y pinta `denoising` como
 /// segunda etapa de `Entrada`, igual que en la vía local.
 #[cfg(feature = "native-denoise")]
 #[test]
@@ -11809,13 +11825,13 @@ fn voice_clone_daemon_with_denoise_renders_the_cleaning_stage() {
         clone_against_fake_daemon("clone-denoise", false, 6, events, &["--denoise"]);
     assert_eq!(code, 0, "{stderr}");
     for expected in [
-        "  [1/4] ✓ Lectura",
-        "  [2/4] ✓ Limpieza",
-        "  [3/4] ✓ Clonación",
-        "  [4/4] ✓ Guardado",
+        "  [1/4] ✓ Audio leído           <t>",
+        "  [2/4] ✓ Ruido eliminado       <t>",
+        "  [3/4] ✓ Voz clonada           <t>",
+        "  [4/4] ✓ Voz guardada          <t>",
     ] {
         assert!(
-            stderr.lines().any(|line| line.starts_with(expected)),
+            stderr.lines().any(|line| line == expected),
             "falta `{expected}` en:\n{stderr}"
         );
     }
@@ -11838,8 +11854,8 @@ fn voice_clone_daemon_stream_error_leaves_a_failed_stage() {
         clone_against_fake_daemon("clone-error-text", false, 6, events.clone(), &[]);
     assert_eq!(code, 1, "{text_stderr}");
     let failed = text_stderr
-        .find("✗ Clonación")
-        .unwrap_or_else(|| panic!("falta `✗ Clonación`:\n{text_stderr}"));
+        .find("  [2/3] ✗ Clonando la voz…   <t>")
+        .unwrap_or_else(|| panic!("falta `✗ Clonando la voz…`:\n{text_stderr}"));
     let rule = text_stderr.find(&"─".repeat(50)).expect("separador");
     let error = text_stderr.find("Error:").expect("error");
     assert!(failed < rule && rule < error, "{text_stderr}");
@@ -11894,7 +11910,7 @@ fn say_against_fake_daemon(tag: &str, json: bool) -> (i32, String, String) {
 }
 
 /// `speech say` por daemon con traducción pinta `Texto → Voz`, deja
-/// `Síntesis` y `Reproducción` solapadas con una sola medida del primer audio,
+/// `synthesizing` y `playing` solapadas con una sola medida del primer audio,
 /// muestra la traducción y emite `reproduced` con `translated` y el contexto; el
 /// stderr es el mismo con y sin `--json`.
 #[test]
@@ -11910,10 +11926,10 @@ fn say_daemon_renders_phases_and_keeps_stderr_with_json() {
     assert_eq!(lines[1], "Texto → Voz", "{text_stderr}");
     for expected in [
         "Texto",
-        "  [1/3] ✓ Traducción",
+        "  [1/3] ✓ Texto traducido    <t>",
         "Voz · streaming",
-        "  [2/3] ✓ Síntesis",
-        "  [3/3] ✓ Reproducción",
+        "  [2/3] ✓ Audio sintetizado  <t>",
+        "  [3/3] ✓ Audio reproducido  <t>",
         "✓ Reproducción completada en <t> · primer audio <t>",
     ] {
         assert!(
@@ -12007,15 +12023,15 @@ fn dub_daemon_renders_phases_and_keeps_stderr_with_json() {
     assert_eq!(lines[1], "Entrada → Texto → Voz", "{text_stderr}");
     for expected in [
         "Entrada",
-        "  [1/5] ✓ Lectura",
+        "  [1/5] ✓ Audio leído        <t>",
         "Texto",
-        "  [2/5] ✓ Transcripción",
+        "  [2/5] ✓ Audio transcrito   <t>",
         "        │ Transcripción: hola",
-        "  [3/5] ✓ Traducción",
+        "  [3/5] ✓ Texto traducido    <t>",
         "        │ Traducción: hello",
         "Voz · streaming",
-        "  [4/5] ✓ Síntesis",
-        "  [5/5] ✓ Reproducción",
+        "  [4/5] ✓ Audio sintetizado  <t>",
+        "  [5/5] ✓ Audio reproducido  <t>",
         "✓ Doblaje completado en <t> · primer audio <t>",
         "  Entrada <t> · Texto <t> · Voz <t>",
     ] {
@@ -12031,7 +12047,7 @@ fn dub_daemon_renders_phases_and_keeps_stderr_with_json() {
 
     let (code, json_stdout, json_stderr) = dub_against_fake_daemon_events("dub-phases-json", true);
     assert_eq!(code, 0, "{json_stderr}");
-    // `Síntesis` y `Reproducción` se solapan y el orden en que terminan sus líneas
+    // `synthesizing` y `playing` se solapan y el orden en que terminan sus líneas
     // depende de si la primera muestra suena antes o después del `result`, que el
     // daemon falso envía sin pausa: se comparan las líneas sin los datos y el orden
     // que esa carrera cambia.
@@ -12085,53 +12101,86 @@ fn dub_daemon_renders_phases_and_keeps_stderr_with_json() {
 /// Paridad entre lo que stderr pinta y lo que el envelope JSON registra: cada etapa
 /// numerada que se ve en la terminal aparece en `stages` con el mismo identificador,
 /// la misma fase y el mismo desenlace, y el JSON no lleva etapas que la terminal no
-/// muestre. Son dos vistas del mismo registro de ejecución y no pueden divergir.
+/// muestre. El texto de cada fila sale del catálogo según el desenlace (el participio
+/// en `✓`, el gerundio en `✗` y `○`) o, en las etapas de lista, es el `name` del JSON.
+/// Son dos vistas del mismo registro de ejecución y no pueden divergir.
 mod parity {
     use super::*;
 
     /// Una etapa numerada tal como se ve en stderr.
     #[derive(Debug, PartialEq, Eq)]
     struct PaintedStage {
-        /// Identificador de catálogo de la etapa.
-        stage: &'static str,
         /// Posición de su fase entre las que muestran título (0 si no hay títulos).
         phase_index: usize,
         /// `✓`, `✗` o `○`.
         symbol: char,
+        /// Texto de la fila tras el símbolo, sin el relleno de la columna.
+        text: String,
     }
 
-    /// Nombre de columna y su identificador de catálogo, para las etapas que
-    /// recorren los comandos de este módulo.
-    const STAGE_NAMES: [(&str, &str); 25] = [
-        ("Limpieza de datos", "cleaning"),
-        ("Estado", "state"),
-        ("Reversión del PATH", "path"),
-        ("Integración en el PATH", "path"),
-        ("Programa", "program"),
-        ("Bloqueos", "locks"),
-        ("Reparación", "repairing"),
-        ("Purga", "purging"),
-        ("Descarga", "downloading"),
-        ("Verificación", "verifying"),
-        ("Reemplazo", "replacing"),
-        ("Copia", "copying"),
-        ("Recibo", "receipt"),
-        ("Grabación", "capturing"),
-        ("Clonación", "cloning"),
-        ("Arranque", "starting"),
-        ("Calentamiento", "warming"),
-        ("Parada del daemon", "stopping"),
-        ("Lectura", "reading"),
-        ("Transcripción", "transcribing"),
-        ("Traducción", "translating"),
-        ("Síntesis", "synthesizing"),
-        ("Guardado", "saving"),
-        ("Borrado", "removing"),
-        ("Limpieza", "denoising"),
+    /// Una etapa no transitoria del JSON.
+    #[derive(Debug)]
+    struct RecordedStage {
+        /// Identificador de catálogo de la etapa (`stage`).
+        stage: String,
+        /// Nombre del elemento en las etapas de lista (`name`).
+        name: Option<String>,
+        /// Posición de su fase entre las que se publican.
+        phase_index: usize,
+        /// `✓`, `✗` o `○` según `skipped` y `failed`.
+        symbol: char,
+    }
+
+    /// Identificador de catálogo, gerundio y participio (si la etapa deja fila `✓`)
+    /// de las etapas que recorren los comandos de este módulo. `path` y `saving`
+    /// llevan dos entradas cada una porque su texto depende del comando.
+    const STAGE_TEXTS: [(&str, &str, Option<&str>); 26] = [
+        ("cleaning", "Borrando los datos…", Some("Datos borrados")),
+        ("state", "Borrando los datos…", Some("Datos borrados")),
+        ("path", "Añadiendo al PATH…", Some("Añadido al PATH")),
+        ("path", "Quitando del PATH…", Some("Quitado del PATH")),
+        ("program", "Borrando el programa…", Some("Programa borrado")),
+        ("locks", "Borrando los bloqueos…", Some("Bloqueos borrados")),
+        ("repairing", "Borrando los restos…", Some("Restos borrados")),
+        ("purging", "Borrando los modelos…", Some("Modelos borrados")),
+        (
+            "downloading",
+            "Descargando el programa…",
+            Some("Programa descargado"),
+        ),
+        (
+            "verifying",
+            "Verificando la descarga…",
+            Some("Descarga verificada"),
+        ),
+        (
+            "replacing",
+            "Reemplazando el programa…",
+            Some("Programa reemplazado"),
+        ),
+        ("copying", "Copiando el programa…", Some("Programa copiado")),
+        (
+            "receipt",
+            "Registrando la instalación…",
+            Some("Instalación registrada"),
+        ),
+        ("capturing", "Grabando…", Some("Audio grabado")),
+        ("cloning", "Clonando la voz…", Some("Voz clonada")),
+        ("starting", "Iniciando el daemon…", Some("Daemon iniciado")),
+        ("warming", "Calentando el motor…", Some("Motor listo")),
+        ("stopping", "Deteniendo el daemon…", Some("Daemon detenido")),
+        ("reading", "Leyendo el audio…", Some("Audio leído")),
+        ("transcribing", "Transcribiendo…", Some("Audio transcrito")),
+        ("translating", "Traduciendo…", Some("Texto traducido")),
+        ("synthesizing", "Sintetizando…", Some("Audio sintetizado")),
+        ("saving", "Guardando…", Some("Audio guardado")),
+        ("saving", "Guardando…", Some("Voz guardada")),
+        ("removing", "Borrando…", None),
+        ("denoising", "Eliminando el ruido…", Some("Ruido eliminado")),
     ];
 
-    /// Etapas numeradas (`  [n/N] <símbolo> <Nombre> …`) de un stderr, con el índice
-    /// de la fase bajo cuyo título se pintan.
+    /// Etapas numeradas (`  [n/N] <símbolo> <texto:W>  <tiempo> …`) de un stderr, con
+    /// el índice de la fase bajo cuyo título se pintan.
     fn painted_stages(stderr: &str) -> Vec<PaintedStage> {
         let lines: Vec<&str> = stderr.lines().collect();
         let mut titles: usize = 0;
@@ -12155,15 +12204,19 @@ mod parity {
             if symbol == '●' {
                 continue;
             }
-            let name = chars.as_str().trim_start();
-            let (_, stage) = STAGE_NAMES
-                .iter()
-                .find(|(column, _)| name.starts_with(column))
-                .unwrap_or_else(|| panic!("etapa pintada sin catalogar: {line}"));
+            // El texto termina donde empieza la columna del tiempo, dos espacios después
+            // del relleno.
+            let text = chars
+                .as_str()
+                .trim_start()
+                .split("  ")
+                .next()
+                .unwrap_or_default()
+                .to_string();
             painted.push(PaintedStage {
-                stage,
                 phase_index: titles.saturating_sub(1),
                 symbol,
+                text,
             });
         }
         painted
@@ -12171,7 +12224,7 @@ mod parity {
 
     /// Las etapas del JSON que la terminal también muestra (las no transitorias),
     /// con el índice de su fase por orden de aparición y su símbolo de desenlace.
-    fn recorded_stages(envelope: &Value) -> Vec<PaintedStage> {
+    fn recorded_stages(envelope: &Value) -> Vec<RecordedStage> {
         let mut phases: Vec<String> = Vec::new();
         envelope["stages"]
             .as_array()
@@ -12193,12 +12246,9 @@ mod parity {
                 } else {
                     '✓'
                 };
-                let (_, stage) = STAGE_NAMES
-                    .iter()
-                    .find(|(_, label)| *label == id)
-                    .unwrap_or_else(|| panic!("etapa del JSON sin catalogar: {id}"));
-                PaintedStage {
-                    stage,
+                RecordedStage {
+                    stage: id.to_string(),
+                    name: stage["name"].as_str().map(str::to_string),
                     phase_index,
                     symbol,
                 }
@@ -12206,9 +12256,28 @@ mod parity {
             .collect()
     }
 
+    /// Texto que pinta una fila de `stage` con el desenlace `symbol`: el `name` si la
+    /// etapa es de lista; si no, el participio en `✓` o el gerundio en `✗` y `○`. Es
+    /// verdadero si alguna entrada de catálogo de esa etapa lo da.
+    fn painted_text_matches(recorded: &RecordedStage, text: &str) -> bool {
+        if let Some(name) = &recorded.name {
+            return text == name;
+        }
+        STAGE_TEXTS
+            .iter()
+            .filter(|(stage, _, _)| *stage == recorded.stage)
+            .any(|(_, gerund, participle)| {
+                if recorded.symbol == '✓' {
+                    *participle == Some(text)
+                } else {
+                    *gerund == text
+                }
+            })
+    }
+
     /// Exige que las etapas numeradas de `stderr` y las de `envelope` coincidan en
-    /// identificador, fase y desenlace. Con una sola etapa no hay línea de etapa (la
-    /// deja el cierre), así que el JSON debe llevar exactamente una.
+    /// número, fase, desenlace y texto de la fila. Con una sola etapa no hay línea de
+    /// etapa (la deja el cierre), así que el JSON debe llevar exactamente una.
     pub fn assert_stage_parity(stderr: &str, envelope: &Value) {
         let painted = painted_stages(stderr);
         let recorded = recorded_stages(envelope);
@@ -12217,8 +12286,23 @@ mod parity {
                 recorded.len() <= 1,
                 "sin etapas numeradas en stderr, el JSON lleva a lo sumo la única: {envelope}"
             );
-        } else {
-            assert_eq!(painted, recorded, "stderr:\n{stderr}\nenvelope: {envelope}");
+            return;
+        }
+        assert_eq!(
+            painted.len(),
+            recorded.len(),
+            "stderr:\n{stderr}\nenvelope: {envelope}"
+        );
+        for (painted, recorded) in painted.iter().zip(&recorded) {
+            assert_eq!(
+                (painted.phase_index, painted.symbol),
+                (recorded.phase_index, recorded.symbol),
+                "{painted:?} frente a {recorded:?}\nstderr:\n{stderr}\nenvelope: {envelope}"
+            );
+            assert!(
+                painted_text_matches(recorded, &painted.text),
+                "el texto de {painted:?} no es el de {recorded:?}\nstderr:\n{stderr}"
+            );
         }
     }
 
@@ -12296,7 +12380,7 @@ mod parity {
         assert_stage_parity(&stderr, &envelope);
     }
 
-    /// `daemon stop` fallido: la única etapa, `Parada del daemon`, queda fallida en el JSON
+    /// `daemon stop` fallido: la única etapa, `stopping`, queda fallida en el JSON
     /// y no deja línea numerada en stderr.
     #[test]
     fn daemon_stop_stderr_stages_match_the_json_stages() {

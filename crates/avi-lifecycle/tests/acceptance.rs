@@ -397,7 +397,7 @@ fn stages_since(after: u64) -> Vec<(&'static str, Option<String>)> {
 /// **La etapa del `PATH` dice el estado una vez, como nota, y solo si lo escribió.**
 ///
 /// El estado del `PATH` es la nota de la etapa
-/// `Integración en el PATH`. Afirma los **tres** estados posibles: esta pasada reescribió
+/// `path` (`Añadido al PATH`). Afirma los **tres** estados posibles: esta pasada reescribió
 /// el `PATH` (la nota dice `se añadió <dir>` y sale el aviso a las terminales ya
 /// abiertas), la integración ya estaba en pie (etapa sin nota y sin aviso) y
 /// `--no-modify-path` (no hay etapa, porque `apply_path` no toca nada).

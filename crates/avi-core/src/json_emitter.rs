@@ -70,11 +70,15 @@ fn millis(elapsed: std::time::Duration) -> u64 {
 
 /// Objeto `{stage, phase, start_ms, end_ms}` de una etapa del registro, con las
 /// marcas de su desenlace: `failed`, `failed` + `interrupted`, `skipped` o
-/// `transient`.
+/// `transient`. La clave `name` (el modelo o el archivo) solo aparece en las
+/// etapas de lista.
 fn stage_object(snapshot: &Snapshot, record: &report::StageRecord) -> Value {
     let end = record.end.unwrap_or(snapshot.taken_at);
     let mut object = Map::new();
     object.insert("stage".into(), json!(record.label));
+    if let Some(item) = &record.item {
+        object.insert("name".into(), json!(item));
+    }
     object.insert("phase".into(), json!(record.phase));
     object.insert(
         "start_ms".into(),
@@ -286,7 +290,7 @@ mod tests {
         progress.phase(&stage::VALIDATING);
         progress.phase(&stage::READING);
         progress.end_stage();
-        progress.skip(&stage::SAVING, "ya existía");
+        progress.skip(&stage::SAVING_AUDIO, "ya existía");
         progress.phase(&stage::TRANSCRIBING);
         progress.fail_current();
         progress.phase(&stage::SYNTHESIZING);
@@ -301,6 +305,52 @@ mod tests {
         assert!(stages[3].get("interrupted").is_none());
         assert_eq!(stages[4]["failed"], true);
         assert_eq!(stages[4]["interrupted"], true);
+        drop(progress);
+    }
+
+    /// Las etapas de lista llevan `name` con el elemento; las demás no.
+    #[test]
+    fn list_stages_carry_their_name() {
+        let _g = report::test_guard();
+        report::declare(report::Pipeline::new(vec![report::PhaseSpec {
+            id: "files",
+            title: "Archivos",
+            short: "Archivos",
+            stages: vec![&stage::DENOISING, &stage::DENOISING],
+        }]));
+        report::declare_items(
+            &stage::DENOISING,
+            &["uno.wav".to_string(), "dos.wav".to_string()],
+        );
+        let progress = PhaseProgress::new();
+        progress.phase_item(&stage::DENOISING, "uno.wav", "eliminando el ruido");
+        progress.skip_item(&stage::DENOISING, "dos.wav", "ya existía");
+        let merged = merge_report(json!({}), &report::snapshot());
+        let mut stages = merged["stages"].clone();
+        for stage in stages.as_array_mut().unwrap() {
+            stage["start_ms"] = json!(0);
+            stage["end_ms"] = json!(0);
+        }
+        assert_eq!(
+            stages,
+            json!([
+                {
+                    "stage": "denoising",
+                    "name": "uno.wav",
+                    "phase": "files",
+                    "start_ms": 0,
+                    "end_ms": 0
+                },
+                {
+                    "stage": "denoising",
+                    "name": "dos.wav",
+                    "phase": "files",
+                    "start_ms": 0,
+                    "end_ms": 0,
+                    "skipped": true
+                }
+            ])
+        );
         drop(progress);
     }
 

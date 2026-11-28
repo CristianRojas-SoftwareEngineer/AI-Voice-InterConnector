@@ -10,7 +10,7 @@
 //! El reemplazo lo ejecuta el binario nuevo: este módulo lanza
 //! `<staging>/ai-voice-interconnector --json self install --yes`, captura stdout
 //! estructurado y deja que el hijo herede stderr: el hijo pinta sus etapas en
-//! vivo, anidadas dentro de la etapa `Reemplazo` del padre y sin cabecera ni
+//! vivo, anidadas dentro de la etapa `replacing` del padre y sin cabecera ni
 //! cierre propios. Como stderr no puede llevar señales de vida, el hijo las deja
 //! en un fichero (`AVI_HANDOVER_HEARTBEAT_FILE`): el padre solo lo mata si ese
 //! fichero no cambia durante diez minutos, de modo que una descarga larga pero

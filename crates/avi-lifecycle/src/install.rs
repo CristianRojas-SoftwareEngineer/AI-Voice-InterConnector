@@ -687,8 +687,9 @@ pub async fn install(
     }
 
     // Recorrido de una fase con N fijo. Se mira el daemon antes de declarar. Con
-    // `handover` no se declara nada: las etapas del hijo salen sin numerar y
-    // anidadas dentro de la etapa del proceso padre.
+    // Con `handover` el hijo declara igualmente el recorrido, para reservar el ancho
+    // de la columna, pero sus etapas salen sin numerar y anidadas dentro de la
+    // etapa del proceso padre.
     let daemon_active = daemon_stop::is_active(&env.data_dir, &env.daemon_addr, control).await;
     let mut stages: Vec<&'static stage::Stage> = Vec::new();
     if daemon_active {
@@ -714,15 +715,17 @@ pub async fn install(
     let stage_count = stages.len();
     if options.handover {
         avi_term::line::set_nested(true);
-    } else {
-        avi_term::report::declare(avi_term::report::Pipeline::new(vec![
-            avi_term::report::PhaseSpec {
-                id: "install",
-                title: "Instalación",
-                short: "Instalación",
-                stages,
-            },
-        ]));
+    }
+    avi_term::report::declare(avi_term::report::Pipeline::new(vec![
+        avi_term::report::PhaseSpec {
+            id: "install",
+            title: "Instalación",
+            short: "Instalación",
+            stages,
+        },
+    ]));
+    if !options.no_setup {
+        avi_term::report::declare_items(&stage::DOWNLOADING, &pending.models);
     }
 
     let decision = confirm(question, &previous_summary, &entries, kind, options)?;

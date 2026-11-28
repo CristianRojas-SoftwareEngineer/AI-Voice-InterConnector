@@ -643,7 +643,7 @@ fn self_install_has_header_stages_and_same_stderr_with_and_without_json() {
     );
     assert!(text.2.contains("[1/"), "etapas numeradas: {}", text.2);
     assert!(
-        !text.2.contains("Integración en el PATH"),
+        !text.2.contains("Añadiendo al PATH…"),
         "con --no-modify-path no hay etapa del PATH: {}",
         text.2
     );

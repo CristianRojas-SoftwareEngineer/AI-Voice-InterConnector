@@ -29,7 +29,10 @@
 //! raíz compartida más que lo atribuible a la aplicación— y la misma confirmación
 //! destructiva.
 
-use crate::progress::{bytes_per_second, download_live_text, ModelTransfer, ProvisionStats};
+use crate::progress::{
+    bytes_per_second, download_detail, ModelTransfer, ProvisionStats, SpeedWindow,
+    DOWNLOAD_SPEED_WINDOW,
+};
 use crate::LifecycleError;
 use avi_store::TransferObserver;
 use avi_term::progress::PhaseProgress;
@@ -380,10 +383,10 @@ pub enum ProvisionError {
 ///
 /// Es el único punto que conoce la selección pendiente, así que es quien pinta
 /// las descargas en `progress`: una etapa `downloading` por modelo pendiente,
-/// con porcentaje y velocidad en su línea viva y, al terminar, el tamaño y la
-/// velocidad media como nota. Devuelve el total descargado y su duración. El
-/// llamador declaró en su recorrido una etapa `downloading` por cada modelo
-/// pendiente.
+/// anclada al nombre del modelo, con porcentaje y velocidad reciente en su
+/// detalle y, al terminar, el tamaño y la velocidad media como nota. Devuelve el
+/// total descargado y su duración. El llamador declaró en su recorrido una etapa
+/// `downloading` por cada modelo pendiente y sus nombres como elementos.
 pub async fn provision(
     store: &avi_store::ModelStore,
     provisioner: &impl Provisioner,
@@ -403,39 +406,33 @@ pub async fn provision(
         return Ok(out);
     }
 
-    // Los nombres se rellenan hasta el más largo para que las líneas terminadas
-    // alineen su columna.
-    let width = pending
-        .iter()
-        .map(|name| name.chars().count())
-        .max()
-        .unwrap_or(0);
     let started = Instant::now();
     let mut total_bytes = 0u64;
     for name in &pending {
         crate::progress::beat_stage();
-        progress.phase_with(&stage::DOWNLOADING, &format!("Descargando {name}…"));
+        progress.phase_item(&stage::DOWNLOADING, name, "descargando");
         let transfer = Arc::new(ModelTransfer::new());
         let model_started = Instant::now();
+        let mut window = SpeedWindow::new(DOWNLOAD_SPEED_WINDOW);
         let download =
             provisioner.download(name, Arc::clone(&transfer) as Arc<dyn TransferObserver>);
         tokio::pin!(download);
-        // Mientras espera, refresca la línea viva (con terminal) o deja el latido
-        // del núcleo con el porcentaje (sin ella).
+        // Mientras espera, refresca el detalle de la fila (con terminal) o deja el
+        // latido del núcleo con el porcentaje (sin ella).
         let result = loop {
             match tokio::time::timeout(LIVE_REFRESH, &mut download).await {
                 Ok(result) => break result,
                 Err(_) => {
                     let (completed, total) = transfer.snapshot();
-                    progress.live_text(
+                    window.push(Instant::now(), completed);
+                    progress.live_detail(
                         &stage::DOWNLOADING,
-                        &download_live_text(name, completed, total, model_started.elapsed()),
+                        &download_detail(completed, total, window.rate()),
                     );
                     progress.tick();
                 }
             }
         };
-        progress.done_as(&format!("{name:<width$}"));
         if let Err(cause) = result {
             progress.fail_current();
             return Err(ProvisionError::Download {
@@ -508,7 +505,7 @@ impl Default for Outcome {
 /// Sin `--force-update` y sin nada pendiente no hay recorrido ni pregunta: poda,
 /// escribe `✓ Los N modelos ya estaban descargados.` y devuelve
 /// `already_provisioned`. En otro caso declara una fase `Modelos` (la etapa
-/// `Purga` con `--force-update` y una etapa de descarga por modelo del plan) y
+/// `purging` con `--force-update` y una etapa `downloading` por modelo del plan) y
 /// una sola confirmación, fuera del reloj, cubre purga y descarga. Si se rechaza,
 /// pinta el cierre de cancelación y devuelve un [`Outcome`] `cancelled` sin
 /// purgar, descargar ni podar nada.
@@ -556,6 +553,7 @@ pub async fn run(store: &avi_store::ModelStore, options: &Options) -> anyhow::Re
         short: "Modelos",
         stages,
     }]));
+    avi_term::report::declare_items(&stage::DOWNLOADING, &plan.models);
 
     // 4. Confirmación única, antes de tocar el disco: rechazarla no deja nada
     //    purgado ni descargado.
@@ -855,9 +853,58 @@ pub(crate) mod tests {
         assert_eq!(stages.len(), 2, "{stages:?}");
         for (record, name) in stages.iter().zip(pending_names) {
             assert_eq!(record.label, "downloading");
-            assert_eq!(record.name.trim_end(), name);
+            assert_eq!(record.item.as_deref(), Some(name));
             assert_eq!(record.outcome, avi_term::report::StageOutcome::Ok);
             assert!(record.note.is_some(), "lleva tamaño y velocidad");
+        }
+    }
+
+    /// Provisionador que, durante cada descarga, anota el elemento y el cierre de
+    /// la última etapa del registro.
+    struct SnapshotProvisioner {
+        seen: std::sync::Mutex<Vec<(Option<String>, Option<Instant>)>>,
+    }
+
+    impl Provisioner for SnapshotProvisioner {
+        async fn download(
+            &self,
+            name: &str,
+            observer: Arc<dyn TransferObserver>,
+        ) -> anyhow::Result<()> {
+            let stages = avi_term::report::snapshot().stages;
+            let last = stages.last().expect("la etapa de la descarga está abierta");
+            self.seen
+                .lock()
+                .unwrap()
+                .push((last.item.clone(), last.end));
+            FakeProvisioner.download(name, observer).await
+        }
+    }
+
+    /// La etapa de cada modelo lleva su nombre desde que se abre, antes de que la
+    /// descarga empiece, y sigue abierta mientras descarga.
+    #[test]
+    fn provision_names_each_model_from_the_start() {
+        let _registry = avi_term::report::test_guard();
+        let (_guard, _root) = cache_relocated("setup-provision-named");
+        let pending_names = [MODEL_REVISIONS[0].name, MODEL_REVISIONS[1].name];
+        seed_all_except(&pending_names);
+        let store = avi_store::ModelStore::new().unwrap();
+        let runtime = test_runtime();
+        let provisioner = SnapshotProvisioner {
+            seen: std::sync::Mutex::new(Vec::new()),
+        };
+
+        let progress = PhaseProgress::new();
+        runtime
+            .block_on(provision(&store, &provisioner, &progress))
+            .expect("la provisión simulada se completa");
+        progress.close();
+        let seen = provisioner.seen.lock().unwrap();
+        assert_eq!(seen.len(), 2, "{seen:?}");
+        for ((item, end), name) in seen.iter().zip(pending_names) {
+            assert_eq!(item.as_deref(), Some(name));
+            assert_eq!(*end, None);
         }
     }
 

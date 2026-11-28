@@ -155,7 +155,7 @@ pub fn special_closing(kind: SpecialClosing) {
 /// Como [`special_closing`], con la guarda del registro ya tomada: es lo que
 /// necesita el manejador de Ctrl+C, que no puede volver a tomarla. Con
 /// `Interrupted`, antes marca como interrumpidas las etapas que siguen
-/// abiertas y pinta su línea `✗ <Nombre> <duración> · interrumpido`. Quien
+/// abiertas y pinta su línea `✗ <texto> <duración> · interrumpido`. Quien
 /// llama ya cedió la línea viva.
 pub fn special_closing_with(report: &mut ReportGuard, kind: SpecialClosing) {
     let mut text = String::new();
@@ -615,7 +615,7 @@ mod tests {
         assert_eq!(
             normalize(&err()),
             format!(
-                "● Transcribiendo…\n✗ Transcripción  <t> · interrumpido\n{rule}\nInterrumpido en <t>\n"
+                "● Transcribiendo…\n✗ Transcribiendo…   <t> · interrumpido\n{rule}\nInterrumpido en <t>\n"
             )
         );
         drop(progress);

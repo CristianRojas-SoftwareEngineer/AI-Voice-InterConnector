@@ -9,8 +9,9 @@
 //! La provisión pinta una etapa `downloading` por modelo con
 //! `avi_term::progress::PhaseProgress`; este módulo solo aporta lo que esa
 //! etapa necesita: el observador [`ModelTransfer`], que guarda los bytes
-//! descargados y el total que informa `avi-store`, y el texto de la línea viva
-//! [`download_live_text`], una función pura para poder fijarlo en pruebas.
+//! descargados y el total que informa `avi-store`, el detalle de la fila
+//! [`download_detail`], una función pura para poder fijarlo en pruebas, y la
+//! velocidad en curso [`SpeedWindow`], medida sobre una ventana reciente.
 //!
 //! Cuando `AVI_SETUP_WATCHDOG` está definido, [`ModelTransfer`] envía además al
 //! padre un latido interno de bytes por stderr cada cinco segundos, aunque se
@@ -20,6 +21,7 @@
 //! ese fichero con `<hecho> <total>`, y [`beat_stage`] deja una línea al abrir
 //! cada etapa: el padre vigila el fichero y solo mata al hijo si deja de cambiar.
 
+use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
@@ -144,20 +146,68 @@ pub fn bytes_per_second(bytes: u64, elapsed: Duration) -> u64 {
     (bytes as f64 / elapsed.as_secs_f64().max(0.001)) as u64
 }
 
-/// Texto de la línea viva de la descarga de un modelo:
-/// `<nombre> · <pct> % · <hecho>/<total> · <velocidad>/s`; sin total conocido,
-/// `<nombre> · <hecho> · <velocidad>/s`. La velocidad es la media del modelo.
-pub fn download_live_text(name: &str, completed: u64, total: u64, elapsed: Duration) -> String {
-    let speed = human_bytes(bytes_per_second(completed, elapsed));
+/// Ventana en la que se mide la velocidad en curso de una descarga.
+pub const DOWNLOAD_SPEED_WINDOW: Duration = Duration::from_secs(3);
+
+/// Detalle de la fila de un modelo en descarga:
+/// `descargando · <pct> % · <hecho>/<total> · <velocidad>/s`; sin total conocido,
+/// `descargando · <hecho> · <velocidad>/s`. La velocidad la da quien llama.
+pub fn download_detail(completed: u64, total: u64, speed: u64) -> String {
+    let speed = human_bytes(speed);
     if total == 0 {
-        return format!("{name} · {} · {speed}/s", human_bytes(completed));
+        return format!("descargando · {} · {speed}/s", human_bytes(completed));
     }
     let percent = (completed.min(total) as u128 * 100 / total as u128) as u64;
     format!(
-        "{name} · {percent} % · {}/{} · {speed}/s",
+        "descargando · {percent} % · {}/{} · {speed}/s",
         human_bytes(completed),
         human_bytes(total)
     )
+}
+
+/// Velocidad de una transferencia en una ventana reciente: guarda las muestras
+/// `(instante, bytes)` de los últimos `window` y da la pendiente entre la más
+/// antigua y la más reciente (0 con una sola muestra).
+pub struct SpeedWindow {
+    window: Duration,
+    samples: VecDeque<(Instant, u64)>,
+}
+
+impl SpeedWindow {
+    /// Crea una ventana vacía de duración `window`.
+    pub fn new(window: Duration) -> Self {
+        Self {
+            window,
+            samples: VecDeque::new(),
+        }
+    }
+
+    /// Añade la muestra `completed` tomada en `at` y descarta las anteriores a
+    /// `at - window`, dejando siempre al menos una.
+    pub fn push(&mut self, at: Instant, completed: u64) {
+        self.samples.push_back((at, completed));
+        while self.samples.len() > 1
+            && self
+                .samples
+                .front()
+                .is_some_and(|(oldest, _)| at.saturating_duration_since(*oldest) > self.window)
+        {
+            self.samples.pop_front();
+        }
+    }
+
+    /// Bytes por segundo entre la muestra más antigua y la más reciente.
+    pub fn rate(&self) -> u64 {
+        match (self.samples.front(), self.samples.back()) {
+            (Some((first_at, first_bytes)), Some((last_at, last_bytes))) if first_at != last_at => {
+                bytes_per_second(
+                    last_bytes.saturating_sub(*first_bytes),
+                    last_at.saturating_duration_since(*first_at),
+                )
+            }
+            _ => 0,
+        }
+    }
 }
 
 #[cfg(test)]
@@ -204,24 +254,37 @@ mod tests {
     }
 
     #[test]
-    fn download_live_text_shows_percent_sizes_and_speed() {
+    fn download_detail_shows_percent_sizes_and_speed() {
         assert_eq!(
-            download_live_text(
-                "qwen3-tts-0.6b",
-                1_000_000_000,
-                2_500_000_000,
-                Duration::from_secs(20)
-            ),
-            "qwen3-tts-0.6b · 40 % · 1,0 GB/2,5 GB · 50,0 MB/s"
+            download_detail(1_000_000_000, 2_500_000_000, 50_000_000),
+            "descargando · 40 % · 1,0 GB/2,5 GB · 50,0 MB/s"
         );
     }
 
     #[test]
-    fn download_live_text_without_total_has_no_percent() {
+    fn download_detail_without_total_has_no_percent() {
         assert_eq!(
-            download_live_text("m", 1024, 0, Duration::from_secs(1)),
-            "m · 1,0 KB · 1,0 KB/s",
+            download_detail(1024, 0, 1024),
+            "descargando · 1,0 KB · 1,0 KB/s",
             "un total desconocido no inventa denominador"
         );
+    }
+
+    #[test]
+    fn speed_window_measures_the_slope_over_the_recent_samples() {
+        let mut window = SpeedWindow::new(Duration::from_secs(3));
+        assert_eq!(window.rate(), 0, "sin muestras no hay velocidad");
+        let start = Instant::now();
+        window.push(start, 0);
+        assert_eq!(window.rate(), 0, "con una sola muestra no hay pendiente");
+        for (secs, bytes) in [
+            (1, 10_000_000),
+            (2, 20_000_000),
+            (3, 50_000_000),
+            (4, 80_000_000),
+        ] {
+            window.push(start + Duration::from_secs(secs), bytes);
+        }
+        assert_eq!(window.rate(), 23_333_333);
     }
 }

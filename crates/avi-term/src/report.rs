@@ -9,7 +9,8 @@
 //!
 //! Guarda, en un estado global protegido por un `Mutex`:
 //! - el contexto del comando (texto de la cabecera y pares tipados);
-//! - el recorrido declarado ([`Pipeline`]): fases y etapas numeradas;
+//! - el recorrido declarado ([`Pipeline`]): fases y etapas numeradas, y los
+//!   elementos de las listas de etapas iguales ([`declare_items`]);
 //! - cada etapa ([`StageRecord`]) con su inicio, su fin y su desenlace;
 //! - los resultados y los avisos, ligados a la última etapa abierta cuando se
 //!   emitieron;
@@ -135,8 +136,14 @@ pub struct StageRecord {
     pub id: u64,
     /// Identificador de catálogo (`Stage.label`).
     pub label: &'static str,
-    /// Nombre de columna.
-    pub name: String,
+    /// Texto de la fila en curso, fallida, interrumpida u omitida (gerundio).
+    pub active: &'static str,
+    /// Texto de la fila terminada (participio); `None` si la etapa no afirma
+    /// un resultado.
+    pub done: Option<&'static str>,
+    /// Nombre propio del elemento de una lista (modelo, archivo); `None` en las
+    /// demás etapas.
+    pub item: Option<String>,
     /// Fase del recorrido declarado, o `None`.
     pub phase: Option<&'static str>,
     /// Número de orden en el recorrido declarado, o `None`.
@@ -149,6 +156,37 @@ pub struct StageRecord {
     pub outcome: StageOutcome,
     /// Dato complementario (`· …`).
     pub note: Option<String>,
+}
+
+impl StageRecord {
+    /// Texto de la fila según el desenlace: el nombre del elemento si lo hay;
+    /// si no, el participio de una etapa terminada o el gerundio de una fallida,
+    /// interrumpida u omitida. `None` si la etapa no deja fila.
+    pub fn text(&self) -> Option<&str> {
+        if let Some(item) = &self.item {
+            return Some(item);
+        }
+        match &self.outcome {
+            StageOutcome::Ok => self.done,
+            StageOutcome::Transient => None,
+            StageOutcome::Failed | StageOutcome::Interrupted | StageOutcome::Skipped(_) => {
+                Some(self.active)
+            }
+        }
+    }
+
+    /// Caracteres del texto más largo que puede llevar la fila: el nombre del
+    /// elemento si lo hay; si no, el mayor entre el gerundio y el participio.
+    pub(crate) fn text_width(&self) -> usize {
+        match &self.item {
+            Some(item) => item.chars().count(),
+            None => self
+                .active
+                .chars()
+                .count()
+                .max(self.done.map_or(0, |done| done.chars().count())),
+        }
+    }
 }
 
 /// Un resultado, ligado a la última etapa abierta cuando se emitió.
@@ -232,6 +270,9 @@ fn relative_to(origin: Option<Instant>, pauses: &[(Instant, Instant)], at: Insta
 pub struct Report {
     context: Option<ContextRecord>,
     pipeline: Option<Pipeline>,
+    /// Elementos declarados de las listas de etapas iguales: pares `label` y
+    /// nombre del elemento.
+    items: Vec<(&'static str, String)>,
     stages: Vec<StageRecord>,
     results: Vec<ResultRecord>,
     warnings: Vec<WarningRecord>,
@@ -252,17 +293,20 @@ pub(crate) struct Layout {
     pub total: usize,
     /// Número de fases declaradas.
     pub phases: usize,
-    /// Ancho del nombre más largo de las etapas declaradas.
-    pub name_width: usize,
+    /// Ancho reservado de la columna de texto: el máximo del gerundio y del
+    /// participio de cada etapa declarada; en las etapas declaradas como lista
+    /// cuenta el nombre de cada elemento en lugar del texto de catálogo.
+    pub text_width: usize,
 }
 
 impl Layout {
-    /// Ancho mínimo de la columna de nombres de las etapas sin numerar.
+    /// Ancho mínimo de la columna de texto de las etapas sin numerar.
     pub(crate) const MIN_UNNUMBERED_WIDTH: usize = 12;
 
-    /// ¿Se muestra la numeración `[n/N]`? Solo con al menos 2 etapas numeradas.
+    /// ¿Se muestra la numeración `[n/N]`? Solo con al menos 2 etapas numeradas
+    /// y fuera del modo anidado, que no numera.
     pub(crate) fn numbered(&self) -> bool {
-        self.total >= 2
+        self.total >= 2 && !crate::line::nested()
     }
 
     /// ¿Se muestran los títulos de fase, el mapa y el desglose? Solo con al
@@ -277,6 +321,7 @@ impl Report {
         Self {
             context: None,
             pipeline: None,
+            items: Vec::new(),
             stages: Vec::new(),
             results: Vec::new(),
             warnings: Vec::new(),
@@ -295,34 +340,53 @@ impl Report {
             return Layout {
                 total: 0,
                 phases: 0,
-                name_width: 0,
+                text_width: 0,
             };
         };
-        let name_width = pipeline
+        let catalog_width = pipeline
             .phases
             .iter()
             .flat_map(|phase| phase.stages.iter())
-            .map(|stage| stage.name.chars().count())
+            .filter(|stage| !self.items.iter().any(|(label, _)| *label == stage.label))
+            .map(|stage| {
+                stage
+                    .active
+                    .chars()
+                    .count()
+                    .max(stage.done.map_or(0, |done| done.chars().count()))
+            })
             .max()
             .unwrap_or(0);
         Layout {
             total: pipeline.total(),
             phases: pipeline.phases.len(),
-            name_width,
+            text_width: catalog_width.max(self.items_width()),
         }
     }
 
-    /// Ancho de la columna de nombres de las etapas sin numerar: el del más
-    /// largo de las ya mostradas, con un mínimo de 12.
+    /// Caracteres del nombre más largo de los elementos declarados.
+    fn items_width(&self) -> usize {
+        self.items
+            .iter()
+            .map(|(_, name)| name.chars().count())
+            .max()
+            .unwrap_or(0)
+    }
+
+    /// Ancho de la columna de texto de las etapas sin numerar: el del más largo
+    /// entre las ya mostradas, el reservado por el recorrido y los elementos
+    /// declarados, con un mínimo de 12.
     pub(crate) fn unnumbered_width(&self) -> usize {
         let layout = self.layout();
         self.stages
             .iter()
             .filter(|stage| stage.outcome != StageOutcome::Transient)
             .filter(|stage| !(layout.numbered() && stage.number.is_some()))
-            .map(|stage| stage.name.chars().count())
+            .map(StageRecord::text_width)
             .max()
             .unwrap_or(0)
+            .max(layout.text_width)
+            .max(self.items_width())
             .max(Layout::MIN_UNNUMBERED_WIDTH)
     }
 
@@ -422,8 +486,14 @@ impl Report {
     /// un menú, como volver a reproducir) es una repetición: queda sin fase ni
     /// número, para que el recorrido declarado no la cuente dos veces. Si el
     /// recorrido la declara varias veces (una limpieza por archivo), cada
-    /// apertura toma la siguiente aparición declarada.
-    pub(crate) fn open_stage(&mut self, stage: &'static Stage, start: Instant) -> u64 {
+    /// apertura toma la siguiente aparición declarada. `item` es el nombre
+    /// propio del elemento si la etapa es de una lista.
+    pub(crate) fn open_stage(
+        &mut self,
+        stage: &'static Stage,
+        start: Instant,
+        item: Option<String>,
+    ) -> u64 {
         let numbered_before = self
             .stages
             .iter()
@@ -443,7 +513,9 @@ impl Report {
         self.stages.push(StageRecord {
             id,
             label: stage.label,
-            name: stage.name.to_string(),
+            active: stage.active,
+            done: stage.done,
+            item,
             phase: located.map(|(phase, _)| phase),
             number: located.map(|(_, number)| number),
             start,
@@ -475,13 +547,14 @@ impl Report {
         }
     }
 
-    /// Cambia el nombre de columna de la etapa `id` y, si `permanent`, la saca
-    /// del desenlace `Transient`.
-    pub(crate) fn rename_stage(&mut self, id: u64, name: &str, permanent: bool) {
-        if let Some(stage) = self.stage_mut(id) {
-            stage.name = name.to_string();
-            if permanent && stage.outcome == StageOutcome::Transient {
-                stage.outcome = StageOutcome::Ok;
+    /// Recarga el gerundio y el participio de la etapa `id` desde `stage` y, si
+    /// `permanent`, la saca del desenlace `Transient`.
+    pub(crate) fn retext_stage(&mut self, id: u64, stage: &'static Stage, permanent: bool) {
+        if let Some(record) = self.stage_mut(id) {
+            record.active = stage.active;
+            record.done = stage.done;
+            if permanent && record.outcome == StageOutcome::Transient {
+                record.outcome = StageOutcome::Ok;
             }
         }
     }
@@ -499,8 +572,14 @@ impl Report {
     }
 
     /// Registra una etapa omitida con `start == end == at`.
-    pub(crate) fn skip_stage(&mut self, stage: &'static Stage, reason: &str, at: Instant) -> u64 {
-        let id = self.open_stage(stage, at);
+    pub(crate) fn skip_stage(
+        &mut self,
+        stage: &'static Stage,
+        reason: &str,
+        at: Instant,
+        item: Option<String>,
+    ) -> u64 {
+        let id = self.open_stage(stage, at, item);
         self.close_stage(id, at, Some(StageOutcome::Skipped(reason.to_string())));
         id
     }
@@ -603,6 +682,17 @@ pub fn declare(pipeline: Pipeline) {
     }
 }
 
+/// Declara los elementos de una lista de etapas iguales (los modelos de una
+/// provisión, los archivos de una limpieza): su nombre ancla la fila en todos
+/// sus estados y su ancho entra en la reserva de la columna en lugar del texto
+/// de catálogo de esa etapa.
+pub fn declare_items(stage: &'static Stage, names: &[String]) {
+    let mut report = lock();
+    report
+        .items
+        .extend(names.iter().map(|name| (stage.label, name.clone())));
+}
+
 /// Copia inmutable del registro.
 pub fn snapshot() -> Snapshot {
     lock().snapshot()
@@ -703,7 +793,9 @@ mod tests {
             panic!("se esperaba una etapa: {:?}", snap.stages);
         };
         assert_eq!(record.label, "capturing");
-        assert_eq!(record.name, "Grabación");
+        assert_eq!(record.active, "Grabando…");
+        assert_eq!(record.done, Some("Audio grabado"));
+        assert_eq!(record.item, None);
         assert_eq!(record.phase, Some("input"));
         assert_eq!(record.number, Some(1));
         assert!(record.end.is_some());
@@ -733,10 +825,10 @@ mod tests {
             id: "save",
             title: "Guardado",
             short: "Guardado",
-            stages: vec![&stage::SAVING],
+            stages: vec![&stage::SAVING_AUDIO],
         }]));
         let progress = PhaseProgress::for_test(Some("1"), false);
-        progress.phase(&stage::SAVING);
+        progress.phase(&stage::SAVING_AUDIO);
         progress.end_stage();
         let record = snapshot().stages.remove(0);
         assert_eq!(record.number, Some(1));
@@ -772,20 +864,58 @@ mod tests {
             short: "Limpieza",
             stages: vec![&stage::DENOISING, &stage::DENOISING, &stage::DENOISING],
         }]));
+        let names = ["uno.wav", "dos.wav", "tres.wav"].map(String::from);
+        declare_items(&stage::DENOISING, &names);
         let progress = PhaseProgress::for_test(Some("1"), false);
-        progress.phase(&stage::DENOISING);
-        progress.done_as("uno.wav");
+        progress.phase_item(&stage::DENOISING, "uno.wav", "eliminando el ruido");
         progress.end_stage();
-        progress.skip_as(&stage::DENOISING, "dos.wav", "ya existía");
-        progress.phase(&stage::DENOISING);
-        progress.done_as("tres.wav");
+        progress.skip_item(&stage::DENOISING, "dos.wav", "ya existía");
+        progress.phase_item(&stage::DENOISING, "tres.wav", "eliminando el ruido");
         progress.end_stage();
         progress.phase(&stage::DENOISING);
         progress.end_stage();
         let numbers: Vec<_> = snapshot().stages.iter().map(|s| s.number).collect();
         assert_eq!(numbers, vec![Some(1), Some(2), Some(3), None]);
-        let names: Vec<_> = snapshot().stages.iter().map(|s| s.name.clone()).collect();
-        assert_eq!(&names[..3], ["uno.wav", "dos.wav", "tres.wav"]);
+        let items: Vec<_> = snapshot().stages.iter().map(|s| s.item.clone()).collect();
+        assert_eq!(
+            items,
+            [
+                Some("uno.wav".to_string()),
+                Some("dos.wav".to_string()),
+                Some("tres.wav".to_string()),
+                None
+            ]
+        );
+    }
+
+    /// El ancho reservado cuenta el nombre de cada elemento declarado en lugar
+    /// del texto de catálogo de su etapa.
+    #[test]
+    fn the_reserved_width_counts_items_instead_of_their_catalog_text() {
+        let _g = test_guard();
+        declare(Pipeline::new(vec![PhaseSpec {
+            id: "setup",
+            title: "Preparación",
+            short: "Preparación",
+            stages: vec![&stage::PURGING, &stage::DOWNLOADING, &stage::DOWNLOADING],
+        }]));
+        let names = ["parakeet-tdt-v3", "qwen3-tts-0.6b-base"].map(String::from);
+        declare_items(&stage::DOWNLOADING, &names);
+        assert_eq!(lock().layout().text_width, 21);
+    }
+
+    /// El modo anidado no numera aunque el recorrido declare varias etapas.
+    #[test]
+    fn nested_mode_does_not_number() {
+        let _g = test_guard();
+        crate::line::set_nested(true);
+        declare(Pipeline::new(vec![PhaseSpec {
+            id: "update",
+            title: "Actualización",
+            short: "Actualización",
+            stages: vec![&stage::DOWNLOADING, &stage::VERIFYING],
+        }]));
+        assert!(!lock().layout().numbered());
     }
 
     /// `interrupt` deja la etapa viva como interrumpida y no vuelve a pintarla
@@ -805,7 +935,7 @@ mod tests {
     fn skip_records_an_empty_interval() {
         let _g = test_guard();
         let progress = PhaseProgress::for_test(Some("1"), false);
-        progress.skip(&stage::SAVING, "ya existía");
+        progress.skip(&stage::SAVING_AUDIO, "ya existía");
         let record = snapshot().stages.remove(0);
         assert_eq!(record.end, Some(record.start));
         assert_eq!(record.outcome, StageOutcome::Skipped("ya existía".into()));

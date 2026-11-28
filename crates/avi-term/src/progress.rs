@@ -6,15 +6,25 @@
 
 //! Indicador de etapas de trabajo, por stderr.
 //!
-//! Cada etapa del catálogo ([`crate::stage`]) tiene su propio reloj. Una etapa
-//! permanente deja al terminar la línea `✓ <Nombre>  <duración>`; una
-//! transitoria no deja nada, salvo que el recorrido declarado la numere. Con
-//! recorrido declarado, la línea lleva `[n/N]` y va bajo el título de su fase;
-//! los resultados `│` y los avisos `⚠` van sangrados bajo su etapa. Con
-//! terminal, la etapa en curso se repinta en una sola línea debajo de las
-//! terminadas (`● <texto> <duración>`), recortada al ancho de la terminal; sin
-//! terminal, una etapa permanente se anuncia una vez, deja un latido cada 10 s y
-//! se cierra con su línea terminada, sin `\r` ni secuencias ANSI.
+//! Cada etapa del catálogo ([`crate::stage`]) tiene su propio reloj. Toda fila
+//! de etapa se compone con una sola función ([`compose_row`]):
+//! `<sangría anidada><prefijo>[n/N] <símbolo> <texto:W>  <tiempo> · <detalle>`.
+//! El texto sale del catálogo según el estado (el gerundio en `●`, `✗`,
+//! interrumpida y `○`, el participio en `✓`) o, en las listas de elementos
+//! iguales, es el nombre del elemento en todos los estados. `W` es el ancho que
+//! el registro reserva al declarar el recorrido, así que el tiempo empieza
+//! siempre en la misma columna. El detalle va tras el tiempo: el subestado o el
+//! progreso en curso, el resultado al terminar, `interrumpido` al cortarse, el
+//! motivo en una etapa omitida.
+//!
+//! Una etapa permanente deja al terminar su fila `✓`; una transitoria no deja
+//! nada, salvo que el recorrido declarado la numere. Con recorrido declarado, la
+//! fila lleva `[n/N]` y va bajo el título de su fase; los resultados `│` y los
+//! avisos `⚠` van sangrados bajo su etapa. Con terminal, la etapa en curso se
+//! repinta en una sola línea debajo de las terminadas, recortada al ancho de la
+//! terminal (primero se acorta el detalle y después el texto); sin terminal, una
+//! etapa permanente se anuncia una vez sin tiempo ni relleno, deja un latido
+//! cada 10 s y se cierra con su fila terminada, sin `\r` ni secuencias ANSI.
 //! `AVI_NO_PROGRESS` (cualquier valor no vacío) silencia las líneas de etapa,
 //! pero no los resultados `│` ni la línea de cierre de [`PhaseProgress::finish`].
 //!
@@ -35,8 +45,10 @@ use std::time::{Duration, Instant};
 use crate::fmt;
 use crate::line;
 use crate::report::{self, Layout, ReportGuard, Snapshot, StageOutcome, StageRecord};
-use crate::stage::Stage;
-use crate::style::{color_enabled, paint_if, Stream, Tone, ACTIVE, DOT, FAIL, OK, RESULT, SKIPPED};
+use crate::stage::{self, Stage};
+use crate::style::{
+    color_enabled, paint_if, Stream, Tone, ACTIVE, DOT, FAIL, OK, REC, RESULT, SKIPPED,
+};
 
 /// Intervalo mínimo entre dos repintados de la línea activa.
 const MIN_REPAINT: Duration = Duration::from_millis(100);
@@ -56,25 +68,73 @@ struct Current {
     /// Id de su registro en [`report`].
     id: u64,
     label: &'static str,
-    active: String,
+    /// Texto de la fila: el gerundio del catálogo o el nombre del elemento.
+    text: String,
+    /// Detalle de la fila (subestado o progreso), si lo hay.
+    detail: Option<String>,
+    /// Ancho de la columna de texto de su fila.
+    width: usize,
     /// Prefijo de su línea (`  [n/N] `), vacío si no se numera.
     prefix: String,
     /// Fase del recorrido declarado a la que pertenece, si la hay.
     phase: Option<&'static str>,
-    /// Deja su línea terminada al cerrarse: el catálogo la da por permanente,
-    /// el recorrido declarado la numera o `done_as` la hizo permanente.
+    /// Deja su línea terminada al cerrarse: el catálogo la da por permanente o
+    /// el recorrido declarado la numera.
     permanent: bool,
     /// El recorrido declarado del comando la incluye.
     declared: bool,
-    /// `done_as` fijó el nombre: un `phase` del mismo `label` no lo pisa con el
-    /// del catálogo.
-    name_overridden: bool,
     started: Instant,
-    note: Option<String>,
-    /// Línea activa completa que sustituye a la estándar.
-    live: Option<String>,
     /// Último latido sin terminal.
     last_beat: Instant,
+}
+
+impl Current {
+    /// Fila de la etapa viva con la sangría `lead` y la columna de tiempo dada.
+    fn row(&self, lead: String, time: Option<RowTime>) -> Row<'_> {
+        let (symbol, tone) = active_symbol(self.label);
+        Row {
+            lead,
+            symbol,
+            tone,
+            text: &self.text,
+            width: self.width,
+            time,
+            detail: self.detail.clone(),
+        }
+    }
+
+    /// Fila con el tiempo transcurrido de la etapa.
+    fn timed_row(&self, lead: String) -> Row<'_> {
+        let elapsed = RowTime::Elapsed(fmt::duration(self.started.elapsed()));
+        self.row(lead, Some(elapsed))
+    }
+
+    /// Fila del anuncio sin terminal: sin tiempo ni relleno.
+    fn announce_row(&self) -> Row<'_> {
+        self.row(format!("{}{}", line::nested_prefix(), self.prefix), None)
+    }
+}
+
+/// Símbolo de toda fila `●` y su tono. La grabación es la única fila en curso con
+/// el símbolo en rojo.
+fn active_symbol(label: &str) -> (&'static str, Option<Tone>) {
+    if label == stage::CAPTURING.label {
+        (REC, Some(Tone::Error))
+    } else {
+        (ACTIVE, None)
+    }
+}
+
+/// Ancho de la columna de texto de una fila: el reservado por el registro para
+/// una etapa numerada, el de las etapas sin numerar si no, y nunca menos que el
+/// propio texto.
+fn text_column(rep: &ReportGuard, prefix: &str, text: &str) -> usize {
+    let reserved = if prefix.is_empty() {
+        rep.unnumbered_width()
+    } else {
+        rep.layout().text_width
+    };
+    reserved.max(text.chars().count())
 }
 
 /// Estado mutable del indicador.
@@ -204,24 +264,20 @@ impl PhaseProgress {
         }
     }
 
-    /// Pinta la línea activa de la etapa en curso sobre la misma línea y
-    /// publica que queda abierta. Se recorta al ancho de la terminal y sale en
-    /// una sola escritura.
+    /// Pinta la fila viva de la etapa en curso sobre la misma línea y publica
+    /// que queda abierta. Se recorta al ancho de la terminal y sale en una sola
+    /// escritura.
     fn paint(&self, inner: &mut Inner) {
         let Some(current) = &inner.current else {
             return;
         };
         let nest = line::nested_prefix();
         let columns = self.columns().saturating_sub(nest.chars().count());
-        let text = match &current.live {
-            Some(live) => clip_plain(&format!("{}{live}", current.prefix), columns),
-            None => fit_live(
-                self.color,
-                &format!("{}{ACTIVE} {}", current.prefix, current.active),
-                &fmt::duration(current.started.elapsed()),
-                columns,
-            ),
-        };
+        let text = fit_row(
+            self.color,
+            &current.timed_row(current.prefix.clone()),
+            columns,
+        );
         self.raw(&format!("{CLEAR_LINE}{nest}{text}"));
         line::set_phase_line_open(true);
         inner.last_paint = Some(Instant::now());
@@ -258,7 +314,7 @@ impl PhaseProgress {
         }
     }
 
-    /// Cierra una etapa como fallida en `at` y pinta `✗ <Nombre> <duración>`.
+    /// Cierra una etapa como fallida en `at` y pinta `✗ <texto> <duración>`.
     fn fail_one(&self, current: Current, rep: &mut ReportGuard, at: Instant) {
         rep.close_stage(current.id, at, Some(StageOutcome::Failed));
         if !self.enabled {
@@ -283,31 +339,35 @@ impl PhaseProgress {
         }
     }
 
-    /// Abre una etapa viva con inicio `started` y la registra.
+    /// Abre una etapa viva con inicio `started` y la registra. `item` es el
+    /// nombre del elemento si la etapa es de una lista y `detail` el detalle de
+    /// su fila.
     fn open(
         &self,
         rep: &mut ReportGuard,
         stage: &'static Stage,
-        active: &str,
+        item: Option<&str>,
+        detail: Option<&str>,
         started: Instant,
     ) -> Current {
-        let id = rep.open_stage(stage, started);
+        let id = rep.open_stage(stage, started, item.map(str::to_string));
         let declared = rep.is_declared(stage.label);
         let (phase, number) = rep
             .stage(id)
             .map_or((None, None), |record| (record.phase, record.number));
+        let prefix = stage_prefix(&rep.layout(), number);
+        let text = item.unwrap_or(stage.active).to_string();
         Current {
             id,
             label: stage.label,
-            active: active.to_string(),
-            prefix: stage_prefix(&rep.layout(), number),
+            width: text_column(rep, &prefix, &text),
+            text,
+            detail: detail.map(str::to_string),
+            prefix,
             phase,
             permanent: !stage.transient || declared,
             declared,
-            name_overridden: false,
             started,
-            note: None,
-            live: None,
             last_beat: started,
         }
     }
@@ -323,24 +383,45 @@ impl PhaseProgress {
         }
     }
 
-    /// Abre la etapa del catálogo con su texto activo. Si ya es la etapa en
-    /// curso, solo actualiza sus textos y no reinicia su reloj; si es otra,
-    /// cierra la actual y abre la nueva con un reloj propio.
+    /// Abre la etapa del catálogo con su gerundio y sin detalle. Si ya es la
+    /// etapa en curso, conserva su reloj, recarga sus textos y borra el
+    /// detalle; si es otra, cierra la actual y abre la nueva con un reloj
+    /// propio.
     pub fn phase(&self, stage: &'static Stage) {
-        self.phase_with(stage, stage.active);
+        self.open_phase(stage, None);
     }
 
-    /// Igual que [`PhaseProgress::phase`], con un texto activo dinámico, por
-    /// ejemplo `Descargando la versión 0.46.0…`.
-    pub fn phase_with(&self, stage: &'static Stage, active: &str) {
+    /// Como [`PhaseProgress::phase`], con un detalle de apertura para la fila
+    /// (`esperando turno`, `reproduciendo`…). Si la etapa ya es la que está en
+    /// curso, solo cambia el detalle y los textos.
+    pub fn phase_detail(&self, stage: &'static Stage, detail: &str) {
+        self.open_phase(stage, Some(detail));
+    }
+
+    /// Cierra siempre la etapa en curso y abre una etapa nueva de una lista de
+    /// elementos iguales: la fila lleva el nombre `item` en todos sus estados y
+    /// `detail` como detalle de apertura.
+    pub fn phase_item(&self, stage: &'static Stage, item: &str, detail: &str) {
+        let (mut inner, mut rep) = self.lock_both();
+        self.close_all(&mut inner, &mut rep);
+        self.start(&mut inner, &mut rep, stage, Some(item), Some(detail));
+    }
+
+    /// Cuerpo de [`PhaseProgress::phase`] y [`PhaseProgress::phase_detail`].
+    fn open_phase(&self, stage: &'static Stage, detail: Option<&str>) {
         let (mut inner, mut rep) = self.lock_both();
         if let Some(current) = inner.current.as_mut() {
             if current.label == stage.label {
-                current.active = active.to_string();
-                if !current.name_overridden {
-                    current.permanent = !stage.transient || current.declared;
-                    rep.rename_stage(current.id, stage.name, current.permanent);
+                current.permanent = !stage.transient || current.declared;
+                rep.retext_stage(current.id, stage, current.permanent);
+                let named = rep
+                    .stage(current.id)
+                    .is_some_and(|record| record.item.is_some());
+                if !named {
+                    current.text = stage.active.to_string();
                 }
+                current.detail = detail.map(str::to_string);
+                current.width = text_column(&rep, &current.prefix, &current.text);
                 if self.enabled && self.tty {
                     self.paint(&mut inner);
                 }
@@ -348,21 +429,29 @@ impl PhaseProgress {
             }
         }
         self.close_all(&mut inner, &mut rep);
-        let current = self.open(&mut rep, stage, active, Instant::now());
-        self.announce_phase_title(&mut rep, &current);
-        let announce = (!self.tty && current.permanent).then(|| {
-            format!(
-                "{}{}{ACTIVE} {active}\n",
-                line::nested_prefix(),
-                current.prefix
-            )
-        });
+        self.start(&mut inner, &mut rep, stage, None, detail);
+    }
+
+    /// Abre la etapa como la principal, escribe el título de su fase y pinta la
+    /// fila viva o, sin terminal, su anuncio.
+    fn start(
+        &self,
+        inner: &mut Inner,
+        rep: &mut ReportGuard,
+        stage: &'static Stage,
+        item: Option<&str>,
+        detail: Option<&str>,
+    ) {
+        let current = self.open(rep, stage, item, detail, Instant::now());
+        self.announce_phase_title(rep, &current);
+        let announce = (!self.tty && current.permanent)
+            .then(|| format!("{}\n", compose_row(self.color, &current.announce_row())));
         inner.current = Some(current);
         if !self.enabled {
             return;
         }
         if self.tty {
-            self.paint(&mut inner);
+            self.paint(inner);
         } else if let Some(text) = announce {
             self.raw(&text);
         }
@@ -381,14 +470,12 @@ impl PhaseProgress {
         if already_open {
             return;
         }
-        let opened = self.open(&mut rep, stage, stage.active, at);
+        let opened = self.open(&mut rep, stage, None, None, at);
         self.announce_phase_title(&mut rep, &opened);
         if self.enabled && !self.tty && opened.permanent {
             self.raw(&format!(
-                "{}{}{ACTIVE} {}\n",
-                line::nested_prefix(),
-                opened.prefix,
-                stage.active
+                "{}\n",
+                compose_row(self.color, &opened.announce_row())
             ));
         }
         if inner.current.is_none() {
@@ -431,26 +518,22 @@ impl PhaseProgress {
 
     /// Registra una etapa omitida durante la ejecución, con `start == end` en
     /// el instante en que se marca, y su motivo, y escribe su línea
-    /// `○ <Nombre> · <motivo>` (con el título de su fase si le toca). No abre ni
-    /// cierra ninguna etapa viva.
+    /// `○ <gerundio>          · <motivo>` (con el título de su fase si le toca).
+    /// No abre ni cierra ninguna etapa viva.
     pub fn skip(&self, stage: &'static Stage, reason: &str) {
-        self.skip_named(stage, None, reason);
+        self.skip_row(stage, None, reason);
     }
 
-    /// Como [`PhaseProgress::skip`], con `name` en la columna de la etapa en
-    /// lugar del nombre del catálogo: sirve a las etapas que se nombran por su
-    /// objeto, como un archivo.
-    pub fn skip_as(&self, stage: &'static Stage, name: &str, reason: &str) {
-        self.skip_named(stage, Some(name), reason);
+    /// Como [`PhaseProgress::skip`], para un elemento de una lista de etapas
+    /// iguales: la fila lleva el nombre `item` en lugar del gerundio.
+    pub fn skip_item(&self, stage: &'static Stage, item: &str, reason: &str) {
+        self.skip_row(stage, Some(item.to_string()), reason);
     }
 
-    fn skip_named(&self, stage: &'static Stage, name: Option<&str>, reason: &str) {
+    fn skip_row(&self, stage: &'static Stage, item: Option<String>, reason: &str) {
         let (mut inner, mut rep) = self.lock_both();
         let at = Instant::now();
-        let id = rep.skip_stage(stage, reason, at);
-        if let Some(name) = name {
-            rep.rename_stage(id, name, true);
-        }
+        rep.skip_stage(stage, reason, at, item);
         if !self.enabled {
             return;
         }
@@ -475,7 +558,7 @@ impl PhaseProgress {
         }
     }
 
-    /// Marca la etapa en curso como fallida y pinta `✗ <Nombre> <duración>`.
+    /// Marca la etapa en curso como fallida y pinta `✗ <texto> <duración>`.
     /// Si había una segunda etapa viva, esta pasa a ser la principal. Sin
     /// etapa en curso no hace nada.
     pub fn fail_current(&self) {
@@ -486,22 +569,10 @@ impl PhaseProgress {
         }
     }
 
-    /// Fija el nombre de la etapa en curso en su columna y la hace permanente:
-    /// sustituye al del catálogo, incluso en una transitoria.
-    pub fn done_as(&self, text: &str) {
-        let (mut inner, mut rep) = self.lock_both();
-        if let Some(current) = inner.current.as_mut() {
-            current.name_overridden = true;
-            current.permanent = true;
-            rep.rename_stage(current.id, text, true);
-        }
-    }
-
     /// Añade ` · <texto>` a la línea terminada de la etapa en curso.
     pub fn note(&self, text: &str) {
-        let (mut inner, mut rep) = self.lock_both();
-        if let Some(current) = inner.current.as_mut() {
-            current.note = Some(text.to_string());
+        let (inner, mut rep) = self.lock_both();
+        if let Some(current) = inner.current.as_ref() {
             rep.set_note(current.id, text);
         }
     }
@@ -510,30 +581,28 @@ impl PhaseProgress {
     /// principal o la segunda abierta con [`PhaseProgress::overlap`]. Sin ninguna
     /// etapa viva con ese identificador no hace nada.
     pub fn note_stage(&self, stage: &'static Stage, text: &str) {
-        let (mut inner, mut rep) = self.lock_both();
-        let inner = &mut *inner;
-        let target = [inner.current.as_mut(), inner.overlapped.as_mut()]
+        let (inner, mut rep) = self.lock_both();
+        let target = [inner.current.as_ref(), inner.overlapped.as_ref()]
             .into_iter()
             .flatten()
             .find(|current| current.label == stage.label);
         if let Some(current) = target {
-            current.note = Some(text.to_string());
             rep.set_note(current.id, text);
         }
     }
 
-    /// Cambia el texto activo de la etapa viva `stage` (la principal o la
-    /// segunda) sin abrir ni cerrar ninguna etapa, a diferencia de
-    /// [`PhaseProgress::phase_with`]. Sin ninguna etapa viva con ese
-    /// identificador no hace nada. Repinta si la etapa es la principal.
-    pub fn live_text(&self, stage: &'static Stage, text: &str) {
+    /// Cambia el detalle de la fila de la etapa viva `stage` (la principal o la
+    /// segunda) sin abrir ni cerrar ninguna etapa. Repinta como mucho cada
+    /// 100 ms si la etapa es la principal. Sin ninguna etapa viva con ese
+    /// identificador no hace nada.
+    pub fn live_detail(&self, stage: &'static Stage, detail: &str) {
         let (mut inner, _rep) = self.lock_both();
         if let Some(overlapped) = inner
             .overlapped
             .as_mut()
             .filter(|current| current.label == stage.label)
         {
-            overlapped.active = text.to_string();
+            overlapped.detail = Some(detail.to_string());
             return;
         }
         let Some(current) = inner
@@ -543,20 +612,7 @@ impl PhaseProgress {
         else {
             return;
         };
-        current.active = text.to_string();
-        if self.enabled && self.tty {
-            self.paint(&mut inner);
-        }
-    }
-
-    /// Sustituye la línea activa completa de la etapa en curso. Sin terminal
-    /// no escribe nada.
-    pub fn live(&self, line: String) {
-        let (mut inner, _rep) = self.lock_both();
-        let Some(current) = inner.current.as_mut() else {
-            return;
-        };
-        current.live = Some(line);
+        current.detail = Some(detail.to_string());
         if self.enabled && self.tty && self.repaint_due(&inner) {
             self.paint(&mut inner);
         }
@@ -584,17 +640,8 @@ impl PhaseProgress {
         };
         if current.permanent && current.last_beat.elapsed() >= beat_every {
             current.last_beat = Instant::now();
-            let lead = if current.prefix.is_empty() {
-                "  "
-            } else {
-                &current.prefix
-            };
-            let text = format!(
-                "{}{lead}{ACTIVE} {} {}\n",
-                line::nested_prefix(),
-                current.active,
-                fmt::duration(current.started.elapsed())
-            );
+            let lead = format!("{}{}", line::nested_prefix(), current.prefix);
+            let text = format!("{}\n", compose_row(self.color, &current.timed_row(lead)));
             self.raw(&text);
         }
     }
@@ -764,7 +811,7 @@ impl PhaseProgress {
     }
 
     /// Termina sin cierre: si queda una etapa abierta, permanente o declarada,
-    /// la registra como fallida y pinta `✗ <Nombre> <duración>`; si no, solo
+    /// la registra como fallida y pinta `✗ <texto> <duración>`; si no, solo
     /// borra la línea activa.
     pub fn fail(self) {
         // El `Drop` hace el trabajo: un indicador soltado sin `close`,
@@ -774,7 +821,7 @@ impl PhaseProgress {
     /// Termina por una interrupción: deja las etapas vivas marcadas como
     /// interrumpidas en el registro y borra la línea activa, sin pintar nada
     /// más. Quien interrumpe pinta después, con
-    /// [`line::special_closing`] (`Interrupted`), el `✗ <Nombre> <duración> ·
+    /// [`line::special_closing`] (`Interrupted`), el `✗ <texto> <duración> ·
     /// interrumpido`, el separador y el cierre.
     pub fn interrupt(self) {
         let (mut inner, mut rep) = self.lock_both();
@@ -848,15 +895,128 @@ pub(crate) fn body_indent(layout: &Layout, number: Option<usize>) -> usize {
     }
 }
 
+/// Partes de una fila de etapa. Toda fila se compone con [`compose_row`].
+#[derive(Debug, Clone)]
+pub(crate) struct Row<'a> {
+    /// Sangría anidada y prefijo `  [n/N] `, o vacío.
+    pub lead: String,
+    /// `●`, `✓`, `✗` u `○`, sin color.
+    pub symbol: &'static str,
+    /// Tono del símbolo, o `None` si va sin color.
+    pub tone: Option<Tone>,
+    /// Texto de la fila: gerundio, participio o nombre del elemento.
+    pub text: &'a str,
+    /// Ancho reservado de la columna de texto.
+    pub width: usize,
+    /// Columna del tiempo: la duración formateada, el hueco en blanco de una
+    /// etapa omitida, o `None` en el anuncio sin terminal.
+    pub time: Option<RowTime>,
+    /// Detalle tras ` · `, si lo hay.
+    pub detail: Option<String>,
+}
+
+/// Columna del tiempo de una fila.
+#[derive(Debug, Clone)]
+pub(crate) enum RowTime {
+    /// Duración ya formateada, que se pinta atenuada.
+    Elapsed(String),
+    /// Hueco en blanco del ancho de la duración cero (`0,0 s`): la etapa
+    /// omitida no tiene duración y su motivo cae en la columna del detalle.
+    Blank,
+}
+
+/// Compone la fila: con columna de tiempo, `<lead><símbolo> <texto:W>  <tiempo>[ · <detalle>]`;
+/// sin ella, `<lead><símbolo> <texto>[ · <detalle>]` sin relleno. El símbolo
+/// lleva su tono y la duración va atenuada si `color`.
+pub(crate) fn compose_row(color: bool, row: &Row<'_>) -> String {
+    let symbol = match row.tone {
+        Some(tone) => paint_if(color, tone, row.symbol),
+        None => row.symbol.to_string(),
+    };
+    let mut line = format!("{}{symbol} ", row.lead);
+    match &row.time {
+        Some(time) => {
+            let time = match time {
+                RowTime::Elapsed(elapsed) => paint_if(color, Tone::Dim, elapsed),
+                RowTime::Blank => " ".repeat(fmt::duration(Duration::ZERO).chars().count()),
+            };
+            line.push_str(&format!("{:<width$}  {time}", row.text, width = row.width));
+        }
+        None => line.push_str(row.text),
+    }
+    if let Some(detail) = &row.detail {
+        line.push_str(&format!(" {DOT} {detail}"));
+    }
+    line
+}
+
+/// Como [`compose_row`], recortada a `columns` (se deja libre la última columna):
+/// si no cabe, primero se acorta el detalle con `…` (si caben al menos ` · `, un
+/// carácter y `…`; si no, se quita) y después el texto con `…`, conservando el
+/// prefijo, el símbolo y el tiempo; si ni así cabe, se corta la fila entera.
+pub(crate) fn fit_row(color: bool, row: &Row<'_>, columns: usize) -> String {
+    let limit = columns.saturating_sub(1).max(1);
+    if compose_row(false, row).chars().count() <= limit {
+        return compose_row(color, row);
+    }
+    let bare = Row {
+        detail: None,
+        ..row.clone()
+    };
+    let base = compose_row(false, &bare).chars().count();
+    // ` · `, un carácter del detalle y `…`.
+    const MIN_DETAIL: usize = 5;
+    if row.detail.is_some() && base + MIN_DETAIL <= limit {
+        let detail = row.detail.as_deref().unwrap_or_default();
+        let kept: String = detail.chars().take(limit - base - MIN_DETAIL + 1).collect();
+        return compose_row(
+            color,
+            &Row {
+                detail: Some(format!("{kept}…")),
+                ..row.clone()
+            },
+        );
+    }
+    if base <= limit {
+        return compose_row(color, &bare);
+    }
+    let text_chars = row.text.chars().count();
+    let padded = if row.time.is_some() {
+        row.width.max(text_chars)
+    } else {
+        text_chars
+    };
+    let room = limit.saturating_sub(base - padded);
+    if room >= 2 {
+        let text = if text_chars <= room {
+            row.text.to_string()
+        } else {
+            let kept: String = row.text.chars().take(room - 1).collect();
+            format!("{kept}…")
+        };
+        return compose_row(
+            color,
+            &Row {
+                text: &text,
+                width: 0,
+                ..bare
+            },
+        );
+    }
+    compose_row(false, &bare).chars().take(limit).collect()
+}
+
 /// Línea de una etapa según su desenlace, sin salto final, o `None` si no deja
-/// línea (una transitoria no declarada).
+/// línea (una transitoria no declarada o una etapa sin participio que terminó
+/// bien).
 ///
-/// - Terminada: `✓ <Nombre> <duración> · <dato>`.
-/// - Fallida: `✗ <Nombre> <duración>`.
-/// - Omitida: `○ <Nombre> · <motivo>`, sin duración.
-/// - Interrumpida: `✗ <Nombre> <duración> · interrumpido`.
+/// - Terminada: `✓ <participio> <duración> · <dato>`.
+/// - Fallida: `✗ <gerundio> <duración>`.
+/// - Omitida: `○ <gerundio>          · <motivo>`, con el hueco de la duración.
+/// - Interrumpida: `✗ <gerundio> <duración> · interrumpido`.
 ///
-/// Una etapa numerada lleva delante `  [n/N] ` y alinea el nombre al más largo
+/// En las listas de elementos el texto es siempre el nombre del elemento. Una
+/// etapa numerada lleva delante `  [n/N] ` y alinea el texto al ancho reservado
 /// del recorrido; una sin numerar alinea al ancho `unnumbered_width`.
 pub(crate) fn stage_line(
     color: bool,
@@ -864,74 +1024,37 @@ pub(crate) fn stage_line(
     unnumbered_width: usize,
     record: &StageRecord,
 ) -> Option<String> {
+    let text = record.text()?;
     let own_prefix = stage_prefix(layout, record.number);
-    let name_chars = record.name.chars().count();
-    let width = if own_prefix.is_empty() {
-        unnumbered_width.max(name_chars)
+    let reserved = if own_prefix.is_empty() {
+        unnumbered_width
     } else {
-        layout.name_width.max(name_chars)
+        layout.text_width
     };
-    let prefix = format!("{}{own_prefix}", line::nested_prefix());
-    let name = &record.name;
     let elapsed = record
         .end
         .unwrap_or_else(Instant::now)
         .saturating_duration_since(record.start);
-    let dim_duration = paint_if(color, Tone::Dim, &fmt::duration(elapsed));
-    match &record.outcome {
-        StageOutcome::Transient => None,
-        StageOutcome::Ok => {
-            let mut line = format!(
-                "{prefix}{} {name:<width$}  {dim_duration}",
-                paint_if(color, Tone::Ok, OK)
-            );
-            if let Some(note) = &record.note {
-                line.push_str(&format!(" {DOT} {note}"));
-            }
-            Some(line)
-        }
-        StageOutcome::Failed => Some(format!(
-            "{prefix}{} {name:<width$}  {dim_duration}",
-            paint_if(color, Tone::Error, FAIL)
-        )),
-        StageOutcome::Skipped(reason) => Some(format!(
-            "{prefix}{} {name} {DOT} {reason}",
-            paint_if(color, Tone::Dim, SKIPPED)
-        )),
-        StageOutcome::Interrupted => Some(format!(
-            "{prefix}{} {name:<width$}  {dim_duration} {DOT} interrumpido",
-            paint_if(color, Tone::Error, FAIL)
-        )),
-    }
-}
-
-/// Recorta `text` a `columns - 1` caracteres (la última columna se deja libre
-/// para que la terminal no salte de línea), con `…` al final si recortó. Un texto
-/// con secuencias ANSI no se recorta: el corte rompería la secuencia.
-fn clip_plain(text: &str, columns: usize) -> String {
-    let limit = columns.saturating_sub(1).max(1);
-    if text.contains('\x1b') || text.chars().count() <= limit {
-        return text.to_string();
-    }
-    let mut clipped: String = text.chars().take(limit - 1).collect();
-    clipped.push('…');
-    clipped
-}
-
-/// Línea viva estándar `<cabeza> <duración>` recortada al ancho: lo que sobra se
-/// quita de la cabeza, con `…`, y la duración se conserva.
-fn fit_live(color: bool, head: &str, duration: &str, columns: usize) -> String {
-    let limit = columns.saturating_sub(1).max(1);
-    let tail_chars = duration.chars().count() + 1;
-    let head_chars = head.chars().count();
-    if head_chars + tail_chars <= limit {
-        return format!("{head} {}", paint_if(color, Tone::Dim, duration));
-    }
-    if limit > tail_chars + 1 {
-        let kept: String = head.chars().take(limit - tail_chars - 1).collect();
-        return format!("{kept}… {}", paint_if(color, Tone::Dim, duration));
-    }
-    clip_plain(&format!("{head} {duration}"), columns)
+    let elapsed = RowTime::Elapsed(fmt::duration(elapsed));
+    let (symbol, tone, time, detail) = match &record.outcome {
+        StageOutcome::Transient => return None,
+        StageOutcome::Ok => (OK, Tone::Ok, elapsed, record.note.clone()),
+        StageOutcome::Failed => (FAIL, Tone::Error, elapsed, None),
+        StageOutcome::Interrupted => (FAIL, Tone::Error, elapsed, Some("interrumpido".to_string())),
+        StageOutcome::Skipped(reason) => (SKIPPED, Tone::Dim, RowTime::Blank, Some(reason.clone())),
+    };
+    Some(compose_row(
+        color,
+        &Row {
+            lead: format!("{}{own_prefix}", line::nested_prefix()),
+            symbol,
+            tone: Some(tone),
+            text,
+            width: reserved.max(text.chars().count()),
+            time: Some(time),
+            detail,
+        },
+    ))
 }
 
 /// ¿Hay que pintar el separador antes del cierre? Con al menos 2 etapas
@@ -1076,12 +1199,18 @@ mod tests {
         ])
     }
 
-    fn record(name: &str, number: Option<usize>, outcome: StageOutcome) -> StageRecord {
+    fn record(
+        done: Option<&'static str>,
+        number: Option<usize>,
+        outcome: StageOutcome,
+    ) -> StageRecord {
         let start = Instant::now();
         StageRecord {
             id: 0,
             label: "x",
-            name: name.to_string(),
+            active: "Sintetizando…",
+            done,
+            item: None,
             phase: None,
             number,
             start,
@@ -1125,52 +1254,65 @@ mod tests {
         let layout = Layout {
             total: 5,
             phases: 3,
-            name_width: 13,
+            text_width: 19,
         };
-        let numbered =
-            |outcome| stage_line(false, &layout, 12, &record("Síntesis", Some(4), outcome));
+        let done = Some("Audio sintetizado");
+        let numbered = |outcome| stage_line(false, &layout, 12, &record(done, Some(4), outcome));
         assert_eq!(
             numbered(StageOutcome::Ok).as_deref(),
-            Some("  [4/5] ✓ Síntesis       1,4 s")
+            Some("  [4/5] ✓ Audio sintetizado    1,4 s")
         );
         assert_eq!(
             numbered(StageOutcome::Failed).as_deref(),
-            Some("  [4/5] ✗ Síntesis       1,4 s")
+            Some("  [4/5] ✗ Sintetizando…        1,4 s")
         );
         assert_eq!(
             numbered(StageOutcome::Interrupted).as_deref(),
-            Some("  [4/5] ✗ Síntesis       1,4 s · interrumpido")
+            Some("  [4/5] ✗ Sintetizando…        1,4 s · interrumpido")
         );
         assert_eq!(
             numbered(StageOutcome::Skipped("ya existía".into())).as_deref(),
-            Some("  [4/5] ○ Síntesis · ya existía")
+            Some("  [4/5] ○ Sintetizando…              · ya existía"),
+            "el motivo cae en la columna del detalle"
         );
         assert_eq!(numbered(StageOutcome::Transient), None);
-        let mut with_note = record("Lectura", None, StageOutcome::Ok);
+        assert_eq!(
+            stage_line(false, &layout, 12, &record(None, Some(4), StageOutcome::Ok)),
+            None,
+            "una etapa sin participio no deja fila terminada"
+        );
+        let mut with_note = record(Some("Audio leído"), None, StageOutcome::Ok);
         with_note.note = Some("52,0 MB".into());
         assert_eq!(
             stage_line(false, &layout, 12, &with_note).as_deref(),
-            Some("✓ Lectura       1,4 s · 52,0 MB")
+            Some("✓ Audio leído   1,4 s · 52,0 MB")
         );
         assert_eq!(
-            stage_line(true, &layout, 12, &record("Ok", None, StageOutcome::Ok)).as_deref(),
+            stage_line(
+                true,
+                &layout,
+                12,
+                &record(Some("Ok"), None, StageOutcome::Ok)
+            )
+            .as_deref(),
             Some("\x1b[32m✓\x1b[0m Ok            \x1b[2m1,4 s\x1b[0m")
         );
         let single = Layout {
             total: 1,
             phases: 1,
-            name_width: 8,
+            text_width: 17,
         };
         assert_eq!(
-            stage_line(
-                false,
-                &single,
-                12,
-                &record("Síntesis", Some(1), StageOutcome::Ok)
-            )
-            .as_deref(),
-            Some("✓ Síntesis      1,4 s"),
+            stage_line(false, &single, 12, &record(done, Some(1), StageOutcome::Ok)).as_deref(),
+            Some("✓ Audio sintetizado  1,4 s"),
             "con una sola etapa numerada no hay [n/N]"
+        );
+        let mut item = record(done, Some(4), StageOutcome::Interrupted);
+        item.item = Some("parakeet-tdt-v3".into());
+        assert_eq!(
+            stage_line(false, &layout, 12, &item).as_deref(),
+            Some("  [4/5] ✗ parakeet-tdt-v3      1,4 s · interrumpido"),
+            "el nombre del elemento ancla la fila en cualquier estado"
         );
     }
 
@@ -1222,20 +1364,20 @@ mod tests {
             "",
             "Entrada",
             "  [1/5] ● Grabando…",
-            "  [1/5] ✓ Grabación      <t>",
+            "  [1/5] ✓ Audio grabado      <t>",
             "Texto",
             "  [2/5] ● Transcribiendo…",
-            "  [2/5] ✓ Transcripción  <t>",
+            "  [2/5] ✓ Audio transcrito   <t>",
             "        │ Transcripción: Hola, mi nombre es Cristian.",
             "  [3/5] ● Traduciendo…",
             "        ⚠ traducción con baja confianza.",
-            "  [3/5] ✓ Traducción     <t>",
+            "  [3/5] ✓ Texto traducido    <t>",
             "        │ Traducción: Hello, my name is Cristian.",
             "Voz · streaming",
             "  [4/5] ● Sintetizando…",
             "  [5/5] ● Reproduciendo…",
-            "  [4/5] ✓ Síntesis       <t> · primer audio <t>",
-            "  [5/5] ✓ Reproducción   <t>",
+            "  [4/5] ✓ Audio sintetizado  <t> · primer audio <t>",
+            "  [5/5] ✓ Audio reproducido  <t>",
             "──────────────────────────────────────────────────",
             "✓ Doblaje completado en <t> · primer audio <t>",
             "  Entrada <t> · Texto <t> · Voz <t>",
@@ -1324,9 +1466,9 @@ mod tests {
             [
                 "Lectura en voz alta es · voz default",
                 "  [1/2] ● Sintetizando…",
-                "  [1/2] ✓ Síntesis      <t>",
+                "  [1/2] ✓ Audio sintetizado  <t>",
                 "  [2/2] ● Reproduciendo…",
-                "  [2/2] ✓ Reproducción  <t>",
+                "  [2/2] ✓ Audio reproducido  <t>",
                 "──────────────────────────────────────────────────",
                 "✓ Lectura completada en <t>",
             ]
@@ -1346,9 +1488,9 @@ mod tests {
             lines_of(&normalize(&err())),
             [
                 "● Leyendo el audio…",
-                "✓ Lectura       <t>",
+                "✓ Audio leído        <t>",
                 "● Transcribiendo…",
-                "✓ Transcripción  <t>",
+                "✓ Audio transcrito   <t>",
                 "✓ Listo en <t>"
             ]
         );
@@ -1369,7 +1511,7 @@ mod tests {
         let text = progress.captured();
         let all = lines_of(&text);
         assert_eq!(all.len(), 3, "{all:?}");
-        assert!(all[1].starts_with("✓ Lectura"), "{all:?}");
+        assert_eq!(normalize(&all[1]), "✓ Audio leído        <t>");
         assert_eq!(all[2], "● Transcribiendo…");
         assert!(!text.contains('\r') && !text.contains('\x1b'));
     }
@@ -1389,21 +1531,21 @@ mod tests {
                 id: "save",
                 title: "Guardado",
                 short: "Guardado",
-                stages: vec![&stage::SAVING],
+                stages: vec![&stage::SAVING_AUDIO],
             },
         ]));
         let progress = PhaseProgress::for_test(None, false);
         progress.skip(&stage::TRANSLATING, "ya existía");
-        progress.phase(&stage::SAVING);
+        progress.phase(&stage::SAVING_AUDIO);
         progress.fail_current();
         assert_eq!(
             lines_of(&normalize(&err())),
             [
                 "Texto",
-                "  [1/2] ○ Traducción · ya existía",
+                "  [1/2] ○ Traduciendo…           · ya existía",
                 "Guardado",
                 "  [2/2] ● Guardando…",
-                "  [2/2] ✗ Guardado    <t>",
+                "  [2/2] ✗ Guardando…       <t>",
             ]
         );
         let snap = report::snapshot();
@@ -1434,31 +1576,31 @@ mod tests {
         let lines = lines_of(&text);
         assert_eq!(lines[0], format!("{indent}Aviso: antes de las etapas."));
         assert_eq!(lines[1], format!("{indent}● Grabando…"));
-        assert!(
-            lines[2].starts_with(&format!("{indent}✓ Grabación")),
-            "{lines:?}"
-        );
+        assert_eq!(lines[2], format!("{indent}✓ Audio grabado  <t>"));
         assert_eq!(lines[3], format!("{indent}● Transcribiendo…"));
-        assert!(
-            lines[4].starts_with(&format!("{indent}✗ Transcripción")),
-            "{lines:?}"
-        );
+        assert_eq!(lines[4], format!("{indent}✗ Transcribiendo…   <t>"));
         assert_eq!(lines[5], format!("{indent}  ⚠ bajo la etapa."));
 
-        // Con terminal, la línea viva empieza por la sangría y descuenta su ancho.
+        // Con terminal, la fila viva empieza por la sangría, sin número, y
+        // descuenta su ancho.
         report::lock().reset();
         line::reset_for_tests();
         line::set_nested(true);
         let mut live = PhaseProgress::for_test(None, true);
         live.phase(&stage::CAPTURING);
-        live.live("● Grabando 0:05 / 0:40".to_string());
-        let painted = live.captured();
+        live.live_detail(&stage::CAPTURING, "0:05 / 0:40");
+        let painted = normalize(&live.captured());
         assert!(
-            painted.ends_with(&format!("\r\x1b[2K{indent}● Grabando 0:05 / 0:40")),
+            painted.ends_with(&format!(
+                "\r\x1b[2K{indent}● Grabando…      <t> · 0:05 / 0:40"
+            )),
             "{painted:?}"
         );
         live.width = Some(30);
-        live.live("● una línea viva muy larga que no cabe en el ancho".to_string());
+        live.live_detail(
+            &stage::CAPTURING,
+            "un detalle vivo muy largo que no cabe en el ancho",
+        );
         let clipped = live.captured();
         let last = clipped.rsplit("\r\x1b[2K").next().unwrap_or_default();
         assert!(last.starts_with(&indent), "{last:?}");
@@ -1503,9 +1645,9 @@ mod tests {
         progress.end_stage();
         let all = lines_of(&progress.captured());
         assert_eq!(all.len(), 3, "{all:?}");
-        assert_eq!(all[0], "● Limpiando el ruido…");
-        assert_eq!(all[1], "● Limpiando el ruido…");
-        assert!(all[2].starts_with("✓ Limpieza"), "{all:?}");
+        assert_eq!(all[0], "● Eliminando el ruido…");
+        assert_eq!(all[1], "● Eliminando el ruido…");
+        assert_eq!(normalize(&all[2]), "✓ Ruido eliminado       <t>");
         assert_eq!(report::snapshot().stages.len(), 1);
     }
 
@@ -1551,46 +1693,55 @@ mod tests {
         }
     }
 
-    /// `done_as` convierte una transitoria en permanente y cambia el nombre de
-    /// una permanente.
+    /// Una etapa transitoria declarada en el recorrido deja su fila `✓` con el
+    /// participio.
     #[test]
-    fn done_as_makes_a_transient_stage_permanent_and_renames_a_permanent_one() {
+    fn a_declared_transient_stage_leaves_its_done_row() {
         let _g = report::test_guard();
+        report::declare(Pipeline::new(vec![PhaseSpec {
+            id: "stop",
+            title: "Parada",
+            short: "Parada",
+            stages: vec![&stage::STOPPING, &stage::STARTING],
+        }]));
         let progress = PhaseProgress::for_test(None, false);
         progress.phase(&stage::STOPPING);
-        progress.done_as("Daemon detenido");
-        progress.phase(&stage::SYNTHESIZING);
-        progress.done_as("Síntesis larga");
-        progress.note("1 s");
-        progress.phase(&stage::PLAYING);
-        let text = progress.captured();
-        assert!(text.contains("✓ Daemon detenido"), "{text}");
-        assert!(text.contains("✓ Síntesis larga"), "{text}");
-        assert!(text.contains(" · 1 s"), "{text}");
-        let snap = report::snapshot();
-        assert_eq!(snap.stages[0].name, "Daemon detenido");
-        assert_eq!(snap.stages[0].outcome, StageOutcome::Ok);
-        assert_eq!(snap.stages[1].note.as_deref(), Some("1 s"));
+        progress.note("pid 4242");
+        progress.phase(&stage::STARTING);
+        assert_eq!(
+            lines_of(&normalize(&progress.captured())),
+            [
+                "  [1/2] ● Deteniendo el daemon…",
+                "  [1/2] ✓ Daemon detenido        <t> · pid 4242",
+                "  [2/2] ● Iniciando el daemon…"
+            ]
+        );
+        assert_eq!(report::snapshot().stages[0].outcome, StageOutcome::Ok);
     }
 
-    /// El mismo `label` solo actualiza los textos y conserva el reloj y el
-    /// nombre fijado con `done_as`.
+    /// El mismo `label` conserva el reloj, recarga el texto y cambia el
+    /// detalle.
     #[test]
-    fn same_label_keeps_the_clock_and_the_done_override() {
+    fn same_label_keeps_the_clock_and_replaces_the_detail() {
         let _g = report::test_guard();
         let progress = PhaseProgress::for_test(None, false);
-        progress.phase(&stage::SYNTHESIZING);
-        progress.done_as("Síntesis larga");
+        progress.phase_detail(&stage::SYNTHESIZING, "esperando turno");
         let started = progress.lock().current.as_ref().unwrap().started;
         std::thread::sleep(Duration::from_millis(5));
-        progress.phase_with(&stage::SYNTHESIZING, "Sintetizando otra toma…");
+        progress.phase_detail(&stage::SYNTHESIZING, "calentando el motor");
         let current_started = progress.lock().current.as_ref().unwrap().started;
         assert_eq!(current_started, started, "el reloj no se reinicia");
         assert_eq!(
-            progress.lock().current.as_ref().unwrap().active,
-            "Sintetizando otra toma…"
+            progress.lock().current.as_ref().unwrap().detail.as_deref(),
+            Some("calentando el motor")
         );
-        assert_eq!(report::snapshot().stages[0].name, "Síntesis larga");
+        progress.phase(&stage::SYNTHESIZING);
+        assert_eq!(progress.lock().current.as_ref().unwrap().detail, None);
+        assert_eq!(
+            lines_of(&progress.captured()),
+            ["● Sintetizando… · esperando turno"],
+            "el mismo label no vuelve a anunciar la etapa"
+        );
     }
 
     #[test]
@@ -1601,7 +1752,14 @@ mod tests {
         progress.phase(&stage::DOWNLOADING);
         progress.tick();
         progress.tick();
-        assert_eq!(progress.captured().matches("  ● Descargando… ").count(), 2);
+        assert_eq!(
+            lines_of(&normalize(&progress.captured())),
+            [
+                "● Descargando el programa…",
+                "● Descargando el programa…  <t>",
+                "● Descargando el programa…  <t>"
+            ]
+        );
         drop(progress);
         let mut quiet = PhaseProgress::for_test(None, false);
         quiet.beat_every = Duration::from_secs(3600);
@@ -1622,7 +1780,7 @@ mod tests {
         assert!(line::phase_line_open());
         progress.phase(&stage::READING);
         let text = progress.captured();
-        assert!(text.starts_with("\r\x1b[2K● Validando… 0,"), "{text:?}");
+        assert!(text.starts_with("\r\x1b[2K● Validando…    0,"), "{text:?}");
         assert!(!text.contains('✓'), "{text:?}");
         progress.tick();
         let _ = progress.close();
@@ -1635,7 +1793,7 @@ mod tests {
         let progress = PhaseProgress::for_test(None, true);
         progress.phase(&stage::READING);
         progress.phase(&stage::TRANSCRIBING);
-        assert!(progress.captured().contains("\r\x1b[2K✓ Lectura"));
+        assert!(progress.captured().contains("\r\x1b[2K✓ Audio leído "));
         let _ = progress.close();
     }
 
@@ -1675,25 +1833,141 @@ mod tests {
         let _ = progress.close();
     }
 
-    /// `live` sustituye la línea activa con terminal y no escribe nada sin ella.
+    /// Declara dos modelos descargados como lista de elementos.
+    fn declare_downloads() {
+        report::declare(Pipeline::new(vec![PhaseSpec {
+            id: "models",
+            title: "Modelos",
+            short: "Modelos",
+            stages: vec![&stage::DOWNLOADING, &stage::DOWNLOADING],
+        }]));
+        let names = ["parakeet-tdt-v3", "qwen3-tts-0.6b-base"].map(String::from);
+        report::declare_items(&stage::DOWNLOADING, &names);
+    }
+
+    /// Una lista de elementos pinta el nombre en todos los estados, con el
+    /// gerundio en minúscula como detalle, y la fila interrumpida lo conserva.
     #[test]
-    fn live_replaces_the_active_line_only_with_a_terminal() {
+    fn list_rows_keep_the_item_name_in_every_state() {
         let _g = report::test_guard();
-        let progress = PhaseProgress::for_test(None, true);
+        declare_downloads();
+        let progress = PhaseProgress::for_test(None, false);
+        progress.phase_item(&stage::DOWNLOADING, "parakeet-tdt-v3", "descargando");
+        progress.note("670 MB · 36,9 MB/s");
+        progress.phase_item(&stage::DOWNLOADING, "qwen3-tts-0.6b-base", "descargando");
+        progress.interrupt();
+        line::special_closing(line::SpecialClosing::Interrupted);
+        assert_eq!(
+            lines_of(&normalize(&err())),
+            [
+                "  [1/2] ● parakeet-tdt-v3 · descargando",
+                "  [1/2] ✓ parakeet-tdt-v3      <t> · 670 MB · 36,9 MB/s",
+                "  [2/2] ● qwen3-tts-0.6b-base · descargando",
+                "  [2/2] ✗ qwen3-tts-0.6b-base  <t> · interrumpido",
+                "──────────────────────────────────────────────────",
+                "Interrumpido en <t>",
+            ]
+        );
+        let snap = report::snapshot();
+        assert_eq!(snap.stages[0].item.as_deref(), Some("parakeet-tdt-v3"));
+        assert_eq!(snap.stages[1].item.as_deref(), Some("qwen3-tts-0.6b-base"));
+    }
+
+    /// Un elemento omitido y uno fallido llevan su nombre y la rejilla.
+    #[test]
+    fn skipped_and_failed_list_rows_keep_the_item_name() {
+        let _g = report::test_guard();
+        declare_downloads();
+        let progress = PhaseProgress::for_test(None, false);
+        progress.skip_item(&stage::DOWNLOADING, "parakeet-tdt-v3", "ya descargado");
+        progress.phase_item(&stage::DOWNLOADING, "qwen3-tts-0.6b-base", "descargando");
+        progress.fail_current();
+        assert_eq!(
+            lines_of(&normalize(&err())),
+            [
+                "  [1/2] ○ parakeet-tdt-v3            · ya descargado",
+                "  [2/2] ● qwen3-tts-0.6b-base · descargando",
+                "  [2/2] ✗ qwen3-tts-0.6b-base  <t>",
+            ]
+        );
+    }
+
+    /// Con terminal, `live_detail` repinta el detalle de la fila viva y el
+    /// recorte conserva el prefijo, el símbolo y el tiempo: primero cede el
+    /// detalle y después el texto.
+    #[test]
+    fn the_live_row_is_clipped_keeping_the_time() {
+        let _g = report::test_guard();
+        declare_downloads();
+        let mut progress = PhaseProgress::for_test(None, true);
+        progress.width = Some(100);
+        progress.phase_item(&stage::DOWNLOADING, "parakeet-tdt-v3", "descargando");
+        let detail = "descargando · 40 % · 233 KB/670 MB · 83 KB/s";
+        progress.live_detail(&stage::DOWNLOADING, detail);
+        let text = progress.captured();
+        let last = text.rsplit(CLEAR_LINE).next().unwrap_or_default();
+        assert_eq!(last.chars().count(), 83, "{last:?}");
+        assert_eq!(
+            normalize(last),
+            "  [1/2] ● parakeet-tdt-v3      <t> · descargando · 40 % · 233 KB/670 MB · 83 KB/s"
+        );
+        progress.width = Some(45);
+        progress.live_detail(&stage::DOWNLOADING, detail);
+        let text = progress.captured();
+        let last = text.rsplit(CLEAR_LINE).next().unwrap_or_default();
+        assert_eq!(last.chars().count(), 44, "{last:?}");
+        assert_eq!(last, "  [1/2] ● parakeet-tdt-v3      0,0 s · desc…");
+        progress.width = Some(38);
+        progress.live_detail(&stage::DOWNLOADING, detail);
+        let text = progress.captured();
+        let last = text.rsplit(CLEAR_LINE).next().unwrap_or_default();
+        assert_eq!(last, "  [1/2] ● parakeet-tdt-v3      0,0 s");
+        progress.width = Some(20);
+        progress.live_detail(&stage::DOWNLOADING, detail);
+        let text = progress.captured();
+        let last = text.rsplit(CLEAR_LINE).next().unwrap_or_default();
+        assert_eq!(last, "  [1/2] ● p…  0,0 s");
+        let _ = progress.close();
+    }
+
+    /// Sin terminal, `live_detail` no escribe nada.
+    #[test]
+    fn live_detail_writes_nothing_without_a_terminal() {
+        let _g = report::test_guard();
+        let progress = PhaseProgress::for_test(None, false);
+        progress.phase(&stage::DOWNLOADING);
+        let before = progress.captured();
+        progress.live_detail(&stage::DOWNLOADING, "descargando · 40 %");
+        assert_eq!(progress.captured(), before);
+    }
+
+    /// El símbolo de la grabación es rojo solo con color; el resto de filas
+    /// `●` va sin color.
+    #[test]
+    fn the_recording_symbol_is_red_only_with_color() {
+        let _g = report::test_guard();
+        let mut progress = PhaseProgress::for_test(None, true);
+        progress.color = true;
         progress.phase(&stage::CAPTURING);
-        progress.live("● Grabando 0:05 / 0:40".to_string());
-        progress.tick();
-        assert!(progress
-            .captured()
-            .ends_with("\r\x1b[2K● Grabando 0:05 / 0:40"));
+        let text = progress.captured();
+        let last = text.rsplit(CLEAR_LINE).next().unwrap_or_default();
+        assert!(last.starts_with("\x1b[31m●\x1b[0m Grabando…"), "{last:?}");
+        progress.phase(&stage::READING);
+        let text = progress.captured();
+        let last = text.rsplit(CLEAR_LINE).next().unwrap_or_default();
+        assert!(last.starts_with("● Leyendo el audio…"), "{last:?}");
         let _ = progress.close();
 
         report::lock().reset();
         line::reset_for_tests();
-        let plain = PhaseProgress::for_test(None, false);
+        let mut plain = PhaseProgress::for_test(None, true);
+        plain.color = false;
         plain.phase(&stage::CAPTURING);
-        plain.live("● Grabando 0:05 / 0:40".to_string());
-        assert!(!plain.captured().contains("Grabando 0:05"));
+        let text = plain.captured();
+        let last = text.rsplit(CLEAR_LINE).next().unwrap_or_default();
+        assert!(last.starts_with("● Grabando…"), "{last:?}");
+        assert!(!last.contains('\x1b'), "{last:?}");
+        let _ = plain.close();
     }
 
     /// Tras el eco de un Enter el indicador sube una línea antes de borrar,
@@ -1705,11 +1979,13 @@ mod tests {
             let mut progress = PhaseProgress::for_test(None, true);
             progress.machine = machine;
             progress.phase(&stage::CAPTURING);
-            progress.live("● Grabando 0:05 / 0:40".to_string());
+            progress.live_detail(&stage::CAPTURING, "máximo 0:40");
             progress.climb_echoed_enter();
             progress.phase(&stage::VALIDATING);
             assert!(
-                progress.captured().contains("\x1b[1A\r\x1b[2K✓ Grabación"),
+                progress
+                    .captured()
+                    .contains("\x1b[1A\r\x1b[2K✓ Audio grabado"),
                 "machine={machine}: {:?}",
                 progress.captured()
             );
@@ -1721,24 +1997,6 @@ mod tests {
         plain.phase(&stage::CAPTURING);
         plain.climb_echoed_enter();
         assert!(!plain.captured().contains("\x1b[1A"));
-    }
-
-    /// La línea viva se recorta al ancho de la terminal conservando la duración.
-    #[test]
-    fn the_live_line_is_clipped_to_the_terminal_width() {
-        let _g = report::test_guard();
-        let mut progress = PhaseProgress::for_test(None, true);
-        progress.width = Some(20);
-        progress.phase_with(
-            &stage::DOWNLOADING,
-            "Descargando un modelo con un nombre larguísimo…",
-        );
-        let text = progress.captured();
-        let painted = text.trim_start_matches(CLEAR_LINE);
-        assert!(painted.chars().count() <= 19, "{painted:?}");
-        assert!(painted.contains("… 0,"), "{painted:?}");
-        assert!(painted.ends_with(" s"), "{painted:?}");
-        let _ = progress.close();
     }
 
     /// `AVI_NO_PROGRESS` silencia las líneas de etapa y los latidos, también con
@@ -1755,7 +2013,7 @@ mod tests {
             progress.yield_line();
             progress.reclaim();
             progress.phase(&stage::TRANSCRIBING);
-            progress.live("x".to_string());
+            progress.live_detail(&stage::TRANSCRIBING, "x");
             assert_eq!(err(), "", "tty = {tty}");
             progress.result(Some("Texto"), "hola");
             let expected = if tty {
@@ -1793,7 +2051,7 @@ mod tests {
         assert!(!line::phase_line_open());
     }
 
-    /// `fail` pinta `✗` con el nombre de la etapa y la registra como fallida.
+    /// `fail` pinta `✗` con el gerundio de la etapa y la registra como fallida.
     #[test]
     fn fail_paints_the_failure_line_instead_of_the_done_line() {
         let _g = report::test_guard();
@@ -1802,7 +2060,7 @@ mod tests {
         progress.fail();
         let text = err();
         assert!(!text.contains('✓'), "{text:?}");
-        assert!(text.contains("✗ Lectura"), "{text:?}");
+        assert!(text.contains("✗ Leyendo el audio…"), "{text:?}");
         assert!(!line::phase_line_open());
         assert_eq!(report::snapshot().stages[0].outcome, StageOutcome::Failed);
     }
@@ -1826,7 +2084,7 @@ mod tests {
             3u32
         });
         assert_eq!(value, 3);
-        let beats = |p: &PhaseProgress| p.captured().matches("  ● Descargando…").count();
+        let beats = |p: &PhaseProgress| p.captured().matches("● Descargando el programa…").count();
         let at_return = beats(&progress);
         assert!(
             at_return >= 1,

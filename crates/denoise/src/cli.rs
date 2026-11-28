@@ -7,7 +7,6 @@ use avi_core::exit_codes::{CliError, ExitCode};
 use avi_core::json_emitter::emit_raw_json;
 use avi_term::progress::PhaseProgress;
 use avi_term::report::{ContextValue, PhaseSpec, Pipeline};
-use avi_term::style::{paint, Stream, Tone, ACTIVE};
 use avi_term::{fmt, line, stage};
 use serde::Serialize;
 use serde_json::json;
@@ -556,7 +555,7 @@ pub fn run_dry_run(
 ) -> Result<(), E> {
     line::context_with(
         &format!(
-            "Limpieza de ruido · {}",
+            "Eliminación de ruido · {}",
             fmt::count(items.len() as u64, "archivo", "archivos")
         ),
         &[("files", ContextValue::Int(items.len() as u64))],
@@ -858,7 +857,8 @@ fn file_label(path: &Path) -> String {
 /// prevalece sobre ambos.
 ///
 /// Abre un único indicador para todo el lote, con y sin `--json`: una etapa
-/// por archivo que deja `[i/n] ✓ nombre  duración · tamaño`, y la ruta de cada
+/// por archivo, anclada a su nombre desde que se abre, que deja
+/// `[i/n] ✓ <archivo>  <t> · <tamaño>`, y la ruta de cada
 /// archivo generado sale como resultado `Archivo limpio: <ruta>`. Con un solo
 /// archivo la etapa no deja línea propia y queda el cierre.
 ///
@@ -881,9 +881,12 @@ pub fn process_batch(items: &[ResolvedItem], params: &BatchParams) -> BatchOutco
         short: "Limpieza",
         stages: vec![&stage::DENOISING; total_items],
     }]));
+    // Los archivos anclan su fila con su nombre y el núcleo reserva su ancho.
+    let labels: Vec<String> = items.iter().map(|item| file_label(&item.input)).collect();
+    avi_term::report::declare_items(&stage::DENOISING, &labels);
     line::context_with(
         &format!(
-            "Limpieza de ruido · {}",
+            "Eliminación de ruido · {}",
             fmt::count(total_items as u64, "archivo", "archivos")
         ),
         &[("files", ContextValue::Int(total_items as u64))],
@@ -893,13 +896,6 @@ pub fn process_batch(items: &[ResolvedItem], params: &BatchParams) -> BatchOutco
     } else {
         PhaseProgress::new()
     };
-    // Los nombres de la columna se rellenan al del archivo más largo, porque
-    // el ancho del catálogo no los conoce.
-    let name_width = items
-        .iter()
-        .map(|item| file_label(&item.input).chars().count())
-        .max()
-        .unwrap_or(0);
 
     for item in items {
         if let Some(flag) = &params.cancel_flag {
@@ -911,12 +907,11 @@ pub fn process_batch(items: &[ResolvedItem], params: &BatchParams) -> BatchOutco
         let in_str = item.input.display().to_string();
         let out_str = item.output.display().to_string();
         let name = file_label(&item.input);
-        let column = format!("{name:<name_width$}");
 
         // Un archivo que se va a omitir no abre etapa: no hay trabajo que medir.
         let expects_skip = params.skip_existing && item.output.exists();
         if !expects_skip {
-            progress.phase_with(&stage::DENOISING, &name);
+            progress.phase_item(&stage::DENOISING, &name, "eliminando el ruido");
         }
 
         let start_time = std::time::Instant::now();
@@ -940,11 +935,12 @@ pub fn process_batch(items: &[ResolvedItem], params: &BatchParams) -> BatchOutco
         };
 
         let run = || {
-            crate::pipeline::clean_file(&pipe_params, |pct, msg| {
+            crate::pipeline::clean_file(&pipe_params, |pct, _message| {
                 // `skipped` lo emite el pipeline antes de devolver
                 // `Skipped`; ese caso no abre etapa y no se pinta.
                 if !expects_skip {
-                    progress.live(live_line(&name, pct, msg, start_time.elapsed()));
+                    progress
+                        .live_detail(&stage::DENOISING, &format!("eliminando el ruido · {pct} %"));
                 }
             })
         };
@@ -967,7 +963,6 @@ pub fn process_batch(items: &[ResolvedItem], params: &BatchParams) -> BatchOutco
                     status: ItemStatus::Ok,
                     message: format!("{:.2} MB, {:.1}s", size_mb, elapsed.as_secs_f64()),
                 });
-                progress.done_as(&column);
                 progress.note(&fmt::bytes(size_bytes));
                 progress.result(Some("Archivo limpio"), &out_str);
             }
@@ -982,7 +977,7 @@ pub fn process_batch(items: &[ResolvedItem], params: &BatchParams) -> BatchOutco
                 // Un archivo omitido no deja etapa viva, pero sí su línea `○`
                 // con el motivo y su lugar en la numeración.
                 progress.discard_stage();
-                progress.skip_as(&stage::DENOISING, &name, "ya existe la salida");
+                progress.skip_item(&stage::DENOISING, &name, "ya existe la salida");
             }
             Err(e) => {
                 summary.failed += 1;
@@ -991,7 +986,6 @@ pub fn process_batch(items: &[ResolvedItem], params: &BatchParams) -> BatchOutco
                 if code == 3 {
                     // La cancelación deja la etapa como interrumpida; quien
                     // llama pinta `✗ <archivo> · interrumpido` y el cierre.
-                    progress.done_as(&name);
                     progress.interrupt();
                     return BatchOutcome::Cancelled;
                 }
@@ -1015,7 +1009,6 @@ pub fn process_batch(items: &[ResolvedItem], params: &BatchParams) -> BatchOutco
                 });
                 // La etapa queda como fallida con el nombre del archivo y su
                 // causa, como aviso bajo ella.
-                progress.done_as(&column);
                 progress.fail_current();
                 line::warn(fmt::sentence(&e.to_string()));
             }
@@ -1062,19 +1055,10 @@ pub fn process_batch(items: &[ResolvedItem], params: &BatchParams) -> BatchOutco
             fmt::count(summary.skipped as u64, "omitido", "omitidos")
         ));
     }
-    progress.finish("Limpieza de ruido completada", &[extra]);
+    progress.finish("Eliminación de ruido completada", &[extra]);
     if params.json_mode {
         emit_raw_json(json!({ "status": "completed", "files": files, "summary": summary }));
     }
 
     BatchOutcome::Done
-}
-
-/// Línea activa de un archivo: `● nombre  42 %  mensaje  duración`. El prefijo
-/// `[i/n]` lo añade el indicador.
-fn live_line(label: &str, pct: u32, message: &str, elapsed: std::time::Duration) -> String {
-    format!(
-        "{ACTIVE} {label}  {pct:>3} %  {message}  {}",
-        paint(Stream::Stderr, Tone::Dim, &fmt::duration(elapsed))
-    )
 }

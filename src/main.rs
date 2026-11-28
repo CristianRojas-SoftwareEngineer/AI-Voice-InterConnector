@@ -202,14 +202,16 @@ fn synthesize_wav_directly(
         .map_err(synthesis_cli_error)
 }
 
-/// Refleja en el texto activo de la etapa `SYNTHESIZING` el paso que avisa el
-/// motor local: cargar la voz o sintetizar. Es la misma etapa y el mismo reloj.
+/// Refleja en el detalle de la fila `synthesizing` el paso que avisa el motor
+/// local: cargar la voz (con detalle) o sintetizar (sin detalle). Es la misma
+/// etapa y el mismo reloj.
 fn show_synthesis_step(progress: &PhaseProgress, step: avi_tts::SynthesisStep) {
-    let active = match step {
-        avi_tts::SynthesisStep::LoadingVoice => stage::SYNTHESIS_LOADING_VOICE_TEXT,
-        avi_tts::SynthesisStep::Synthesizing => stage::SYNTHESIZING.active,
-    };
-    progress.phase_with(&stage::SYNTHESIZING, active);
+    match step {
+        avi_tts::SynthesisStep::LoadingVoice => {
+            progress.phase_detail(&stage::SYNTHESIZING, stage::SYNTHESIS_LOADING_VOICE_DETAIL);
+        }
+        avi_tts::SynthesisStep::Synthesizing => progress.phase(&stage::SYNTHESIZING),
+    }
 }
 
 /// Datos de una síntesis directa en streaming: el motor local, la voz con su
@@ -231,7 +233,7 @@ struct DeliveryStats {
     /// ejecución), incluidas la espera de turno, el calentamiento del motor y la
     /// carga de la voz, hasta que la primera muestra llegó al dispositivo; `None`
     /// si no hubo reproducción o no llegó audio. Es la misma medida que lleva la
-    /// línea de `Síntesis`.
+    /// fila de `synthesizing`.
     first_audio_ms: Option<u64>,
     /// Veces que la cola de reproducción se vació con la entrega en curso.
     stalls: u32,
@@ -239,17 +241,17 @@ struct DeliveryStats {
     pcm: Vec<i16>,
 }
 
-/// Dato de la línea de `Reproducción` mientras la síntesis sigue en marcha.
+/// Dato de la fila de `playing` mientras la síntesis sigue en marcha.
 const PLAYING_IN_PARALLEL_NOTE: &str = "en paralelo con la síntesis";
-/// Texto vivo mientras suena el audio y el motor sigue sintetizando.
-const SYNTHESIZING_AND_PLAYING_TEXT: &str = "Sintetizando y reproduciendo…";
-/// Texto vivo cuando la síntesis ya terminó y queda audio por sonar.
-const PLAYING_REST_TEXT: &str = "Reproduciendo el resto…";
+/// Detalle de la fila viva mientras suena el audio y el motor sigue sintetizando.
+const SYNTHESIZING_AND_PLAYING_DETAIL: &str = "reproduciendo";
+/// Detalle de la fila viva cuando la síntesis ya terminó y queda audio por sonar.
+const PLAYING_REST_DETAIL: &str = "reproduciendo el resto";
 
 /// Duración desde la apertura de la última etapa de síntesis del registro hasta
 /// `first_audio_at`, truncada a milisegundos. Es la única medida del primer
-/// audio: la línea de `Síntesis`, el cierre y el JSON salen de ella. `None` si el
-/// registro no tiene etapa de síntesis.
+/// audio: la fila de `synthesizing`, el cierre y el JSON salen de ella. `None` si
+/// el registro no tiene etapa de síntesis.
 fn first_audio_offset(
     snapshot: &avi_term::report::Snapshot,
     first_audio_at: std::time::Instant,
@@ -264,25 +266,25 @@ fn first_audio_offset(
     Some(std::time::Duration::from_millis(elapsed.as_millis() as u64))
 }
 
-/// Presentación de las dos etapas solapadas: `Síntesis` y `Reproducción`. La
+/// Presentación de las dos etapas solapadas: `synthesizing` y `playing`. La
 /// reproducción se abre con la primera muestra que llegó al dispositivo (el
 /// instante exacto, no el de la CLI al enterarse) y la síntesis se cierra
 /// cuando termina de verdad, aunque siga sonando audio.
 #[derive(Default)]
 struct SynthesisStages {
-    /// `Reproducción` ya está abierta en el registro.
+    /// `playing` ya está abierta en el registro.
     playing_opened: bool,
-    /// `Síntesis` ya se cerró.
+    /// `synthesizing` ya se cerró.
     synthesis_ended: bool,
-    /// `Reproducción` se abrió con la síntesis todavía viva.
+    /// `playing` se abrió con la síntesis todavía viva.
     in_parallel: bool,
     /// Cortes ya reflejados en pantalla.
     stalls: u32,
 }
 
 impl SynthesisStages {
-    /// Refleja las estadísticas de reproducción: abre `Reproducción` en cuanto
-    /// hay primera muestra y actualiza el dato y el texto vivo si cambian los
+    /// Refleja las estadísticas de reproducción: abre `playing` en cuanto hay
+    /// primera muestra y actualiza el dato y el detalle vivo si cambian los
     /// cortes.
     fn observe(&mut self, progress: &PhaseProgress, stats: audio::PlaybackStats) {
         if !self.playing_opened {
@@ -298,7 +300,7 @@ impl SynthesisStages {
         }
     }
 
-    /// Escribe el dato de `Reproducción` y el texto vivo de la etapa que se ve.
+    /// Escribe el dato de `playing` y el detalle vivo de la etapa que se ve.
     fn refresh(&mut self, progress: &PhaseProgress, stalls: u32) {
         self.stalls = stalls;
         let cuts = (stalls > 0).then(|| avi_term::fmt::count(u64::from(stalls), "corte", "cortes"));
@@ -311,20 +313,20 @@ impl SynthesisStages {
         if !note.is_empty() {
             progress.note_stage(&stage::PLAYING, &note.join(" · "));
         }
-        let (target, text) = if self.synthesis_ended {
-            (&stage::PLAYING, PLAYING_REST_TEXT)
+        let (target, detail) = if self.synthesis_ended {
+            (&stage::PLAYING, PLAYING_REST_DETAIL)
         } else {
-            (&stage::SYNTHESIZING, SYNTHESIZING_AND_PLAYING_TEXT)
+            (&stage::SYNTHESIZING, SYNTHESIZING_AND_PLAYING_DETAIL)
         };
-        let text = match &cuts {
-            Some(cuts) => format!("{text} · {cuts}"),
-            None => text.to_string(),
+        let detail = match &cuts {
+            Some(cuts) => format!("{detail} · {cuts}"),
+            None => detail.to_string(),
         };
-        progress.live_text(target, &text);
+        progress.live_detail(target, &detail);
     }
 
-    /// Cierra `Síntesis` en `at`, el instante en que terminó de verdad, con el
-    /// dato `primer audio X` si la primera muestra ya sonó. Si `Reproducción`
+    /// Cierra `synthesizing` en `at`, el instante en que terminó de verdad, con
+    /// el dato `primer audio X` si la primera muestra ya sonó. Si `playing`
     /// está abierta pasa a ser la etapa visible.
     fn synthesis_finished(
         &mut self,
@@ -352,7 +354,7 @@ impl SynthesisStages {
         }
     }
 
-    /// Cierra `Reproducción` en `at`, cuando `finish` devuelve, con los cortes
+    /// Cierra `playing` en `at`, cuando `finish` devuelve, con los cortes
     /// finales.
     fn playback_finished(
         &mut self,
@@ -375,10 +377,10 @@ trait AudioReceiver {
     fn push(&mut self, pcm: &[i16]) -> Result<(), CliError>;
     /// Si ya se entregó alguna muestra al dispositivo.
     fn started(&self) -> bool;
-    /// Refleja en el indicador el estado de la reproducción: abre `Reproducción`
+    /// Refleja en el indicador el estado de la reproducción: abre `playing`
     /// en la primera muestra y muestra los cortes. Sin reproductor no hace nada.
     fn observe(&mut self, progress: &PhaseProgress);
-    /// Avisa de que la síntesis terminó de verdad: cierra `Síntesis` en este
+    /// Avisa de que la síntesis terminó de verdad: cierra `synthesizing` en este
     /// instante, aunque el audio siga sonando.
     fn synthesis_finished(&mut self, progress: &PhaseProgress);
 }
@@ -437,9 +439,9 @@ impl AudioReceiver for StreamDelivery {
 impl StreamDelivery {
     /// Termina la entrega: espera a que suene lo que queda en cola, repintando
     /// el indicador y reflejando la reproducción mientras suena, cierra
-    /// `Reproducción` cuando termina y devuelve los datos de la reproducción y
+    /// `playing` cuando termina y devuelve los datos de la reproducción y
     /// el audio acumulado. `first_audio_ms` sale del registro: es la medida de
-    /// la línea de `Síntesis`.
+    /// la fila de `synthesizing`.
     fn finish(mut self, progress: &PhaseProgress) -> Result<DeliveryStats, CliError> {
         let (first_audio_ms, stalls) = match self.player {
             Some(player) => {
@@ -545,14 +547,14 @@ fn write_take_wav(path: &std::path::Path, pcm: &[i16]) -> Result<(), CliError> {
 
 /// Síntesis directa en streaming: el motor local entrega el audio fragmento a
 /// fragmento a `delivery`, que lo reproduce, lo acumula o ambas cosas. La etapa
-/// `Reproducción` se abre con la primera muestra, en paralelo con `Síntesis`, y
-/// `Síntesis` se cierra cuando vuelve la síntesis, antes de esperar a que
+/// `playing` se abre con la primera muestra, en paralelo con `synthesizing`, y
+/// `synthesizing` se cierra cuando vuelve la síntesis, antes de esperar a que
 /// termine de sonar. Si la síntesis falla a mitad, se corta la reproducción y el
 /// error es el de la síntesis; un fallo del dispositivo cancela la síntesis y es
 /// `playback_failed`.
 ///
 /// La etapa `SYNTHESIZING` ya está abierta: mientras el motor arranca su
-/// residente su texto activo es «Cargando la voz…». El primer audio se mide
+/// residente su detalle es «cargando la voz». El primer audio se mide
 /// desde la apertura de esa etapa en el registro.
 fn synthesize_streaming_directly(
     request: &DirectSynthesis<'_>,
@@ -1699,7 +1701,7 @@ fn finish_progress<T, E>(
 
 /// Extras del cierre de un comando con síntesis en streaming: `primer audio X`,
 /// si hubo reproducción, y los cortes, solo si hubo alguno. El primer audio es
-/// el mismo valor que lleva la línea de `Síntesis` y el JSON.
+/// el mismo valor que lleva la fila de `synthesizing` y el JSON.
 fn streaming_closing_extras(first_audio_ms: Option<u64>, stalls: u32) -> Vec<String> {
     let first_audio = first_audio_ms.map(|ms| {
         format!(
@@ -2337,7 +2339,12 @@ async fn handle_voice(json_mode: bool, action: VoiceCommands) -> Result<(), CliE
                 progress.discard_stage();
                 avi_term::report::declare(Pipeline::new(vec![
                     input_phase(mic, denoise),
-                    phase_spec("voice", "Voz", "Voz", vec![&stage::CLONING, &stage::SAVING]),
+                    phase_spec(
+                        "voice",
+                        "Voz",
+                        "Voz",
+                        vec![&stage::CLONING, &stage::SAVING_VOICE],
+                    ),
                 ]));
                 // La cabecera va tras validar la invocación y el almacén, y
                 // antes de la confirmación y de cualquier recurso.
@@ -2411,7 +2418,7 @@ async fn handle_voice(json_mode: bool, action: VoiceCommands) -> Result<(), CliE
                     }
                 } else {
                     let reference = speech_reference.as_deref().expect("clap exige una fuente");
-                    // `Lectura` mide la duración de la referencia con la cabecera
+                    // `reading` mide la duración de la referencia con la cabecera
                     // del WAV y, por daemon, lee también sus bytes. La etapa se
                     // cierra antes del aviso para que su línea salga primero.
                     progress.phase(&stage::READING);
@@ -2504,14 +2511,14 @@ async fn handle_voice(json_mode: bool, action: VoiceCommands) -> Result<(), CliE
                 let tmp_qvoice = avi_process::scratch::tempfile("avi_clone_", ".qvoice")
                     .map_err(|e| CliError::new(ExitCode::Error, "io_error", format!("{e:#}")))?
                     .into_temp_path();
-                progress.phase(&stage::CLONING);
+                progress.phase_detail(&stage::CLONING, stage::CLONING_DETAIL);
                 progress.tick();
                 let cloned = progress
                     .while_running(|| {
                         avi_tts::clone_voice(model_dir, speech_path.as_path(), &tmp_qvoice)
                     })
                     .and_then(|()| {
-                        progress.phase(&stage::SAVING);
+                        progress.phase(&stage::SAVING_VOICE);
                         avi_store::replace_voice(&voice_store, &speech_store, &name, &tmp_qvoice)
                     });
                 let replaced = cloned.map_err(|e| {
@@ -3002,30 +3009,24 @@ impl MicObserver {
         self.state.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    /// Línea viva de la grabación, o `None` mientras no ha empezado:
-    /// `● Grabando m:ss / m:ss  <medidor>` y, si la detiene Enter,
-    /// `  Enter para detener`. El `●` va en rojo.
-    fn live_line(&self) -> Option<String> {
+    /// Detalle de la fila de `capturing`, o `None` mientras no ha empezado:
+    /// `máximo m:ss · <medidor>` y, si la detiene Enter, ` · Enter para
+    /// detener`. El tiempo grabado lo da la columna de tiempo de la fila.
+    fn live_detail(&self) -> Option<String> {
         let state = self.lock();
         if state.max.is_zero() {
             return None;
         }
         let levels: Vec<f32> = state.levels.iter().copied().collect();
-        let mut line = format!(
-            "{} Grabando {} / {}  {}",
-            avi_term::style::paint(
-                avi_term::style::Stream::Stderr,
-                avi_term::style::Tone::Error,
-                avi_term::style::REC
-            ),
-            avi_term::fmt::clock(state.elapsed),
+        let mut detail = format!(
+            "máximo {} · {}",
             avi_term::fmt::clock(state.max),
             avi_term::fmt::level_meter(&levels)
         );
         if state.until_enter {
-            line.push_str("  Enter para detener");
+            detail.push_str(" · Enter para detener");
         }
-        Some(line)
+        Some(detail)
     }
 
     fn limit_reached(&self) -> bool {
@@ -3054,7 +3055,7 @@ impl audio::CaptureObserver for MicObserver {
     }
 }
 
-/// Cadencia con la que la línea de grabación se actualiza.
+/// Cadencia con la que la fila de grabación se actualiza.
 const CAPTURE_REPAINT_INTERVAL: std::time::Duration = std::time::Duration::from_millis(100);
 
 /// Valida el PCM adquirido: un PCM vacío se rechaza con exit 2
@@ -3076,11 +3077,12 @@ fn validate_acquired_pcm(
     ensure_pcm_within_limit(pcm, sample_rate, subject, max_secs)
 }
 
-/// Captura PCM del micrófono abriendo la etapa `CAPTURING`. Con terminal, la
-/// línea viva muestra el tiempo grabado, el tope y el nivel; sin terminal, el
-/// texto de la etapa dice el tope una sola vez. Al terminar la captura cierra la
-/// etapa y avisa si se alcanzó el límite de grabación o si no se detectó voz.
-/// Los fallos son los de [`capture_mic_pcm`].
+/// Captura PCM del micrófono abriendo la etapa `CAPTURING`. Con terminal, el
+/// detalle de la fila muestra el tope, el nivel y, si la detiene Enter, la
+/// indicación de Enter, y la columna de tiempo el tiempo grabado; sin terminal,
+/// el detalle de apertura dice el tope una sola vez. Al terminar la captura
+/// cierra la etapa y avisa si se alcanzó el límite de grabación o si no se
+/// detectó voz. Los fallos son los de [`capture_mic_pcm`].
 async fn capture_mic_with_progress(
     progress: &PhaseProgress,
     target_rate: u32,
@@ -3088,10 +3090,10 @@ async fn capture_mic_with_progress(
     max_secs: u64,
 ) -> Result<Vec<i16>, CliError> {
     let shown_max = mic_max_secs(duration, max_secs)?;
-    progress.phase_with(
+    progress.phase_detail(
         &stage::CAPTURING,
         &format!(
-            "Grabando (máximo {})…",
+            "máximo {}",
             avi_term::fmt::clock(std::time::Duration::from_secs(shown_max))
         ),
     );
@@ -3106,8 +3108,8 @@ async fn capture_mic_with_progress(
         match tokio::time::timeout(CAPTURE_REPAINT_INTERVAL, &mut capture).await {
             Ok(result) => break result,
             Err(_elapsed) => {
-                if let Some(line) = observer.live_line() {
-                    progress.live(line);
+                if let Some(detail) = observer.live_detail() {
+                    progress.live_detail(&stage::CAPTURING, &detail);
                 }
                 progress.tick();
             }
@@ -3258,7 +3260,7 @@ fn synthesize_pipeline(source: &str, target: &str, play: bool) -> Pipeline {
             .into_iter()
             .chain([
                 phase_spec("voice", title, "Voz", stages),
-                phase_spec("save", "Guardado", "Guardado", vec![&stage::SAVING]),
+                phase_spec("save", "Guardado", "Guardado", vec![&stage::SAVING_AUDIO]),
             ])
             .collect(),
     )
@@ -3269,9 +3271,9 @@ fn synthesize_pipeline(source: &str, target: &str, play: bool) -> Pipeline {
 /// propia; un descarte lo deja omitido.
 fn record_menu_saving(progress: &PhaseProgress, outcome: &SynthesizeOutcome) {
     match outcome {
-        SynthesizeOutcome::Discarded => progress.skip(&stage::SAVING, "descartado"),
+        SynthesizeOutcome::Discarded => progress.skip(&stage::SAVING_AUDIO, "descartado"),
         SynthesizeOutcome::Saved(_) | SynthesizeOutcome::Skipped(_) => {
-            progress.phase(&stage::SAVING);
+            progress.phase(&stage::SAVING_AUDIO);
             progress.end_stage();
         }
     }
@@ -4058,7 +4060,7 @@ async fn handle_speech(json_mode: bool, action: SpeechCommands) -> Result<(), Cl
                     if play {
                         progress.skip(&stage::PLAYING, SKIPPED_EXISTING_REASON);
                     }
-                    progress.skip(&stage::SAVING, SKIPPED_EXISTING_REASON);
+                    progress.skip(&stage::SAVING_AUDIO, SKIPPED_EXISTING_REASON);
                     return Ok(Synthesized {
                         outcome: SynthesizeOutcome::Skipped(existing),
                         translated: None,
@@ -4187,7 +4189,7 @@ async fn handle_speech(json_mode: bool, action: SpeechCommands) -> Result<(), Cl
                     record_menu_saving(&progress, &outcome);
                     outcome
                 } else {
-                    progress.phase(&stage::SAVING);
+                    progress.phase(&stage::SAVING_AUDIO);
                     avi_store::persist_locution(
                         &voice_store,
                         &speech_store,
@@ -5905,9 +5907,9 @@ async fn handle_self(json_mode: bool, action: SelfSub) -> Result<Outcome, CliErr
             //
             // Una fase por paso: `downloading` rotula solo la descarga.
             let result = async {
-                progress.phase_with(
+                progress.phase_detail(
                     &stage::DOWNLOADING,
-                    &format!("Descargando la versión {}…", resolution.target),
+                    &format!("versión {}", resolution.target),
                 );
                 progress.tick();
                 // La descarga y la verificación son esperas reales: el repintado
@@ -5925,6 +5927,7 @@ async fn handle_self(json_mode: bool, action: SelfSub) -> Result<Outcome, CliErr
                 )
                 .await
                 .map_err(|e| lifecycle_error_to_cli(e.into()))?;
+                progress.note(&format!("versión {}", resolution.target));
                 progress.end_stage();
 
                 progress.phase(&stage::VERIFYING);
@@ -6005,7 +6008,7 @@ async fn handle_self(json_mode: bool, action: SelfSub) -> Result<Outcome, CliErr
             lifecycle::update::cleanup_staging(&staged.staging, &PlatformRemoval, &progress);
             // Sin reinicio automático del daemon: el resultado indica cómo
             // relanzarlo. `setup_failed` es éxito parcial con el mecanismo de
-            // veredicto del brazo `Install`: `Reemplazo` queda `✗` y el error
+            // veredicto del brazo `Install`: `replacing` queda `✗` y el error
             // sale tras el cierre.
             let partial = matches!(
                 &handover,
@@ -6655,7 +6658,7 @@ async fn launch_daemon(
 
 /// Anota el desenlace del calentamiento. Con el motor listo no hay nada que
 /// anotar: la etapa se cierra sola. Si falló o venció la espera, la etapa
-/// `Calentamiento` queda omitida con su motivo y el aviso sale como `⚠` debajo
+/// `warming` queda omitida con su motivo y el aviso sale como `⚠` debajo
 /// de ella, igual con y sin `--json`.
 fn record_warmup_outcome(progress: Option<&PhaseProgress>, warm: &EngineWarm) {
     let (reason, warning) = match warm {
@@ -6689,7 +6692,7 @@ enum EngineWarm {
 /// Línea de cierre de `daemon start` y `daemon restart`: la acción y los extras
 /// según el estado del motor. Con el motor listo la acción es `action_ready`;
 /// si la espera venció o el calentamiento falló, `action_running`. El aviso del
-/// motor no se repite aquí: ya salió como `⚠` bajo `Calentamiento`.
+/// motor no se repite aquí: ya salió como `⚠` bajo `warming`.
 fn daemon_launch_closing(
     action_ready: &str,
     action_running: &str,
@@ -7009,7 +7012,7 @@ async fn transcribe_via_daemon(
         "El audio de la transcripción",
     )
     .await?;
-    // Las etapas `Limpieza` y `Transcripción` las abre el stream con sus
+    // Las etapas `denoising` y `transcribing` las abre el stream con sus
     // eventos; hasta el primero solo corre la etapa transitoria de arranque.
     progress.phase(&stage::STARTED);
     let bytes: Vec<u8> = pcm.iter().flat_map(|s| s.to_le_bytes()).collect();
@@ -7348,13 +7351,16 @@ async fn consume_ndjson_stream(
                 )
             })?;
             // Presentación: el primer evento de la síntesis, sea espera o
-            // trabajo, abre la etapa `Síntesis`, cuyo reloj es el del primer
+            // trabajo, abre la etapa `synthesizing`, cuyo reloj es el del primer
             // audio: la espera cuenta. Una vez que suena, los latidos de la
             // síntesis no cambian la etapa visible: la reproducción corre en
             // paralelo.
-            if let Some((event_stage, active)) = stream_event_phase(&ev) {
+            if let Some((event_stage, detail)) = stream_event_phase(&ev) {
                 if !(audio.started() && event_stage.label == stage::SYNTHESIZING.label) {
-                    progress.phase_with(event_stage, active);
+                    match detail {
+                        Some(detail) => progress.phase_detail(event_stage, detail),
+                        None => progress.phase(event_stage),
+                    }
                 }
             }
             // Protocolo: cada evento por su tipo.
@@ -7385,7 +7391,7 @@ async fn consume_ndjson_stream(
                     };
                     progress.result(Some(label), text);
                 }
-                // La síntesis terminó de verdad: `Síntesis` se cierra aquí, aunque
+                // La síntesis terminó de verdad: `synthesizing` se cierra aquí, aunque
                 // quede audio por sonar.
                 Some("result") => {
                     audio.synthesis_finished(progress);
@@ -7544,30 +7550,31 @@ fn process_stream_line(line: &str) -> Result<Option<Value>, CliError> {
 /// `progress` y `heartbeat` de una misma etapa comparten etiqueta. Solo se leen
 /// `event` y `stage`; los eventos y las etapas desconocidos no anuncian fase.
 ///
-/// Devuelve la etapa del catálogo y su texto activo. Etapa del daemon → etapa:
-/// `queued`, `warming`, `loading_voice` y `synthesis` son la misma etapa
-/// `SYNTHESIZING` con distinto texto activo (esperar turno, calentar el motor,
-/// cargar la voz o sintetizar), de modo que la espera comparte el reloj de la
-/// síntesis; `denoise_queue` se conserva; `denoise` → `DENOISING`, `clone` →
-/// `CLONING`, `save` → `SAVING`, `transcribe` → `TRANSCRIBING`, `translate` → `TRANSLATING`; el
-/// evento `started` → `STARTED`.
-fn stream_event_phase(ev: &Value) -> Option<(&'static Stage, &'static str)> {
-    let with_active = |stage: &'static Stage| Some((stage, stage.active));
+/// Devuelve la etapa del catálogo y su detalle, si lo tiene. Etapa del daemon →
+/// etapa: `queued`, `warming`, `loading_voice` y `synthesis` son la misma etapa
+/// `SYNTHESIZING` con distinto detalle (esperando turno, calentando el motor,
+/// cargando la voz o ninguno al sintetizar), de modo que la espera comparte el
+/// reloj de la síntesis; `denoise_queue` se conserva; `denoise` → `DENOISING`,
+/// `clone` → `CLONING` (con su aviso de duración como detalle), `save` →
+/// `SAVING_VOICE` (solo lo emite `/voices/clone`), `transcribe` →
+/// `TRANSCRIBING`, `translate` → `TRANSLATING`; el evento `started` → `STARTED`.
+fn stream_event_phase(ev: &Value) -> Option<(&'static Stage, Option<&'static str>)> {
     match ev.get("event").and_then(Value::as_str) {
-        Some("started") => with_active(&stage::STARTED),
+        Some("started") => Some((&stage::STARTED, None)),
         Some("progress" | "heartbeat") => match ev.get("stage").and_then(Value::as_str) {
-            Some("queued") => Some((&stage::SYNTHESIZING, stage::SYNTHESIS_QUEUED_TEXT)),
-            Some("warming") => Some((&stage::SYNTHESIZING, stage::SYNTHESIS_WARMING_TEXT)),
-            Some("loading_voice") => {
-                Some((&stage::SYNTHESIZING, stage::SYNTHESIS_LOADING_VOICE_TEXT))
-            }
-            Some("synthesis") => with_active(&stage::SYNTHESIZING),
-            Some("denoise_queue") => with_active(&stage::DENOISE_QUEUE),
-            Some("denoise") => with_active(&stage::DENOISING),
-            Some("clone") => with_active(&stage::CLONING),
-            Some("save") => with_active(&stage::SAVING),
-            Some("transcribe") => with_active(&stage::TRANSCRIBING),
-            Some("translate") => with_active(&stage::TRANSLATING),
+            Some("queued") => Some((&stage::SYNTHESIZING, Some(stage::SYNTHESIS_QUEUED_DETAIL))),
+            Some("warming") => Some((&stage::SYNTHESIZING, Some(stage::SYNTHESIS_WARMING_DETAIL))),
+            Some("loading_voice") => Some((
+                &stage::SYNTHESIZING,
+                Some(stage::SYNTHESIS_LOADING_VOICE_DETAIL),
+            )),
+            Some("synthesis") => Some((&stage::SYNTHESIZING, None)),
+            Some("denoise_queue") => Some((&stage::DENOISE_QUEUE, None)),
+            Some("denoise") => Some((&stage::DENOISING, None)),
+            Some("clone") => Some((&stage::CLONING, Some(stage::CLONING_DETAIL))),
+            Some("save") => Some((&stage::SAVING_VOICE, None)),
+            Some("transcribe") => Some((&stage::TRANSCRIBING, None)),
+            Some("translate") => Some((&stage::TRANSLATING, None)),
             _ => None,
         },
         _ => None,
@@ -7663,7 +7670,7 @@ async fn synthesize_via_daemon(
         record_menu_saving(progress, &outcome);
         outcome
     } else {
-        progress.phase(&stage::SAVING);
+        progress.phase(&stage::SAVING_AUDIO);
         avi_store::persist_locution(
             &voice_store,
             &speech_store,
@@ -8238,7 +8245,7 @@ mod tests {
         record_menu_saving(&progress, &SynthesizeOutcome::Saved(PathBuf::from("a.wav")));
         record_menu_saving(&progress, &SynthesizeOutcome::Discarded);
         let stages = avi_term::report::snapshot().stages;
-        assert_eq!(stages[0].label, stage::SAVING.label);
+        assert_eq!(stages[0].label, stage::SAVING_AUDIO.label);
         assert_eq!(stages[0].outcome, StageOutcome::Ok);
         assert_eq!(
             stages[1].outcome,
@@ -8663,7 +8670,7 @@ mod tests {
         assert_eq!(extras, vec!["pid 7".to_string()]);
     }
 
-    /// Un calentamiento fallido o vencido deja la etapa `Calentamiento` omitida
+    /// Un calentamiento fallido o vencido deja la etapa `warming` omitida
     /// con su motivo y registra el aviso; con el motor listo no anota nada.
     #[test]
     fn warmup_outcome_is_recorded_as_a_skipped_stage_and_a_warning() {
@@ -9386,9 +9393,9 @@ mod tests {
             .expect("la etapa está en el registro")
     }
 
-    /// El primer audio es una sola medida, `first_audio_at − inicio de Síntesis`:
-    /// `Reproducción` empieza en la primera muestra, `Síntesis` se cierra al
-    /// terminar la síntesis y el dato de la línea, el extra del cierre y el
+    /// El primer audio es una sola medida, `first_audio_at − inicio de synthesizing`:
+    /// `playing` empieza en la primera muestra, `synthesizing` se cierra al
+    /// terminar la síntesis y el dato de la fila, el extra del cierre y el
     /// valor del JSON son el mismo número.
     #[test]
     fn overlapped_stages_share_a_single_first_audio_measure() {
@@ -9432,7 +9439,7 @@ mod tests {
     }
 
     /// Si la síntesis termina antes de que suene la primera muestra,
-    /// `Reproducción` se abre después de cerrarla y no lleva el dato «en
+    /// `playing` se abre después de cerrarla y no lleva el dato «en
     /// paralelo con la síntesis».
     #[test]
     fn playback_opened_after_the_synthesis_has_no_parallel_note() {
@@ -9469,46 +9476,38 @@ mod tests {
         let _elapsed = progress.close();
     }
 
-    /// La traducción pura fija la etapa del catálogo y el texto activo de cada
-    /// etapa del daemon; `progress` y `heartbeat` de una misma etapa comparten
-    /// etiqueta (clave de racionado) y texto. Las esperas de la síntesis son la
-    /// misma etapa `SYNTHESIZING` con otro texto.
+    /// La traducción pura fija la etapa del catálogo y el detalle de cada etapa
+    /// del daemon; `progress` y `heartbeat` de una misma etapa comparten
+    /// etiqueta (clave de racionado) y detalle. Las esperas de la síntesis son
+    /// la misma etapa `SYNTHESIZING` con otro detalle.
     #[test]
     fn stream_event_phase_maps_stages_and_rate_limits_by_stage() {
         let cases = [
             (
                 "warming",
                 &stage::SYNTHESIZING,
-                stage::SYNTHESIS_WARMING_TEXT,
+                Some(stage::SYNTHESIS_WARMING_DETAIL),
             ),
-            ("queued", &stage::SYNTHESIZING, stage::SYNTHESIS_QUEUED_TEXT),
+            (
+                "queued",
+                &stage::SYNTHESIZING,
+                Some(stage::SYNTHESIS_QUEUED_DETAIL),
+            ),
             (
                 "loading_voice",
                 &stage::SYNTHESIZING,
-                stage::SYNTHESIS_LOADING_VOICE_TEXT,
+                Some(stage::SYNTHESIS_LOADING_VOICE_DETAIL),
             ),
-            (
-                "synthesis",
-                &stage::SYNTHESIZING,
-                stage::SYNTHESIZING.active,
-            ),
-            (
-                "denoise_queue",
-                &stage::DENOISE_QUEUE,
-                stage::DENOISE_QUEUE.active,
-            ),
-            ("denoise", &stage::DENOISING, stage::DENOISING.active),
-            ("clone", &stage::CLONING, stage::CLONING.active),
-            ("save", &stage::SAVING, stage::SAVING.active),
-            (
-                "transcribe",
-                &stage::TRANSCRIBING,
-                stage::TRANSCRIBING.active,
-            ),
-            ("translate", &stage::TRANSLATING, stage::TRANSLATING.active),
+            ("synthesis", &stage::SYNTHESIZING, None),
+            ("denoise_queue", &stage::DENOISE_QUEUE, None),
+            ("denoise", &stage::DENOISING, None),
+            ("clone", &stage::CLONING, Some(stage::CLONING_DETAIL)),
+            ("save", &stage::SAVING_VOICE, None),
+            ("transcribe", &stage::TRANSCRIBING, None),
+            ("translate", &stage::TRANSLATING, None),
         ];
-        for (daemon_stage, expected_stage, expected_text) in cases {
-            let expected = Some((expected_stage, expected_text));
+        for (daemon_stage, expected_stage, expected_detail) in cases {
+            let expected = Some((expected_stage, expected_detail));
             let heartbeat = json!({ "event": "heartbeat", "stage": daemon_stage });
             let progress_event = json!({ "event": "progress", "stage": daemon_stage });
             assert_eq!(
@@ -9532,21 +9531,19 @@ mod tests {
     #[test]
     fn started_maps_to_the_started_stage_for_every_command() {
         let event = json!({ "event": "started", "operation": "otra cosa" });
-        assert_eq!(
-            stream_event_phase(&event),
-            Some((&stage::STARTED, stage::STARTED.active))
-        );
+        assert_eq!(stream_event_phase(&event), Some((&stage::STARTED, None)));
     }
 
     /// El daemon es un detalle de ruta: ningún texto del catálogo lleva un
-    /// sufijo de ruta y todos terminan en «…» o en el aviso de duración.
+    /// sufijo de ruta y todos los gerundios terminan en «…».
     #[test]
     fn no_phase_text_mentions_the_route() {
         let all = [
             &stage::VALIDATING,
             &stage::STARTED,
             &stage::DENOISE_QUEUE,
-            &stage::SAVING,
+            &stage::SAVING_AUDIO,
+            &stage::SAVING_VOICE,
             &stage::CHECKING,
             &stage::READING,
             &stage::CAPTURING,
@@ -9572,6 +9569,7 @@ mod tests {
             &stage::LOCKS,
             &stage::CLEANING,
             &stage::REPAIRING,
+            &stage::PURGING,
         ];
         for stage in all {
             assert!(
@@ -9580,21 +9578,21 @@ mod tests {
                 stage.active
             );
             assert!(
-                stage.active.ends_with('…') || stage.active.ends_with("minutos)"),
+                stage.active.ends_with('…'),
                 "texto sin cierre «…»: {}",
                 stage.active
             );
         }
-        for text in [
-            stage::SYNTHESIS_QUEUED_TEXT,
-            stage::SYNTHESIS_WARMING_TEXT,
-            stage::SYNTHESIS_LOADING_VOICE_TEXT,
+        for detail in [
+            stage::SYNTHESIS_QUEUED_DETAIL,
+            stage::SYNTHESIS_WARMING_DETAIL,
+            stage::SYNTHESIS_LOADING_VOICE_DETAIL,
+            stage::CLONING_DETAIL,
         ] {
             assert!(
-                !text.contains("(daemon)"),
-                "texto con sufijo de ruta: {text}"
+                !detail.contains("(daemon)"),
+                "detalle con sufijo de ruta: {detail}"
             );
-            assert!(text.ends_with('…'), "texto sin cierre «…»: {text}");
         }
     }
 
@@ -10395,27 +10393,28 @@ mod tests {
         );
     }
 
-    /// La línea viva de la grabación no existe hasta que empieza, y después
-    /// muestra el tiempo, el tope, el medidor y, solo con Enter, la indicación.
+    /// El detalle de la fila de grabación no existe hasta que empieza, y después
+    /// muestra el tope, el medidor y, solo con Enter, la indicación.
     #[test]
-    fn mic_observer_live_line_follows_the_capture_state() {
+    fn mic_observer_live_detail_follows_the_capture_state() {
         use avi_audio::CaptureObserver;
         let observer = MicObserver::default();
-        assert_eq!(observer.live_line(), None, "sin empezar no hay línea");
+        assert_eq!(observer.live_detail(), None, "sin empezar no hay detalle");
         observer.started(std::time::Duration::from_secs(40), true);
         for level in [-90.0, -50.0, -20.0] {
             observer.progress(std::time::Duration::from_secs(5), level);
         }
-        let line = observer.live_line().expect("la grabación empezó");
-        assert!(line.contains("Grabando 0:05 / 0:40  ▁▃█"), "{line}");
-        assert!(line.ends_with("  Enter para detener"), "{line}");
+        assert_eq!(
+            observer.live_detail().as_deref(),
+            Some("máximo 0:40 · ▁▃█ · Enter para detener")
+        );
         assert!(!observer.limit_reached());
         CaptureObserver::limit_reached(&observer);
         assert!(observer.limit_reached());
         let timed = MicObserver::default();
         timed.started(std::time::Duration::from_secs(10), false);
-        let line = timed.live_line().expect("la grabación empezó");
-        assert!(!line.contains("Enter"), "{line}");
+        timed.progress(std::time::Duration::from_secs(1), -90.0);
+        assert_eq!(timed.live_detail().as_deref(), Some("máximo 0:10 · ▁"));
     }
 
     /// El medidor conserva solo los últimos niveles.
@@ -10427,8 +10426,8 @@ mod tests {
         for level in [-90.0, -90.0, -90.0, -90.0, -90.0, -20.0] {
             observer.progress(std::time::Duration::ZERO, level);
         }
-        let line = observer.live_line().expect("la grabación empezó");
-        assert!(line.ends_with("▁▁▁▁█"), "{line}");
+        let detail = observer.live_detail().expect("la grabación empezó");
+        assert!(detail.ends_with("▁▁▁▁█"), "{detail}");
     }
 
     /// El tope mostrado es `--duration` o el menor entre el techo de entorno
