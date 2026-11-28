@@ -14,7 +14,7 @@ Funcionalidades pedidas o diseñadas que se dejaron para más adelante, con lo n
 
 ### Qué es
 
-Hoy cada voz exige un residente propio: `start_resident` (`crates/avi-tts/src/lib.rs`) lanza el motor con `--load-voice <voz>` y, si la siguiente síntesis pide otra voz, AVI detiene ese residente y arranca otro, con el evento `progress{loading_voice}` y el texto «Cargando la voz…». La funcionalidad consiste en que un único residente atienda todas las voces y la voz viaje en cada petición.
+Hoy cada voz exige un residente propio: `start_resident` (`crates/avi-tts/src/lib.rs`) lanza el motor con `--load-voice <voz>` y, si la siguiente síntesis pide otra voz, AVI detiene ese residente y arranca otro, con el evento `progress{loading_voice}` y el detalle `cargando la voz` de la fila de síntesis. La funcionalidad consiste en que un único residente atienda todas las voces y la voz viaje en cada petición.
 
 ### Por qué no se hace ahora
 

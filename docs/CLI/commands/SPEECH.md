@@ -129,10 +129,10 @@ Cada error se construye como un error común de la CLI, con un único mapeo de e
 
 **Salida en texto.**
 
-- stderr abre con la cabecera `Limpieza de ruido · N archivos` y muestra una etapa por archivo con su avance: `… [i/n] <nombre>  <porcentaje> %  <etapa del pipeline>  <duración>`. Cada archivo terminado deja `✓ [i/n] <nombre>  <duración> · <tamaño de la salida>`; uno omitido, `– [i/n] <nombre>: ya existe la salida; se omite.`; y uno fallido, `✗ [i/n] <nombre>: <mensaje>`. Sin terminal, cada archivo escribe `… [i/n] <nombre>` una vez y un latido cada 10 s. Es igual con y sin `--json`.
+- stderr abre con la cabecera `Eliminación de ruido · N archivos` y muestra una fila por archivo, con el nombre del archivo desde que se abre y su avance en el detalle: `[i/n] ● <nombre>  <duración> · eliminando el ruido · <porcentaje> %`. Cada archivo terminado deja `[i/n] ✓ <nombre>  <duración> · <tamaño de la salida>`; uno omitido, `[i/n] ○ <nombre>` seguido del hueco de la duración y de ` · ya existe la salida`; y uno fallido, `[i/n] ✗ <nombre>  <duración>` con el mensaje como aviso `⚠` debajo. Sin terminal, cada archivo escribe `[i/n] ● <nombre> · eliminando el ruido` una vez y un latido cada 10 s. Es igual con y sin `--json`.
 - stdout lleva la ruta completa de cada archivo generado, una por línea, como resultado `│` (con etiqueta fuera de la terminal).
-- El cierre es `✓ Limpieza de ruido completada en <total> · N archivos limpios`, más `, N omitidos` si los hay. Si algún archivo falló, el comando escribe `Error: No se pudo limpiar N de M archivos.` y sale con el peor código del lote; con `--json` no se escribe un segundo documento.
-- `--dry-run` escribe por stderr la cabecera `Limpieza de ruido · N archivos` y por stdout el plan, `<entrada> → <salida> (<se procesaría | se sobrescribiría | se omitiría | fallaría: ya existe la salida>)` por archivo, sin etapas, y cierra con `✓ Simulación completada · no se ha borrado nada`. Con `--json` emite el envelope `planned` con `files`, `summary` y `context`.
+- El cierre es `✓ Eliminación de ruido completada en <total> · N archivos limpios`, más `, N omitidos` si los hay. Si algún archivo falló, el comando escribe `Error: No se pudo limpiar N de M archivos.` y sale con el peor código del lote; con `--json` no se escribe un segundo documento.
+- `--dry-run` escribe por stderr la cabecera `Eliminación de ruido · N archivos` y por stdout el plan, `<entrada> → <salida> (<se procesaría | se sobrescribiría | se omitiría | fallaría: ya existe la salida>)` por archivo, sin etapas, y cierra con `✓ Simulación completada · no se ha borrado nada`. Con `--json` emite el envelope `planned` con `files`, `summary` y `context`.
 - `--verbose` añade líneas de detalle atenuadas por stderr, y una salida duplicada se avisa con `Aviso:`. Los decimales llevan coma y no queda texto en inglés ni línea `Summary:`.
 
 Provisiona el modelo con `setup`; se usa el FFmpeg integrado. El único comando público para limpiar archivos es `speech denoise`.
@@ -164,9 +164,9 @@ Validaciones puras antes de despachar:
  `--duration` cuando no hay una terminal.").
 - `--mic` sin `--duration` **con TTY**: graba en modo **push-to-talk**
  (`crates/avi-audio`, primitiva de captura hasta Enter): al iniciar la
- grabación muestra por stderr `● Grabando m:ss / m:ss`, un medidor de nivel y
- `Enter para detener` (sin terminal, escribe una sola vez
- `Grabando (máximo m:ss)…`; nunca espera en silencio) y
+ grabación muestra por stderr la fila `● Grabando…  <t> · máximo m:ss · <medidor>
+ · Enter para detener` (con el `●` en rojo; sin terminal, escribe una sola vez
+ `● Grabando… · máximo m:ss`; nunca espera en silencio) y
  captura hasta que el usuario presiona Enter. Si el tramo más fuerte de la
  grabación no supera −43 dBFS, avisa que no se detectó voz y continúa. Hay un techo de seguridad
  configurable con la variable de entorno `AVI_PUSH_TO_TALK_MAX_SECS`
@@ -297,12 +297,12 @@ Antes de la primera etapa escribe el contexto `Síntesis <idiomas> · voz <voz> 
 etiqueta <etiqueta> · local|daemon`.
 
 Sin `--play` y sin traducción (origen y destino coinciden), la síntesis es la única
-etapa de trabajo y no deja su línea `✓ Voz sintetizada`: queda solo el cierre. Con
+etapa de trabajo y no deja su línea `✓ Audio sintetizado`: queda solo el cierre. Con
 `--play` o con traducción las etapas conservan sus líneas. Mientras la síntesis
-espera, su línea viva cambia de texto sin reiniciar el reloj: `Esperando turno para
-sintetizar…` (otra síntesis tiene el turno), `Calentando el motor…` (el daemon aún
-calienta el motor) o `Cargando la voz…` (el motor arranca el residente de la voz,
-por el daemon o en local, y tarda de 2 a 6 s), y vuelve a `Sintetizando…` cuando
+espera, su fila `● Sintetizando…` cambia de detalle sin reiniciar el reloj:
+`· esperando turno` (otra síntesis tiene el turno), `· calentando el motor` (el daemon
+aún calienta el motor) o `· cargando la voz` (el motor arranca el residente de la voz,
+por el daemon o en local, y tarda de 2 a 6 s), y vuelve a la fila sin detalle cuando
 el residente está listo. Nunca cierran la síntesis como hecha. Sin terminal solo se
 escribe el anuncio inicial de la etapa y sus latidos de 10 s.
 
@@ -393,9 +393,9 @@ Despacho: `say_via_daemon` si aplica, o rama directa con
 (Mismo envelope en la rama local y vía daemon.) `first_audio_ms` son los
 milisegundos desde que se abre la etapa de síntesis hasta la primera muestra
 que suena, e incluyen la espera de turno, el calentamiento del motor y la carga
-de la voz (`Esperando turno para sintetizar…`, `Calentando el motor…` y
-`Cargando la voz…` son textos vivos de esa misma etapa, con un solo reloj). Es
-una sola medida: el dato `· primer audio` de la etapa `Síntesis`, el extra
+de la voz (`esperando turno`, `calentando el motor` y
+`cargando la voz` son detalles de la fila de esa misma etapa, con un solo reloj). Es
+una sola medida: el dato `· primer audio` de la etapa `synthesizing`, el extra
 `primer audio` del cierre y `first_audio_ms` dan el mismo valor. `stalls` el número de veces que la cola de reproducción se vació con la entrega en
 curso.
 
@@ -439,8 +439,8 @@ El parser exige exactamente uno de `--audio` o `--mic` y rechaza
 Validaciones puras (en este orden):
 1. `validate_temperature`.
 2. `--mic` sin `--duration` sin TTY: exit 2 `usage_error`. **Con TTY, mismo
- push-to-talk que en `transcribe`**: contador `● Grabando m:ss / m:ss` y
- medidor de nivel por stderr, captura hasta Enter o hasta el techo `AVI_PUSH_TO_TALK_MAX_SECS` (exit 0
+ push-to-talk que en `transcribe`**: fila `● Grabando…  <t> · máximo m:ss · <medidor>`
+ por stderr, captura hasta Enter o hasta el techo `AVI_PUSH_TO_TALK_MAX_SECS` (exit 0
  al vencer). No hay panic por `duration` ausente en este caso.
 3. Si `--audio` apunta a un archivo inexistente: exit 3 `audio_not_found`.
 4. Duración del audio: el audio de entrada dura como máximo `MAX_DUB_AUDIO_SECS`
@@ -496,7 +496,7 @@ plano (audio, formatos, modelos e idiomas), abre una respuesta streaming NDJSON
 Pipeline interno con latidos (`with_heartbeats`, periodo `STREAM_HEARTBEAT` entre `heartbeat`; ante desconexión,
 `AbortHandle` descarta el resultado de la transcripción y la traducción, que terminan en segundo
 plano; la cancelación del trabajo en el motor solo aplica a la síntesis).
-Con `--denoise`, el cliente envía `denoise: true` y limpia el daemon (en la ruta directa, el propio proceso); la limpieza se muestra como la etapa `Limpieza`, igual en las dos rutas. El daemon, para cada petición:
+Con `--denoise`, el cliente envía `denoise: true` y limpia el daemon (en la ruta directa, el propio proceso); la limpieza se muestra como la etapa `denoising` (`Eliminando el ruido…` y, al terminar, `Ruido eliminado`), igual en las dos rutas. El daemon, para cada petición:
 1. Transcribe en `spawn_blocking` con el motor STT residente del estado de inferencia (fase `"transcribe"`) y, al terminar, emite `{"event":"transcript","text":"<transcripción>"}`.
 2. Si `source != target`, traduce en `spawn_blocking` con el motor CT2 residente del par; nunca carga modelos bajo demanda (latidos `"translate"`, con la misma segmentación de oraciones y párrafos, por lotes, que la ruta directa) y, al terminar, emite `{"event":"translation","text":"<texto traducido>"}`.
 3. Sintetiza bajo `state.synthesis_lock` (reloj de trabajo propio arrancado tras adquirir el lock) con `GenerationOptions::with_temperature` sobre `spawn_blocking`. Al entrar en la fase emite de inmediato un `progress` con la etapa real: `synthesis` si consigue el lock al instante; si no, `warming` (el daemon aún calienta el motor) o `queued` (otra síntesis retiene el lock) con latidos de esa etapa, y `progress{synthesis}` al obtenerlo. Si el motor debe arrancar un residente (primer uso, cambio de voz o residente degradado), emite `progress{loading_voice}` y los latidos pasan a esa etapa hasta que el residente está sano, momento en que vuelve `progress{synthesis}`; los latidos usan siempre la etapa vigente. El plazo es el presupuesto `synthesis_budget` ([`limits.rs`](../../../crates/avi-core/src/limits.rs)) del texto traducido, más un margen interno; si vence, emite evento `error` con `synthesis_timeout` y cancela el trabajo en el motor TTS residente, que queda caliente para la siguiente petición. Si el cliente se desconecta durante la síntesis, el trabajo se cancela igual.
@@ -565,7 +565,7 @@ Local-only. Busca el audio sintetizado en `SpeechStore` por
 la voz válida, una etiqueta inexistente es exit 3 `speech_not_found`. La existencia la decide el WAV; un sidecar corrupto sale con
 exit 1 `speech_metadata_corrupt` (el mensaje nombra la etiqueta y la voz, y la línea `Solución:` remite a `speech remove`).
 
-Por stderr abre con el contexto `Reproducción del audio sintetizado <etiqueta> · voz <voz>`, avanza el contador de la etapa `Reproduciendo…` hasta el final y cierra con `✓ Reproducción completada en <total>`; stdout queda vacío. Es su única etapa, así que no deja la línea `✓ Reproducido`.
+Por stderr abre con el contexto `Reproducción del audio sintetizado <etiqueta> · voz <voz>`, avanza el contador de la etapa `Reproduciendo…` hasta el final y cierra con `✓ Reproducción completada en <total>`; stdout queda vacío. Es su única etapa, así que no deja la línea `✓ Audio reproducido`.
 
 ### Contrato `--json`
 
@@ -626,26 +626,26 @@ rechaza un `source_language`/`target_language` distinto de `es` y `en` con `usag
 
 ## El progreso por stderr
 
-Cada subcomando de este grupo abre con una cabecera por stderr (`Doblaje es → en · voz default · archivo a.wav · daemon`) y pinta sus etapas por stderr, numeradas `[n/N]` cuando hay dos o más y agrupadas en fases (`Entrada`, `Texto`, `Voz`, `Guardado`) cuando hay dos o más fases; la salida de stderr es la misma con y sin `--json`. Una etapa permanente deja, al terminar, `✓ <etapa>  <duración>`; la etapa en curso (`●`) se repinta debajo, también durante el trabajo bloqueante de la ruta directa, la grabación y la reproducción. Los textos de las etapas son idénticos en la ruta directa y en la del daemon, y ninguna lleva un sufijo de ruta. Un aviso sale como `⚠` bajo la etapa que lo causa (y como `Aviso:` solo si no hay ninguna etapa).
+Cada subcomando de este grupo abre con una cabecera por stderr (`Doblaje es → en · voz default · archivo a.wav · daemon`) y pinta sus etapas por stderr, numeradas `[n/N]` cuando hay dos o más y agrupadas en fases (`Entrada`, `Texto`, `Voz`, `Guardado`) cuando hay dos o más fases; la salida de stderr es la misma con y sin `--json`. Toda etapa tiene una sola forma de fila, `[n/N] <símbolo> <texto>  <duración> · <detalle>`, con la duración siempre en la misma columna: el texto es el gerundio mientras la etapa está en curso, falla, se interrumpe o se omite, y el participio al terminar con éxito. Una etapa permanente deja, al terminar, `✓ <participio>  <duración>`; la etapa en curso (`●`) se repinta debajo, también durante el trabajo bloqueante de la ruta directa, la grabación y la reproducción. Los textos de las etapas son idénticos en la ruta directa y en la del daemon, y ninguna lleva un sufijo de ruta. Un aviso sale como `⚠` bajo la etapa que lo causa (y como `Aviso:` solo si no hay ninguna etapa).
 
 Las etapas de los subcomandos de voz son estas, tomadas del catálogo del terminal; las transitorias se borran al terminar y no dejan línea:
 
-| Etapa | Texto activo | Línea terminada |
+| Clave (`stage`) | Gerundio en curso | Participio terminado |
 |---|---|---|
-| validación | `Validando…` | transitoria |
-| envío al daemon | `Enviando al daemon…` | transitoria |
-| espera de turno de la limpieza de ruido | `Esperando turno para limpiar el ruido…` | transitoria |
-| `Lectura` | `Leyendo el audio…` | `✓ Lectura` |
-| `Grabación` | `Grabando…` | `✓ Grabación` |
-| `Limpieza` | `Limpiando el ruido…` | `✓ Limpieza` |
-| `Transcripción` | `Transcribiendo…` | `✓ Transcripción` |
-| `Traducción` | `Traduciendo…` | `✓ Traducción` |
-| `Síntesis` | `Sintetizando…` | `✓ Síntesis` (con `· primer audio X` si después se reproduce) |
-| guardado | `Guardando…` | transitoria en `voice clone`; `✓ Guardado` en `synthesize` |
-| `Reproducción` | `Reproduciendo…` | `✓ Reproducción · en paralelo con la síntesis` |
-| `Clonación` | `Clonando la voz… (puede tardar varios minutos)` | `✓ Clonación` |
+| `validating` | `Validando…` | transitoria |
+| `started` | `Enviando al daemon…` | transitoria |
+| `denoise_queue` | `Esperando turno para eliminar el ruido…` | transitoria |
+| `reading` | `Leyendo el audio…` | `✓ Audio leído` |
+| `capturing` | `Grabando…` | `✓ Audio grabado` |
+| `denoising` | `Eliminando el ruido…` | `✓ Ruido eliminado` |
+| `transcribing` | `Transcribiendo…` | `✓ Audio transcrito` |
+| `translating` | `Traduciendo…` | `✓ Texto traducido` |
+| `synthesizing` | `Sintetizando…` | `✓ Audio sintetizado` (con `· primer audio X` si después se reproduce) |
+| `saving` | `Guardando…` | `✓ Audio guardado` en `synthesize`; `✓ Voz guardada` en `voice clone` |
+| `playing` | `Reproduciendo…` | `✓ Audio reproducido · en paralelo con la síntesis` |
+| `cloning` | `Clonando la voz…` (detalle `puede tardar varios minutos`) | `✓ Voz clonada` |
 
-Las esperas de la síntesis no son etapas propias, sino textos vivos de la etapa de síntesis, con su mismo reloj, que nunca la cierran como hecha: `Esperando turno para sintetizar…` (otra síntesis tiene el turno), `Calentando el motor…` (el daemon aún calienta el motor) y `Cargando la voz…` (el motor arranca el residente de la voz pedida). Cuando un comando solo tiene una etapa de trabajo (`speech play` y `speech synthesize` sin `--play` y sin traducción), esa etapa no deja su línea y queda solo el cierre, igual con y sin `--json`. El **resultado** —el texto, la ruta o el envelope `--json`— va por stdout en cuanto existe, y el cierre (`✓ <acción> en <duración total>`) va por stderr, una sola vez.
+Las esperas de la síntesis no son etapas propias, sino detalles de la fila de síntesis, con su mismo reloj, que nunca la cierran como hecha: `esperando turno` (otra síntesis tiene el turno), `calentando el motor` (el daemon aún calienta el motor) y `cargando la voz` (el motor arranca el residente de la voz pedida). En la reproducción simultánea el detalle es `reproduciendo` o `reproduciendo el resto`, con `N cortes` si los hubo. La grabación lleva `máximo m:ss`, el medidor de nivel y `Enter para detener` en el detalle, con el `●` en rojo. Una etapa omitida (`○`) deja en blanco el hueco de la duración y pone el motivo en la columna del detalle. Cuando un comando solo tiene una etapa de trabajo (`speech play` y `speech synthesize` sin `--play` y sin traducción), esa etapa no deja su línea y queda solo el cierre, igual con y sin `--json`. El **resultado** —el texto, la ruta o el envelope `--json`— va por stdout en cuanto existe, y el cierre (`✓ <acción> en <duración total>`) va por stderr, una sola vez.
 
 `AVI_NO_PROGRESS=1` silencia solo las etapas por stderr —línea activa, líneas terminadas y latidos—, y nada más: el contexto, los resultados por stdout, el cierre, el envelope `--json` y los códigos de salida no cambian. `NO_COLOR` desactiva el color; la salida redirigida nunca lleva color.
 
@@ -720,82 +720,82 @@ Síntesis es · voz default · etiqueta muestra · local
 Voz → Guardado
 
 Voz
-  [1/2] ✓ Síntesis  5,0 s
+  [1/2] ✓ Audio sintetizado  4,3 s
 Guardado
-  [2/2] ✓ Guardado  0,2 s
+  [2/2] ✓ Audio guardado     0,2 s
         │ %LOCALAPPDATA%\ai-voice-interconnector\data\speech\default\muestra.wav
 ──────────────────────────────────────────────────
-✓ Síntesis completada en 5,2 s · 2,8 s de audio
-  Voz 5,0 s · Guardado 0,2 s
+✓ Síntesis completada en 4,6 s · 2,8 s de audio
+  Voz 4,3 s · Guardado 0,2 s
 
 # speech synthesize --skip-existing sobre una etiqueta ocupada
 Síntesis es · voz default · etiqueta muestra · local
 Voz → Guardado
 
 Voz
-  [1/2] ○ Síntesis · ya existía
+  [1/2] ○ Sintetizando…            · ya existía
 Guardado
-  [2/2] ○ Guardado · ya existía
+  [2/2] ○ Guardando…               · ya existía
         │ %LOCALAPPDATA%\ai-voice-interconnector\data\speech\default\muestra.wav
 ──────────────────────────────────────────────────
 ✓ Ya existía; se conserva sin sintetizar de nuevo.
 
 # speech say --text "Hola, esta es una muestra de la salida por fases." --no-daemon
 Lectura en voz alta es · voz default · local
-  [1/2] ✓ Síntesis      6,5 s · primer audio 3,0 s
-  [2/2] ✓ Reproducción  5,0 s · en paralelo con la síntesis
+  [1/2] ✓ Audio sintetizado  5,6 s · primer audio 3,1 s
+  [2/2] ✓ Audio reproducido  4,8 s · en paralelo con la síntesis
 ──────────────────────────────────────────────────
-✓ Reproducción completada en 8,0 s · primer audio 3,0 s
+✓ Reproducción completada en 8,2 s · primer audio 3,1 s
 
 # speech say con otro idioma de destino
 Lectura en voz alta es → en · voz default · local
 Texto → Voz
 
 Texto
-  [1/3] ✓ Traducción    0,4 s
+  [1/3] ✓ Texto traducido    0,3 s
         │ "Hello, this is a sample."
 Voz · streaming
-  [2/3] ✓ Síntesis      4,0 s · primer audio 3,0 s
-  [3/3] ✓ Reproducción  2,0 s · en paralelo con la síntesis
+  [2/3] ✓ Audio sintetizado  3,3 s · primer audio 2,4 s
+  [3/3] ✓ Audio reproducido  2,0 s · en paralelo con la síntesis
 ──────────────────────────────────────────────────
-✓ Reproducción completada en 5,4 s · primer audio 3,0 s
-  Texto 0,4 s · Voz 5,0 s
+✓ Reproducción completada en 5,0 s · primer audio 2,4 s
+  Texto 0,4 s · Voz 4,6 s
 
 # speech say en inglés
 Lectura en voz alta en · voz default · local
-  [1/2] ✓ Síntesis      5,5 s · primer audio 3,0 s
-  [2/2] ✓ Reproducción  3,0 s · en paralelo con la síntesis
+  [1/2] ✓ Audio sintetizado  4,3 s · primer audio 2,9 s
+  [2/2] ✓ Audio reproducido  3,0 s · en paralelo con la síntesis
 ──────────────────────────────────────────────────
-✓ Reproducción completada en 6,0 s · primer audio 3,0 s
+✓ Reproducción completada en 6,1 s · primer audio 2,9 s
 
 # speech say por el daemon
 Lectura en voz alta es · voz default · daemon
-  [1/2] ✓ Síntesis      4,5 s · primer audio 1,0 s
-  [2/2] ✓ Reproducción  5,0 s · en paralelo con la síntesis
+  [1/2] ✓ Audio sintetizado  4,0 s · primer audio 1,1 s
+  [2/2] ✓ Audio reproducido  4,8 s · en paralelo con la síntesis
 ──────────────────────────────────────────────────
-✓ Reproducción completada en 6,0 s · primer audio 1,0 s
+✓ Reproducción completada en 6,1 s · primer audio 1,1 s
 
 # speech transcribe --audio clip8.wav --source-language es --no-daemon
 Transcripción es · archivo clip8.wav · local
 Entrada → Texto
 
 Entrada
-  [1/2] ✓ Lectura        0,2 s
+  [1/2] ✓ Audio leído        0,2 s
 Texto
-  [2/2] ✓ Transcripción  3,5 s
+  [2/2] ✓ Audio transcrito   3,2 s
         │ los roles que requieren de liderazgo técnico, enfocado en el desarrollo, mantenimiento y evolución de sistemas backend junto a sus respectivas bases de datos.
 ──────────────────────────────────────────────────
-✓ Transcripción completada en 3,7 s
-  Entrada 0,2 s · Texto 3,5 s
+✓ Transcripción completada en 3,3 s
+  Entrada 0,2 s · Texto 3,2 s
 
 # speech transcribe por el daemon
 Transcripción es · archivo clip8.wav · daemon
 Entrada → Texto
 
 Entrada
-  [1/2] ✓ Lectura        0,2 s
+  [1/2] ✓ Audio leído        0,2 s
 Texto
-  [2/2] ✓ Transcripción  0,6 s
+  [2/2] ✓ Audio transcrito   0,6 s
         │ los roles que requieren de liderazgo técnico, enfocado en el desarrollo, mantenimiento y evolución de sistemas backend junto a sus respectivas bases de datos.
 ──────────────────────────────────────────────────
 ✓ Transcripción completada en 0,8 s
@@ -806,35 +806,35 @@ Doblaje es → en · voz default · archivo clip8.wav · local
 Entrada → Texto → Voz
 
 Entrada
-  [1/5] ✓ Lectura        0,2 s
+  [1/5] ✓ Audio leído        0,2 s
 Texto
-  [2/5] ✓ Transcripción  3,5 s
+  [2/5] ✓ Audio transcrito   2,8 s
         │ los roles que requieren de liderazgo técnico, enfocado en el desarrollo, mantenimiento y evolución de sistemas backend junto a sus respectivas bases de datos.
-  [3/5] ✓ Traducción     0,5 s
+  [3/5] ✓ Texto traducido    0,4 s
         │ the roles that require technical leadership, focused on the development, maintenance and evolution of backend systems together with their respective databases.
 Voz · streaming
-  [4/5] ✓ Síntesis       10,0 s · primer audio 3,0 s
-  [5/5] ✓ Reproducción   9,5 s · en paralelo con la síntesis
+  [4/5] ✓ Audio sintetizado  8,3 s · primer audio 2,4 s
+  [5/5] ✓ Audio reproducido  9,7 s · en paralelo con la síntesis
 ──────────────────────────────────────────────────
-✓ Doblaje completado en 16,7 s · primer audio 3,0 s
-  Entrada 0,2 s · Texto 4,0 s · Voz 12,5 s
+✓ Doblaje completado en 15,7 s · primer audio 2,4 s
+  Entrada 0,2 s · Texto 3,2 s · Voz 12,3 s
 
 # speech dub por el daemon
 Doblaje es → en · voz default · archivo clip8.wav · daemon
 Entrada → Texto → Voz
 
 Entrada
-  [1/5] ✓ Lectura        0,2 s
+  [1/5] ✓ Audio leído        0,2 s
 Texto
-  [2/5] ✓ Transcripción  0,6 s
+  [2/5] ✓ Audio transcrito   0,6 s
         │ los roles que requieren de liderazgo técnico, enfocado en el desarrollo, mantenimiento y evolución de sistemas backend junto a sus respectivas bases de datos.
-  [3/5] ✓ Traducción     0,3 s
+  [3/5] ✓ Texto traducido    0,3 s
         │ the roles that require technical leadership, focused on the development, maintenance and evolution of backend systems together with their respective databases.
 Voz · streaming
-  [4/5] ✓ Síntesis       8,0 s · primer audio 1,0 s
-  [5/5] ✓ Reproducción   9,5 s · en paralelo con la síntesis
+  [4/5] ✓ Audio sintetizado  7,6 s · primer audio 0,9 s
+  [5/5] ✓ Audio reproducido  9,6 s · en paralelo con la síntesis
 ──────────────────────────────────────────────────
-✓ Doblaje completado en 11,6 s · primer audio 1,0 s
+✓ Doblaje completado en 11,6 s · primer audio 0,9 s
   Entrada 0,2 s · Texto 0,9 s · Voz 10,5 s
 
 # speech play --label muestra
@@ -854,16 +854,16 @@ Se borrará el audio sintetizado muestra de la voz default:
 ✓ Audio sintetizado muestra de la voz default borrado en 0,0 s
 
 # speech denoise clip8.wav clip3.wav --output-dir limpios
-Limpieza de ruido · 2 archivos
-  [1/2] ✓ clip3.wav  4,0 s · 286,6 KB
+Eliminación de ruido · 2 archivos
+  [1/2] ✓ clip3.wav  3,7 s · 286,6 KB
         │ C:\Users\usuario\Audio\limpios\clip3_denoised.wav
-  [2/2] ✓ clip8.wav  8,5 s · 766,6 KB
+  [2/2] ✓ clip8.wav  7,0 s · 766,6 KB
         │ C:\Users\usuario\Audio\limpios\clip8_denoised.wav
 ──────────────────────────────────────────────────
-✓ Limpieza de ruido completada en 12,5 s · 2 archivos limpios
+✓ Eliminación de ruido completada en 10,6 s · 2 archivos limpios
 
 # speech denoise ... --dry-run
-Limpieza de ruido · 2 archivos
+Eliminación de ruido · 2 archivos
 C:\Users\usuario\Audio\clip3.wav → C:\Users\usuario\Audio\limpios\clip3_denoised.wav (se procesaría)
 C:\Users\usuario\Audio\clip8.wav → C:\Users\usuario\Audio\limpios\clip8_denoised.wav (se procesaría)
 ✓ Simulación completada · no se ha borrado nada

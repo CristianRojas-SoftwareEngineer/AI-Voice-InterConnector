@@ -27,8 +27,8 @@ El conjunto provisionado es fijo: `parakeet-tdt-v3` y el modelo Base de clonado 
 1. **Inicializar el registro de voces** (`VoiceStore::ensure_initialized`), que crea el directorio del registro con el directorio de la voz de fábrica (`default`) y escribe el `reference.qvoice` embebido si falta o si el instalado difiere de él, en cuyo caso borra antes los audios sintetizados de `default` (ver [el modelo de voces](../../DESIGN.md#modelo-de-voces)).
 2. **Calcular lo pendiente** para el resumen previo: repos sin snapshot. Ese cálculo solo alimenta el resumen y la confirmación; no decide qué se ejecuta. Con `--force-update`, la selección completa es lo que se purga y se vuelve a descargar.
 3. **Cabecera y una sola confirmación.** Lo primero que sale por stderr es la cabecera `Setup · N modelos` (con ` · descarga forzada` si se pasa `--force-update`); la pregunta llega después y el tiempo que el usuario tarda en contestarla no cuenta en el reloj del cierre. Con `--force-update` la confirmación es destructiva: su resumen incluye «Se purgarán los modelos descargados y se volverán a descargar.» y la línea de tamaño de la selección completa. Sin él es no destructiva: solo muestra el tamaño y se omite si no hay nada que descargar o con `--yes`; sin terminal procede. La confirmación destructiva sin terminal y sin `--yes` es un error (`confirmation_required`, exit 2), igual que en `cleanup`. Desde `self install` **no vuelve a preguntar**, porque esa operación ya mostró su propio resumen (ver [`setup` en el ciclo de vida](../../specs/LIFECYCLE.md#87-setup-en-el-ciclo-de-vida)). Si el usuario cancela, no se purga ni se descarga nada: tras el separador de 50 `─` solo aparece «Cancelado.» (o «Cancelado; no se ha borrado nada.» con `--force-update`) y con `--json` el envelope es `cancelled`, con `models_provisioned` vacío, `context` y `stages: []`, y exit 0.
-4. **Purga** (solo con `--force-update`) de **la misma selección** que se va a provisionar: todos los modelos, el de clonado incluido. Es la etapa `Purga`, que precede a las descargas. La purga **pasa por el plan de borrado de modelos** —las mismas reglas de propiedad, R3 entre ellas— y no por purgas ad hoc.
-5. **Descargar** lo pendiente, repo a repo, en la revisión fijada, con una etapa `Descarga` por modelo (ver «Progreso» más abajo), y **podar** después las revisiones propias obsoletas. En la carpeta de modelos **exclusiva** la poda retira además todo repo `models--*` que la versión ya no fija, con su carpeta de `.locks`. `setup` no para el daemon: no hay etapa de parada.
+4. **Borrado de los modelos** (solo con `--force-update`) de **la misma selección** que se va a provisionar: todos los modelos, el de clonado incluido. Es la etapa `purging` (`Borrando los modelos…` y, al terminar, `Modelos borrados`), que precede a las descargas. La purga **pasa por el plan de borrado de modelos** —las mismas reglas de propiedad, R3 entre ellas— y no por purgas ad hoc.
+5. **Descargar** lo pendiente, repo a repo, en la revisión fijada, con una etapa `downloading` por modelo (ver «Progreso» más abajo), y **podar** después las revisiones propias obsoletas. En la carpeta de modelos **exclusiva** la poda retira además todo repo `models--*` que la versión ya no fija, con su carpeta de `.locks`. `setup` no para el daemon: no hay etapa de parada.
 6. **Cierre y envelope `--json`**: separador y cierre por stderr, y con `--json` el envelope por stdout.
 
 La traducción es **obligatoria**: `setup` siempre provisiona `opus-mt-es-en` y `opus-mt-en-es`, que son modelos CTranslate2 int8 ya convertidos y publicados, sin pasos locales de conversión. Cada uno se lee directo del snapshot de HuggingFace y se valida por presencia de sus cinco ficheros (`config.json`, `model.bin`, `shared_vocabulary.json`, `source.spm`, `target.spm`), todos con tamaño mayor que cero.
@@ -59,7 +59,7 @@ Se descargarán 5 modelos, unos X,Y GB.
 
 La pregunta de confirmación es `¿Descargar los modelos?` (o `¿Borrar los modelos descargados y descargarlos de nuevo?` con `--force-update`).
 
-**Progreso.** Cada modelo pendiente es una etapa numerada `Descarga` (y con `--force-update` la etapa `Purga` va antes, como `[1/N]`). En la terminal, la línea viva de la etapa en curso (`●`) lleva el nombre del modelo, el porcentaje, el tamaño descargado y la velocidad; al terminar, la etapa pasa a `✓` con su duración y la nota `<tamaño> · <velocidad>/s`. Si falla, la etapa queda en `✗`. Sin terminal no hay línea viva: cada etapa se anuncia una vez como `[n/N] ● Descargando <modelo>…` y, si dura más, deja un latido cada 10 s. Las muestras de la sección «Muestras de salida» recogen ambas formas.
+**Progreso.** Cada modelo pendiente es una etapa numerada `downloading` cuya fila lleva el nombre del modelo desde que se abre y hasta que termina, falla o se interrumpe (y con `--force-update` la etapa `purging` va antes, como `[1/N]`). En la terminal, la fila de la etapa en curso (`●`) es `[n/N] ● <modelo>  <duración> · descargando · <porcentaje> % · <hecho>/<total> · <velocidad>/s`: el porcentaje y el tamaño siguen los bytes recibidos por la red y la velocidad es la de los últimos 3 s. Al terminar, la etapa pasa a `✓` con su duración y la nota `<tamaño> · <velocidad>/s`, con la velocidad media de toda la descarga. Si falla, la etapa queda en `✗ <modelo>`; si se interrumpe con Ctrl+C, en `✗ <modelo>  <duración> · interrumpido`. Sin terminal no hay fila viva: cada etapa se anuncia una vez como `[n/N] ● <modelo> · descargando` y, si dura más, deja un latido cada 10 s con el mismo detalle de la fila viva. Con `--json`, cada etapa lleva el nombre del modelo en `name`. Las muestras de la sección «Muestras de salida» recogen ambas formas.
 
 El cierre es `✓ Setup completado en <duración> · N modelos, <tamaño> descargados`; con todo ya descargado, `setup` cierra con `✓ Los N modelos ya estaban descargados.` y no hay etapas. El cierre lo escribe el comando (`setup` o `self install`), no la provisión.
 
@@ -159,13 +159,39 @@ Salidas reales del binario. Las duraciones, tamaños y velocidades son orientati
 
 ```
 Setup · 5 modelos
-Se descargarán 2 modelos, unos 97,4 MB.
-  [1/2] ● Descargando opus-mt-en-es…
-  [1/2] ✓ opus-mt-en-es  6,0 s · 82,5 MB · 13,8 MB/s
-  [2/2] ● Descargando dpdfnet8…
-  [2/2] ✓ dpdfnet8       5,0 s · 14,9 MB · 3,0 MB/s
+Se descargarán 5 modelos, unos 3,4 GB.
+  [1/5] ● opus-mt-es-en · descargando
+  [1/5] ✓ opus-mt-es-en        5,6 s · 82,5 MB · 14,8 MB/s
+  [2/5] ● opus-mt-en-es · descargando
+  [2/5] ✓ opus-mt-en-es        4,5 s · 82,5 MB · 18,2 MB/s
+  [3/5] ● parakeet-tdt-v3 · descargando
+  [3/5] ● parakeet-tdt-v3      10,1 s · descargando · 67 % · 453,7 MB/670,6 MB · 61,1 MB/s
+  [3/5] ● parakeet-tdt-v3      20,2 s · descargando · 94 % · 631,7 MB/670,6 MB · 2,5 MB/s
+  [3/5] ✓ parakeet-tdt-v3      30,1 s · 670,6 MB · 22,3 MB/s
+  [4/5] ● dpdfnet8 · descargando
+  [4/5] ✓ dpdfnet8             4,9 s · 14,9 MB · 3,0 MB/s
+  [5/5] ● qwen3-tts-0.6b-base · descargando
+  [5/5] ● qwen3-tts-0.6b-base  10,2 s · descargando · 16 % · 418,3 MB/2,5 GB · 72,9 MB/s
+  [5/5] ● qwen3-tts-0.6b-base  20,3 s · descargando · 42 % · 1,1 GB/2,5 GB · 65,5 MB/s
+  [5/5] ● qwen3-tts-0.6b-base  30,4 s · descargando · 65 % · 1,7 GB/2,5 GB · 30,6 MB/s
+  [5/5] ● qwen3-tts-0.6b-base  40,4 s · descargando · 83 % · 2,1 GB/2,5 GB · 47,1 MB/s
+  [5/5] ✓ qwen3-tts-0.6b-base  44,3 s · 2,5 GB · 56,8 MB/s
 ──────────────────────────────────────────────────
-✓ Setup completado en 11,0 s · 2 modelos, 97,4 MB descargados
+✓ Setup completado en 1 min 29 s · 5 modelos, 3,4 GB descargados
+```
+
+**Descarga en la terminal** (`ai-voice-interconnector setup --yes`). Cada fila `●` se repinta con el porcentaje y la velocidad de los últimos 3 s y, al terminar, queda como `✓` con la velocidad media; la captura es la pantalla final:
+
+```
+Setup · 5 modelos
+Se descargarán 5 modelos, unos 3,4 GB.
+  [1/5] ✓ opus-mt-es-en        4,9 s · 82,5 MB · 16,9 MB/s
+  [2/5] ✓ opus-mt-en-es        4,5 s · 82,5 MB · 18,2 MB/s
+  [3/5] ✓ parakeet-tdt-v3      18,2 s · 670,6 MB · 36,8 MB/s
+  [4/5] ✓ dpdfnet8             5,0 s · 14,9 MB · 3,0 MB/s
+  [5/5] ✓ qwen3-tts-0.6b-base  1 min 4 s · 2,5 GB · 39,3 MB/s
+──────────────────────────────────────────────────
+✓ Setup completado en 1 min 37 s · 5 modelos, 3,4 GB descargados
 ```
 
 **Modelos ya descargados** (en la terminal):
@@ -195,18 +221,77 @@ Setup · 5 modelos
 }
 ```
 
-**`--force-update` con la descarga fallida** (`ai-voice-interconnector setup --force-update --yes 2> setup.log`, sin red; sale con 20). La etapa `Purga` termina y la primera `Descarga` queda en `✗`; el `ERROR` intermedio es la traza de los reintentos del cliente de descarga:
+Tras una descarga, cada etapa `downloading` lleva en `name` el nombre del modelo:
+
+```json
+{
+  "context": {
+    "force_update": false,
+    "models": 5
+  },
+  "models_provisioned": [
+    "opus-mt-es-en",
+    "opus-mt-en-es",
+    "parakeet-tdt-v3",
+    "dpdfnet8",
+    "qwen3-tts-0.6b-base"
+  ],
+  "schema_version": "7",
+  "stages": [
+    {
+      "end_ms": 5584,
+      "name": "opus-mt-es-en",
+      "phase": "models",
+      "stage": "downloading",
+      "start_ms": 0
+    },
+    {
+      "end_ms": 10123,
+      "name": "opus-mt-en-es",
+      "phase": "models",
+      "stage": "downloading",
+      "start_ms": 5584
+    },
+    {
+      "end_ms": 40260,
+      "name": "parakeet-tdt-v3",
+      "phase": "models",
+      "stage": "downloading",
+      "start_ms": 10123
+    },
+    {
+      "end_ms": 45141,
+      "name": "dpdfnet8",
+      "phase": "models",
+      "stage": "downloading",
+      "start_ms": 40260
+    },
+    {
+      "end_ms": 89423,
+      "name": "qwen3-tts-0.6b-base",
+      "phase": "models",
+      "stage": "downloading",
+      "start_ms": 45141
+    }
+  ],
+  "status": "completed",
+  "total_ms": 89425,
+  "warnings": []
+}
+```
+
+**`--force-update` con la descarga fallida** (`ai-voice-interconnector setup --force-update --yes 2> setup.log`, sin red; sale con 20). La etapa `purging` termina y la primera `downloading` queda en `✗ <modelo>`; el `ERROR` intermedio es la traza de los reintentos del cliente de descarga:
 
 ```
 Setup · 5 modelos · descarga forzada
 Se purgarán los modelos descargados y se volverán a descargar.
 Se descargarán 5 modelos, unos 3,4 GB.
-  [1/6] ● Purgando los modelos…
-  [1/6] ✓ Purga     0,6 s
-  [2/6] ● Descargando opus-mt-es-en…
-  [2/6] ● opus-mt-es-en · 0 B · 0 B/s 10,0 s
+  [1/6] ● Borrando los modelos…
+  [1/6] ✓ Modelos borrados       0,3 s
+  [2/6] ● opus-mt-es-en · descargando
+  [2/6] ● opus-mt-es-en          10,1 s · descargando · 0 B · 0 B/s
 2026-05-12T10:30:00.000000Z ERROR hf_hub::retry: retry exhausted url=https://huggingface.co/api/models/CristianRojaas/opus-mt-es-en-ct2-int8/tree/6eabf2f7d9f92dd52e38fe95c9da29f219613c19?recursive=true max_attempts=5
-  [2/6] ✗ opus-mt-es-en        17,0 s
+  [2/6] ✗ opus-mt-es-en          15,3 s
 ──────────────────────────────────────────────────
 Error: opus-mt-es-en: HTTP request error: error sending request for url (https://huggingface.co/api/models/CristianRojaas/opus-mt-es-en-ct2-int8/tree/6eabf2f7d9f92dd52e38fe95c9da29f219613c19?recursive=true) (https://huggingface.co/api/models/CristianRojaas/opus-mt-es-en-ct2-int8/tree/6eabf2f7d9f92dd52e38fe95c9da29f219613c19?recursive=true).
 Solución: Comprueba la conexión a Internet y repite la orden.

@@ -48,13 +48,13 @@ El orden es el de [`self install`](../../specs/LIFECYCLE.md#83-self-install) y e
 2. **Validar el bundle** contra la lista de archivos del target, fijada en compilación (`BUNDLE_MANIFEST`, embebido desde `packaging/bundle-manifest.json`). Es la misma lista que usa `cargo xtask package`, de modo que empaquetado e instalación no pueden divergir. Si falta un archivo → `bundle_invalid` (15), sin haber modificado nada.
 3. **Detectar la instalación previa**: registrada (recibo) o ajena. Una ajena (un Cask en el `PATH`) **solo genera aviso** de coexistencia y precedencia: no bloquea.
 4. **Cabecera, resumen previo y confirmación.** La cabecera es `Instalación de ai-voice-interconnector <versión>` (o `Reparación de …`), con ` · sin modificar el PATH` si se pasa `--no-modify-path`, y sale antes que el resumen y la pregunta; el tiempo de la pregunta no cuenta en el reloj. Instalar una versión **menor** que la instalada es una degradación y se confirma como operación **destructiva** (`confirm::Kind::Destructive`), aunque instalar no borre nada por sí mismo. Cancelar aquí es salida 0 y ningún `reason`: las [reglas transversales](../../specs/LIFECYCLE.md#81-reglas-transversales) no cuentan la cancelación entre los `reason`. El resumen anuncia solo los cambios pendientes: el plan del `PATH` se calcula con el estado real (el valor `Path` del registro de usuario en Windows, el enlace del comando en Unix), y si no hay nada que cambiar la línea dice `<dir> ya está en el PATH; no se modifica` (`… en el PATH del usuario` en Windows). Un registro ilegible al planificar sale con `path_conflict` (14), igual que al aplicar.
-5. **Parar el daemon** (etapa `Parada del daemon`, solo si había uno en marcha), incluido el proceso residente del motor. Si no se detiene → `daemon_stop_failed` (16), **sin modificar nada**.
-6. **Copia o reemplazo transaccional** (etapa `Copia` en una instalación nueva y `Reemplazo` si ya había una versión; en la reparación no hay ninguna de las dos). Es `transaction::replace`: aparcar, colocar, ajustar permisos, confirmar y borrar lo aparcado; revertir restaurando lo aparcado si falla → `rolled_back` (13). **En reparación no se copia nada.** El reemplazo parte siempre de un staging propio, hermano del directorio de programa y con el token del proceso en el nombre: si el bundle ya está en un staging con el token de este mismo proceso, se usa tal cual; en cualquier otro caso (la descarga del bootstrap, el staging de `self update`, que lleva el token del proceso que actualiza, o una extracción manual) `self install` copia, con el bloqueo ya tomado, solo los archivos que lista el manifiesto a `.ai-voice-interconnector-staging-<token>-self-install` y lo borra al terminar, con aviso si no puede. Lo que haya junto al bundle (el archivo descargado, una carpeta con otros archivos) no se copia. `self update` entrega un staging propio, que se coloca tal cual, y por eso retira antes el archivo descargado; los bootstraps extraen fuera del programa y dependen de que la copia filtre.
+5. **Parar el daemon** (etapa `stopping`, solo si había uno en marcha), incluido el proceso residente del motor. Si no se detiene → `daemon_stop_failed` (16), **sin modificar nada**.
+6. **Copia o reemplazo transaccional** (etapa `copying`, `Copiando el programa…` y `Programa copiado`, en una instalación nueva, y `replacing`, `Reemplazando el programa…` y `Programa reemplazado`, si ya había una versión; en la reparación no hay ninguna de las dos). Es `transaction::replace`: aparcar, colocar, ajustar permisos, confirmar y borrar lo aparcado; revertir restaurando lo aparcado si falla → `rolled_back` (13). **En reparación no se copia nada.** El reemplazo parte siempre de un staging propio, hermano del directorio de programa y con el token del proceso en el nombre: si el bundle ya está en un staging con el token de este mismo proceso, se usa tal cual; en cualquier otro caso (la descarga del bootstrap, el staging de `self update`, que lleva el token del proceso que actualiza, o una extracción manual) `self install` copia, con el bloqueo ya tomado, solo los archivos que lista el manifiesto a `.ai-voice-interconnector-staging-<token>-self-install` y lo borra al terminar, con aviso si no puede. Lo que haya junto al bundle (el archivo descargado, una carpeta con otros archivos) no se copia. `self update` entrega un staging propio, que se coloca tal cual, y por eso retira antes el archivo descargado; los bootstraps extraen fuera del programa y dependen de que la copia filtre.
 7. **macOS**: eliminar `com.apple.quarantine` de forma recursiva en **todo** el directorio de programa, no solo en el ejecutable, porque el motor y la librería de ONNX Runtime también se ejecutan o cargan. No es un fallo de la instalación: la cuarentena que no se quita degrada el arranque y el resumen lo informa.
-8. **Integración de `PATH`** (etapa `Integración en el PATH`, que no existe con `--no-modify-path`; su nota dice `se añadió <bin>` y bajo ella un `⚠` avisa de que las terminales que ya estaban abiertas no verán el cambio hasta reiniciarse) ([contrato de `self`](../CONTRACT.md#self-install-self-update-y-self-uninstall) e [integración de PATH](../../specs/LIFECYCLE.md#831-integración-de-path)). En Unix el `PATH` se modifica **por defecto** y se anuncia en el resumen; `--no-modify-path` lo desactiva. Un archivo ajeno en la ruta del enlace → `path_conflict` (14), salvo `--force`.
-9. **Escribir el recibo** de forma atómica (etapa `Recibo`).
-10. **La misma provisión que `setup`**, salvo `--no-setup`: descarga de la selección (todos los modelos, el Base de clonado incluido) según el estado real del almacén, sin repetir la confirmación, con una etapa `Descarga` por modelo pendiente (ver [el progreso de `setup`](SETUP.md#modelos-provisionados-model_revisions)). El bloqueo se retiene hasta aquí y se libera al terminar la provisión.
-11. **Cierre**, por stderr: tras el separador, `✓ ai-voice-interconnector <versión> instalado en <total>` (o `reparado en <total>`), y **nada más**: ni resumen ni consejo bajo el cierre. Las notas de cada etapa llevan la ruta del programa en `Copia`, `· reemplaza <versión>` en `Reemplazo` y `se añadió <bin>` en la del `PATH`. El plan previo a la confirmación pregunta `¿Instalar el programa?` (o `¿Reparar la instalación?`), y con el `PATH` ya integrado dice `PATH: ya está en el PATH de tu usuario; no se modifica.`
+8. **Integración de `PATH`** (etapa `path`, `Añadiendo al PATH…` y `Añadido al PATH`, que no existe con `--no-modify-path`; su nota dice `se añadió <bin>` y bajo ella un `⚠` avisa de que las terminales que ya estaban abiertas no verán el cambio hasta reiniciarse) ([contrato de `self`](../CONTRACT.md#self-install-self-update-y-self-uninstall) e [integración de PATH](../../specs/LIFECYCLE.md#831-integración-de-path)). En Unix el `PATH` se modifica **por defecto** y se anuncia en el resumen; `--no-modify-path` lo desactiva. Un archivo ajeno en la ruta del enlace → `path_conflict` (14), salvo `--force`.
+9. **Escribir el recibo** de forma atómica (etapa `receipt`, `Registrando la instalación…` y `Instalación registrada`).
+10. **La misma provisión que `setup`**, salvo `--no-setup`: descarga de la selección (todos los modelos, el Base de clonado incluido) según el estado real del almacén, sin repetir la confirmación, con una etapa `downloading` por modelo pendiente, anclada con el nombre del modelo (ver [el progreso de `setup`](SETUP.md#modelos-provisionados-model_revisions)). El bloqueo se retiene hasta aquí y se libera al terminar la provisión.
+11. **Cierre**, por stderr: tras el separador, `✓ ai-voice-interconnector <versión> instalado en <total>` (o `reparado en <total>`), y **nada más**: ni resumen ni consejo bajo el cierre. Las notas de cada etapa llevan la ruta del programa en `copying`, `· reemplaza <versión>` en `replacing` y `se añadió <bin>` en la del `PATH`. El plan previo a la confirmación pregunta `¿Instalar el programa?` (o `¿Reparar la instalación?`), y con el `PATH` ya integrado dice `PATH: ya está en el PATH de tu usuario; no se modifica.`
 
 La instalación con la integración en el `PATH` y la que reemplaza una versión anterior no tienen muestra en este documento, porque dependen de modificar el `PATH` del usuario y de tener una versión previa instalada; se describen aquí en prosa.
 
@@ -74,9 +74,9 @@ El orden es el de [`self update`](../../specs/LIFECYCLE.md#84-self-update) y est
 4. **Comparar las versiones** con el comparador numérico vigente: iguales → `already_up_to_date` sin descargar, éxito con 0 (`--force` reinstala); objetivo menor → solo con `--version` explícito y marca destructiva.
 5. **`--check`**: es una consulta, no una operación: no escribe cabecera, etapas ni cierre, y por stdout dice `Versión instalada: X` y `Versión disponible: Y`. En `--json` emite `current`, `latest`, `update_available`, `channel` y `reason` (nulo), sin `status` ni claves comunes.
 6. **Cabecera, resumen y confirmación.** La cabecera `Actualización desde la versión <X>` sale antes de la pregunta, y el tiempo de la pregunta no cuenta en el reloj. Normal `[S/n]`; degradación `[s/N]` con `confirmation_required` sin terminal. Con la versión ya al día, tras la cabecera solo sale `✓ Ya tienes la última versión (X)`, sin etapas.
-7. **Preparar el bundle nuevo** (etapas `Descarga` y `Verificación`; la búsqueda de la versión es la etapa transitoria `Buscando actualizaciones…`, que no deja línea): descarga del archivo y de `SHA256SUMS.txt` en un staging hermano con HTTPS y reintentos acotados, verificación de coincidencia exacta en `SHA256SUMS.txt` (discrepancia o línea ausente → `checksum_mismatch`, 21, con staging borrado), extracción y comprobación de arranque con coincidencia de `--version` (si no → `binary_incompatible`, 19) y validación contra el manifiesto.
-8. **Parar el daemon con el binario actual** (etapa `Parada del daemon`, solo si había uno), que conoce su protocolo y su `daemon.pid`, anotando si estaba en ejecución. Si no se detiene → `daemon_stop_failed` (16) sin tocar nada y con el staging retirado.
-9. **Traspaso** (etapa `Reemplazo`): ejecuta `<staging>/ai-voice-interconnector --json self install --yes`. El binario nuevo pinta sus propias etapas por stderr, sin numerar y sangradas dentro de `Reemplazo`, y no escribe cabecera ni cierre; el padre lo vigila con un fichero de latido (`AVI_HANDOVER_HEARTBEAT_FILE`) y solo lo corta si deja de emitir latidos durante 600 s. Captura stdout estructurado; propaga las preferencias del recibo (`--no-modify-path` si la instalación no tocaba el `PATH`), `--no-setup` si se pidió y **`--force` cuando el `update` lo recibió**. Valida la causa anidada en el parcial; stdout inválido o sin `models_cause` falla explícitamente.
+7. **Preparar el bundle nuevo** (etapas `downloading`, `Descargando el programa…` con la versión en el detalle y `Programa descargado`, y `verifying`, `Verificando la descarga…` y `Descarga verificada`; la búsqueda de la versión es la etapa transitoria `Buscando actualizaciones…`, que no deja línea): descarga del archivo y de `SHA256SUMS.txt` en un staging hermano con HTTPS y reintentos acotados, verificación de coincidencia exacta en `SHA256SUMS.txt` (discrepancia o línea ausente → `checksum_mismatch`, 21, con staging borrado), extracción y comprobación de arranque con coincidencia de `--version` (si no → `binary_incompatible`, 19) y validación contra el manifiesto.
+8. **Parar el daemon con el binario actual** (etapa `stopping`, solo si había uno), que conoce su protocolo y su `daemon.pid`, anotando si estaba en ejecución. Si no se detiene → `daemon_stop_failed` (16) sin tocar nada y con el staging retirado.
+9. **Traspaso** (etapa `replacing`): ejecuta `<staging>/ai-voice-interconnector --json self install --yes`. El binario nuevo pinta sus propias etapas por stderr, sin numerar y sangradas dentro de `replacing`, con el ancho de columna reservado por su propio recorrido, y no escribe cabecera ni cierre; el padre lo vigila con un fichero de latido (`AVI_HANDOVER_HEARTBEAT_FILE`) y solo lo corta si deja de emitir latidos durante 600 s. Captura stdout estructurado; propaga las preferencias del recibo (`--no-modify-path` si la instalación no tocaba el `PATH`), `--no-setup` si se pidió y **`--force` cuando el `update` lo recibió**. Valida la causa anidada en el parcial; stdout inválido o sin `models_cause` falla explícitamente.
 10. **Limpiar**: borra siempre el staging. El aparcado `.old-*` que el reemplazo no pudo borrar por tener algo en uso (en Windows, lo retiene el ejecutable del `self update` que lanzó el traspaso) lo retira el propio `self install` **como unidad**: un único borrado diferido de la carpeta entera, que espera a que termine ese proceso, o, si no puede programarse, la recuperación de la siguiente operación. Así no queda ninguna carpeta `.old-*` vacía ni se lanza un limpiador por archivo. En Unix no hay diferido.
 11. **Resultado**: tras el separador, `✓ Actualizado de <anterior> a <nueva> en <total>`, por stderr. Sin reinicio automático del daemon: si estaba activo, un `⚠` indica cómo relanzarlo con el comando habitual.
 
@@ -88,7 +88,7 @@ La actualización con reemplazo real no tiene muestra en este documento, porque 
 
 ## El progreso por stderr
 
-Los tres comandos de este grupo escriben por stderr una cabecera, sus etapas numeradas, un separador y un cierre: `self install` con `Parada del daemon`, `Copia` o `Reemplazo`, `Integración en el PATH`, `Recibo` y una `Descarga` por modelo; `self update` con `Descarga`, `Verificación`, `Parada del daemon` y `Reemplazo`; y `self uninstall` con `Parada del daemon`, `Estado`, `Reversión del PATH`, `Programa` y `Bloqueos`. La cabecera (`Instalación de ai-voice-interconnector <versión>`, `Actualización desde la versión <X>` o `Desinstalación de ai-voice-interconnector`) sale **antes de la pregunta**, y el tiempo que el usuario tarda en contestarla no cuenta en el reloj. El cierre —`✓ <acción> en <total>`— lo dice **una sola vez** el flujo de la biblioteca (o el handler en `self update`).
+Los tres comandos de este grupo escriben por stderr una cabecera, sus etapas numeradas, un separador y un cierre: `self install` con `stopping`, `copying` o `replacing`, `path`, `receipt` y una `downloading` por modelo; `self update` con `downloading`, `verifying`, `stopping` y `replacing`; y `self uninstall` con `stopping`, `state`, `path`, `program` y `locks`. Cada fila sigue la forma `[n/N] <símbolo> <texto>  <duración> · <detalle>`, con el gerundio en curso y el participio al terminar (`Copiando el programa…` / `Programa copiado`); las filas de los modelos llevan el nombre del modelo en todos los estados. La cabecera (`Instalación de ai-voice-interconnector <versión>`, `Actualización desde la versión <X>` o `Desinstalación de ai-voice-interconnector`) sale **antes de la pregunta**, y el tiempo que el usuario tarda en contestarla no cuenta en el reloj. El cierre —`✓ <acción> en <total>`— lo dice **una sola vez** el flujo de la biblioteca (o el handler en `self update`).
 
 `--json` solo cambia stdout: stderr es el mismo con y sin él, y stdout lleva solo el envelope. `AVI_NO_PROGRESS=1` silencia solo las etapas por stderr: la cabecera, el cierre, el envelope `--json` y los códigos de salida no cambian.
 
@@ -101,7 +101,7 @@ Si la provisión de `self install` (la misma de `setup`) falla, **la instalació
 | `status` | `installed` (o `repaired`) |
 | `reason` | `setup_failed` |
 | Código de salida | **11** (`ExitCode::SetupFailed`) |
-| Forma de salida | **Por veredicto**: el envelope se emite igual y **no** se adjunta el objeto `error`; por stderr, en los dos modos, la etapa `Descarga` queda en `✗` con un `⚠` por causa, y tras el separador salen `Error:` y `Solución:` |
+| Forma de salida | **Por veredicto**: el envelope se emite igual y **no** se adjunta el objeto `error`; por stderr, en los dos modos, la fila del modelo (`✗ <modelo>`) queda en `✗` con un `⚠` por causa, y tras el separador salen `Error:` y `Solución:` |
 | Qué hacer | El programa está instalado. Con causa `network_error`, reintentar con `setup`; con `model_unavailable`, reintentar no lo resuelve y hace falta una versión que vuelva a fijar el modelo |
 
 El motivo del fallo de provisión **no se pierde**: viaja anidado en `models_cause`, con su propio `reason` —`network_error` para un fallo de transporte o del servidor, `model_unavailable` cuando Hugging Face rechaza el modelo fijado (401, 403 o 404)— y su mensaje. La `Solución:` del texto se elige según esa causa; no hay resumen ni consejo aparte bajo el cierre. Ese `reason` y `setup_failed` dicen cosas distintas y por eso no se funden: uno dice **qué** falló y el otro **qué dejó de completarse**.
@@ -122,7 +122,7 @@ Los pasos de [`self uninstall`](../../specs/LIFECYCLE.md#85-self-uninstall), en 
 2. **Plan**, el mismo en la simulación y en la ejecución (`uninstall::plan_lines`): cada ruta una sola vez, con su categoría en español cuando la tiene (`datos de usuario` para la raíz de datos entera) y su tamaño; las reversiones del `PATH` que el recibo registra, una línea por cada una con lo que se retira (`PATH: se quitará la entrada <ruta> del PATH de tu usuario.`), que son acciones del plan y no recursos conservados; y la lista de lo que **no** se tocará y por qué. Con recibo, la última línea del plan avisa de los datos que el sistema operativo guarda por su cuenta y enlaza [`Datos del sistema operativo`](#datos-del-sistema-operativo) en la versión instalada (`no se tocará: los datos que el sistema operativo guarda por su cuenta (permisos, reglas del firewall, preferencias de audio); cómo borrarlos: https://github.com/<repositorio>/blob/v<versión>/docs/CLI/commands/SELF.md#datos-del-sistema-operativo`); no es una ruta, así que no cuenta en la cabecera `N rutas a tocar y M rutas conservadas` ni aparece en el JSON.
 3. **`--dry-run`**: escribe la cabecera (`Desinstalación de ai-voice-interconnector · simulación`) por stderr y el plan por stdout —que abre con `Se desinstalará ai-voice-interconnector…`—, después `✓ Simulación completada · no se ha borrado nada`, sin etapas, y termina **sin tomar el bloqueo**: tomar el bloqueo crea el archivo, y una simulación que deja un archivo detrás no es una simulación. Con `--json`, el envelope `planned` lleva el plan en `planned`, `removed: []` y `context`.
 4. **Confirmación destructiva** `¿Desinstalar el programa y borrar lo indicado? [s/N] ` (con `--keep-data`, `¿Desinstalar el programa y borrar lo indicado, conservando tus datos? [s/N] `). La cabecera es `Desinstalación de ai-voice-interconnector`, con ` · conservando los datos` si se pasa `--keep-data` y ` · simulación` en `--dry-run`, y sale antes que el plan y la pregunta. Sin terminal y sin `--yes` → `confirmation_required` (2) y nada borrado. Al terminar, el cierre por stderr dice `✓ Desinstalación completada en <total>`; el `status` es del envelope `--json`. Si quedan rutas sin borrar, el desenlace es de éxito parcial y sale igual en los dos modos, con `failed` en el envelope: `program_dir_kept` (22) si entre ellas está el directorio de programa, y `uninstall_incomplete` (24) en cualquier otro caso; en texto, la etapa afectada queda en `✗` con un `⚠` por ruta, y tras el separador salen el `Error:` y su `Solución:`. Sin recibo de instalación, el desenlace es `not_installed` y el texto dice `No había nada que desinstalar.`, sin duración: el comando no adopta ni inspecciona raíces convencionales del perfil.
-5. **Parar el daemon** (etapa `Parada del daemon`, solo si había uno en marcha): va **después** de la confirmación, para que un `daemon_stop_failed` no deje nada a medias. Las etapas siguientes son `Estado`, `Reversión del PATH`, `Programa` y `Bloqueos`, una por paso.
+5. **Parar el daemon** (etapa `stopping`, solo si había uno en marcha): va **después** de la confirmación, para que un `daemon_stop_failed` no deje nada a medias. Las etapas siguientes son `state` (`Borrando los datos…` y `Datos borrados`), `path` (`Quitando del PATH…` y `Quitado del PATH`), `program` (`Borrando el programa…` y `Programa borrado`) y `locks` (`Borrando los bloqueos…` y `Bloqueos borrados`), una por paso.
 6. **Borrar el estado.**
 7. **Revertir el `PATH`** exactamente según el recibo: el enlace solo si apunta al directorio de programa, los bloques delimitados de los perfiles, y en Windows la entrada del registro con comparación canónica conservando el tipo del valor y difundiendo `WM_SETTINGCHANGE`. Un resto que no se pueda revertir se informa en `failed` y el desenlace es `uninstall_incomplete`.
 8. **Borrar el directorio de programa** aplicando la regla del directorio de programa.
@@ -248,7 +248,7 @@ Los `reason` del empaquetado salen con el **1** genérico: ningún `reason` nuev
 
 ## Muestras de salida
 
-Salidas reales del binario. Las duraciones y los tamaños son orientativos. La cabecera, las etapas, la pregunta y el cierre van por stderr; con `--dry-run`, el plan va por stdout; con `--json`, stdout lleva solo el envelope y stderr es el mismo que sin él. La actualización con reemplazo y la etapa `Integración en el PATH` no tienen muestra y se describen en prosa en sus secciones.
+Salidas reales del binario. Las duraciones y los tamaños son orientativos. La cabecera, las etapas, la pregunta y el cierre van por stderr; con `--dry-run`, el plan va por stdout; con `--json`, stdout lleva solo el envelope y stderr es el mismo que sin él. La actualización con reemplazo y la etapa `path` (`Añadido al PATH`) no tienen muestra y se describen en prosa en sus secciones.
 
 **`self install --yes --no-modify-path`** (instalación nueva, en la terminal):
 
@@ -259,8 +259,8 @@ Se instalará ai-voice-interconnector 0.47.0 (x86_64-pc-windows-msvc)
   Comando:   %LOCALAPPDATA%\Programs\ai-voice-interconnector\ai-voice-interconnector.exe
   PATH:      no se modifica (--no-modify-path); invoca el comando por su ruta completa.
   Modelos:   ya están provisionados en %LOCALAPPDATA%\ai-voice-interconnector\cache\models
-  [1/2] ✓ Copia   0,1 s · %LOCALAPPDATA%\Programs\ai-voice-interconnector
-  [2/2] ✓ Recibo  0,0 s
+  [1/2] ✓ Programa copiado             0,1 s · %LOCALAPPDATA%\Programs\ai-voice-interconnector
+  [2/2] ✓ Instalación registrada       0,0 s
 ──────────────────────────────────────────────────
 ✓ ai-voice-interconnector 0.47.0 instalado en 0,1 s
 ```
@@ -334,27 +334,28 @@ Se reparará ai-voice-interconnector 0.47.0 (x86_64-pc-windows-msvc)
   "schema_version": "7",
   "stages": [
     {
-      "end_ms": 100,
+      "end_ms": 102,
       "phase": "install",
       "stage": "copying",
       "start_ms": 0
     },
     {
-      "end_ms": 100,
+      "end_ms": 106,
       "phase": "install",
       "stage": "receipt",
-      "start_ms": 100
+      "start_ms": 103
     },
     {
-      "end_ms": 17100,
+      "end_ms": 15548,
       "failed": true,
+      "name": "dpdfnet8",
       "phase": "install",
       "stage": "downloading",
-      "start_ms": 100
+      "start_ms": 109
     }
   ],
   "status": "installed",
-  "total_ms": 17100,
+  "total_ms": 15587,
   "version": "0.47.0",
   "warnings": []
 }
@@ -370,13 +371,13 @@ Se instalará ai-voice-interconnector 0.47.0 (x86_64-pc-windows-msvc)
   PATH:      no se modifica (--no-modify-path); invoca el comando por su ruta completa.
   Modelos:   se descargarán unos 14,9 MB en %LOCALAPPDATA%\ai-voice-interconnector\cache\models
   [1/3] ● Copiando el programa…
-  [1/3] ✓ Copia     0,1 s · %LOCALAPPDATA%\Programs\ai-voice-interconnector
-  [2/3] ● Escribiendo el recibo…
-  [2/3] ✓ Recibo    0,0 s
-  [3/3] ● Descargando dpdfnet8…
-  [3/3] ● dpdfnet8 · 0 B · 0 B/s 10,0 s
+  [1/3] ✓ Programa copiado             0,1 s · %LOCALAPPDATA%\Programs\ai-voice-interconnector
+  [2/3] ● Registrando la instalación…
+  [2/3] ✓ Instalación registrada       0,0 s
+  [3/3] ● dpdfnet8 · descargando
+  [3/3] ● dpdfnet8                     10,2 s · descargando · 0 B · 0 B/s
 2026-05-12T10:30:00.000000Z ERROR hf_hub::retry: retry exhausted url=https://huggingface.co/api/models/Ceva-IP/DPDFNet/tree/dd6818d00f50c836fed43a6243ebe49116de5964?recursive=true max_attempts=5
-  [3/3] ✗ dpdfnet8  17,0 s
+  [3/3] ✗ dpdfnet8                     15,4 s
 ──────────────────────────────────────────────────
 Error: La provisión de modelos no se completó (network_error: dpdfnet8: HTTP request error: error sending request for url (https://huggingface.co/api/models/Ceva-IP/DPDFNet/tree/dd6818d00f50c836fed43a6243ebe49116de5964?recursive=true) (https://huggingface.co/api/models/Ceva-IP/DPDFNet/tree/dd6818d00f50c836fed43a6243ebe49116de5964?recursive=true)). El programa queda instalado en %LOCALAPPDATA%\Programs\ai-voice-interconnector y puedes reintentarlo con `ai-voice-interconnector setup`.
 Solución: Repite la descarga con `ai-voice-interconnector setup`.
@@ -458,13 +459,13 @@ Se desinstalará ai-voice-interconnector, incluido el estado de usuario.
   carpeta vacía: %LOCALAPPDATA%\ai-voice-interconnector\cache
   programa: %LOCALAPPDATA%\Programs\ai-voice-interconnector (257,0 MB)
   no se tocará: los datos que el sistema operativo guarda por su cuenta (permisos, reglas del firewall, preferencias de audio); cómo borrarlos: https://github.com/CristianRojas-SoftwareEngineer/AI-Voice-InterConnector/blob/v0.47.0/docs/CLI/commands/SELF.md#datos-del-sistema-operativo
-  [1/4] ✓ Estado              0,6 s
-  [2/4] ✓ Reversión del PATH  0,0 s
-  [3/4] ✓ Programa            2,0 s
+  [1/4] ✓ Datos borrados          0,5 s
+  [2/4] ✓ Quitado del PATH        0,0 s
+  [3/4] ✓ Programa borrado        1,5 s
         ⚠ El directorio se borrará al terminar este proceso: %LOCALAPPDATA%\Programs\ai-voice-interconnector.
-  [4/4] ✓ Bloqueos            0,0 s
+  [4/4] ✓ Bloqueos borrados       0,0 s
 ──────────────────────────────────────────────────
-✓ Desinstalación completada en 2,6 s
+✓ Desinstalación completada en 2,0 s
 ```
 
 Cancelar la confirmación escribe el separador y `Cancelado; no se ha borrado nada.` (o `Cancelado.` si no es destructiva) **por stderr y una sola vez**, y sale con 0. Con `--json`, stdout lleva **solo** el envelope y stderr es el mismo.

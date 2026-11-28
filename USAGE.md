@@ -83,17 +83,29 @@ ai-voice-interconnector setup --force-update         # purga los snapshots pinne
 ai-voice-interconnector setup --force-update --yes   # ídem, sin confirmación interactiva
 ```
 
-**Qué esperar:** todo sale por stderr con la estructura de [Salida en la terminal](#salida-en-la-terminal): la cabecera `Setup · N modelos` (con `--force-update`, `· descarga forzada`), el plan (qué se descargará y cuánto) y, con `--force-update`, la etapa `Purga` antes de las descargas. Cada modelo que falta es una etapa `Descarga`: con terminal, su línea viva muestra el porcentaje, el tamaño descargado y la velocidad, y al terminar deja la nota `<tamaño> · <velocidad>/s`; sin terminal, la etapa se anuncia una vez y deja un latido cada 10 s con lo descargado hasta ese momento. No hay barras ni tiempo restante. Ejemplo con stderr redirigido a un archivo (`setup --yes 2> log`), donde faltaban dos modelos:
+**Qué esperar:** todo sale por stderr con la estructura de [Salida en la terminal](#salida-en-la-terminal): la cabecera `Setup · N modelos` (con `--force-update`, `· descarga forzada`), el plan (qué se descargará y cuánto) y, con `--force-update`, la etapa `Borrando los modelos…` antes de las descargas. Cada modelo que falta es una fila con su nombre desde que empieza: con terminal, la fila viva muestra el porcentaje, el tamaño descargado y la velocidad de los últimos 3 s, y al terminar deja la nota `<tamaño> · <velocidad>/s`; sin terminal, la fila se anuncia una vez y deja un latido cada 10 s con lo descargado hasta ese momento. No hay barras ni tiempo restante. Ejemplo con stderr redirigido a un archivo (`setup --yes 2> log`), con los cinco modelos por descargar:
 
 ```
 Setup · 5 modelos
-Se descargarán 2 modelos, unos 97,4 MB.
-  [1/2] ● Descargando opus-mt-en-es…
-  [1/2] ✓ opus-mt-en-es  6,0 s · 82,5 MB · 13,8 MB/s
-  [2/2] ● Descargando dpdfnet8…
-  [2/2] ✓ dpdfnet8       5,0 s · 14,9 MB · 3,0 MB/s
+Se descargarán 5 modelos, unos 3,4 GB.
+  [1/5] ● opus-mt-es-en · descargando
+  [1/5] ✓ opus-mt-es-en        5,6 s · 82,5 MB · 14,8 MB/s
+  [2/5] ● opus-mt-en-es · descargando
+  [2/5] ✓ opus-mt-en-es        4,5 s · 82,5 MB · 18,2 MB/s
+  [3/5] ● parakeet-tdt-v3 · descargando
+  [3/5] ● parakeet-tdt-v3      10,1 s · descargando · 67 % · 453,7 MB/670,6 MB · 61,1 MB/s
+  [3/5] ● parakeet-tdt-v3      20,2 s · descargando · 94 % · 631,7 MB/670,6 MB · 2,5 MB/s
+  [3/5] ✓ parakeet-tdt-v3      30,1 s · 670,6 MB · 22,3 MB/s
+  [4/5] ● dpdfnet8 · descargando
+  [4/5] ✓ dpdfnet8             4,9 s · 14,9 MB · 3,0 MB/s
+  [5/5] ● qwen3-tts-0.6b-base · descargando
+  [5/5] ● qwen3-tts-0.6b-base  10,2 s · descargando · 16 % · 418,3 MB/2,5 GB · 72,9 MB/s
+  [5/5] ● qwen3-tts-0.6b-base  20,3 s · descargando · 42 % · 1,1 GB/2,5 GB · 65,5 MB/s
+  [5/5] ● qwen3-tts-0.6b-base  30,4 s · descargando · 65 % · 1,7 GB/2,5 GB · 30,6 MB/s
+  [5/5] ● qwen3-tts-0.6b-base  40,4 s · descargando · 83 % · 2,1 GB/2,5 GB · 47,1 MB/s
+  [5/5] ✓ qwen3-tts-0.6b-base  44,3 s · 2,5 GB · 56,8 MB/s
 ──────────────────────────────────────────────────
-✓ Setup completado en 11,0 s · 2 modelos, 97,4 MB descargados
+✓ Setup completado en 1 min 29 s · 5 modelos, 3,4 GB descargados
 ```
 
 Con los modelos ya provisionados no descarga nada y cierra enseguida (`already_provisioned` con `--json`):
@@ -154,7 +166,7 @@ Todo comando que trabaja por etapas escribe por stderr la misma estructura, con 
 
 1. la **cabecera**, una línea de contexto (por ejemplo `Doblaje es → en · voz default · archivo a.wav · daemon`) que se escribe después de validar la invocación y antes de tocar recursos, de modo que un error de invocación sale sin ella;
 2. el **mapa de fases** (`Entrada → Voz`), si hay dos o más;
-3. las **fases**, cada una con sus etapas numeradas `[n/N]` (la numeración y el nombre de la fase solo aparecen si hay dos o más etapas);
+3. las **fases**, cada una con sus etapas numeradas `[n/N]` (la numeración y el nombre de la fase solo aparecen si hay dos o más etapas). Toda etapa tiene una sola forma de fila, `[n/N] <símbolo> <texto>  <duración> · <detalle>`, con la duración siempre en la misma columna: el texto es el gerundio (`Leyendo el audio…`) mientras la etapa está en curso, falla, se interrumpe o se omite, y el participio (`Audio leído`) al terminar; en las listas de modelos y archivos es el nombre del elemento en todos los estados;
 4. un **separador** de 50 `─`;
 5. el **cierre** `✓ <acción> en <duración total>`, con ` · <dato>` por cada dato extra y, debajo, el desglose por fase cuando hay fases.
 
@@ -165,24 +177,24 @@ Clonación de la voz muestra-corta · archivo clip3.wav · local
 Entrada → Voz
 
 Entrada
-  [1/3] ✓ Lectura    0,0 s
+  [1/3] ✓ Audio leído        0,0 s
         ⚠ La referencia dura 2,9 s; se recomienda al menos 5 s de habla continua para una huella de voz fiable.
 Voz
-  [2/3] ✓ Clonación  1,0 s
-  [3/3] ✓ Guardado   0,0 s
+  [2/3] ✓ Voz clonada        1,2 s
+  [3/3] ✓ Voz guardada       0,0 s
 ──────────────────────────────────────────────────
-✓ Voz muestra-corta clonada en 1,0 s
-  Entrada 0,0 s · Voz 1,0 s
+✓ Voz muestra-corta clonada en 1,2 s
+  Entrada 0,0 s · Voz 1,2 s
 ```
 
 Las duraciones de todas las muestras de esta guía son orientativas: dependen del equipo y de si el daemon está caliente.
 
 | Símbolo | Significado |
 |---|---|
-| `●` | Etapa en curso. Con terminal se repinta con su duración; sin terminal se anuncia una vez y deja un latido cada 10 s |
+| `●` | Etapa en curso. Con terminal se repinta con su duración (la de la grabación va con el `●` en rojo); sin terminal se anuncia una vez y deja un latido cada 10 s |
 | `✓` | Etapa o comando terminado (verde) |
 | `✗` | Etapa fallida (rojo); el separador y el `Error:` siguen a continuación |
-| `○` | Etapa omitida, con su motivo (`○ Parada del daemon · no había ningún daemon en marcha`) |
+| `○` | Etapa omitida: deja en blanco el hueco de la duración y pone su motivo en la columna del detalle (`○ Deteniendo el daemon…        · no había ningún daemon en marcha`) |
 | `⚠` | Aviso, sangrado bajo la etapa que lo causa; solo si el comando no tiene ninguna etapa sale como línea `Aviso: <texto>` |
 | `│` | Resultado de la etapa (un texto, una ruta); fuera de la terminal lleva su etiqueta (`Transcripción:`, `Traducción:`, `Audio:`) |
 | `·` | Separa los datos de una línea (cabecera, nota de etapa, cierre) |
@@ -191,7 +203,7 @@ Las duraciones se escriben `0,7 s`, `2 min 35 s` y `1 h 02 min`. Una etapa de tr
 
 **Qué va por cada flujo.** `--json` solo cambia stdout: con `--json`, stdout lleva un único objeto JSON y stderr lleva exactamente lo mismo que sin él (cabecera, etapas, avisos, separador y cierre). Sin `--json`, stdout lleva solo los resultados (textos, listas, rutas y planes de `--dry-run`) y stderr el resto, incluidos los planes que preceden a una confirmación, las preguntas y los errores (`Error: <qué pasó>.` y, cuando hay remedio, `Solución: <qué hacer>.`).
 
-**Fuera de la terminal.** Con stdout redirigido a un archivo o a una tubería, stdout lleva el resultado con su etiqueta (`Transcripción: <texto>`) y los resultados salen además por stderr como `│ <texto>`, para que un log los conserve. Con `> salida.txt 2>&1` los resultados salen por tanto dos veces, con etiqueta; con `2> log` y stdout en la terminal, el log no los lleva. **`--json` con `2>&1` mezcla el envelope con el progreso y no está soportado**: lee solo stdout. Sin terminal, cada etapa en curso se anuncia una vez (`● Descargando dpdfnet8…`) y deja un latido cada 10 s.
+**Fuera de la terminal.** Con stdout redirigido a un archivo o a una tubería, stdout lleva el resultado con su etiqueta (`Transcripción: <texto>`) y los resultados salen además por stderr como `│ <texto>`, para que un log los conserve. Con `> salida.txt 2>&1` los resultados salen por tanto dos veces, con etiqueta; con `2> log` y stdout en la terminal, el log no los lleva. **`--json` con `2>&1` mezcla el envelope con el progreso y no está soportado**: lee solo stdout. Sin terminal, cada etapa en curso se anuncia una vez (`● dpdfnet8 · descargando`) y deja un latido cada 10 s.
 
 **Cancelación y Ctrl+C.** Si contestas que no a una pregunta, la salida termina con el separador y una sola línea, sin cuerpo (`Cancelado; no se ha borrado nada.` en los comandos que borran, `Cancelado.` en los que no), con exit 0 y, con `--json`, `status` `cancelled`. Ctrl+C durante una etapa la deja como `✗ <Etapa> · interrumpido`, sigue el separador y `Interrumpido en <duración>`, y el comando sale con 130; en la pregunta escribe `Interrumpido; no se ha modificado nada.` y también sale con 130.
 
@@ -461,7 +473,7 @@ Error: 3 comprobaciones fallan.
 Solución: Ejecuta `ai-voice-interconnector setup`.
 ```
 
-`doctor --repair` abre con `Reparación de los restos pendientes`, ejecuta la etapa única `Reparación`, cierra con `✓ Reparación completada en <total>` y después escribe el diagnóstico; con `--json` el envelope lleva además `status` `repaired` y las claves comunes.
+`doctor --repair` abre con `Reparación de los restos pendientes`, ejecuta la etapa única `Borrando los restos…` (`Restos borrados` al terminar), cierra con `✓ Reparación completada en <total>` y después escribe el diagnóstico; con `--json` el envelope lleva además `status` `repaired` y las claves comunes.
 
 El veredicto es el código de salida: 0 si todos los chequeos pasan (tras una
 instalación correcta, `doctor` sale con 0) y 1 si alguno falla.
@@ -555,13 +567,13 @@ Síntesis es · voz default · etiqueta muestra · local
 Voz → Guardado
 
 Voz
-  [1/2] ✓ Síntesis  5,0 s
+  [1/2] ✓ Audio sintetizado  4,3 s
 Guardado
-  [2/2] ✓ Guardado  0,2 s
+  [2/2] ✓ Audio guardado     0,2 s
         │ %LOCALAPPDATA%\ai-voice-interconnector\data\speech\default\muestra.wav
 ──────────────────────────────────────────────────
-✓ Síntesis completada en 5,2 s · 2,8 s de audio
-  Voz 5,0 s · Guardado 0,2 s
+✓ Síntesis completada en 4,6 s · 2,8 s de audio
+  Voz 4,3 s · Guardado 0,2 s
 ```
 
 Con `--skip-existing` sobre una etiqueta que ya existe, las dos etapas quedan omitidas, se conserva el audio y el cierre lo dice:
@@ -571,9 +583,9 @@ Síntesis es · voz default · etiqueta muestra · local
 Voz → Guardado
 
 Voz
-  [1/2] ○ Síntesis · ya existía
+  [1/2] ○ Sintetizando…            · ya existía
 Guardado
-  [2/2] ○ Guardado · ya existía
+  [2/2] ○ Guardando…               · ya existía
         │ %LOCALAPPDATA%\ai-voice-interconnector\data\speech\default\muestra.wav
 ──────────────────────────────────────────────────
 ✓ Ya existía; se conserva sin sintetizar de nuevo.
@@ -692,10 +704,10 @@ ya está caliente en memoria. Salida típica en modo directo (stderr; stdout que
 
 ```
 Lectura en voz alta es · voz default · local
-  [1/2] ✓ Síntesis      6,5 s · primer audio 3,0 s
-  [2/2] ✓ Reproducción  5,0 s · en paralelo con la síntesis
+  [1/2] ✓ Audio sintetizado  5,6 s · primer audio 3,1 s
+  [2/2] ✓ Audio reproducido  4,8 s · en paralelo con la síntesis
 ──────────────────────────────────────────────────
-✓ Reproducción completada en 8,0 s · primer audio 3,0 s
+✓ Reproducción completada en 8,2 s · primer audio 3,1 s
 ```
 
 Con `--json`, stdout lleva el envelope (`status` `reproduced`, `voice`, `first_audio_ms`, `stalls` y las claves comunes) y stderr lo mismo que arriba. Las duraciones son orientativas.
@@ -871,13 +883,13 @@ Transcripción es · archivo clip8.wav · local
 Entrada → Texto
 
 Entrada
-  [1/2] ✓ Lectura        0,2 s
+  [1/2] ✓ Audio leído        0,2 s
 Texto
-  [2/2] ✓ Transcripción  3,5 s
+  [2/2] ✓ Audio transcrito   3,2 s
         │ los roles que requieren de liderazgo técnico, enfocado en el desarrollo, mantenimiento y evolución de sistemas backend junto a sus respectivas bases de datos.
 ──────────────────────────────────────────────────
-✓ Transcripción completada en 3,7 s
-  Entrada 0,2 s · Texto 3,5 s
+✓ Transcripción completada en 3,3 s
+  Entrada 0,2 s · Texto 3,2 s
 ```
 
 Con stdout redirigido a un archivo, el archivo recibe `Transcripción: <texto>` y el mismo resultado sale además por stderr (ver [Salida en la terminal](#salida-en-la-terminal)); con `--json`, stdout lleva solo el envelope:
@@ -903,13 +915,13 @@ Con stdout redirigido a un archivo, el archivo recibe `Transcripción: <texto>` 
 }
 ```
 
-Las duraciones son orientativas. Con `--mic`, la etapa de captura muestra por stderr `● Grabando m:ss / m:ss`
-con un medidor de nivel y, en push-to-talk, `Enter para detener`; sin terminal
-escribe una sola vez `Grabando (máximo m:ss)…`. El push-to-talk captura hasta
+Las duraciones son orientativas. Con `--mic`, la etapa de captura muestra por stderr `● Grabando…  <t> · máximo m:ss · <medidor>`
+(con el `●` en rojo) y, en push-to-talk, ` · Enter para detener`; sin terminal
+escribe una sola vez `● Grabando… · máximo m:ss`. El push-to-talk captura hasta
 que el usuario presiona Enter (o hasta el techo `AVI_PUSH_TO_TALK_MAX_SECS`, que
 avisa `Se alcanzó el límite de grabación`) antes de transcribir. Si la grabación
 no contiene voz (el tramo más fuerte no supera −43 dBFS) avisa
-`No se detectó voz en la grabación` y continúa (el aviso `⚠` queda bajo la etapa `Grabación`). El texto transcrito sale por
+`No se detectó voz en la grabación` y continúa (el aviso `⚠` queda bajo la etapa `capturing`). El texto transcrito sale por
 stdout; la cabecera (`Transcripción es · archivo a.wav · local`), las etapas y el
 cierre `✓ Transcripción completada en <total>` salen por stderr.
 
@@ -957,22 +969,22 @@ ai-voice-interconnector speech denoise entrada.mp4
 ai-voice-interconnector speech denoise voz.wav --preset default --json
 ```
 
-`studio` es el preset por omisión; `--preset default` selecciona el perfil sin normalización. El modelo DPDFNet debe estar provisionado con `setup`; FFmpeg se resuelve desde el paquete de AVI, sin fallback a `PATH`: el binario integrado debe declarar versión 6 o superior, con o sin el prefijo de `git describe` de los builds de Linux. El flag global `--json` emite un único envelope por stdout, sin excepción de formato: `status` `completed` (o `planned` con `--dry-run`), `files` (un objeto por archivo con `input`, `output`, `status` y `message`), `summary` (`ok`, `skipped` y `failed`) y las claves comunes, con una etapa `denoising` por archivo. Si algún archivo falla, el envelope es el de error (`error`, `reason`, `files`, `summary` y las claves comunes, con las etapas fallidas marcadas `failed: true`) y el comando sale con el código del lote; una validación previa al lote que falla emite el envelope `{error, reason}` habitual. En texto, abre con `Limpieza de ruido · N archivos`, muestra por stderr una etapa numerada por archivo, escribe la ruta de cada archivo generado como resultado `│` y cierra con `✓ Limpieza de ruido completada en <total> · N archivos limpios`:
+`studio` es el preset por omisión; `--preset default` selecciona el perfil sin normalización. El modelo DPDFNet debe estar provisionado con `setup`; FFmpeg se resuelve desde el paquete de AVI, sin fallback a `PATH`: el binario integrado debe declarar versión 6 o superior, con o sin el prefijo de `git describe` de los builds de Linux. El flag global `--json` emite un único envelope por stdout, sin excepción de formato: `status` `completed` (o `planned` con `--dry-run`), `files` (un objeto por archivo con `input`, `output`, `status` y `message`), `summary` (`ok`, `skipped` y `failed`) y las claves comunes, con una etapa `denoising` por archivo, que lleva el nombre del archivo en `name`. Si algún archivo falla, el envelope es el de error (`error`, `reason`, `files`, `summary` y las claves comunes, con las etapas fallidas marcadas `failed: true`) y el comando sale con el código del lote; una validación previa al lote que falla emite el envelope `{error, reason}` habitual. En texto, abre con `Eliminación de ruido · N archivos`, muestra por stderr una etapa numerada por archivo, con su nombre en la fila, escribe la ruta de cada archivo generado como resultado `│` y cierra con `✓ Eliminación de ruido completada en <total> · N archivos limpios`:
 
 ```
-Limpieza de ruido · 2 archivos
-  [1/2] ✓ clip3.wav  4,0 s · 286,6 KB
+Eliminación de ruido · 2 archivos
+  [1/2] ✓ clip3.wav  3,7 s · 286,6 KB
         │ C:\Users\usuario\Audio\limpios\clip3_denoised.wav
-  [2/2] ✓ clip8.wav  8,5 s · 766,6 KB
+  [2/2] ✓ clip8.wav  7,0 s · 766,6 KB
         │ C:\Users\usuario\Audio\limpios\clip8_denoised.wav
 ──────────────────────────────────────────────────
-✓ Limpieza de ruido completada en 12,5 s · 2 archivos limpios
+✓ Eliminación de ruido completada en 10,6 s · 2 archivos limpios
 ```
 
 `--dry-run` no tiene etapas: escribe el plan por stdout (`<entrada> → <salida> (se procesaría)`) y cierra sin borrar nada:
 
 ```
-Limpieza de ruido · 2 archivos
+Eliminación de ruido · 2 archivos
 C:\Users\usuario\Audio\clip3.wav → C:\Users\usuario\Audio\limpios\clip3_denoised.wav (se procesaría)
 C:\Users\usuario\Audio\clip8.wav → C:\Users\usuario\Audio\limpios\clip8_denoised.wav (se procesaría)
 ✓ Simulación completada · no se ha borrado nada
@@ -1016,7 +1028,7 @@ ai-voice-interconnector speech dub --audio grabacion.wav --source-language en --
 
 **Qué esperar:** transcribe tu habla al texto, lo traduce si procede y
 reproduce la síntesis con la voz (`default` si no pasas `-v`) mientras se genera. Con `--mic`, la
-etapa de captura muestra `● Grabando m:ss / m:ss` con un medidor de nivel (y, sin `--duration`, captura en
+etapa de captura muestra `● Grabando…  <t> · máximo m:ss · <medidor>` con un medidor de nivel (y, sin `--duration`, captura en
 modo push-to-talk hasta que presiones Enter o hasta el techo
 `AVI_PUSH_TO_TALK_MAX_SECS`) antes de transcribir; si no se detecta voz, avisa y continúa. Con un archivo y los idiomas distintos, la salida es:
 
@@ -1025,18 +1037,18 @@ Doblaje es → en · voz default · archivo clip8.wav · local
 Entrada → Texto → Voz
 
 Entrada
-  [1/5] ✓ Lectura        0,2 s
+  [1/5] ✓ Audio leído        0,2 s
 Texto
-  [2/5] ✓ Transcripción  3,5 s
+  [2/5] ✓ Audio transcrito   2,8 s
         │ los roles que requieren de liderazgo técnico, enfocado en el desarrollo, mantenimiento y evolución de sistemas backend junto a sus respectivas bases de datos.
-  [3/5] ✓ Traducción     0,5 s
+  [3/5] ✓ Texto traducido    0,4 s
         │ the roles that require technical leadership, focused on the development, maintenance and evolution of backend systems together with their respective databases.
 Voz · streaming
-  [4/5] ✓ Síntesis       10,0 s · primer audio 3,0 s
-  [5/5] ✓ Reproducción   9,5 s · en paralelo con la síntesis
+  [4/5] ✓ Audio sintetizado  8,3 s · primer audio 2,4 s
+  [5/5] ✓ Audio reproducido  9,7 s · en paralelo con la síntesis
 ──────────────────────────────────────────────────
-✓ Doblaje completado en 16,7 s · primer audio 3,0 s
-  Entrada 0,2 s · Texto 4,0 s · Voz 12,5 s
+✓ Doblaje completado en 15,7 s · primer audio 2,4 s
+  Entrada 0,2 s · Texto 3,2 s · Voz 12,3 s
 ```
 
 Con `--json`, el envelope trae `text`, `translated`, `first_audio_ms`, `stalls` y, en `stages`, cinco etapas (`reading`, `transcribing`, `translating`, `synthesizing` y `playing`), las dos últimas solapadas porque la reproducción corre en paralelo con la síntesis:
@@ -1115,16 +1127,16 @@ Clonación de la voz muestra · archivo clip8.wav · local
 Entrada → Voz
 
 Entrada
-  [1/3] ✓ Lectura    0,0 s
+  [1/3] ✓ Audio leído        0,0 s
 Voz
-  [2/3] ✓ Clonación  1,5 s
-  [3/3] ✓ Guardado   0,0 s
+  [2/3] ✓ Voz clonada        1,4 s
+  [3/3] ✓ Voz guardada       0,0 s
 ──────────────────────────────────────────────────
 ✓ Voz muestra clonada en 1,5 s
-  Entrada 0,0 s · Voz 1,5 s
+  Entrada 0,0 s · Voz 1,4 s
 ```
 
-Las duraciones son orientativas. Con archivo, las etapas son `Lectura`, `Clonación` y `Guardado` (con `--mic`, `Grabación` en lugar de `Lectura`); con `--denoise` se añade la etapa `Limpieza` en la fase `Entrada`. Una referencia de menos de 5 s deja un `⚠` bajo `Lectura` (ver la muestra de [Salida en la terminal](#salida-en-la-terminal)). Con `--json`, el envelope lleva `status` `cloned`, `name`, `speech`, `precomputed`, `removed_speech` y las claves comunes.
+Las duraciones son orientativas. Con archivo, las etapas son `reading` (`Audio leído`), `cloning` (`Voz clonada`) y `saving` (`Voz guardada`) (con `--mic`, `capturing` en lugar de `reading`); con `--denoise` se añade la etapa `denoising` (`Ruido eliminado`) en la fase `Entrada`. Una referencia de menos de 5 s deja un `⚠` bajo la etapa `reading` (ver la muestra de [Salida en la terminal](#salida-en-la-terminal)). Con `--json`, el envelope lleva `status` `cloned`, `name`, `speech`, `precomputed`, `removed_speech` y las claves comunes.
 
 La única referencia de habla produce un `reference.qvoice` (bajo
 `data_dir()/voices/mi_voz/`); el WAV de referencia no se persiste.
@@ -1302,7 +1314,7 @@ ai-voice-interconnector cleanup --voices --yes        # omite confirmación ( -y
 
 **Qué esperar:** según el flag, borra selectivamente `data_dir()/voices` (preservando `FACTORY_VOICES`), `data_dir()/speech`, o la raíz de modelos. En la raíz de modelos **exclusiva** el borrado es de directorio entero (snapshots, locks y `xet` cuelgan de ella); si el usuario eligió una caché HF compartida con `HF_HUB_CACHE`/`HF_HOME`, solo se borran los repos de `MODEL_REVISIONS` (`Qwen/Qwen3-TTS…`, `CristianRojaas/opus-mt-*-ct2-int8`, `istupakov/parakeet-tdt-0.6b-v3-onnx`) y sus locks, y **`xet` y el `.locks` completo se conservan y se anuncian** (`doctor` dice si la raíz es compartida con `models.shared_root`). `--all` es la unión de las tres categorías **sin programa ni PATH** — solo `self uninstall` borra el programa y el `PATH`. El borrado es quirúrgico: nunca toca modelos de otros proyectos en una caché compartida. `--dry-run` lista el plan sin borrar **y sin tomar el bloqueo**, y cierra con `✓ Simulación completada · no se ha borrado nada`; `--yes/-y` omite la confirmación interactiva (`¿Borrar lo indicado? [s/N]`), y **sin terminal es obligatorio**: sin él sale con `confirmation_required` (2) y no borra nada.
 
-**Salida.** Abre con la cabecera `Limpieza · <categorías>` (con `--dry-run`, `· simulación`), el plan de borrado y la pregunta. Si el daemon estaba en marcha, la primera etapa es `Parada del daemon`, con un `⚠` debajo que avisa de que se detuvo; la etapa `Limpieza de datos` borra. Con una sola etapa de trabajo no deja su línea numerada. Cierra con `✓ Limpieza completada en <total> · N rutas borradas`, o con `✓ No había nada que limpiar.` sin pedir confirmación. Con el daemon en marcha:
+**Salida.** Abre con la cabecera `Limpieza · <categorías>` (con `--dry-run`, `· simulación`), el plan de borrado y la pregunta. Si el daemon estaba en marcha, la primera etapa es `Deteniendo el daemon…` (`Daemon detenido` al terminar), con un `⚠` debajo que avisa de que se detuvo; la etapa `Borrando los datos…` (`Datos borrados`) borra. Con una sola etapa de trabajo no deja su línea numerada. Cierra con `✓ Limpieza completada en <total> · N rutas borradas`, o con `✓ No había nada que limpiar.` sin pedir confirmación. Con el daemon en marcha:
 
 ```
 Limpieza · voces
@@ -1310,9 +1322,9 @@ Se borrarán 3 rutas, 12,3 KB en total:
   voces: %LOCALAPPDATA%\ai-voice-interconnector\data\voices\muestra (4,1 KB)
   voces: %LOCALAPPDATA%\ai-voice-interconnector\data\voices\muestra-daemon (4,1 KB)
   voces: %LOCALAPPDATA%\ai-voice-interconnector\data\voices\muestra-limpia (4,1 KB)
-  [1/2] ✓ Parada del daemon  0,5 s
+  [1/2] ✓ Daemon detenido        0,5 s
         ⚠ El daemon estaba en marcha y se detuvo; vuelve a iniciarlo con `ai-voice-interconnector daemon start`.
-  [2/2] ✓ Limpieza de datos  0,0 s
+  [2/2] ✓ Datos borrados         0,0 s
 ──────────────────────────────────────────────────
 ✓ Limpieza completada en 0,5 s · 3 rutas borradas
 ```
@@ -1330,7 +1342,7 @@ Se borrarán 3 rutas, 6,7 GB en total:
 ✓ Simulación completada · no se ha borrado nada
 ```
 
-Con `--json` emite `status` `cleanup_complete` al borrar de verdad y `planned` con `--dry-run`, con el plan en `planned` y **`removed` vacío en la simulación**; ambos llevan `preserved`, `failed`, `kept`, `unreadable` y las claves comunes (la simulación no lleva etapas). Si alguna ruta no se pudo borrar, la etapa `Limpieza de datos` queda `✗` con un `⚠` por ruta, el `Error:` lo dice y el comando sale con 23 (`cleanup_incomplete`): borró lo que pudo, y lo no borrado va en `failed`. Todo es recuperable: `setup` re-descarga los modelos y
+Con `--json` emite `status` `cleanup_complete` al borrar de verdad y `planned` con `--dry-run`, con el plan en `planned` y **`removed` vacío en la simulación**; ambos llevan `preserved`, `failed`, `kept`, `unreadable` y las claves comunes (la simulación no lleva etapas). Si alguna ruta no se pudo borrar, la etapa `Borrando los datos…` queda `✗` con un `⚠` por ruta, el `Error:` lo dice y el comando sale con 23 (`cleanup_incomplete`): borró lo que pudo, y lo no borrado va en `failed`. Todo es recuperable: `setup` re-descarga los modelos y
 `voice clone` vuelve a clonar voces.
 
 ---
@@ -1350,7 +1362,7 @@ ai-voice-interconnector self uninstall --keep-data   # conserva modelos, voces y
 **Qué esperar:** el plan lista, con tamaños, lo que se va a borrar y lo que **no** se tocará
 —la integración de `PATH` se *retira* (`PATH: se quitará la entrada <ruta> del PATH de tu usuario.`), no se borra el archivo, y una caché HF compartida se
 conserva—, con cada ruta etiquetada por su categoría (`modelos: <ruta> (5,9 GB)`). Pregunta
-`¿Desinstalar el programa y borrar lo indicado? [s/N]`. Las etapas son `Parada del daemon` (si estaba en marcha), `Estado`, `Reversión del PATH`, `Programa` y `Bloqueos`, y cierra con `✓ Desinstalación completada en <total>` (o `✓ No había nada que desinstalar.`). Con `--dry-run`, la cabecera lleva `· simulación`, no hay etapas y cierra con `✓ Simulación completada · no se ha borrado nada`. Esta es la desinstalación real con `--yes` (en Windows, desde el ejecutable instalado):
+`¿Desinstalar el programa y borrar lo indicado? [s/N]`. Las etapas son `Deteniendo el daemon…` (si estaba en marcha), `Borrando los datos…`, `Quitando del PATH…`, `Borrando el programa…` y `Borrando los bloqueos…`, cada una con su participio al terminar, y cierra con `✓ Desinstalación completada en <total>` (o `✓ No había nada que desinstalar.`). Con `--dry-run`, la cabecera lleva `· simulación`, no hay etapas y cierra con `✓ Simulación completada · no se ha borrado nada`. Esta es la desinstalación real con `--yes` (en Windows, desde el ejecutable instalado):
 
 ```
 Desinstalación de ai-voice-interconnector
@@ -1361,16 +1373,16 @@ Se desinstalará ai-voice-interconnector, incluido el estado de usuario.
   carpeta vacía: %LOCALAPPDATA%\ai-voice-interconnector\cache
   programa: %LOCALAPPDATA%\Programs\ai-voice-interconnector (257,0 MB)
   no se tocará: los datos que el sistema operativo guarda por su cuenta (permisos, reglas del firewall, preferencias de audio); cómo borrarlos: https://github.com/CristianRojas-SoftwareEngineer/AI-Voice-InterConnector/blob/v0.47.0/docs/CLI/commands/SELF.md#datos-del-sistema-operativo
-  [1/4] ✓ Estado              0,6 s
-  [2/4] ✓ Reversión del PATH  0,0 s
-  [3/4] ✓ Programa            2,0 s
+  [1/4] ✓ Datos borrados          0,5 s
+  [2/4] ✓ Quitado del PATH        0,0 s
+  [3/4] ✓ Programa borrado        1,5 s
         ⚠ El directorio se borrará al terminar este proceso: %LOCALAPPDATA%\Programs\ai-voice-interconnector.
-  [4/4] ✓ Bloqueos            0,0 s
+  [4/4] ✓ Bloqueos borrados       0,0 s
 ──────────────────────────────────────────────────
-✓ Desinstalación completada en 2,6 s
+✓ Desinstalación completada en 2,0 s
 ```
 
-El `⚠` bajo `Programa` indica el borrado diferido (`removal_scheduled`). Las duraciones son orientativas. Sin terminal, `--yes` es obligatorio: sin él sale con `confirmation_required`
+El `⚠` bajo `Programa borrado` indica el borrado diferido (`removal_scheduled`). Las duraciones son orientativas. Sin terminal, `--yes` es obligatorio: sin él sale con `confirmation_required`
 (exit 2) y no borra nada. Cancelar la confirmación no es un error: tras el separador solo aparece `Cancelado; no se ha borrado nada.`, `status` `cancelled` y
 exit 0. Con `--json` emite `status`, `reason`, `removed`, `planned`, `preserved`, `failed`, `path_reverted` y las claves comunes; con `--dry-run` el `status` es `planned`, `planned` lleva el plan y **`removed` va vacío** (sin etapas). Si quedan restos, sale con 22 (`program_dir_kept`, el directorio de programa no se pudo borrar ni programar) o con 24 (`uninstall_incomplete`, otras rutas en `failed`): el resto de la operación se completa.
 
@@ -1408,7 +1420,7 @@ ai-voice-interconnector self install --force          # resuelve un conflicto en
 Ejecutado **desde dentro** del directorio de programa, `self install` **repara** en vez de
 instalar: reaplica la integración de `PATH`, los permisos, la limpieza de cuarentena y el
 recibo sin copiar archivos. Abre con la cabecera `Instalación de ai-voice-interconnector <versión>` (o `Reparación de …`, con ` · sin modificar el PATH` si se pasó `--no-modify-path`), muestra el plan (`Programa`, `Comando`, `PATH` y `Modelos`) y pregunta `¿Instalar el programa?` (o
-`¿Reparar la instalación?`). Las etapas son `Copia` (o `Reemplazo` si ya había una instalación), `Integración en el PATH` (si se modifica), `Recibo` y una `Descarga` por modelo que falte; en reparación no hay etapa de copia. El cierre es la última línea: `✓ ai-voice-interconnector <versión> instalado en <total>` (o `reparado en`), sin nada después. Una instalación nueva con `--no-modify-path`, con los modelos ya presentes:
+`¿Reparar la instalación?`). Las etapas son `Copiando el programa…` (o `Reemplazando el programa…` si ya había una instalación), `Añadiendo al PATH…` (si se modifica), `Registrando la instalación…` y una fila por modelo que falte, con el nombre del modelo; en reparación no hay etapa de copia. El cierre es la última línea: `✓ ai-voice-interconnector <versión> instalado en <total>` (o `reparado en`), sin nada después. Una instalación nueva con `--no-modify-path`, con los modelos ya presentes:
 
 ```
 Instalación de ai-voice-interconnector 0.47.0 · sin modificar el PATH
@@ -1417,8 +1429,8 @@ Se instalará ai-voice-interconnector 0.47.0 (x86_64-pc-windows-msvc)
   Comando:   %LOCALAPPDATA%\Programs\ai-voice-interconnector\ai-voice-interconnector.exe
   PATH:      no se modifica (--no-modify-path); invoca el comando por su ruta completa.
   Modelos:   ya están provisionados en %LOCALAPPDATA%\ai-voice-interconnector\cache\models
-  [1/2] ✓ Copia   0,1 s · %LOCALAPPDATA%\Programs\ai-voice-interconnector
-  [2/2] ✓ Recibo  0,0 s
+  [1/2] ✓ Programa copiado             0,1 s · %LOCALAPPDATA%\Programs\ai-voice-interconnector
+  [2/2] ✓ Instalación registrada       0,0 s
 ──────────────────────────────────────────────────
 ✓ ai-voice-interconnector 0.47.0 instalado en 0,1 s
 ```
@@ -1445,7 +1457,7 @@ fallo viaja anidado en `models_cause`: `network_error` si falló el transporte o
 servidor, o `model_unavailable` si Hugging Face rechaza el modelo fijado. Es un
 **éxito parcial**: con `network_error` basta reintentar con `setup`; con
 `model_unavailable` reintentar no lo resuelve y hace falta una versión que vuelva a fijar
-el modelo. En el desenlace parcial la última etapa `Descarga` queda `✗`, siguen el separador y el `Error:` con su línea `Solución:` (repetir la descarga con `ai-voice-interconnector setup`), y el comando sale con 11.
+el modelo. En el desenlace parcial la fila del último modelo queda `✗ <modelo>`, siguen el separador y el `Error:` con su línea `Solución:` (repetir la descarga con `ai-voice-interconnector setup`), y el comando sale con 11.
 
 ---
 
@@ -1461,7 +1473,7 @@ ai-voice-interconnector self update --force               # reinstala la misma v
 ai-voice-interconnector self update --no-setup --yes      # sin provisión y sin confirmación
 ```
 
-**Qué esperar:** resolución de la versión objetivo (sin API, con respaldo), comparación semántica (iguales → `already_up_to_date` sin descargar, éxito con 0), resumen y confirmación, descarga con SHA-256 y arranque verificado en staging, parada del daemon con el binario actual, traspaso al binario nuevo con las preferencias del recibo y cierre `✓ Actualizado de <anterior> a <nueva> en <total>` por stderr. Abre con la cabecera `Actualización desde la versión <anterior>`; las etapas son `Descarga`, `Verificación`, `Parada del daemon` y `Reemplazo`, y las descargas del `setup` hijo van anidadas dentro de `Reemplazo`, sin cabecera ni cierre propios. **`--check` no escribe cabecera ni etapas**: imprime por stdout `Versión instalada: A` y `Versión disponible: B`, y con `--json` emite `{current, latest, update_available, channel, reason}` sin `status`:
+**Qué esperar:** resolución de la versión objetivo (sin API, con respaldo), comparación semántica (iguales → `already_up_to_date` sin descargar, éxito con 0), resumen y confirmación, descarga con SHA-256 y arranque verificado en staging, parada del daemon con el binario actual, traspaso al binario nuevo con las preferencias del recibo y cierre `✓ Actualizado de <anterior> a <nueva> en <total>` por stderr. Abre con la cabecera `Actualización desde la versión <anterior>`; las etapas son `Descargando el programa…`, `Verificando la descarga…`, `Deteniendo el daemon…` y `Reemplazando el programa…`, y las descargas del `setup` hijo van anidadas dentro de `Reemplazando el programa…`, sin cabecera ni cierre propios. **`--check` no escribe cabecera ni etapas**: imprime por stdout `Versión instalada: A` y `Versión disponible: B`, y con `--json` emite `{current, latest, update_available, channel, reason}` sin `status`:
 
 ```
 Versión instalada: 0.47.0
@@ -1514,21 +1526,21 @@ ai-voice-interconnector daemon serve --auto-restart --max-retries 3
 ```
 
 **Qué esperar:** `daemon start` verifica que los modelos estén provisionados, lanza el servidor en segundo plano
-y espera hasta `10s` el resultado de su arranque: listo (el daemon publica su dirección real, que se confirma por `/health`), un fallo con su causa (puerto ocupado, voz inexistente) o la muerte del proceso. Si arranca, escribe el PID file `data_dir()/daemon.pid` (con `resident_pid` y la dirección real) y lo cuenta en dos etapas bajo la cabecera `Daemon · <dirección>`: `Arranque` (dura lo que dura el arranque real) y `Calentamiento` (empieza después, con hasta 10 s de espera):
+y espera hasta `10s` el resultado de su arranque: listo (el daemon publica su dirección real, que se confirma por `/health`), un fallo con su causa (puerto ocupado, voz inexistente) o la muerte del proceso. Si arranca, escribe el PID file `data_dir()/daemon.pid` (con `resident_pid` y la dirección real) y lo cuenta en dos etapas bajo la cabecera `Daemon · <dirección>`: `Iniciando el daemon…` (`Daemon iniciado`; dura lo que dura el arranque real) y `Calentando el motor…` (`Motor listo`; empieza después, con hasta 10 s de espera):
 
 ```
 Daemon · 127.0.0.1:8765
-  [1/2] ✓ Arranque       4,0 s
-  [2/2] ✓ Calentamiento  4,0 s
+  [1/2] ✓ Daemon iniciado       3,4 s
+  [2/2] ✓ Motor listo           4,2 s
 ──────────────────────────────────────────────────
-✓ Daemon listo en 8,0 s · pid 6148
+✓ Daemon listo en 7,6 s · pid 7320
 ```
 
-Si el plazo del calentamiento vence o el calentamiento falla, el daemon sigue en marcha: la etapa queda `○ Calentamiento · <motivo>` con un `⚠` debajo (igual con y sin `--json`) y el cierre es `✓ Daemon en marcha en <total> · pid N`; `daemon status` dice cuándo está listo. Si había un daemon residual degradado, antes aparece la etapa `Parada` con su `⚠`. Con un daemon sano, `daemon start` no toca nada, no tiene etapas y `--json` devuelve `already_running`:
+Si el plazo del calentamiento vence o el calentamiento falla, el daemon sigue en marcha: la etapa queda `○ Calentando el motor… · <motivo>` con un `⚠` debajo (igual con y sin `--json`) y el cierre es `✓ Daemon en marcha en <total> · pid N`; `daemon status` dice cuándo está listo. Si había un daemon residual degradado, antes aparece la etapa `Deteniendo el daemon…` con su `⚠`. Con un daemon sano, `daemon start` no toca nada, no tiene etapas y `--json` devuelve `already_running`:
 
 ```
 Daemon · 127.0.0.1:8765
-✓ El daemon ya estaba en marcha · pid 6148
+✓ El daemon ya estaba en marcha · pid 7320
 ```
 
 Las duraciones son orientativas. Con `--json`, stderr lleva lo mismo y stdout el envelope, con `context` (`addr`, `warm_voice`, `auto_restart`). Si falla, sale con un código que nombra la causa y no deja proceso ni PID file. Luego `daemon status` escribe por stdout una línea como `Daemon: en marcha (pid 1234, puerto 8765, motor listo).`, `Daemon: en marcha, pero no responde: <motivo>.` o `Daemon: detenido.`; en `--json`, estado `running`/`stopped` + `warm` (`warming`/`warm`/`warm_failed`).
@@ -1555,13 +1567,13 @@ Daemon · 127.0.0.1:8765
 Parada → Arranque
 
 Parada
-  [1/3] ○ Parada del daemon · no había ningún daemon en marcha
+  [1/3] ○ Deteniendo el daemon…        · no había ningún daemon en marcha
 Arranque
-  [2/3] ✓ Arranque           3,5 s
-  [3/3] ✓ Calentamiento      4,0 s
+  [2/3] ✓ Daemon iniciado        3,4 s
+  [3/3] ✓ Motor listo            4,8 s
 ──────────────────────────────────────────────────
-✓ Daemon reiniciado en 7,5 s · pid 5236
-  Parada 0,0 s · Arranque 7,5 s
+✓ Daemon reiniciado en 8,1 s · pid 5236
+  Parada 0,0 s · Arranque 8,1 s
 ```
 
 ### Uso con daemon
@@ -1590,14 +1602,14 @@ ai-voice-interconnector speech say --text "Hola" --voice mi_voz --no-daemon
 **Qué esperar** con el daemon activo: `speech say` omite la carga del modelo y
 la síntesis empieza de inmediato. Mientras sintetiza, el daemon mantiene viva la
 conexión con latidos NDJSON (ver [docs/CLI/CONTRACT.md](docs/CLI/CONTRACT.md#transporte-streaming-ndjson-y-presupuesto-de-inactividad));
-el cliente muestra cada etapa con su tiempo (traduciendo, sintetizando) y, mientras la síntesis espera, lo dice en la misma línea viva sin cerrarla como hecha: «Esperando turno para sintetizar…», «Calentando el motor…» o «Cargando la voz…» (cuando el motor arranca la voz, por ejemplo al cambiar de voz); y, en cuanto suena la primera muestra, «Reproduciendo…»: el daemon envía el audio en eventos `audio` del mismo flujo, que el cliente reproduce según llegan. La salida es la del modo directo, con la ruta `daemon` en la cabecera, sin ruta de archivo y por stderr:
+el cliente muestra cada etapa con su tiempo (traduciendo, sintetizando) y, mientras la síntesis espera, lo dice en el detalle de la misma fila `Sintetizando…`, sin cerrarla como hecha: `· esperando turno`, `· calentando el motor` o `· cargando la voz` (cuando el motor arranca la voz, por ejemplo al cambiar de voz); y, en cuanto suena la primera muestra, la fila `Reproduciendo…`: el daemon envía el audio en eventos `audio` del mismo flujo, que el cliente reproduce según llegan. La salida es la del modo directo, con la ruta `daemon` en la cabecera, sin ruta de archivo y por stderr:
 
 ```
 Lectura en voz alta es · voz default · daemon
-  [1/2] ✓ Síntesis      4,5 s · primer audio 1,0 s
-  [2/2] ✓ Reproducción  5,0 s · en paralelo con la síntesis
+  [1/2] ✓ Audio sintetizado  4,0 s · primer audio 1,1 s
+  [2/2] ✓ Audio reproducido  4,8 s · en paralelo con la síntesis
 ──────────────────────────────────────────────────
-✓ Reproducción completada en 6,0 s · primer audio 1,0 s
+✓ Reproducción completada en 6,1 s · primer audio 1,1 s
 ```
 
 Con `--json`, se emiten las dos cosas: stderr lleva las mismas líneas de arriba y stdout el envelope

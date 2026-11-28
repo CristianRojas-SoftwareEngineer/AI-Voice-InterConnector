@@ -149,7 +149,7 @@ El motor ya cuenta con los componentes necesarios:
 | **Rango de `--duration`** | `--duration=0` falla con exit 2 (`usage_error`); valores `> 30` fallan con exit 2 (`audio_too_long`). La duración es un objetivo de captura, no una cantidad exacta de muestras. Micrófono >30 s a `capture_rate` Hz (48 kHz con `--denoise`, 24 kHz sin él) se recorta; una captura más corta no se rellena. |
 | **Grabación push-to-talk** | En terminal interactiva (TTY), `--mic` sin `--duration` debe iniciar grabación push-to-talk (hasta pulsar Enter o el menor techo entre 30 s y `AVI_PUSH_TO_TALK_MAX_SECS`). El techo de entorno se valida antes de abrir el dispositivo. |
 | **Micrófono sin terminal** | En entorno no interactivo (no-TTY), `--mic` sin `--duration` debe abortar antes de resolver destino o abrir el micrófono con exit 2 (`usage_error`). |
-| **Etapa de captura** | Al iniciar la grabación de micrófono, se debe mostrar por `stderr` la etapa `capturing` (con terminal, `● Grabando m:ss / m:ss` con medidor de nivel; sin ella, `Grabando (máximo m:ss)…`), nunca permanecer en espera silenciosa. Si la grabación no contiene voz (el tramo de 100 ms más fuerte no supera −43 dBFS), se avisa sin interrumpir el comando. |
+| **Etapa de captura** | Al iniciar la grabación de micrófono, se debe mostrar por `stderr` la etapa `capturing` (con terminal, `● Grabando…  <t> · máximo m:ss · <medidor>` con el `●` en rojo; sin ella, `● Grabando… · máximo m:ss`), nunca permanecer en espera silenciosa. Si la grabación no contiene voz (el tramo de 100 ms más fuerte no supera −43 dBFS), se avisa sin interrumpir el comando. |
 | **Captura vacía** | Si la captura de micrófono entrega cero muestras, debe salir con exit 2 (`empty_audio`); no se detecta ni rechaza silencio. |
 | **Dispositivo de entrada** | Si el sistema no tiene dispositivo de entrada predeterminado, debe salir con exit 3 (`no_input_device`); si no tiene backend de audio, con exit 3 (`audio_backend_unavailable`); si el dispositivo de entrada falla por otra causa (sin permisos, error de backend `cpal` al abrir o durante la captura), con exit 10 (`transcription_failed`). |
 | **Ruta daemon** | En la ruta daemon, archivo envía sus bytes WAV originales y mic envía un WAV mono/int16 (48 kHz con `--denoise`, 24 kHz sin él) codificado una vez desde PCM; ambos usan `audio_b64` en el `POST /voices/clone` existente. |
@@ -352,7 +352,7 @@ async fn clone_via_daemon(
     denoise: bool,
     progress: &mut PhaseProgress,
 ) -> Result<(String, String, bool), CliError> {
-    progress.phase("cloning", CLONE_PHASES.cloning); // «Clonando voz… (puede tardar varios minutos)», el mismo texto que la ruta directa
+    progress.phase("cloning", CLONE_PHASES.cloning); // fila «Clonando la voz…» con el detalle «puede tardar varios minutos», la misma que la ruta directa
     let audio_b64 = base64::engine::general_purpose::STANDARD.encode(audio_bytes);
     let mut payload = serde_json::json!({
         "name": name,

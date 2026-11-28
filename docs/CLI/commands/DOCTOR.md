@@ -71,7 +71,7 @@ Sin `--json`, todas las comprobaciones salen por stdout, bajo la cabecera `Diagn
 
 El veredicto sale por **stderr** en los dos modos, y `--json` solo cambia stdout. Sin fallos escribe `✓ Diagnóstico sin problemas.` (solo sin `--repair`). Con fallos escribe `Error: N comprobaciones fallan.` seguido de `Solución:`, que reúne las órdenes de las comprobaciones fallidas que tienen indicación (sin repetirlas y en el orden del informe), por ejemplo ``Solución: Ejecuta `ai-voice-interconnector doctor --repair`; ejecuta `ai-voice-interconnector setup`.``; si ninguna trae orden, la solución es `Revisa las comprobaciones marcadas con ✗ en el diagnóstico.`. En `--json` stdout lleva solo el reporte, y en los dos modos el comando sale con 1.
 
-`doctor --repair` escribe la cabecera `Reparación de los restos pendientes`, ejecuta su etapa única `repairing` («Reparando los restos…»), cierra con `✓ Reparación completada en <total>` y, en este orden, después imprime las comprobaciones por stdout y por último el separador y el `Error:` con su `Solución:` si algo sigue fallando. Con una sola etapa, la línea `✓` de la etapa no se escribe: queda solo el cierre.
+`doctor --repair` escribe la cabecera `Reparación de los restos pendientes`, ejecuta su etapa única `repairing` («Borrando los restos…» y, al terminar, `Restos borrados`), cierra con `✓ Reparación completada en <total>` y, en este orden, después imprime las comprobaciones por stdout y por último el separador y el `Error:` con su `Solución:` si algo sigue fallando. Con una sola etapa, la línea `✓` de la etapa no se escribe: queda solo el cierre.
 
 ---
 
@@ -396,7 +396,7 @@ y stderr, que sin terminal anuncia la etapa:
 
 ```
 Reparación de los restos pendientes
-● Reparando los restos…
+● Borrando los restos…
 ✓ Reparación completada en 0,0 s
 ──────────────────────────────────────────────────
 Error: 3 comprobaciones fallan.
