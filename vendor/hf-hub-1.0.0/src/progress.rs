@@ -294,6 +294,13 @@ pub enum DownloadEvent {
         bytes_completed: u64,
         /// Total bytes for the in-flight xet batch.
         total_bytes: u64,
+        // Patch: campo propio con los bytes recibidos por red del lote xet.
+        /// Bytes recibidos por red hasta ahora en el lote xet. Van por delante de
+        /// `bytes_completed`, que cuenta lo ya escrito en orden a disco.
+        transfer_bytes_completed: u64,
+        // Patch: campo propio con los bytes de red conocidos del lote xet.
+        /// Bytes de red conocidos del lote; crece mientras se descubren los términos.
+        transfer_bytes: u64,
         /// Download rate in bytes/sec. `None` until enough samples accumulate.
         bytes_per_sec: Option<f64>,
     },

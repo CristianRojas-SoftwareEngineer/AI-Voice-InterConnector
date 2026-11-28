@@ -1536,18 +1536,23 @@ pub trait TransferObserver: Send + Sync {
 /// `hf-hub` emite por el mismo canal el `Start` del snapshot (suma de tamaños de
 /// todos los archivos, tras sus HEAD) y después un `Start` por cada archivo que
 /// no va por xet; los `Progress` traen bytes absolutos por archivo, y
-/// `AggregateProgress` trae bytes de red para el lote xet. Por eso el total se
-/// toma del primer `Start` (o, si llega a 0, de la suma por archivo), lo
-/// completado visible es la suma del último `bytes_completed` por archivo
-/// transferido y los eventos agregados se reservan como latidos del watchdog.
-/// Un archivo en caché (`Complete` sin `Started`/`InProgress`) no cuenta como
-/// transferido.
+/// `AggregateProgress` trae, por grupo xet, lo escrito a disco, el tamaño y lo
+/// recibido por red. En xet lo escrito avanza en orden y va por detrás de lo
+/// recibido (el prefetch retiene hasta ~1 GB), así que se congela mientras el
+/// escritor espera un bloque y salta después. Por eso el total se toma del
+/// primer `Start` (o, si llega a 0, de la suma por archivo) y lo completado
+/// visible es la suma del último `bytes_completed` por archivo transferido más,
+/// por cada grupo, lo recibido (acotado al tamaño) que excede a lo escrito. Se
+/// acota al total, no retrocede y el mismo valor alimenta el latido del
+/// watchdog. Un archivo en caché (`Complete` sin `Started`/`InProgress`) no
+/// cuenta como transferido.
 #[derive(Default)]
 struct TransferTracker {
     snapshot_total: Option<u64>,
     per_file: std::collections::HashMap<String, (u64, u64, bool)>,
-    heartbeat_files: std::collections::HashMap<String, u64>,
-    heartbeat_groups: std::collections::HashMap<u64, u64>,
+    /// Por `group_id`: escrito (`bytes_completed`), tamaño (`total_bytes`) y
+    /// recibido por red (`transfer_bytes_completed`).
+    groups: std::collections::HashMap<u64, (u64, u64, u64)>,
     last: Option<(u64, u64)>,
 }
 
@@ -1568,18 +1573,37 @@ impl TransferTracker {
                     entry.2 = entry.2 || transferred;
                 }
             }
+            ProgressEvent::Download(DownloadEvent::AggregateProgress {
+                group_id,
+                bytes_completed,
+                total_bytes,
+                transfer_bytes_completed,
+                ..
+            }) => {
+                self.groups.insert(
+                    *group_id,
+                    (*bytes_completed, *total_bytes, *transfer_bytes_completed),
+                );
+            }
             _ => return None,
         }
-        let completed = self
+        let written: u64 = self
             .per_file
             .values()
             .filter(|(_, _, transferred)| *transferred)
             .map(|(done, _, _)| done)
             .sum();
+        let ahead: u64 = self
+            .groups
+            .values()
+            .map(|(written, size, received)| received.min(size).saturating_sub(*written))
+            .sum();
         let total = match self.snapshot_total {
             Some(total) if total > 0 => total,
             _ => self.per_file.values().map(|(_, total, _)| total).sum(),
         };
+        let previous = self.last.map_or(0, |(completed, _)| completed);
+        let completed = (written + ahead).min(total).max(previous);
         let current = (completed, total);
         if self.last == Some(current) {
             return None;
@@ -1590,8 +1614,9 @@ impl TransferTracker {
 }
 
 /// Handler de `hf-hub` que pasa cada evento por el `TransferTracker` y avisa
-/// al observador cuando el progreso cambia. Los eventos agregados de xet también
-/// generan latidos aunque el avance por archivo no cambie.
+/// al observador cuando el progreso visible cambia. Cada cambio es también un
+/// latido del watchdog, así que avanzar solo los bytes recibidos por red (con
+/// lo escrito a disco detenido) mantiene viva la descarga.
 struct TrackerHandler {
     tracker: std::sync::Mutex<TransferTracker>,
     observer: Arc<dyn TransferObserver>,
@@ -1609,43 +1634,7 @@ impl hf_hub::progress::ProgressHandler for TrackerHandler {
             // Mantener el orden del cálculo y de la notificación: los eventos
             // pueden llegar desde tareas distintas y la barra no debe retroceder.
             self.observer.update(completed, total);
-        }
-        match event {
-            hf_hub::progress::ProgressEvent::Download(
-                hf_hub::progress::DownloadEvent::AggregateProgress {
-                    group_id,
-                    bytes_completed,
-                    total_bytes,
-                    ..
-                },
-            ) => {
-                let previous = tracker.heartbeat_groups.entry(*group_id).or_default();
-                if *bytes_completed > *previous {
-                    self.observer.heartbeat(*bytes_completed, *total_bytes);
-                }
-                *previous = *bytes_completed;
-            }
-            hf_hub::progress::ProgressEvent::Download(
-                hf_hub::progress::DownloadEvent::Progress { files },
-            ) => {
-                for file in files {
-                    if file.status == hf_hub::progress::FileStatus::Complete
-                        && !tracker.heartbeat_files.contains_key(&file.filename)
-                    {
-                        continue;
-                    }
-                    let previous = tracker
-                        .heartbeat_files
-                        .entry(file.filename.clone())
-                        .or_default();
-                    if file.bytes_completed > *previous {
-                        self.observer
-                            .heartbeat(file.bytes_completed, file.total_bytes);
-                    }
-                    *previous = file.bytes_completed;
-                }
-            }
-            _ => {}
+            self.observer.heartbeat(completed, total);
         }
     }
 }
@@ -1861,49 +1850,92 @@ mod tests {
         }
     }
 
-    #[test]
-    fn repeated_aggregate_samples_do_not_emit_heartbeats() {
-        use hf_hub::progress::{DownloadEvent, ProgressHandler};
-        let observer = Arc::new(RecordedTransfers::default());
-        let handler = TrackerHandler {
-            tracker: Mutex::new(TransferTracker::default()),
-            observer: observer.clone(),
-        };
-        for completed in [0, 0, 100, 100, 101] {
-            handler.on_progress(&download(DownloadEvent::AggregateProgress {
-                group_id: 1,
-                bytes_completed: completed,
-                total_bytes: 200,
-                bytes_per_sec: None,
-            }));
-        }
-        assert_eq!(
-            *observer.heartbeats.lock().unwrap(),
-            [(100, 200), (101, 200)]
-        );
-        assert!(observer.updates.lock().unwrap().is_empty());
+    /// Muestra agregada de un grupo xet: lo escrito a disco y lo recibido por red.
+    fn aggregate(
+        group_id: u64,
+        written: u64,
+        size: u64,
+        received: u64,
+    ) -> hf_hub::progress::ProgressEvent {
+        download(hf_hub::progress::DownloadEvent::AggregateProgress {
+            group_id,
+            bytes_completed: written,
+            total_bytes: size,
+            transfer_bytes_completed: received,
+            transfer_bytes: size,
+            bytes_per_sec: None,
+        })
+    }
+
+    fn start(total_bytes: u64) -> hf_hub::progress::ProgressEvent {
+        download(hf_hub::progress::DownloadEvent::Start {
+            total_files: 1,
+            total_bytes,
+        })
     }
 
     #[test]
-    fn independent_sources_emit_only_new_bytes() {
-        use hf_hub::progress::{DownloadEvent, ProgressHandler};
+    fn received_bytes_alone_keep_the_heartbeat_alive() {
+        use hf_hub::progress::ProgressHandler;
         let observer = Arc::new(RecordedTransfers::default());
         let handler = TrackerHandler {
             tracker: Mutex::new(TransferTracker::default()),
             observer: observer.clone(),
         };
-        for (group_id, completed) in [(1, 100), (2, 50), (1, 100), (2, 51), (1, 10), (1, 11)] {
-            handler.on_progress(&download(DownloadEvent::AggregateProgress {
-                group_id,
-                bytes_completed: completed,
-                total_bytes: 200,
-                bytes_per_sec: None,
-            }));
+        handler.on_progress(&start(200));
+        for received in [0, 0, 100, 100, 101] {
+            handler.on_progress(&aggregate(1, 0, 200, received));
         }
         assert_eq!(
             *observer.heartbeats.lock().unwrap(),
-            [(100, 200), (50, 200), (51, 200), (11, 200)]
+            [(0, 200), (100, 200), (101, 200)]
         );
+        assert_eq!(
+            *observer.updates.lock().unwrap(),
+            [(0, 200), (100, 200), (101, 200)]
+        );
+    }
+
+    #[test]
+    fn groups_add_up_and_never_go_backwards() {
+        use hf_hub::progress::ProgressHandler;
+        let observer = Arc::new(RecordedTransfers::default());
+        let handler = TrackerHandler {
+            tracker: Mutex::new(TransferTracker::default()),
+            observer: observer.clone(),
+        };
+        handler.on_progress(&start(200));
+        for (group_id, received) in [(1, 100), (2, 50), (1, 100), (2, 51), (1, 10), (1, 11)] {
+            handler.on_progress(&aggregate(group_id, 0, 200, received));
+        }
+        assert_eq!(
+            *observer.heartbeats.lock().unwrap(),
+            [(0, 200), (100, 200), (150, 200), (151, 200)]
+        );
+    }
+
+    /// Un archivo xet de 1 000 bytes: lo recibido por red va por delante de lo
+    /// escrito y el visible sigue al mayor de los dos sin pasar del tamaño.
+    #[test]
+    fn received_bytes_lead_the_written_ones_in_the_visible_progress() {
+        let mut tracker = TransferTracker::default();
+        tracker.apply(&start(1_000));
+        let mut visible = Vec::new();
+        for (written, received) in [(0, 300), (0, 600), (600, 900), (1_000, 1_000)] {
+            let events = [
+                aggregate(1, written, 1_000, received),
+                download(hf_hub::progress::DownloadEvent::Progress {
+                    files: vec![file("model.safetensors", written, 1_000)],
+                }),
+            ];
+            visible.extend(
+                events
+                    .iter()
+                    .filter_map(|e| tracker.apply(e))
+                    .map(|(completed, _)| completed),
+            );
+        }
+        assert_eq!(visible, [300, 600, 900, 1_000]);
     }
 
     #[test]
@@ -1920,6 +1952,7 @@ mod tests {
             total_bytes: 100,
             status,
         };
+        handler.on_progress(&start(300));
         for files in [
             vec![sample("cached", 100, FileStatus::Complete)],
             vec![sample("a", 0, FileStatus::Started)],
@@ -1932,7 +1965,7 @@ mod tests {
         }
         assert_eq!(
             *observer.heartbeats.lock().unwrap(),
-            [(1, 100), (2, 100), (100, 100)]
+            [(0, 300), (1, 300), (3, 300), (102, 300)]
         );
     }
 
@@ -1944,26 +1977,13 @@ mod tests {
             tracker: Mutex::new(TransferTracker::default()),
             observer: observer.clone(),
         };
-        let start = || {
-            download(DownloadEvent::Start {
-                total_files: 1,
-                total_bytes: 100,
-            })
-        };
-        let group = || {
-            download(DownloadEvent::AggregateProgress {
-                group_id: 7,
-                bytes_completed: 10,
-                total_bytes: 100,
-                bytes_per_sec: None,
-            })
-        };
-        handler.on_progress(&start());
+        let group = || aggregate(7, 0, 100, 10);
+        handler.on_progress(&start(100));
         handler.on_progress(&group());
         handler.on_progress(&download(DownloadEvent::Progress {
             files: vec![file("a", 5, 100)],
         }));
-        handler.on_progress(&start());
+        handler.on_progress(&start(100));
         handler.on_progress(&group());
         handler.on_progress(&download(DownloadEvent::Progress {
             files: vec![file("a", 5, 100)],
@@ -1976,7 +1996,7 @@ mod tests {
         }));
         assert_eq!(
             *observer.heartbeats.lock().unwrap(),
-            [(10, 100), (5, 100), (3, 100)]
+            [(0, 100), (10, 100), (15, 100)]
         );
     }
 
@@ -2009,6 +2029,8 @@ mod tests {
                 group_id: 1,
                 bytes_completed: 500_000_000,
                 total_bytes: WEIGHTS,
+                transfer_bytes_completed: 800_000_000,
+                transfer_bytes: WEIGHTS,
                 bytes_per_sec: None,
             }),
             download(Progress {
@@ -2021,6 +2043,8 @@ mod tests {
                 group_id: 1,
                 bytes_completed: WEIGHTS,
                 total_bytes: WEIGHTS,
+                transfer_bytes_completed: WEIGHTS,
+                transfer_bytes: WEIGHTS,
                 bytes_per_sec: None,
             }),
             download(Complete),

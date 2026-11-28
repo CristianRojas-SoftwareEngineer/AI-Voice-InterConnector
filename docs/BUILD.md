@@ -512,6 +512,16 @@ y publicar una revisión nueva.
   pueden distinguir y el progreso agregado se mezcla; la prueba
   `concurrent_download_groups_have_distinct_ids` fija que las identidades no se
   repiten.
+- **Qué cambia (bytes de red en la descarga xet):**
+  `spawn_download_progress_poller` (`vendor/hf-hub-*/src/xet.rs`) rellena en
+  `DownloadEvent::AggregateProgress` (`vendor/hf-hub-*/src/progress.rs`) los
+  campos `transfer_bytes_completed` (bytes recibidos por red) y `transfer_bytes`
+  (bytes de red conocidos del lote). `bytes_completed` solo cuenta lo escrito en
+  orden a disco, que puede ir hasta ~1 GB por detrás de lo recibido; con los
+  bytes de red, el progreso visible y el latido del watchdog siguen a la red y no
+  al escritor. La prueba
+  `received_bytes_lead_the_written_ones_in_the_visible_progress`
+  (`crates/avi-store/src/lib.rs`) fija el cálculo.
 - **Licencia y avisos:** la copia incluye el texto de Apache-2.0
   (`LICENSE-APACHE`) y marca con `// Patch:` cada comentario o código
   modificado en los archivos tocados (`vendor/hf-hub-*/src/cache/storage.rs`,

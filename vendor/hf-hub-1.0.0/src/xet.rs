@@ -155,6 +155,9 @@ fn spawn_download_progress_poller(
                 group_id,
                 bytes_completed: report.total_bytes_completed,
                 total_bytes: report.total_bytes,
+                // Patch: la muestra expone también los bytes recibidos por red.
+                transfer_bytes_completed: report.total_transfer_bytes_completed,
+                transfer_bytes: report.total_transfer_bytes,
                 bytes_per_sec: report.total_bytes_completion_rate,
             });
 

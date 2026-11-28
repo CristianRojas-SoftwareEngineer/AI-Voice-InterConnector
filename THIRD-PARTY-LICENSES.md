@@ -70,7 +70,8 @@ construcción del motor y la descarga de modelos se documentan en `docs/BUILD.md
   1.0.0 bajo **Apache-2.0** (`vendor/hf-hub-1.0.0/LICENSE-APACHE`), con
   modificaciones propias señaladas en el código con `// Patch:`: punteros de
   caché por enlace duro en Windows, cliente que no envía credenciales y un
-  identificador de grupo de descarga en los eventos de progreso (`src/xet.rs` y
+  identificador de grupo de descarga en los eventos de progreso y los bytes
+  recibidos por red en el progreso agregado de la descarga xet (`src/xet.rs` y
   `src/progress.rs`). El detalle figura en `docs/BUILD.md`.
 - **`alsa-sys` vendorizado** (`vendor/alsa-sys-0.4.0`, solo Linux): copia del
   crate `alsa-sys` 0.4.0 bajo **MIT** (`vendor/alsa-sys-0.4.0/LICENSE`),
