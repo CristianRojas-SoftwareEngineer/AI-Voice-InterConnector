@@ -1329,7 +1329,7 @@ fn phase_durations(snapshot: &Snapshot) -> Vec<(&'static str, Duration)> {
         .phases
         .iter()
         .enumerate()
-        .map(|(index, phase)| (phase.short, bounds[index + 1] - bounds[index]))
+        .map(|(index, phase)| (phase.title, bounds[index + 1] - bounds[index]))
         .collect()
 }
 
@@ -1343,7 +1343,7 @@ fn phase_breakdown(snapshot: &Snapshot) -> Option<String> {
     Some(
         durations
             .iter()
-            .map(|(short, elapsed)| format!("{short} {}", fmt::duration(*elapsed)))
+            .map(|(title, elapsed)| format!("{title} {}", fmt::duration(*elapsed)))
             .collect::<Vec<_>>()
             .join(&format!(" {DOT} ")),
     )
@@ -1410,19 +1410,16 @@ mod tests {
             PhaseSpec {
                 id: "input",
                 title: "Entrada",
-                short: "Entrada",
                 stages: vec![&stage::CAPTURING],
             },
             PhaseSpec {
                 id: "text",
                 title: "Texto",
-                short: "Texto",
                 stages: vec![&stage::TRANSCRIBING, &stage::TRANSLATING],
             },
             PhaseSpec {
                 id: "voice",
-                title: "Voz · streaming",
-                short: "Voz",
+                title: "Voz",
                 stages: vec![&stage::SYNTHESIZING, &stage::PLAYING],
             },
         ])
@@ -1602,7 +1599,7 @@ mod tests {
             "        ⚠ traducción con baja confianza.",
             "  [3/5] ✓ Texto traducido    <t>",
             "        │ Traducción: Hello, my name is Cristian.",
-            "Voz · streaming",
+            "Voz",
             "  [4/5] ● Sintetizando…",
             "  [5/5] ● Reproduciendo…",
             "  [4/5] ✓ Audio sintetizado  <t> · primer audio <t>",
@@ -1681,8 +1678,7 @@ mod tests {
         let _g = report::test_guard();
         report::declare(Pipeline::new(vec![PhaseSpec {
             id: "voice",
-            title: "Voz · streaming",
-            short: "Voz",
+            title: "Voz",
             stages: vec![&stage::SYNTHESIZING, &stage::PLAYING],
         }]));
         line::context("Lectura en voz alta es · voz default");
@@ -1753,13 +1749,11 @@ mod tests {
             PhaseSpec {
                 id: "text",
                 title: "Texto",
-                short: "Texto",
                 stages: vec![&stage::TRANSLATING],
             },
             PhaseSpec {
                 id: "save",
                 title: "Guardado",
-                short: "Guardado",
                 stages: vec![&stage::SAVING_AUDIO],
             },
         ]));
@@ -1930,7 +1924,6 @@ mod tests {
         report::declare(Pipeline::new(vec![PhaseSpec {
             id: "stop",
             title: "Parada",
-            short: "Parada",
             stages: vec![&stage::STOPPING, &stage::STARTING],
         }]));
         let progress = PhaseProgress::for_test(None, false);
@@ -2067,7 +2060,6 @@ mod tests {
         report::declare(Pipeline::new(vec![PhaseSpec {
             id: "models",
             title: "Modelos",
-            short: "Modelos",
             stages: vec![&stage::DOWNLOADING, &stage::DOWNLOADING],
         }]));
         let names = ["parakeet-tdt-v3", "qwen3-tts-0.6b-base"].map(String::from);
@@ -2378,7 +2370,6 @@ mod tests {
         report::declare(Pipeline::new(vec![PhaseSpec {
             id: "models",
             title: "Modelos",
-            short: "Modelos",
             stages: vec![&stage::DOWNLOADING; 5],
         }]));
         let names = FIVE.map(String::from);
@@ -2395,7 +2386,6 @@ mod tests {
         report::declare(Pipeline::new(vec![PhaseSpec {
             id: "models",
             title: "Modelos",
-            short: "Modelos",
             stages,
         }]));
         report::declare_items(&stage::DOWNLOADING, &FIVE.map(String::from));

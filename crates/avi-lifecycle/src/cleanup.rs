@@ -820,7 +820,6 @@ pub async fn run_with_progress(
             avi_term::report::PhaseSpec {
                 id: "cleanup",
                 title: "Limpieza",
-                short: "Limpieza",
                 stages,
             },
         ]));

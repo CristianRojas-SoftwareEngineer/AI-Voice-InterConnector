@@ -11963,7 +11963,7 @@ fn say_daemon_renders_phases_and_keeps_stderr_with_json() {
     for expected in [
         "Texto",
         "  [1/3] ✓ Texto traducido    <t>",
-        "Voz · streaming",
+        "Voz",
         "  [2/3] ✓ Audio sintetizado  <t>",
         "  [3/3] ✓ Audio reproducido  <t>",
         "✓ Reproducción completada en <t> · primer audio <t>",
@@ -12065,7 +12065,7 @@ fn dub_daemon_renders_phases_and_keeps_stderr_with_json() {
         "        │ Transcripción: hola",
         "  [3/5] ✓ Texto traducido    <t>",
         "        │ Traducción: hello",
-        "Voz · streaming",
+        "Voz",
         "  [4/5] ✓ Audio sintetizado  <t>",
         "  [5/5] ✓ Audio reproducido  <t>",
         "✓ Doblaje completado en <t> · primer audio <t>",

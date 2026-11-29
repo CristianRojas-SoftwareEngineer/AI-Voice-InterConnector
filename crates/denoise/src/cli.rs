@@ -878,7 +878,6 @@ pub fn process_batch(items: &[ResolvedItem], params: &BatchParams) -> BatchOutco
     avi_term::report::declare(Pipeline::new(vec![PhaseSpec {
         id: "files",
         title: "Limpieza",
-        short: "Limpieza",
         stages: vec![&stage::DENOISING; total_items],
     }]));
     // Los archivos anclan su fila con su nombre y el núcleo reserva su ancho.

@@ -559,7 +559,6 @@ mod tests {
         report::declare(Pipeline::new(vec![PhaseSpec {
             id: "text",
             title: "Texto",
-            short: "Texto",
             stages: vec![&stage::TRANSCRIBING, &stage::TRANSLATING],
         }]));
         let progress = crate::progress::PhaseProgress::for_test(None, false);
@@ -632,13 +631,11 @@ mod tests {
                 PhaseSpec {
                     id: "input",
                     title: "Entrada",
-                    short: "Entrada",
                     stages: vec![&stage::CAPTURING],
                 },
                 PhaseSpec {
                     id: "voice",
                     title: "Voz",
-                    short: "Voz",
                     stages: vec![&stage::SYNTHESIZING],
                 },
             ])
@@ -655,7 +652,6 @@ mod tests {
         report::declare(Pipeline::new(vec![PhaseSpec {
             id: "only",
             title: "Única",
-            short: "Única",
             stages: vec![&stage::CAPTURING],
         }]));
         context("Una fase");

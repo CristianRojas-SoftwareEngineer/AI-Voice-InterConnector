@@ -60,10 +60,9 @@ pub struct ContextRecord {
 pub struct PhaseSpec {
     /// Identificador de máquina, por ejemplo `input`, `text`, `voice` o `save`.
     pub id: &'static str,
-    /// Título de la fase, por ejemplo `Voz · streaming`.
+    /// Nombre de la fase, por ejemplo `Voz`: se pinta como título, en el mapa
+    /// de fases y en el desglose final.
     pub title: &'static str,
-    /// Nombre corto para el mapa y el desglose, por ejemplo `Voz`.
-    pub short: &'static str,
     /// Etapas numeradas de la fase, en orden.
     pub stages: Vec<&'static Stage>,
 }
@@ -467,7 +466,7 @@ impl Report {
             .as_ref()?
             .phases
             .iter()
-            .map(|phase| phase.short)
+            .map(|phase| phase.title)
             .collect::<Vec<_>>()
             .join(" → ");
         self.map_printed = true;
@@ -800,13 +799,11 @@ mod tests {
             PhaseSpec {
                 id: "input",
                 title: "Entrada",
-                short: "Entrada",
                 stages: vec![&stage::CAPTURING],
             },
             PhaseSpec {
                 id: "voice",
-                title: "Voz · streaming",
-                short: "Voz",
+                title: "Voz",
                 stages: vec![&stage::SYNTHESIZING, &stage::PLAYING],
             },
         ])
@@ -868,7 +865,6 @@ mod tests {
         declare(Pipeline::new(vec![PhaseSpec {
             id: "save",
             title: "Guardado",
-            short: "Guardado",
             stages: vec![&stage::SAVING_AUDIO],
         }]));
         let progress = PhaseProgress::for_test(Some("1"), false);
@@ -905,7 +901,6 @@ mod tests {
         declare(Pipeline::new(vec![PhaseSpec {
             id: "files",
             title: "Limpieza",
-            short: "Limpieza",
             stages: vec![&stage::DENOISING, &stage::DENOISING, &stage::DENOISING],
         }]));
         let names = ["uno.wav", "dos.wav", "tres.wav"].map(String::from);
@@ -940,7 +935,6 @@ mod tests {
         declare(Pipeline::new(vec![PhaseSpec {
             id: "setup",
             title: "Preparación",
-            short: "Preparación",
             stages: vec![&stage::PURGING, &stage::DOWNLOADING, &stage::DOWNLOADING],
         }]));
         let names = ["parakeet-tdt-v3", "qwen3-tts-0.6b-base"].map(String::from);
@@ -956,7 +950,6 @@ mod tests {
         declare(Pipeline::new(vec![PhaseSpec {
             id: "update",
             title: "Actualización",
-            short: "Actualización",
             stages: vec![&stage::DOWNLOADING, &stage::VERIFYING],
         }]));
         assert!(!lock().layout().numbered());

@@ -1766,18 +1766,8 @@ fn text_value(value: impl Into<String>) -> ContextValue {
 }
 
 /// Fase del recorrido declarado de un comando.
-fn phase_spec(
-    id: &'static str,
-    title: &'static str,
-    short: &'static str,
-    stages: Vec<&'static Stage>,
-) -> PhaseSpec {
-    PhaseSpec {
-        id,
-        title,
-        short,
-        stages,
-    }
+fn phase_spec(id: &'static str, title: &'static str, stages: Vec<&'static Stage>) -> PhaseSpec {
+    PhaseSpec { id, title, stages }
 }
 
 /// Fase `Entrada` de los comandos que parten de un audio: grabación con
@@ -1791,13 +1781,13 @@ fn input_phase(mic: bool, denoise: bool) -> PhaseSpec {
     if denoise {
         stages.push(&stage::DENOISING);
     }
-    phase_spec("input", "Entrada", "Entrada", stages)
+    phase_spec("input", "Entrada", stages)
 }
 
 /// Fase `Texto` con la traducción, solo si el idioma de origen difiere del de
 /// destino; sin traducción el recorrido no la cuenta.
 fn translation_phase(source: &str, target: &str) -> Option<PhaseSpec> {
-    (source != target).then(|| phase_spec("text", "Texto", "Texto", vec![&stage::TRANSLATING]))
+    (source != target).then(|| phase_spec("text", "Texto", vec![&stage::TRANSLATING]))
 }
 
 /// Pares del `context` que describen la fuente de audio: `input` (`mic` o
@@ -2339,12 +2329,7 @@ async fn handle_voice(json_mode: bool, action: VoiceCommands) -> Result<(), CliE
                 progress.discard_stage();
                 avi_term::report::declare(Pipeline::new(vec![
                     input_phase(mic, denoise),
-                    phase_spec(
-                        "voice",
-                        "Voz",
-                        "Voz",
-                        vec![&stage::CLONING, &stage::SAVING_VOICE],
-                    ),
+                    phase_spec("voice", "Voz", vec![&stage::CLONING, &stage::SAVING_VOICE]),
                 ]));
                 // La cabecera va tras validar la invocación y el almacén, y
                 // antes de la confirmación y de cualquier recurso.
@@ -3244,23 +3229,20 @@ struct Synthesized {
 }
 
 /// Recorrido declarado de `speech synthesize`: la traducción, si los idiomas
-/// difieren; la síntesis (con la reproducción si hay `--play`, y entonces la fase
-/// es `Voz · streaming`); y el guardado.
+/// difieren; la síntesis (con la reproducción si hay `--play`), en la fase
+/// `Voz`; y el guardado.
 fn synthesize_pipeline(source: &str, target: &str, play: bool) -> Pipeline {
-    let (title, stages) = if play {
-        (
-            "Voz · streaming",
-            vec![&stage::SYNTHESIZING, &stage::PLAYING],
-        )
+    let stages = if play {
+        vec![&stage::SYNTHESIZING, &stage::PLAYING]
     } else {
-        ("Voz", vec![&stage::SYNTHESIZING])
+        vec![&stage::SYNTHESIZING]
     };
     Pipeline::new(
         translation_phase(source, target)
             .into_iter()
             .chain([
-                phase_spec("voice", title, "Voz", stages),
-                phase_spec("save", "Guardado", "Guardado", vec![&stage::SAVING_AUDIO]),
+                phase_spec("voice", "Voz", stages),
+                phase_spec("save", "Guardado", vec![&stage::SAVING_AUDIO]),
             ])
             .collect(),
     )
@@ -3867,7 +3849,7 @@ async fn handle_speech(json_mode: bool, action: SpeechCommands) -> Result<(), Cl
             // transcripción.
             avi_term::report::declare(Pipeline::new(vec![
                 input_phase(mic, denoise),
-                phase_spec("text", "Texto", "Texto", vec![&stage::TRANSCRIBING]),
+                phase_spec("text", "Texto", vec![&stage::TRANSCRIBING]),
             ]));
             // La cabecera va tras validar la invocación y antes del primer
             // acceso a recursos (modelo, micrófono, daemon): un error de
@@ -4252,7 +4234,6 @@ async fn handle_speech(json_mode: bool, action: SpeechCommands) -> Result<(), Cl
                         .into_iter()
                         .chain([phase_spec(
                             "voice",
-                            "Voz · streaming",
                             "Voz",
                             vec![&stage::SYNTHESIZING, &stage::PLAYING],
                         )])
@@ -4419,13 +4400,8 @@ async fn handle_speech(json_mode: bool, action: SpeechCommands) -> Result<(), Cl
                 }
                 avi_term::report::declare(Pipeline::new(vec![
                     input_phase(mic, denoise),
-                    phase_spec("text", "Texto", "Texto", text_stages),
-                    phase_spec(
-                        "voice",
-                        "Voz · streaming",
-                        "Voz",
-                        vec![&stage::SYNTHESIZING, &stage::PLAYING],
-                    ),
+                    phase_spec("text", "Texto", text_stages),
+                    phase_spec("voice", "Voz", vec![&stage::SYNTHESIZING, &stage::PLAYING]),
                 ]));
                 // La cabecera va tras validar la invocación y antes del primer
                 // acceso a recursos (modelos, micrófono, daemon).
@@ -4870,15 +4846,11 @@ async fn handle_daemon(
                 return Ok(Outcome::Done);
             }
             let degraded = matches!(state, lifecycle::daemon_stop::DaemonState::Degraded(_));
-            let start_phase = phase_spec(
-                "start",
-                "Arranque",
-                "Arranque",
-                vec![&stage::STARTING, &stage::WARMING],
-            );
+            let start_phase =
+                phase_spec("start", "Arranque", vec![&stage::STARTING, &stage::WARMING]);
             avi_term::report::declare(Pipeline::new(if degraded {
                 vec![
-                    phase_spec("stop", "Parada", "Parada", vec![&stage::STOPPING]),
+                    phase_spec("stop", "Parada", vec![&stage::STOPPING]),
                     start_phase,
                 ]
             } else {
@@ -4944,7 +4916,6 @@ async fn handle_daemon(
             let client_addr = lifecycle::daemon_stop::resolve_client_addr(&effective_data_dir()?);
             avi_term::report::declare(Pipeline::new(vec![phase_spec(
                 "stop",
-                "Parada",
                 "Parada",
                 vec![&stage::STOPPING],
             )]));
@@ -5030,13 +5001,8 @@ async fn handle_daemon(
             require_model_provisioned()?;
             let client_addr = lifecycle::daemon_stop::resolve_client_addr(&effective_data_dir()?);
             avi_term::report::declare(Pipeline::new(vec![
-                phase_spec("stop", "Parada", "Parada", vec![&stage::STOPPING]),
-                phase_spec(
-                    "start",
-                    "Arranque",
-                    "Arranque",
-                    vec![&stage::STARTING, &stage::WARMING],
-                ),
+                phase_spec("stop", "Parada", vec![&stage::STOPPING]),
+                phase_spec("start", "Arranque", vec![&stage::STARTING, &stage::WARMING]),
             ]));
             avi_term::line::context_with(
                 &format!("Daemon · {client_addr}"),
@@ -5869,7 +5835,6 @@ async fn handle_self(json_mode: bool, action: SelfSub) -> Result<Outcome, CliErr
             stages.push(&stage::REPLACING);
             avi_term::report::declare(Pipeline::new(vec![phase_spec(
                 "update",
-                "Actualización",
                 "Actualización",
                 stages,
             )]));
@@ -8243,7 +8208,7 @@ mod tests {
         assert_eq!(synthesize_pipeline("es", "es", true).total(), 3);
         assert_eq!(synthesize_pipeline("es", "en", true).total(), 4);
         let play = synthesize_pipeline("es", "es", true);
-        assert_eq!(play.phases[0].title, "Voz · streaming");
+        assert_eq!(play.phases[0].title, "Voz");
         assert_eq!(play.phases[1].id, "save");
         assert_eq!(
             synthesize_pipeline("es", "es", false).phases[0].title,
@@ -8697,7 +8662,6 @@ mod tests {
         let _g = avi_term::report::test_guard();
         avi_term::report::declare(Pipeline::new(vec![phase_spec(
             "start",
-            "Arranque",
             "Arranque",
             vec![&stage::STARTING, &stage::WARMING],
         )]));

@@ -367,7 +367,6 @@ pub async fn run(
         avi_term::report::PhaseSpec {
             id: "uninstall",
             title: "Desinstalación",
-            short: "Desinstalación",
             stages,
         },
     ]));

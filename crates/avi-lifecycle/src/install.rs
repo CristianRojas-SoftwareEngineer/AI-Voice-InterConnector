@@ -720,7 +720,6 @@ pub async fn install(
         avi_term::report::PhaseSpec {
             id: "install",
             title: "Instalación",
-            short: "Instalación",
             stages,
         },
     ]));

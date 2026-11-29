@@ -583,7 +583,6 @@ pub async fn run(store: &avi_store::ModelStore, options: &Options) -> anyhow::Re
     avi_term::report::declare(Pipeline::new(vec![PhaseSpec {
         id: "models",
         title: "Modelos",
-        short: "Modelos",
         stages,
     }]));
     avi_term::report::declare_items(&stage::DOWNLOADING, &plan.models);

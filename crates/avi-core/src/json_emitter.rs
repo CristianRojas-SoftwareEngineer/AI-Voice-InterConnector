@@ -315,7 +315,6 @@ mod tests {
         report::declare(report::Pipeline::new(vec![report::PhaseSpec {
             id: "files",
             title: "Archivos",
-            short: "Archivos",
             stages: vec![&stage::DENOISING, &stage::DENOISING],
         }]));
         report::declare_items(

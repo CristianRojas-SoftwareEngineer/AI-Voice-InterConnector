@@ -1048,7 +1048,7 @@ Texto
         │ los roles que requieren de liderazgo técnico, enfocado en el desarrollo, mantenimiento y evolución de sistemas backend junto a sus respectivas bases de datos.
   [3/5] ✓ Texto traducido    0,4 s
         │ the roles that require technical leadership, focused on the development, maintenance and evolution of backend systems together with their respective databases.
-Voz · streaming
+Voz
   [4/5] ✓ Audio sintetizado  8,3 s · primer audio 2,4 s
   [5/5] ✓ Audio reproducido  9,7 s · en paralelo con la síntesis
 ──────────────────────────────────────────────────
