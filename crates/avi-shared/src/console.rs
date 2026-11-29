@@ -4,10 +4,10 @@
 // Copyright (c) 2026 Cristián Rojas Arredondo.
 // SPDX-License-Identifier: MPL-2.0
 
-//! Consola del proceso: la propiedad de la línea de fase de stderr y los
-//! avisos.
+//! Consola del proceso: los avisos por stderr.
 //!
-//! La implementación vive en `avi_term::line`; este módulo solo la reexporta
-//! para los crates que ya dependían de `avi_shared::console`.
+//! La implementación vive en `avi_term::line`, que cede la superficie que el
+//! indicador tiene abierta antes de escribir; este módulo solo reexporta el
+//! aviso para los crates que dependen de `avi_shared::console`.
 
-pub use avi_term::line::{phase_line_open, set_phase_line_open, take_phase_line, warn};
+pub use avi_term::line::warn;

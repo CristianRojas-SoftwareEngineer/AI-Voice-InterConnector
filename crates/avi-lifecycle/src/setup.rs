@@ -35,6 +35,7 @@ use crate::progress::{
 };
 use crate::LifecycleError;
 use avi_store::TransferObserver;
+use avi_term::download::{DownloadModel, DownloadSample};
 use avi_term::progress::PhaseProgress;
 use avi_term::report::{PhaseSpec, Pipeline};
 use avi_term::stage;
@@ -381,12 +382,16 @@ pub enum ProvisionError {
 /// Provisión compartida por `setup` y `self install`: descarga la selección no
 /// provisionada. No confirma nada ni escribe la selección.
 ///
-/// Es el único punto que conoce la selección pendiente, así que es quien pinta
-/// las descargas en `progress`: una etapa `downloading` por modelo pendiente,
-/// anclada al nombre del modelo, con porcentaje y velocidad reciente en su
-/// detalle y, al terminar, el tamaño y la velocidad media como nota. Devuelve el
-/// total descargado y su duración. El llamador declaró en su recorrido una etapa
-/// `downloading` por cada modelo pendiente y sus nombres como elementos.
+/// Es el único punto que conoce la selección pendiente, así que es quien
+/// entrega a `progress` la tabla de descargas, con el tamaño esperado de cada
+/// modelo según su pin, y una muestra (completado, total, velocidad reciente y
+/// tiempo) por cada latido de espera. Cada modelo pendiente es una etapa
+/// `downloading` anclada a su nombre, y su detalle con porcentaje y velocidad
+/// sirve a los modos de una línea. La nota de la línea terminada (tamaño y
+/// velocidad media) la produce `progress` a partir de la muestra final.
+/// Devuelve el total descargado y su duración. El llamador declaró en su
+/// recorrido una etapa `downloading` por cada modelo pendiente y sus nombres
+/// como elementos.
 pub async fn provision(
     store: &avi_store::ModelStore,
     provisioner: &impl Provisioner,
@@ -406,10 +411,24 @@ pub async fn provision(
         return Ok(out);
     }
 
+    let models: Vec<DownloadModel<'_>> = pending
+        .iter()
+        .map(|name| DownloadModel {
+            name,
+            expected_bytes: avi_shared::paths::MODEL_REVISIONS
+                .iter()
+                .find(|pin| pin.name == *name)
+                .map(|pin| pin.approx_bytes),
+        })
+        .collect();
+    progress.download_block(&models);
+
     let started = Instant::now();
     let mut total_bytes = 0u64;
     for name in &pending {
         crate::progress::beat_stage();
+        // La fila nace activa para que el primer fotograma ya la muestre en curso.
+        progress.download_sample(name, DownloadSample::default());
         progress.phase_item(&stage::DOWNLOADING, name, "descargando");
         let transfer = Arc::new(ModelTransfer::new());
         let model_started = Instant::now();
@@ -429,6 +448,15 @@ pub async fn provision(
                         &stage::DOWNLOADING,
                         &download_detail(completed, total, window.rate()),
                     );
+                    progress.download_sample(
+                        name,
+                        DownloadSample {
+                            completed,
+                            total,
+                            speed: window.rate(),
+                            elapsed: model_started.elapsed(),
+                        },
+                    );
                     progress.tick();
                 }
             }
@@ -440,13 +468,18 @@ pub async fn provision(
                 cause,
             });
         }
-        let (bytes, _) = transfer.snapshot();
+        let (bytes, total) = transfer.snapshot();
         total_bytes += bytes;
-        progress.note(&format!(
-            "{} · {}/s",
-            avi_term::fmt::bytes(bytes),
-            avi_term::fmt::bytes(bytes_per_second(bytes, model_started.elapsed()))
-        ));
+        let elapsed = model_started.elapsed();
+        progress.download_settled(
+            name,
+            DownloadSample {
+                completed: bytes,
+                total: if total == 0 { bytes } else { total },
+                speed: bytes_per_second(bytes, elapsed),
+                elapsed,
+            },
+        );
         progress.end_stage();
         out.downloaded.push(name.to_string());
     }
@@ -471,8 +504,6 @@ pub struct Outcome {
     pub provisioned: Vec<String>,
     /// Cuántos de esos repos hubo que descargar en esta pasada.
     pub downloaded: usize,
-    /// Bytes y duración de lo descargado; `None` si no hubo nada que descargar.
-    pub stats: Option<ProvisionStats>,
     /// Estado del contrato: `completed` si descargó algo, `already_provisioned` si
     /// todo estaba ya descargado y `cancelled` si el usuario rechazó la
     /// confirmación (entonces no se tocó el disco).
@@ -486,7 +517,6 @@ impl Default for Outcome {
             pruned: PruneOutcome::default(),
             provisioned: Vec::new(),
             downloaded: 0,
-            stats: None,
             status: "completed",
         }
     }
@@ -527,6 +557,7 @@ pub async fn run(store: &avi_store::ModelStore, options: &Options) -> anyhow::Re
         outcome.provisioned = selection().into_iter().map(String::from).collect();
         outcome.pruned = prune_obsolete()?;
         warn_prune_failures(&outcome.pruned);
+        eprintln!("{}", opening_paragraph());
         avi_term::line::ok(&format!(
             "Los {}.",
             avi_term::fmt::count(
@@ -589,7 +620,6 @@ pub async fn run(store: &avi_store::ModelStore, options: &Options) -> anyhow::Re
     };
     outcome.provisioned = provisioned.provisioned;
     outcome.downloaded = provisioned.downloaded.len();
-    outcome.stats = provisioned.stats;
 
     // 7. Poda tras éxito: las revisiones fuera del pin vigente.
     //    Un fallo aquí no invalida lo provisionado: se informa y se sigue.
@@ -603,14 +633,9 @@ pub async fn run(store: &avi_store::ModelStore, options: &Options) -> anyhow::Re
     warn_prune_failures(&outcome.pruned);
 
     // 8. Cierre común.
-    let bytes = outcome.stats.map_or(0, |stats| stats.bytes);
     progress.finish(
         "Setup completado",
-        &[format!(
-            "{}, {} descargados",
-            avi_term::fmt::count(outcome.downloaded as u64, "modelo", "modelos"),
-            avi_term::fmt::bytes(bytes)
-        )],
+        &[closing_detail(&provisioned.downloaded)],
     );
     Ok(outcome)
 }
@@ -626,30 +651,65 @@ fn warn_prune_failures(pruned: &PruneOutcome) {
     }
 }
 
-/// Línea de la confirmación: cuántos modelos se descargan y su tamaño estimado.
-fn download_summary(pending: &Pending) -> String {
+/// La selección completa como plan: de ella salen el número de modelos y el
+/// tamaño total que anuncian los textos.
+fn full_selection() -> Pending {
+    Pending {
+        models: selection().into_iter().map(String::from).collect(),
+    }
+}
+
+/// Párrafo de apertura: cuántos modelos necesita la aplicación y cuánto espacio
+/// en disco suman en total.
+fn opening_paragraph() -> String {
+    let all = full_selection();
+    format!(
+        "Esta aplicación necesita {} modelos de IA que colaboran en distintas funciones; \
+         en total suman unos {} de espacio en disco.",
+        all.models.len(),
+        avi_term::fmt::bytes(all.estimated_bytes())
+    )
+}
+
+/// Línea de lo que falta por descargar cuando es menos que la selección completa.
+fn missing_line(pending: &Pending) -> String {
     let verb = if pending.models.len() == 1 {
-        "descargará"
+        "Falta"
     } else {
-        "descargarán"
+        "Faltan"
     };
     format!(
-        "Se {verb} {}, unos {}.",
-        avi_term::fmt::count(pending.models.len() as u64, "modelo", "modelos"),
+        "{verb} {} de ellos, unos {}.",
+        pending.models.len(),
         avi_term::fmt::bytes(pending.estimated_bytes())
+    )
+}
+
+/// Detalle del cierre de `setup`: cuántos modelos se descargaron y el espacio en
+/// disco que suman según su pin.
+fn closing_detail(downloaded: &[String]) -> String {
+    let size = Pending {
+        models: downloaded.to_vec(),
+    }
+    .estimated_bytes();
+    format!(
+        "{}, {} de espacio en disco",
+        avi_term::fmt::count(downloaded.len() as u64, "modelo", "modelos"),
+        avi_term::fmt::bytes(size)
     )
 }
 
 /// Compone la confirmación única de `setup` a partir del plan. Devuelve `None`
 /// cuando no hay nada que preguntar y, si no, el tipo de confirmación con su resumen.
 ///
-/// - Con purga la confirmación es destructiva, la lleva la línea de purga y se
+/// - Con purga la confirmación es destructiva, la lleva un único párrafo y se
 ///   pregunta siempre (también desde el ciclo de vida), porque borra datos.
 /// - Sin purga es no destructiva: sin terminal procede, y no se pregunta si el
 ///   plan no descarga nada o si la invoca `self install`/`self update` tras su
-///   propio resumen (`called_from_lifecycle`).
-/// - En la confirmación destructiva la línea de descarga se omite en los mismos
-///   dos casos (plan sin tamaño o invocación desde el ciclo de vida).
+///   propio resumen (`called_from_lifecycle`). Su resumen es el párrafo de
+///   apertura y, si falta solo una parte de la selección, la línea de lo que falta.
+/// - En la confirmación destructiva el párrafo omite la cláusula del tamaño en los
+///   mismos dos casos (plan sin tamaño o invocación desde el ciclo de vida).
 fn confirmation_summary(
     plan: &Pending,
     purges: bool,
@@ -659,19 +719,27 @@ fn confirmation_summary(
     if !purges && !announces_download {
         return None;
     }
-    let mut summary = Vec::new();
+    let all = full_selection();
     if purges {
-        summary.push("Se purgarán los modelos descargados y se volverán a descargar.".to_string());
+        let size_clause = if announces_download {
+            format!(
+                ", unos {} de espacio en disco",
+                avi_term::fmt::bytes(all.estimated_bytes())
+            )
+        } else {
+            String::new()
+        };
+        let paragraph = format!(
+            "Se borrarán los {} modelos descargados y se volverán a descargar{size_clause}.",
+            all.models.len()
+        );
+        return Some((crate::confirm::Kind::Destructive, vec![paragraph]));
     }
-    if announces_download {
-        summary.push(download_summary(plan));
+    let mut summary = vec![opening_paragraph()];
+    if plan.models.len() < all.models.len() {
+        summary.push(missing_line(plan));
     }
-    let kind = if purges {
-        crate::confirm::Kind::Destructive
-    } else {
-        crate::confirm::Kind::NonDestructive
-    };
-    Some((kind, summary))
+    Some((crate::confirm::Kind::NonDestructive, summary))
 }
 
 /// Pide la confirmación única de `setup`, fuera del reloj del comando. Devuelve
@@ -687,9 +755,9 @@ fn confirm_plan(
         return Ok(None);
     };
     let question = if purges {
-        "¿Borrar los modelos descargados y descargarlos de nuevo?"
+        "¿Deseas continuar?"
     } else {
-        "¿Descargar los modelos?"
+        "¿Deseas continuar con la descarga?"
     };
     let decision = crate::confirm::ask(
         &crate::confirm::Confirmation {
@@ -969,57 +1037,66 @@ pub(crate) mod tests {
         dir
     }
 
-    /// La confirmación anuncia la suma de los tamaños fijados en la tabla de
-    /// pines, en escala decimal: 3 366 655 994 bytes los 5 modelos de la
-    /// selección, el Base de clonado y DPDFNet incluidos.
+    /// El párrafo de apertura anuncia el número de modelos de la selección y la
+    /// suma de los tamaños fijados en la tabla de pines, en escala decimal:
+    /// 3 366 655 994 bytes los 5 modelos, el Base de clonado y DPDFNet incluidos.
     #[test]
-    fn confirmation_announces_the_pinned_sizes() {
-        let all = Pending {
-            models: selection().into_iter().map(String::from).collect(),
-        };
-        assert_eq!(all.estimated_bytes(), 3_366_655_994);
+    fn opening_paragraph_announces_the_total_of_the_selection() {
+        assert_eq!(full_selection().estimated_bytes(), 3_366_655_994);
         assert_eq!(
-            download_summary(&all),
-            "Se descargarán 5 modelos, unos 3,4 GB."
+            opening_paragraph(),
+            "Esta aplicación necesita 5 modelos de IA que colaboran en distintas \
+             funciones; en total suman unos 3,4 GB de espacio en disco."
         );
+    }
+
+    /// En una instalación limpia todo está pendiente: el resumen es solo el
+    /// párrafo de apertura, sin línea de lo que falta, y la pregunta no destructiva
+    /// es la de continuar con la descarga.
+    #[test]
+    fn clean_install_confirms_with_the_opening_paragraph_only() {
+        let (kind, summary) =
+            confirmation_summary(&full_selection(), false, &Options::user(false, false))
+                .expect("hay descarga que anunciar");
+        assert_eq!(kind, crate::confirm::Kind::NonDestructive);
+        assert_eq!(summary, vec![opening_paragraph()]);
+    }
+
+    /// Con una parte de la selección pendiente el resumen añade la línea de lo
+    /// que falta, con el verbo en singular o plural según cuántos son y su tamaño.
+    #[test]
+    fn partial_install_adds_the_missing_line() {
+        let options = Options::user(false, false);
         let one = Pending {
             models: vec![CLONING_MODEL.to_string()],
         };
-        assert!(download_summary(&one).starts_with("Se descargará 1 modelo, "));
-    }
-
-    /// Con `--force-update` la confirmación es una sola, destructiva, y su
-    /// resumen lleva la línea de purga seguida de la de descarga del plan completo.
-    #[test]
-    fn force_update_composes_one_destructive_confirmation() {
-        let all = Pending {
-            models: selection().into_iter().map(String::from).collect(),
-        };
-        let (kind, summary) = confirmation_summary(&all, true, &Options::user(true, false))
-            .expect("la purga siempre se confirma");
-        assert_eq!(kind, crate::confirm::Kind::Destructive);
+        let (_, summary) = confirmation_summary(&one, false, &options).expect("hay descarga");
         assert_eq!(
             summary,
             vec![
-                "Se purgarán los modelos descargados y se volverán a descargar.".to_string(),
-                download_summary(&all),
+                opening_paragraph(),
+                format!(
+                    "Falta 1 de ellos, unos {}.",
+                    avi_term::fmt::bytes(one.estimated_bytes())
+                ),
             ]
         );
+        assert_eq!(summary[1], "Falta 1 de ellos, unos 2,5 GB.");
+
+        let two = Pending {
+            models: vec!["opus-mt-es-en".to_string(), "opus-mt-en-es".to_string()],
+        };
+        let (_, summary) = confirmation_summary(&two, false, &options).expect("hay descarga");
+        assert_eq!(summary[1], "Faltan 2 de ellos, unos 165,1 MB.");
     }
 
-    /// Sin `--force-update` la confirmación es no destructiva y solo anuncia la
-    /// descarga; sin nada pendiente o desde el ciclo de vida no se pregunta.
+    /// Sin nada pendiente o desde el ciclo de vida no se pregunta.
     #[test]
-    fn plain_setup_confirms_only_the_download() {
+    fn plain_setup_does_not_ask_without_an_announced_download() {
         let one = Pending {
             models: vec![CLONING_MODEL.to_string()],
         };
         let options = Options::user(false, false);
-        let (kind, summary) =
-            confirmation_summary(&one, false, &options).expect("hay descarga que anunciar");
-        assert_eq!(kind, crate::confirm::Kind::NonDestructive);
-        assert_eq!(summary, vec![download_summary(&one)]);
-
         assert!(confirmation_summary(&Pending::default(), false, &options).is_none());
         let lifecycle = Options {
             called_from_lifecycle: true,
@@ -1028,22 +1105,68 @@ pub(crate) mod tests {
         assert!(confirmation_summary(&one, false, &lifecycle).is_none());
     }
 
-    /// Desde el ciclo de vida la purga se sigue confirmando, pero sin la línea de
-    /// descarga, que `self install`/`self update` ya mostraron en su resumen.
+    /// Con `--force-update` la confirmación es una sola, destructiva, y su
+    /// resumen es un único párrafo con el número de modelos y el espacio total.
     #[test]
-    fn lifecycle_force_update_still_confirms_the_purge_only() {
-        let all = Pending {
-            models: selection().into_iter().map(String::from).collect(),
-        };
+    fn force_update_composes_one_destructive_paragraph() {
+        let (kind, summary) =
+            confirmation_summary(&full_selection(), true, &Options::user(true, false))
+                .expect("el borrado siempre se confirma");
+        assert_eq!(kind, crate::confirm::Kind::Destructive);
+        assert_eq!(
+            summary,
+            vec![
+                "Se borrarán los 5 modelos descargados y se volverán a descargar, \
+                 unos 3,4 GB de espacio en disco."
+                    .to_string()
+            ]
+        );
+    }
+
+    /// Desde el ciclo de vida el borrado se sigue confirmando, pero el párrafo
+    /// omite la cláusula del tamaño, que `self install`/`self update` ya
+    /// mostraron en su resumen.
+    #[test]
+    fn lifecycle_force_update_drops_the_size_clause() {
         let options = Options {
             force_update: true,
             called_from_lifecycle: true,
             ..Options::default()
         };
-        let (kind, summary) =
-            confirmation_summary(&all, true, &options).expect("la purga siempre se confirma");
+        let (kind, summary) = confirmation_summary(&full_selection(), true, &options)
+            .expect("el borrado siempre se confirma");
         assert_eq!(kind, crate::confirm::Kind::Destructive);
-        assert_eq!(summary.len(), 1, "{summary:?}");
+        assert_eq!(
+            summary,
+            vec!["Se borrarán los 5 modelos descargados y se volverán a descargar.".to_string()]
+        );
+    }
+
+    /// El detalle del cierre cuenta los modelos descargados y suma sus pines, no
+    /// los bytes recibidos por red.
+    #[test]
+    fn closing_detail_sums_the_pins_of_the_downloaded_models() {
+        let names = vec!["opus-mt-es-en".to_string(), "opus-mt-en-es".to_string()];
+        let expected: u64 = MODEL_REVISIONS
+            .iter()
+            .filter(|pin| names.iter().any(|name| name == pin.name))
+            .map(|pin| pin.approx_bytes)
+            .sum();
+        assert_eq!(
+            closing_detail(&names),
+            format!(
+                "2 modelos, {} de espacio en disco",
+                avi_term::fmt::bytes(expected)
+            )
+        );
+        assert_eq!(
+            closing_detail(&names),
+            "2 modelos, 165,1 MB de espacio en disco"
+        );
+        assert_eq!(
+            closing_detail(&names[..1]),
+            "1 modelo, 82,5 MB de espacio en disco"
+        );
     }
 
     /// La selección es la tabla de pines completa: el modelo Base de clonado

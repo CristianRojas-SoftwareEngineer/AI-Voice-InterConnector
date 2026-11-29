@@ -266,6 +266,21 @@ fn relative_to(origin: Option<Instant>, pauses: &[(Instant, Instant)], at: Insta
     raw.saturating_sub(paused)
 }
 
+/// Lo que el indicador deja pintado en el final de stderr y el cursor que lo
+/// acompaña.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) enum OpenSurface {
+    /// No hay nada propio pendiente: el cursor está en la columna 0 de una
+    /// línea limpia.
+    #[default]
+    None,
+    /// Una fila de etapa sin salto final; el cursor está al final de ella.
+    Line,
+    /// Un bloque de `rows` renglones dibujados; el cursor está en la columna 0
+    /// del primero.
+    Block { rows: usize },
+}
+
 /// Estado interno del registro. Solo se toca a través de [`ReportGuard`].
 pub struct Report {
     context: Option<ContextRecord>,
@@ -284,6 +299,8 @@ pub struct Report {
     titled_phases: Vec<&'static str>,
     /// El mapa de fases ya se pintó bajo la cabecera.
     map_printed: bool,
+    /// Superficie que el indicador tiene abierta en stderr.
+    surface: OpenSurface,
 }
 
 /// Medidas del recorrido declarado que necesita el render.
@@ -331,7 +348,25 @@ impl Report {
             question_since: None,
             titled_phases: Vec::new(),
             map_printed: false,
+            surface: OpenSurface::None,
         }
+    }
+
+    /// Superficie abierta en stderr.
+    pub(crate) fn surface(&self) -> OpenSurface {
+        self.surface
+    }
+
+    /// Publica la superficie que deja abierta el indicador. Se llama bajo la
+    /// misma guarda que escribió el fotograma.
+    pub(crate) fn set_surface(&mut self, surface: OpenSurface) {
+        self.surface = surface;
+    }
+
+    /// Deja la superficie en `None` y devuelve la anterior, sin escribir. Quien
+    /// llama borra de la pantalla lo que corresponda bajo la misma guarda.
+    pub(crate) fn release_surface(&mut self) -> OpenSurface {
+        std::mem::take(&mut self.surface)
     }
 
     /// Medidas del recorrido declarado (todo cero si no hay recorrido).
@@ -677,7 +712,7 @@ pub fn declare(pipeline: Pipeline) {
     report.pipeline = Some(pipeline);
     // Si la cabecera salió antes que el recorrido, el mapa sale ahora.
     if let Some(map) = report.take_phase_map() {
-        crate::line::take_phase_line();
+        crate::line::take_surface(&mut report);
         crate::line::write_err(&map);
     }
 }
@@ -731,7 +766,7 @@ pub fn end_question(confirmed: bool) {
 static TEST_LOCK: Mutex<()> = Mutex::new(());
 
 /// Toma el cerrojo de pruebas y reinicia el registro, la marca de envelope
-/// emitido y el estado global de la línea de fase. Toda prueba que cree un
+/// emitido y el estado global de `line`. Toda prueba que cree un
 /// indicador, emita un envelope o lea el registro empieza con esta guarda.
 #[cfg(any(test, feature = "test-support"))]
 pub fn test_guard() -> MutexGuard<'static, ()> {

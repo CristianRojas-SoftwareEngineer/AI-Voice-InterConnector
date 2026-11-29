@@ -13,6 +13,11 @@ test-support = []
 
 [target.'cfg(windows)'.dependencies]
 # Arranque de consola en UTF-8 y activación de las secuencias ANSI (`line`,
-# `style`): solo Windows, Unix sigue puro. `Win32_Foundation` lo exige el BOOL
-# que devuelven las fijaciones.
+# `style`): solo Windows. `Win32_Foundation` lo exige el BOOL que devuelven las
+# fijaciones.
 windows-sys = { version = "0.52", features = ["Win32_System_Console", "Win32_Foundation", "Win32_Globalization"] }
+
+# Ancho real de la terminal en Unix: consulta `TIOCGWINSZ` con `libc::ioctl`
+# sobre stderr (`line`).
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"

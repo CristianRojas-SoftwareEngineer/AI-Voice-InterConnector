@@ -7180,6 +7180,24 @@ mod tts {
         );
     }
 
+    /// `setup --force-update` sin terminal rechaza su confirmación destructiva sin
+    /// tocar el disco: la cabecera es la primera línea y la apertura la sigue.
+    #[test]
+    fn setup_force_update_opens_with_its_header_and_paragraph() {
+        let inst = IsolatedInstance::new("setup_header_forced");
+        let (_code, _stdout, stderr) =
+            run_capture(&["setup", "--force-update"], &inst.contract_args());
+        let lines: Vec<&str> = stderr.lines().collect();
+        assert_eq!(lines[0], "Setup · descarga forzada", "{stderr}");
+        assert!(
+            lines[1].starts_with(&format!(
+                "Se borrarán los {} modelos descargados y se volverán a descargar, unos ",
+                avi_shared::paths::MODEL_REVISIONS.len()
+            )) && lines[1].ends_with(" de espacio en disco."),
+            "falta el párrafo de borrado:\n{stderr}"
+        );
+    }
+
     /// `setup` sin nada que descargar abre con su cabecera, cierra con
     /// `✓ Los N modelos ya estaban descargados.` y no abre etapas; su stderr es el
     /// mismo con y sin `--json`, y el envelope lleva el `context`.
@@ -7204,10 +7222,14 @@ mod tts {
             assert_eq!(code, 0, "{stderr}");
             let stderr = normalize_times(&stderr, &inst.dir);
             let lines: Vec<&str> = stderr.lines().collect();
-            assert_eq!(
-                lines[0],
-                format!("Setup · {} modelos", names.len()),
-                "{stderr}"
+            assert_eq!(lines[0], "Setup", "{stderr}");
+            assert!(
+                lines[1].starts_with(&format!(
+                    "Esta aplicación necesita {} modelos de IA que colaboran en distintas \
+                     funciones; en total suman unos ",
+                    names.len()
+                )) && lines[1].ends_with(" de espacio en disco."),
+                "falta la apertura en prosa:\n{stderr}"
             );
             assert!(
                 stderr.contains(&format!(

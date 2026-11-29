@@ -1291,7 +1291,7 @@ fn daemon_to_kill_on_interrupt() -> Option<u32> {
 fn report_interruption(report: &mut avi_term::report::ReportGuard) {
     use avi_term::line::SpecialClosing;
 
-    avi_term::line::take_phase_line();
+    avi_term::line::take_surface(report);
     let before = report.snapshot();
     let untouched = before.question_active || !before.has_permanent_stage();
     let closing = if untouched {
@@ -5151,6 +5151,18 @@ async fn handle_daemon(
 }
 
 // ─── Setup / Cleanup / Doctor ────────────────────────────────────────
+/// Cabecera de `setup`: nombra la operación y deja el número de modelos para la
+/// confirmación. `Setup` a secas cuando no falta ningún modelo.
+fn setup_header(force_update: bool, nothing_pending: bool) -> &'static str {
+    if force_update {
+        "Setup · descarga forzada"
+    } else if nothing_pending {
+        "Setup"
+    } else {
+        "Setup · descarga de modelos"
+    }
+}
+
 /// `setup`: delega en el motor y compone el envelope `--json`.
 ///
 /// Todo el cuerpo —la purga por plan y la idempotencia por presencia del snapshot—
@@ -5170,18 +5182,12 @@ async fn handle_setup(json_mode: bool, force_update: bool, yes: bool) -> Result<
         .ensure_initialized()
         .map_err(|e| CliError::new(ExitCode::Error, "voice_store_init_failed", e.to_string()))?;
 
-    // La cabecera va antes del plan y de cualquier pregunta.
+    // La cabecera va antes del plan y de cualquier pregunta, y dice qué operación
+    // es sin repetir el número de modelos, que abre la confirmación.
     let models = lifecycle::setup::selection().len();
+    let nothing_pending = lifecycle::setup::pending(&model_store).is_empty();
     avi_term::line::context_with(
-        &format!(
-            "Setup · {}{}",
-            avi_term::fmt::count(models as u64, "modelo", "modelos"),
-            if force_update {
-                " · descarga forzada"
-            } else {
-                ""
-            }
-        ),
+        setup_header(force_update, nothing_pending),
         &[
             ("models", ContextValue::Int(models as u64)),
             ("force_update", ContextValue::Bool(force_update)),
@@ -8090,6 +8096,16 @@ async fn dub_via_daemon(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// La cabecera de `setup` distingue sus tres formas; `--force-update` manda
+    /// sobre lo pendiente.
+    #[test]
+    fn setup_header_names_the_operation() {
+        assert_eq!(setup_header(false, true), "Setup");
+        assert_eq!(setup_header(false, false), "Setup · descarga de modelos");
+        assert_eq!(setup_header(true, true), "Setup · descarga forzada");
+        assert_eq!(setup_header(true, false), "Setup · descarga forzada");
+    }
 
     /// Ctrl+C solo mata el daemon que lanzó este proceso: sin PID en memoria,
     /// o con el propio, no mata nada.

@@ -21,6 +21,7 @@
 
 #![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]
 
+pub mod download;
 pub mod fmt;
 pub mod line;
 pub mod progress;

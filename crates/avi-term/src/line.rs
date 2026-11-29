@@ -12,24 +12,30 @@
 //! como viene configurada, y activa las secuencias ANSI. Best-effort y
 //! silencioso: sin consola no hace nada y fuera de Windows es un no-op.
 //!
-//! La línea de fase es la última línea de stderr, que el indicador de progreso
-//! repinta en una terminal sin salto final. Un texto escrito encima quedaría
-//! pegado a ella, así que todo texto que pueda salir bajo una fase pasa por las
-//! funciones de este módulo: borran la línea abierta, la marcan como cedida y
-//! escriben el texto en su propia línea. El indicador publica aquí si tiene una
-//! línea abierta y la vuelve a pintar en su siguiente repintado.
+//! Lo último que el indicador de progreso deja en stderr en una terminal es una
+//! superficie abierta (`OpenSurface`): una fila de fase sin salto final que
+//! repinta, o un bloque de varios renglones con el cursor en su primera
+//! columna. Un texto escrito encima quedaría pegado a ella, así que todo texto
+//! que pueda salir bajo una fase pasa por las funciones de este módulo: ceden la
+//! superficie con `take_surface`, que la borra y la deja en `None`, y escriben
+//! el texto en su propia línea. El indicador publica aquí la superficie que
+//! abre, bajo la misma guarda del registro que escribe, y la vuelve a pintar en
+//! su siguiente repintado.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use crate::fmt::{duration, sentence};
 use crate::progress::{body_indent, stage_line};
-use crate::report::{self, ContextValue, ReportGuard};
+use crate::report::{self, ContextValue, OpenSurface, ReportGuard};
 use crate::style::{paint, Stream, Tone, OK, RULE, WARN};
 
-/// Hay una línea de fase pintada sin salto final en stderr. Solo el indicador
-/// la abre, y solo en una terminal.
-static PHASE_LINE_OPEN: AtomicBool = AtomicBool::new(false);
+/// Borra la línea del cursor y lo deja en su primera columna.
+pub(crate) const CLEAR_LINE: &str = "\r\x1b[2K";
+
+/// Lleva el cursor a la primera columna y borra hasta el final de la pantalla:
+/// es lo que retira un bloque desde su primer renglón, sea cual sea su alto.
+pub(crate) const ERASE_FROM_TOP: &str = "\r\x1b[0J";
 
 /// La salida es para una máquina (`--json`): solo cambia stdout, que lleva el
 /// sobre JSON en vez de los resultados de texto. Stderr es igual con y sin
@@ -126,11 +132,32 @@ pub(crate) fn terminal_width() -> usize {
     }
 }
 
-/// Ancho de la terminal de stderr en columnas. En Unix el crate no depende de
-/// `libc`, así que no consulta `TIOCGWINSZ` y asume 80 columnas.
+/// Ancho de la terminal de stderr en columnas. Consulta `TIOCGWINSZ` sobre
+/// stderr; si la llamada falla (el descriptor no es una terminal) o informa
+/// cero columnas, devuelve 80.
 #[cfg(not(windows))]
 pub(crate) fn terminal_width() -> usize {
-    DEFAULT_WIDTH
+    // SAFETY: `winsize` es una estructura de solo datos que admite el valor
+    // cero; `ioctl` con `TIOCGWINSZ` solo escribe en ella a través del puntero
+    // y un descriptor que no es una terminal hace fallar la llamada.
+    let columns = unsafe {
+        let mut size: libc::winsize = std::mem::zeroed();
+        if libc::ioctl(libc::STDERR_FILENO, libc::TIOCGWINSZ, &mut size) != 0 {
+            return DEFAULT_WIDTH;
+        }
+        size.ws_col
+    };
+    width_or_default(columns)
+}
+
+/// Ancho en columnas que informa la terminal; cero (dato no disponible) se
+/// sustituye por 80.
+#[cfg_attr(windows, allow(dead_code))]
+fn width_or_default(columns: u16) -> usize {
+    match columns {
+        0 => DEFAULT_WIDTH,
+        columns => usize::from(columns),
+    }
 }
 
 /// Línea del separador entre las etapas y el cierre, sin salto final.
@@ -140,15 +167,15 @@ pub(crate) fn rule_text() -> String {
 
 /// Escribe el separador en stderr, en su propia línea.
 pub fn separator() {
-    let _report = report::lock();
-    take_phase_line();
+    let mut report = report::lock();
+    take_surface(&mut report);
     write_err(&format!("{}\n", rule_text()));
 }
 
 /// Pinta un cierre especial detrás del separador, tomando el registro.
 pub fn special_closing(kind: SpecialClosing) {
     let mut report = report::lock();
-    take_phase_line();
+    take_surface(&mut report);
     special_closing_with(&mut report, kind);
 }
 
@@ -156,7 +183,7 @@ pub fn special_closing(kind: SpecialClosing) {
 /// necesita el manejador de Ctrl+C, que no puede volver a tomarla. Con
 /// `Interrupted`, antes marca como interrumpidas las etapas que siguen
 /// abiertas y pinta su línea `✗ <texto> <duración> · interrumpido`. Quien
-/// llama ya cedió la línea viva.
+/// llama ya cedió la superficie abierta.
 pub fn special_closing_with(report: &mut ReportGuard, kind: SpecialClosing) {
     let mut text = String::new();
     let color = crate::style::color_enabled(Stream::Stderr);
@@ -192,31 +219,45 @@ pub fn special_closing_with(report: &mut ReportGuard, kind: SpecialClosing) {
     write_err(&text);
 }
 
-/// Publica si el indicador deja una línea de fase abierta en stderr.
-pub fn set_phase_line_open(open: bool) {
-    PHASE_LINE_OPEN.store(open, Ordering::Relaxed);
-}
-
-/// Indica si hay una línea de fase abierta en stderr.
-pub fn phase_line_open() -> bool {
-    PHASE_LINE_OPEN.load(Ordering::Relaxed)
-}
-
-/// Marca la línea de fase como cerrada sin escribir nada. Devuelve si estaba
-/// abierta. Quien la usa se encarga de borrarla de la pantalla.
-pub fn release_phase_line() -> bool {
-    PHASE_LINE_OPEN.swap(false, Ordering::Relaxed)
-}
-
-/// Cede la línea de fase si está abierta: la borra y la marca como cerrada.
-/// Devuelve si había una línea que ceder. Idempotente: la segunda llamada no
-/// escribe nada.
-pub fn take_phase_line() -> bool {
-    let open = release_phase_line();
-    if open {
-        write_err("\r\x1b[2K");
+/// Cede la superficie abierta: la borra de la pantalla y la deja en `None`.
+/// Devuelve si había algo que ceder. Idempotente: la segunda llamada no escribe
+/// nada.
+pub fn take_surface(report: &mut ReportGuard) -> bool {
+    match report.release_surface() {
+        OpenSurface::None => false,
+        OpenSurface::Line => {
+            write_err(CLEAR_LINE);
+            true
+        }
+        OpenSurface::Block { .. } => {
+            write_err(ERASE_FROM_TOP);
+            true
+        }
     }
-    open
+}
+
+/// Publica que el indicador deja una fila de fase abierta en stderr.
+pub(crate) fn open_line(report: &mut ReportGuard) {
+    report.set_surface(OpenSurface::Line);
+}
+
+/// Publica que el indicador deja un bloque de `rows` renglones dibujados.
+pub(crate) fn open_block(report: &mut ReportGuard, rows: usize) {
+    report.set_surface(OpenSurface::Block { rows });
+}
+
+/// Indica si la superficie abierta es una fila de fase.
+pub(crate) fn surface_is_line(report: &ReportGuard) -> bool {
+    report.surface() == OpenSurface::Line
+}
+
+/// Escribe en stderr una línea de contrato para una máquina, como el latido del
+/// watchdog, cediendo antes la superficie abierta. Sale siempre: el interruptor
+/// del progreso visible no la silencia.
+pub fn machine_line(text: &str) {
+    let mut report = report::lock();
+    take_surface(&mut report);
+    write_err(&format!("{text}\n"));
 }
 
 /// Fija el modo máquina: con `--json` los resultados de texto no salen por
@@ -254,15 +295,15 @@ pub(crate) fn nested_prefix() -> String {
 /// Escribe un aviso en stderr en su propia línea y lo guarda en el registro.
 /// Con una etapa mostrada en el registro (abierta o terminada) sale como
 /// `⚠ <mensaje>.` sangrado bajo ella; sin ninguna, como `Aviso: <mensaje>.`. El
-/// punto final está garantizado. Si hay una línea de fase abierta la borra
-/// antes y la deja cedida, para que el indicador la vuelva a pintar debajo del
-/// aviso. La línea solo se abre en una terminal, así que sin terminal el aviso
-/// se escribe tal cual.
+/// punto final está garantizado. Si hay una superficie abierta la borra antes y
+/// la deja cedida, para que el indicador la vuelva a pintar debajo del aviso. La
+/// superficie solo se abre en una terminal, así que sin terminal el aviso se
+/// escribe tal cual.
 pub fn warn(msg: impl std::fmt::Display) {
     let text = sentence(&msg.to_string());
     let mut report = report::lock();
     report.add_warning(&text);
-    take_phase_line();
+    take_surface(&mut report);
     let shown = report.last_shown_stage().map(|stage| stage.number);
     let nest = nested_prefix();
     let line = match shown {
@@ -293,7 +334,7 @@ pub fn context(text: &str) {
 pub fn context_with(text: &str, pairs: &[(&str, ContextValue)]) {
     let mut report = report::lock();
     report.set_context(text, pairs);
-    take_phase_line();
+    take_surface(&mut report);
     let mut out = format!("{text}\n");
     if let Some(map) = report.take_phase_map() {
         out.push_str(&map);
@@ -303,8 +344,8 @@ pub fn context_with(text: &str, pairs: &[(&str, ContextValue)]) {
 
 /// Escribe `✓ <texto>` por stderr, para los cierres sin indicador.
 pub fn ok(text: &str) {
-    let _report = report::lock();
-    take_phase_line();
+    let mut report = report::lock();
+    take_surface(&mut report);
     write_err(&format!("{} {text}\n", paint(Stream::Stderr, Tone::Ok, OK)));
 }
 
@@ -312,8 +353,8 @@ pub fn ok(text: &str) {
 /// `Solución: <solución>.`. El prefijo `Error:` va en rojo y la puntuación
 /// final está garantizada.
 pub fn error(message: &str, solution: Option<&str>) {
-    let _report = report::lock();
-    take_phase_line();
+    let mut report = report::lock();
+    take_surface(&mut report);
     let mut out = format!(
         "{} {}\n",
         paint(Stream::Stderr, Tone::Error, "Error:"),
@@ -327,8 +368,8 @@ pub fn error(message: &str, solution: Option<&str>) {
 
 /// Escribe una línea atenuada por stderr, para los detalles de un cierre.
 pub fn detail(text: &str) {
-    let _report = report::lock();
-    take_phase_line();
+    let mut report = report::lock();
+    take_surface(&mut report);
     write_err(&format!("{}\n", paint(Stream::Stderr, Tone::Dim, text)));
 }
 
@@ -354,7 +395,6 @@ pub fn init_console() {
 /// [`report::test_guard`], que además serializa las pruebas.
 #[cfg(any(test, feature = "test-support"))]
 pub(crate) fn reset_for_tests() {
-    PHASE_LINE_OPEN.store(false, Ordering::Relaxed);
     MACHINE_MODE.store(false, Ordering::Relaxed);
     NESTED.store(false, Ordering::Relaxed);
     #[cfg(test)]
@@ -452,13 +492,35 @@ mod tests {
     use crate::stage;
     use std::path::Path;
 
+    /// Publica `surface` en el registro, como lo hace el indicador al pintar.
+    fn publish(surface: OpenSurface) {
+        report::lock().set_surface(surface);
+    }
+
+    /// Superficie que hay publicada en el registro.
+    fn published() -> OpenSurface {
+        report::lock().surface()
+    }
+
+    /// Un ancho de cero columnas se sustituye por el ancho por defecto.
+    #[test]
+    fn width_or_default_replaces_zero_with_default() {
+        assert_eq!(width_or_default(0), DEFAULT_WIDTH);
+    }
+
+    /// Un ancho informado por la terminal se conserva.
+    #[test]
+    fn width_or_default_keeps_reported_width() {
+        assert_eq!(width_or_default(120), 120);
+    }
+
     /// Un aviso cede la línea abierta y la deja cerrada.
     #[test]
     fn warn_takes_an_open_phase_line() {
         let _guard = report::test_guard();
-        set_phase_line_open(true);
+        publish(OpenSurface::Line);
         warn("prueba del canal de consola");
-        assert!(!phase_line_open());
+        assert_eq!(published(), OpenSurface::None);
     }
 
     /// El normalizador sustituye las tres formas de duración y deja el resto.
@@ -510,20 +572,21 @@ mod tests {
     #[test]
     fn taking_the_phase_line_is_idempotent() {
         let _guard = report::test_guard();
-        set_phase_line_open(true);
-        assert!(phase_line_open());
-        assert!(take_phase_line());
-        assert!(!take_phase_line());
-        assert!(!phase_line_open());
+        publish(OpenSurface::Line);
+        assert_eq!(published(), OpenSurface::Line);
+        let mut report = report::lock();
+        assert!(take_surface(&mut report));
+        assert!(!take_surface(&mut report));
+        assert_eq!(report.surface(), OpenSurface::None);
     }
 
     /// Un aviso con la línea cerrada la deja cerrada.
     #[test]
     fn warn_with_a_closed_line_keeps_it_closed() {
         let _guard = report::test_guard();
-        set_phase_line_open(false);
+        publish(OpenSurface::None);
         warn("prueba sin línea abierta");
-        assert!(!phase_line_open());
+        assert_eq!(published(), OpenSurface::None);
     }
 
     /// El contexto, el cierre y el error ceden la línea abierta y escriben lo
@@ -535,13 +598,13 @@ mod tests {
         for machine in [false, true] {
             reset();
             set_machine_mode(machine);
-            set_phase_line_open(true);
+            publish(OpenSurface::Line);
             error("falló algo", Some("repítelo"));
-            assert!(!phase_line_open());
-            set_phase_line_open(true);
+            assert_eq!(published(), OpenSurface::None);
+            publish(OpenSurface::Line);
             context("Cabecera");
             ok("Hecho");
-            assert!(!phase_line_open());
+            assert_eq!(published(), OpenSurface::None);
             outputs.push(err());
         }
         assert_eq!(outputs[0], outputs[1]);

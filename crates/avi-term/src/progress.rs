@@ -42,9 +42,12 @@ use std::io::IsTerminal;
 use std::sync::{Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
+use crate::download::{
+    self, BlockMode, DownloadBlock, DownloadModel, DownloadSample, DOWNLOAD_TABLE,
+};
 use crate::fmt;
 use crate::line;
-use crate::report::{self, Layout, ReportGuard, Snapshot, StageOutcome, StageRecord};
+use crate::report::{self, Layout, OpenSurface, ReportGuard, Snapshot, StageOutcome, StageRecord};
 use crate::stage::{self, Stage};
 use crate::style::{
     color_enabled, paint_if, Stream, Tone, ACTIVE, DOT, FAIL, OK, REC, RESULT, SKIPPED,
@@ -56,12 +59,30 @@ const MIN_REPAINT: Duration = Duration::from_millis(100);
 const BEAT_INTERVAL: Duration = Duration::from_secs(10);
 /// Cadencia del hilo que repinta mientras se espera un trabajo bloqueante.
 const WHILE_RUNNING_TICK: Duration = Duration::from_millis(250);
-/// Borra la línea actual de la terminal y deja el cursor al principio.
-const CLEAR_LINE: &str = "\r\x1b[2K";
 /// Sube el cursor una línea.
 const CURSOR_UP: &str = "\x1b[1A";
 /// Sangría de un resultado o un aviso bajo una etapa sin numerar.
 const UNNUMBERED_INDENT: usize = 2;
+
+/// Secuencia que sube el cursor `rows` renglones y lo lleva a la columna 0;
+/// vacía si `rows` es 0, porque `CSI 0 A` equivale a subir uno.
+fn up(rows: usize) -> String {
+    if rows == 0 {
+        String::new()
+    } else {
+        format!("\x1b[{rows}A\r")
+    }
+}
+
+/// Secuencia que deja limpio lo que ocupa la superficie anterior antes de
+/// escribir el siguiente fotograma de la tabla.
+fn surface_prefix(previous: OpenSurface) -> &'static str {
+    match previous {
+        OpenSurface::None => "",
+        OpenSurface::Line => line::CLEAR_LINE,
+        OpenSurface::Block { .. } => line::ERASE_FROM_TOP,
+    }
+}
 
 /// Una etapa viva.
 struct Current {
@@ -144,6 +165,8 @@ struct Inner {
     /// Segunda etapa viva, abierta con [`PhaseProgress::overlap`] sin cerrar la
     /// principal.
     overlapped: Option<Current>,
+    /// Tabla de descargas declarada con [`PhaseProgress::download_block`].
+    downloads: Option<DownloadBlock>,
     last_paint: Option<Instant>,
     /// El indicador ya se cerró con `close`, `finish` o `fail`: su `Drop` no
     /// hace nada.
@@ -169,6 +192,8 @@ pub struct PhaseProgress {
     beat_every: Duration,
     /// Ancho fijado a mano; `None` consulta la terminal en cada repintado.
     width: Option<usize>,
+    /// La descarga de modelos se dibuja como tabla cuando hay terminal.
+    download_table: bool,
     inner: Mutex<Inner>,
 }
 
@@ -193,9 +218,11 @@ impl PhaseProgress {
             repaint_every: MIN_REPAINT,
             beat_every: BEAT_INTERVAL,
             width: None,
+            download_table: DOWNLOAD_TABLE,
             inner: Mutex::new(Inner {
                 current: None,
                 overlapped: None,
+                downloads: None,
                 last_paint: None,
                 closed: false,
             }),
@@ -257,20 +284,84 @@ impl PhaseProgress {
         self.width.unwrap_or_else(line::terminal_width)
     }
 
-    /// Borra la línea de fase de la pantalla si estaba abierta.
-    fn clear_line(&self) {
-        if line::release_phase_line() {
-            self.raw(CLEAR_LINE);
+    /// Forma en que se dibuja la tabla de descargas. Es `Lines` (una fila
+    /// de etapa por modelo) con el interruptor apagado, el indicador silenciado,
+    /// sin terminal o en modo anidado, y cuando el ancho o la altura no dejan
+    /// sitio a la tabla ni al compacto. El ancho se lee en cada llamada.
+    fn block_mode(&self, block: &DownloadBlock) -> BlockMode {
+        if !self.download_table || !self.enabled || !self.tty || line::nested() {
+            return BlockMode::Lines;
         }
+        download::select_mode(block, self.columns())
+    }
+
+    /// Líneas del fotograma de la tabla, o `None` en modo `Lines`.
+    fn block_lines(&self, block: &DownloadBlock) -> Option<Vec<String>> {
+        match self.block_mode(block) {
+            BlockMode::Lines => None,
+            BlockMode::Table | BlockMode::Compact => download::frame(block, self.columns()),
+        }
+    }
+
+    /// Dibuja el fotograma de la tabla en una sola escritura y deja el cursor en
+    /// la columna 0 de su primer renglón. No escribe nada si ya está en pantalla
+    /// con ese alto y sin cambios. Devuelve `true` si escribió.
+    fn draw_block(
+        &self,
+        block: &mut DownloadBlock,
+        lines: &[String],
+        rep: &mut ReportGuard,
+    ) -> bool {
+        let rows = lines.len();
+        if rep.surface() == (OpenSurface::Block { rows }) && !block.is_dirty() {
+            return false;
+        }
+        let prefix = surface_prefix(rep.release_surface());
+        self.raw(&format!("{prefix}{}{}", lines.join("\r\n"), up(rows - 1)));
+        line::open_block(rep, rows);
+        block.mark_painted();
+        true
+    }
+
+    /// Escribe el fotograma final de la tabla seguido de un salto de línea: el
+    /// cursor queda debajo y la tabla permanece en pantalla como resultado. No
+    /// hace nada si ya está congelada o si el modo es `Lines`.
+    fn freeze_block(&self, block: &mut DownloadBlock, rep: &mut ReportGuard) {
+        if block.is_frozen() {
+            return;
+        }
+        let Some(lines) = self.block_lines(block) else {
+            return;
+        };
+        let prefix = surface_prefix(rep.release_surface());
+        self.raw(&format!("{prefix}{}\n", lines.join("\r\n")));
+        block.freeze();
     }
 
     /// Pinta la fila viva de la etapa en curso sobre la misma línea y publica
     /// que queda abierta. Se recorta al ancho de la terminal y sale en una sola
-    /// escritura.
-    fn paint(&self, inner: &mut Inner) {
+    /// escritura. Si la etapa es una fila de la tabla de descargas y el modo no
+    /// es `Lines`, repinta la tabla en lugar de la fila, y una tabla congelada no
+    /// se vuelve a pintar.
+    fn paint(&self, inner: &mut Inner, rep: &mut ReportGuard) {
         let Some(current) = &inner.current else {
             return;
         };
+        if let Some(block) = inner
+            .downloads
+            .as_mut()
+            .filter(|block| block.contains(&current.text))
+        {
+            if block.is_frozen() {
+                return;
+            }
+            if let Some(lines) = self.block_lines(block) {
+                if self.draw_block(block, &lines, rep) {
+                    inner.last_paint = Some(Instant::now());
+                }
+                return;
+            }
+        }
         let nest = line::nested_prefix();
         let columns = self.columns().saturating_sub(nest.chars().count());
         let text = fit_row(
@@ -278,8 +369,12 @@ impl PhaseProgress {
             &current.timed_row(current.prefix.clone()),
             columns,
         );
-        self.raw(&format!("{CLEAR_LINE}{nest}{text}"));
-        line::set_phase_line_open(true);
+        let erase = match rep.surface() {
+            OpenSurface::Block { .. } => line::ERASE_FROM_TOP,
+            OpenSurface::None | OpenSurface::Line => "",
+        };
+        self.raw(&format!("{erase}{}{nest}{text}", line::CLEAR_LINE));
+        line::open_line(rep);
         inner.last_paint = Some(Instant::now());
     }
 
@@ -296,15 +391,56 @@ impl PhaseProgress {
         stage_line(self.color, &rep.layout(), rep.unnumbered_width(), record)
     }
 
+    /// Refleja en la tabla de descargas el cierre de la etapa `name`: deja su
+    /// fila en `✓` o `✗`. Si la tabla está a la vista (dibujada o congelada), la
+    /// fila no lleva línea propia: una fila intermedia repinta la tabla si
+    /// el cierre la cambió, y la última fila, o una fallida, la congela. Devuelve
+    /// `true` si la tabla está a la vista; en `Lines` solo actualiza el estado.
+    fn settle_block_row(
+        &self,
+        inner: &mut Inner,
+        rep: &mut ReportGuard,
+        name: &str,
+        failed: bool,
+    ) -> bool {
+        let Some(block) = inner
+            .downloads
+            .as_mut()
+            .filter(|block| block.contains(name))
+        else {
+            return false;
+        };
+        let shown = block.is_frozen() || self.block_mode(block) != BlockMode::Lines;
+        let changed = if block.is_frozen() {
+            false
+        } else if failed {
+            block.fail(name);
+            true
+        } else {
+            block.close_row(name)
+        };
+        if !shown {
+            return false;
+        }
+        if failed || block.is_last(name) {
+            self.freeze_block(block, rep);
+        } else if changed {
+            if let Some(lines) = self.block_lines(block) {
+                self.draw_block(block, &lines, rep);
+            }
+        }
+        true
+    }
+
     /// Cierra una etapa en el instante `at`: una permanente deja su línea
     /// terminada (salvo en modo de etapa única), una transitoria se borra.
-    fn close_one(&self, current: Current, rep: &mut ReportGuard, at: Instant) {
+    fn close_one(&self, inner: &mut Inner, current: Current, rep: &mut ReportGuard, at: Instant) {
         rep.close_stage(current.id, at, None);
-        if !self.enabled {
+        if self.settle_block_row(inner, rep, &current.text, false) || !self.enabled {
             return;
         }
         if self.tty {
-            self.clear_line();
+            line::take_surface(rep);
         }
         if self.single_stage || !current.permanent {
             return;
@@ -315,13 +451,13 @@ impl PhaseProgress {
     }
 
     /// Cierra una etapa como fallida en `at` y pinta `✗ <texto> <duración>`.
-    fn fail_one(&self, current: Current, rep: &mut ReportGuard, at: Instant) {
+    fn fail_one(&self, inner: &mut Inner, current: Current, rep: &mut ReportGuard, at: Instant) {
         rep.close_stage(current.id, at, Some(StageOutcome::Failed));
-        if !self.enabled {
+        if self.settle_block_row(inner, rep, &current.text, true) || !self.enabled {
             return;
         }
         if self.tty {
-            self.clear_line();
+            line::take_surface(rep);
         }
         if let Some(line) = self.done_line(rep, current.id) {
             self.raw(&format!("{line}\n"));
@@ -332,10 +468,10 @@ impl PhaseProgress {
     fn close_all(&self, inner: &mut Inner, rep: &mut ReportGuard) {
         let at = Instant::now();
         if let Some(current) = inner.current.take() {
-            self.close_one(current, rep, at);
+            self.close_one(inner, current, rep, at);
         }
         if let Some(overlapped) = inner.overlapped.take() {
-            self.close_one(overlapped, rep, at);
+            self.close_one(inner, overlapped, rep, at);
         }
     }
 
@@ -423,7 +559,7 @@ impl PhaseProgress {
                 current.detail = detail.map(str::to_string);
                 current.width = text_column(&rep, &current.prefix, &current.text);
                 if self.enabled && self.tty {
-                    self.paint(&mut inner);
+                    self.paint(&mut inner, &mut rep);
                 }
                 return;
             }
@@ -451,7 +587,7 @@ impl PhaseProgress {
             return;
         }
         if self.tty {
-            self.paint(inner);
+            self.paint(inner, rep);
         } else if let Some(text) = announce {
             self.raw(&text);
         }
@@ -496,11 +632,11 @@ impl PhaseProgress {
             .is_some_and(|c| c.label == stage.label)
         {
             if let Some(current) = inner.current.take() {
-                self.close_one(current, &mut rep, at);
+                self.close_one(&mut inner, current, &mut rep, at);
             }
             inner.current = inner.overlapped.take();
             if self.enabled && self.tty && inner.current.is_some() {
-                self.paint(&mut inner);
+                self.paint(&mut inner, &mut rep);
             }
         } else if inner
             .overlapped
@@ -508,10 +644,10 @@ impl PhaseProgress {
             .is_some_and(|c| c.label == stage.label)
         {
             if let Some(overlapped) = inner.overlapped.take() {
-                self.close_one(overlapped, &mut rep, at);
+                self.close_one(&mut inner, overlapped, &mut rep, at);
             }
             if self.enabled && self.tty && inner.current.is_some() {
-                self.paint(&mut inner);
+                self.paint(&mut inner, &mut rep);
             }
         }
     }
@@ -550,11 +686,11 @@ impl PhaseProgress {
             text.push('\n');
         }
         if self.tty {
-            self.clear_line();
+            line::take_surface(&mut rep);
         }
         self.raw(&text);
         if self.tty && inner.current.is_some() {
-            self.paint(&mut inner);
+            self.paint(&mut inner, &mut rep);
         }
     }
 
@@ -564,7 +700,7 @@ impl PhaseProgress {
     pub fn fail_current(&self) {
         let (mut inner, mut rep) = self.lock_both();
         if let Some(current) = inner.current.take() {
-            self.fail_one(current, &mut rep, Instant::now());
+            self.fail_one(&mut inner, current, &mut rep, Instant::now());
             inner.current = inner.overlapped.take();
         }
     }
@@ -591,12 +727,58 @@ impl PhaseProgress {
         }
     }
 
+    /// Declara la tabla de descargas, una fila por modelo y en ese orden, con el
+    /// tamaño que se espera descargar. No pinta nada: la tabla aparece con la
+    /// primera etapa de una de sus filas. No hace nada con el interruptor de la
+    /// tabla apagado ni con una lista vacía; entonces cada modelo sale como una
+    /// fila de etapa.
+    pub fn download_block(&self, models: &[DownloadModel<'_>]) {
+        if !self.download_table || models.is_empty() {
+            return;
+        }
+        self.lock().downloads = Some(DownloadBlock::new(models));
+    }
+
+    /// Registra la muestra de la descarga del modelo `name`. No pinta: la tabla
+    /// se repinta en el siguiente [`PhaseProgress::tick`] o
+    /// [`PhaseProgress::live_detail`]. Sin tabla o con otro nombre no hace nada.
+    pub fn download_sample(&self, name: &str, sample: DownloadSample) {
+        if let Some(block) = self.lock().downloads.as_mut() {
+            block.set_sample(name, sample);
+        }
+    }
+
+    /// Da por terminada la descarga del modelo `name` con su muestra final: fija
+    /// la nota de su línea terminada (`<bytes> · <bytes>/s`), haya o no tabla, y
+    /// deja la fila en `✓`. Si es la última fila, congela la tabla en pantalla.
+    pub fn download_settled(&self, name: &str, sample: DownloadSample) {
+        let (mut inner, mut rep) = self.lock_both();
+        let note = format!(
+            "{} · {}/s",
+            fmt::bytes(sample.completed),
+            fmt::bytes(sample.speed)
+        );
+        let target = inner
+            .current
+            .as_ref()
+            .filter(|current| current.text == name);
+        if let Some(current) = target {
+            rep.set_note(current.id, &note);
+        }
+        if let Some(block) = inner.downloads.as_mut() {
+            block.settle(name, sample);
+            if block.is_last(name) {
+                self.freeze_block(block, &mut rep);
+            }
+        }
+    }
+
     /// Cambia el detalle de la fila de la etapa viva `stage` (la principal o la
     /// segunda) sin abrir ni cerrar ninguna etapa. Repinta como mucho cada
     /// 100 ms si la etapa es la principal. Sin ninguna etapa viva con ese
     /// identificador no hace nada.
     pub fn live_detail(&self, stage: &'static Stage, detail: &str) {
-        let (mut inner, _rep) = self.lock_both();
+        let (mut inner, mut rep) = self.lock_both();
         if let Some(overlapped) = inner
             .overlapped
             .as_mut()
@@ -614,7 +796,7 @@ impl PhaseProgress {
         };
         current.detail = Some(detail.to_string());
         if self.enabled && self.tty && self.repaint_due(&inner) {
-            self.paint(&mut inner);
+            self.paint(&mut inner, &mut rep);
         }
     }
 
@@ -624,13 +806,13 @@ impl PhaseProgress {
         if !self.enabled {
             return;
         }
-        let (mut inner, _rep) = self.lock_both();
+        let (mut inner, mut rep) = self.lock_both();
         if inner.current.is_none() {
             return;
         }
         if self.tty {
             if self.repaint_due(&inner) {
-                self.paint(&mut inner);
+                self.paint(&mut inner, &mut rep);
             }
             return;
         }
@@ -653,8 +835,8 @@ impl PhaseProgress {
         if !self.enabled || !self.tty {
             return;
         }
-        let (_inner, _rep) = self.lock_both();
-        self.clear_line();
+        let (_inner, mut rep) = self.lock_both();
+        line::take_surface(&mut rep);
     }
 
     /// Sube el cursor una línea cuando la terminal ha hecho eco de un Enter
@@ -665,11 +847,13 @@ impl PhaseProgress {
     /// `--json`. Sin terminal en stderr, silenciado o sin línea viva abierta no
     /// escribe nada.
     pub fn climb_echoed_enter(&self) {
-        if !self.enabled || !self.tty || !line::phase_line_open() {
+        if !self.enabled || !self.tty {
             return;
         }
-        let (_inner, _rep) = self.lock_both();
-        self.raw(CURSOR_UP);
+        let (_inner, rep) = self.lock_both();
+        if line::surface_is_line(&rep) {
+            self.raw(CURSOR_UP);
+        }
     }
 
     /// Recupera la línea cedida: vuelve a pintar la etapa en curso, si la hay.
@@ -677,9 +861,9 @@ impl PhaseProgress {
         if !self.enabled || !self.tty {
             return;
         }
-        let (mut inner, _rep) = self.lock_both();
+        let (mut inner, mut rep) = self.lock_both();
         if inner.current.is_some() {
-            self.paint(&mut inner);
+            self.paint(&mut inner, &mut rep);
         }
     }
 
@@ -701,7 +885,7 @@ impl PhaseProgress {
             rep.remove_stage(current.id);
             inner.current = inner.overlapped.take();
             if self.enabled && self.tty {
-                self.clear_line();
+                line::take_surface(&mut rep);
             }
         }
     }
@@ -793,6 +977,7 @@ impl PhaseProgress {
     pub fn finish(self, action: &str, extras: &[String]) -> Duration {
         let (mut inner, mut rep) = self.lock_both();
         self.close_all(&mut inner, &mut rep);
+        line::take_surface(&mut rep);
         inner.closed = true;
         let snapshot = rep.snapshot();
         let elapsed = snapshot.total();
@@ -830,7 +1015,7 @@ impl PhaseProgress {
         inner.closed = true;
         rep.interrupt_open_stages();
         if self.enabled && self.tty {
-            self.clear_line();
+            line::take_surface(&mut rep);
         }
     }
 }
@@ -843,7 +1028,7 @@ impl Default for PhaseProgress {
 
 impl Drop for PhaseProgress {
     fn drop(&mut self) {
-        let inner = self.inner.get_mut().unwrap_or_else(|e| e.into_inner());
+        let mut inner = self.lock();
         if inner.closed {
             return;
         }
@@ -852,13 +1037,13 @@ impl Drop for PhaseProgress {
         let at = Instant::now();
         for current in open.into_iter().flatten() {
             if current.permanent {
-                self.fail_one(current, &mut rep, at);
+                self.fail_one(&mut inner, current, &mut rep, at);
             } else {
                 rep.close_stage(current.id, at, None);
             }
         }
         if self.enabled && self.tty {
-            self.clear_line();
+            line::take_surface(&mut rep);
         }
     }
 }
@@ -1168,9 +1353,15 @@ pub fn result_line(
 mod tests {
     use super::*;
     use crate::line::test_capture::{err, normalize, out};
-    use crate::report::{PhaseSpec, Pipeline};
+    use crate::line::CLEAR_LINE;
+    use crate::report::{OpenSurface, PhaseSpec, Pipeline};
     use crate::stage;
     use std::sync::atomic::{AtomicUsize, Ordering};
+
+    /// ¿Hay alguna superficie abierta en el registro?
+    fn surface_open() -> bool {
+        report::lock().surface() != OpenSurface::None
+    }
 
     fn lines_of(text: &str) -> Vec<String> {
         text.lines().map(str::to_string).collect()
@@ -1777,14 +1968,14 @@ mod tests {
         let _g = report::test_guard();
         let progress = PhaseProgress::for_test(None, true);
         progress.phase(&stage::VALIDATING);
-        assert!(line::phase_line_open());
+        assert!(surface_open());
         progress.phase(&stage::READING);
         let text = progress.captured();
         assert!(text.starts_with("\r\x1b[2K● Validando…    0,"), "{text:?}");
         assert!(!text.contains('✓'), "{text:?}");
         progress.tick();
         let _ = progress.close();
-        assert!(!line::phase_line_open());
+        assert!(!surface_open());
     }
 
     #[test]
@@ -1811,9 +2002,9 @@ mod tests {
             2,
             "pintar + ceder una vez"
         );
-        assert!(!line::phase_line_open());
+        assert!(!surface_open());
         progress.reclaim();
-        assert!(line::phase_line_open());
+        assert!(surface_open());
         assert_eq!(progress.captured().matches("● Leyendo").count(), 2);
         let _ = progress.close();
     }
@@ -1823,13 +2014,13 @@ mod tests {
         let _g = report::test_guard();
         let progress = PhaseProgress::for_test(None, true);
         progress.phase(&stage::READING);
-        assert!(line::phase_line_open());
+        assert!(surface_open());
         line::warn("prueba de cesión por aviso");
-        assert!(!line::phase_line_open());
+        assert!(!surface_open());
         progress.yield_line();
         assert_eq!(progress.captured().matches(CLEAR_LINE).count(), 2);
         progress.tick();
-        assert!(line::phase_line_open());
+        assert!(surface_open());
         let _ = progress.close();
     }
 
@@ -2042,13 +2233,13 @@ mod tests {
         progress.phase(&stage::READING);
         let elapsed = progress.close();
         assert!(elapsed < Duration::from_secs(60));
-        assert!(!line::phase_line_open());
+        assert!(!surface_open());
 
         let abandoned = PhaseProgress::for_test(None, true);
         abandoned.phase(&stage::READING);
-        assert!(line::phase_line_open());
+        assert!(surface_open());
         abandoned.fail();
-        assert!(!line::phase_line_open());
+        assert!(!surface_open());
     }
 
     /// `fail` pinta `✗` con el gerundio de la etapa y la registra como fallida.
@@ -2061,7 +2252,7 @@ mod tests {
         let text = err();
         assert!(!text.contains('✓'), "{text:?}");
         assert!(text.contains("✗ Leyendo el audio…"), "{text:?}");
-        assert!(!line::phase_line_open());
+        assert!(!surface_open());
         assert_eq!(report::snapshot().stages[0].outcome, StageOutcome::Failed);
     }
 
@@ -2107,5 +2298,398 @@ mod tests {
         }));
         assert!(outcome.is_err());
         assert_eq!(ticks.load(Ordering::Relaxed), 1);
+    }
+
+    const FIVE: [&str; 5] = [
+        "opus-mt-es-en",
+        "opus-mt-en-es",
+        "parakeet-tdt-v3",
+        "dpdfnet8",
+        "qwen3-tts-0.6b-base",
+    ];
+
+    /// Muestra con 4,9 s transcurridos.
+    fn sample(completed: u64, total: u64, speed: u64) -> DownloadSample {
+        DownloadSample {
+            completed,
+            total,
+            speed,
+            elapsed: Duration::from_millis(4900),
+        }
+    }
+
+    fn five_models() -> Vec<DownloadModel<'static>> {
+        FIVE.iter()
+            .map(|name| DownloadModel {
+                name,
+                expected_bytes: None,
+            })
+            .collect()
+    }
+
+    /// Indicador con terminal de 100 columnas, donde la tabla de cinco modelos
+    /// (98 columnas) cabe.
+    fn table_progress() -> PhaseProgress {
+        let mut progress = PhaseProgress::for_test(None, true);
+        progress.width = Some(100);
+        progress
+    }
+
+    /// Declara cinco etapas de descarga numeradas, una por modelo.
+    fn declare_five() {
+        report::declare(Pipeline::new(vec![PhaseSpec {
+            id: "models",
+            title: "Modelos",
+            short: "Modelos",
+            stages: vec![&stage::DOWNLOADING; 5],
+        }]));
+        let names = FIVE.map(String::from);
+        report::declare_items(&stage::DOWNLOADING, &names);
+    }
+
+    /// Fotograma que corresponde al estado actual de la tabla, con sus líneas
+    /// unidas por `\r\n`.
+    fn expected_frame(progress: &PhaseProgress) -> String {
+        let block = progress.lock().downloads.clone().expect("tabla declarada");
+        download::frame(&block, progress.columns())
+            .expect("la tabla cabe")
+            .join("\r\n")
+    }
+
+    /// Último fotograma escrito: lo que sigue al último borrado desde arriba.
+    fn last_frame(text: &str) -> &str {
+        text.rsplit(line::ERASE_FROM_TOP).next().unwrap_or_default()
+    }
+
+    fn surface() -> OpenSurface {
+        report::lock().surface()
+    }
+
+    /// La primera pintura escribe el fotograma entero y devuelve el cursor a su
+    /// primer renglón.
+    #[test]
+    fn the_first_frame_ends_above_the_cursor() {
+        let _g = report::test_guard();
+        let progress = table_progress();
+        progress.download_block(&five_models());
+        progress.download_sample(FIVE[0], DownloadSample::default());
+        progress.phase_item(&stage::DOWNLOADING, FIVE[0], "descargando");
+        let text = progress.captured();
+        assert_eq!(text, format!("{}\x1b[8A\r", expected_frame(&progress)));
+        assert_eq!(text.matches('\n').count(), 8);
+        assert_eq!(surface(), OpenSurface::Block { rows: 9 });
+        let lines: Vec<&str> = text.split("\r\n").collect();
+        assert!(
+            lines[3].contains("…") && lines[3].contains("0,0 s"),
+            "{lines:?}"
+        );
+        assert!(lines[4].contains('-'), "{lines:?}");
+    }
+
+    /// Un fotograma nuevo borra desde la primera fila y se redibuja entero.
+    #[test]
+    fn a_tick_erases_from_the_top_and_redraws() {
+        let _g = report::test_guard();
+        let progress = table_progress();
+        progress.download_block(&five_models());
+        progress.phase_item(&stage::DOWNLOADING, FIVE[0], "descargando");
+        let before = progress.captured().len();
+        progress.download_sample(FIVE[0], sample(1_000_000, 10_000_000, 2_000_000));
+        progress.tick();
+        let text = progress.captured();
+        let added = &text[before..];
+        assert_eq!(added.matches(line::ERASE_FROM_TOP).count(), 1);
+        assert_eq!(
+            added,
+            format!(
+                "{}{}\x1b[8A\r",
+                line::ERASE_FROM_TOP,
+                expected_frame(&progress)
+            )
+        );
+        assert_eq!(surface(), OpenSurface::Block { rows: 9 });
+    }
+
+    /// Sin contenido nuevo, el repintado no escribe nada.
+    #[test]
+    fn a_clean_tick_writes_nothing() {
+        let _g = report::test_guard();
+        let progress = table_progress();
+        progress.download_block(&five_models());
+        progress.phase_item(&stage::DOWNLOADING, FIVE[0], "descargando");
+        progress.download_sample(FIVE[0], sample(1_000_000, 10_000_000, 2_000_000));
+        progress.tick();
+        let before = progress.captured();
+        progress.tick();
+        progress.download_sample(FIVE[0], sample(1_000_000, 10_000_000, 2_000_000));
+        progress.tick();
+        assert_eq!(progress.captured(), before);
+    }
+
+    /// Cerrar una fila intermedia deja la tabla en pantalla, con esa fila en
+    /// `✓`, sin ninguna línea terminada suelta.
+    #[test]
+    fn closing_a_row_keeps_the_block() {
+        let _g = report::test_guard();
+        let progress = table_progress();
+        progress.download_block(&five_models());
+        progress.phase_item(&stage::DOWNLOADING, FIVE[0], "descargando");
+        progress.download_settled(FIVE[0], sample(82_500_000, 82_500_000, 16_900_000));
+        progress.end_stage();
+        progress.download_sample(FIVE[1], sample(0, 0, 0));
+        progress.phase_item(&stage::DOWNLOADING, FIVE[1], "descargando");
+        let text = progress.captured();
+        assert!(!text.contains(CLEAR_LINE), "{text:?}");
+        assert!(!text.contains("✓ opus-mt-es-en"), "{text:?}");
+        let last = last_frame(&text);
+        let lines: Vec<&str> = last.split("\r\n").collect();
+        assert!(
+            lines[3].contains('✓') && lines[3].contains("100 %"),
+            "{lines:?}"
+        );
+        assert!(lines[4].contains('…'), "{lines:?}");
+        assert_eq!(surface(), OpenSurface::Block { rows: 9 });
+    }
+
+    /// Una fila intermedia cerrada con `end_stage`, sin haber sido asentada,
+    /// repinta la tabla con esa fila en `✓`.
+    #[test]
+    fn ending_an_unsettled_row_repaints_it_as_done() {
+        let _g = report::test_guard();
+        let progress = table_progress();
+        progress.download_block(&five_models());
+        progress.download_sample(FIVE[0], sample(5_000_000, 5_000_000, 1_000_000));
+        progress.phase_item(&stage::DOWNLOADING, FIVE[0], "descargando");
+        progress.end_stage();
+        let text = progress.captured();
+        let lines: Vec<&str> = last_frame(&text).split("\r\n").collect();
+        assert!(
+            lines[3].contains('✓') && lines[3].contains("100 %"),
+            "{lines:?}"
+        );
+        assert!(!text.contains(CLEAR_LINE), "{text:?}");
+        assert_eq!(surface(), OpenSurface::Block { rows: 9 });
+    }
+
+    /// Asentar la última fila congela la tabla y deja el cursor debajo.
+    #[test]
+    fn the_last_row_freezes() {
+        let _g = report::test_guard();
+        let progress = table_progress();
+        progress.download_block(&five_models());
+        progress.phase_item(&stage::DOWNLOADING, FIVE[4], "descargando");
+        progress.download_settled(FIVE[4], sample(82_500_000, 82_500_000, 16_900_000));
+        let text = progress.captured();
+        assert!(text.ends_with('\n'), "{text:?}");
+        assert_eq!(surface(), OpenSurface::None);
+        let last = last_frame(&text);
+        assert_eq!(last, format!("{}\n", expected_frame(&progress)));
+        let lines: Vec<&str> = last.split("\r\n").collect();
+        assert!(
+            lines[7].contains('✓') && lines[7].contains("100 %"),
+            "{lines:?}"
+        );
+        progress.tick();
+        progress.end_stage();
+        assert_eq!(progress.captured(), text);
+    }
+
+    /// Una fila fallida congela la tabla con `✗`.
+    #[test]
+    fn a_failed_row_freezes_with_the_cross() {
+        let _g = report::test_guard();
+        let progress = table_progress();
+        progress.download_block(&five_models());
+        progress.download_sample(FIVE[1], sample(1_000_000, 10_000_000, 2_000_000));
+        progress.phase_item(&stage::DOWNLOADING, FIVE[1], "descargando");
+        progress.fail_current();
+        let text = progress.captured();
+        assert!(text.ends_with('\n'), "{text:?}");
+        assert_eq!(surface(), OpenSurface::None);
+        let last = last_frame(&text);
+        let lines: Vec<&str> = last.split("\r\n").collect();
+        assert!(lines[4].contains('✗'), "{lines:?}");
+        assert!(!text.contains(CLEAR_LINE), "{text:?}");
+    }
+
+    /// Un aviso borra la tabla, se escribe, y el siguiente repintado la dibuja
+    /// de nuevo entera desde una línea limpia.
+    #[test]
+    fn a_warning_takes_the_block_and_tick_redraws_it() {
+        let _g = report::test_guard();
+        let progress = table_progress();
+        progress.download_block(&five_models());
+        progress.phase_item(&stage::DOWNLOADING, FIVE[0], "descargando");
+        line::warn("prueba de aviso");
+        assert_eq!(surface(), OpenSurface::None);
+        progress.tick();
+        assert_eq!(surface(), OpenSurface::Block { rows: 9 });
+        let text = progress.captured();
+        let first = text.find('╭').expect("primer fotograma");
+        let erase = text.find(line::ERASE_FROM_TOP).expect("borrado del aviso");
+        let (_, tail) = text
+            .split_once("prueba de aviso.\n")
+            .expect("el aviso se escribe");
+        assert!(first < erase, "{text:?}");
+        assert_eq!(tail, format!("{}\x1b[8A\r", expected_frame(&progress)));
+    }
+
+    /// `finish` cede la tabla viva antes de escribir la regla y el cierre.
+    #[test]
+    fn finish_takes_the_block_before_the_rule() {
+        let _g = report::test_guard();
+        declare_five();
+        let progress = table_progress();
+        progress.download_block(&five_models());
+        progress.phase_item(&stage::DOWNLOADING, FIVE[0], "descargando");
+        progress.end_stage();
+        progress.phase_item(&stage::DOWNLOADING, FIVE[1], "descargando");
+        progress.finish("Listo", &[]);
+        let text = err();
+        let erase = text.rfind(line::ERASE_FROM_TOP).expect("cede la tabla");
+        let rule = text.find(&line::rule_text()).expect("regla");
+        assert!(erase < rule, "{text:?}");
+        assert!(text.ends_with("✓ Listo en 0,0 s\n"), "{text:?}");
+        assert_eq!(surface(), OpenSurface::None);
+    }
+
+    /// Con un ancho que no admite ni el compacto no se escribe la tabla: cada
+    /// modelo sale como una fila de etapa con su `✓` y su nota.
+    #[test]
+    fn narrow_terminal_never_emits_the_block() {
+        let _g = report::test_guard();
+        declare_five();
+        let mut progress = PhaseProgress::for_test(None, true);
+        progress.width = Some(65);
+        progress.download_block(&five_models());
+        progress.phase_item(&stage::DOWNLOADING, FIVE[0], "descargando");
+        let text = progress.captured();
+        assert!(!text.contains('╭'), "{text:?}");
+        assert!(text.contains(CLEAR_LINE), "{text:?}");
+        assert!(text.contains("[1/5] ● opus-mt-es-en"), "{text:?}");
+        progress.download_settled(FIVE[0], sample(82_500_000, 82_500_000, 16_900_000));
+        progress.end_stage();
+        let text = normalize(&progress.captured());
+        assert!(
+            text.contains("[1/5] ✓ opus-mt-es-en") && text.contains("82,5 MB · 16,9 MB/s"),
+            "{text:?}"
+        );
+        assert!(!text.contains('╭'), "{text:?}");
+    }
+
+    /// El modo anidado y `AVI_NO_PROGRESS` nunca escriben la tabla.
+    #[test]
+    fn nested_or_silenced_never_emits_the_block() {
+        let _g = report::test_guard();
+        line::set_nested(true);
+        let mut nested = PhaseProgress::for_test(None, true);
+        nested.width = Some(200);
+        nested.download_block(&five_models());
+        nested.phase_item(&stage::DOWNLOADING, FIVE[0], "descargando");
+        let text = nested.captured();
+        assert!(!text.contains('╭'), "{text:?}");
+        assert!(!text.contains(line::ERASE_FROM_TOP), "{text:?}");
+        assert!(text.contains(CLEAR_LINE), "{text:?}");
+        drop(nested);
+        line::set_nested(false);
+
+        report::lock().reset();
+        line::reset_for_tests();
+        let mut silenced = PhaseProgress::for_test(Some("1"), true);
+        silenced.width = Some(200);
+        silenced.download_block(&five_models());
+        silenced.phase_item(&stage::DOWNLOADING, FIVE[0], "descargando");
+        silenced.download_sample(FIVE[0], sample(1, 2, 3));
+        silenced.tick();
+        silenced.download_settled(FIVE[4], sample(82_500_000, 82_500_000, 16_900_000));
+        assert_eq!(err(), "");
+    }
+
+    /// Con el interruptor apagado cada modelo es una fila de etapa con su `✓`.
+    #[test]
+    fn the_switch_off_restores_one_line_per_model() {
+        let _g = report::test_guard();
+        let mut progress = table_progress();
+        progress.download_table = false;
+        progress.download_block(&five_models());
+        progress.phase_item(&stage::DOWNLOADING, FIVE[0], "descargando");
+        progress.download_settled(FIVE[0], sample(82_500_000, 82_500_000, 16_900_000));
+        progress.end_stage();
+        let text = progress.captured();
+        assert!(
+            text.starts_with(&format!("{CLEAR_LINE}● opus-mt-es-en")),
+            "{text:?}"
+        );
+        assert!(text.contains("✓ opus-mt-es-en"), "{text:?}");
+        assert!(!text.contains('╭'), "{text:?}");
+        assert!(!text.contains(line::ERASE_FROM_TOP), "{text:?}");
+    }
+
+    /// La nota de la línea terminada conserva su formato, haya o no tabla.
+    #[test]
+    fn settled_note_keeps_todays_format() {
+        let _g = report::test_guard();
+        let progress = PhaseProgress::for_test(None, false);
+        progress.phase_item(&stage::DOWNLOADING, FIVE[0], "descargando");
+        progress.download_settled(FIVE[0], sample(82_500_000, 82_500_000, 16_900_000));
+        progress.end_stage();
+        let snapshot = report::snapshot();
+        assert_eq!(
+            snapshot.stages[0].note.as_deref(),
+            Some("82,5 MB · 16,9 MB/s")
+        );
+        assert!(
+            normalize(&progress.captured())
+                .ends_with("✓ opus-mt-es-en  <t> · 82,5 MB · 16,9 MB/s\n"),
+            "{:?}",
+            progress.captured()
+        );
+    }
+
+    /// Una fila pendiente muestra el tamaño esperado, o una raya sin él.
+    #[test]
+    fn pending_rows_show_the_expected_size() {
+        let _g = report::test_guard();
+        let progress = table_progress();
+        let models: Vec<DownloadModel<'_>> = FIVE
+            .iter()
+            .map(|name| DownloadModel {
+                name,
+                expected_bytes: (*name == FIVE[4]).then_some(2_516_106_051),
+            })
+            .collect();
+        progress.download_block(&models);
+        progress.phase_item(&stage::DOWNLOADING, FIVE[4], "descargando");
+        let text = progress.captured();
+        let lines: Vec<&str> = text.split("\r\n").collect();
+        assert!(lines[7].contains("— / 2,5 GB"), "{lines:?}");
+        assert!(
+            !lines[6].contains('/') || !lines[6].contains(" GB"),
+            "{lines:?}"
+        );
+        assert!(
+            lines[6].trim_end_matches(['│', ' ']).ends_with('—'),
+            "{lines:?}"
+        );
+    }
+
+    /// Subir tras el eco de un Enter solo tiene sentido con una fila abierta.
+    #[test]
+    fn climb_echoed_enter_only_moves_with_a_line() {
+        let _g = report::test_guard();
+        let progress = table_progress();
+        progress.phase(&stage::CAPTURING);
+        progress.climb_echoed_enter();
+        assert!(progress.captured().ends_with(CURSOR_UP));
+        progress.end_stage();
+
+        report::lock().reset();
+        line::reset_for_tests();
+        let block = table_progress();
+        block.download_block(&five_models());
+        block.phase_item(&stage::DOWNLOADING, FIVE[0], "descargando");
+        let before = block.captured();
+        block.climb_echoed_enter();
+        assert_eq!(block.captured(), before);
     }
 }

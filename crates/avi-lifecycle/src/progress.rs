@@ -125,7 +125,7 @@ impl TransferObserver for ModelTransfer {
                 .is_ok()
         {
             if self.watchdog {
-                eprintln!("AVI_SETUP_HEARTBEAT {completed} {total}");
+                avi_term::line::machine_line(&format!("AVI_SETUP_HEARTBEAT {completed} {total}"));
             }
             if let Some(file) = &self.handover_file {
                 write_handover_beat(file, &format!("{completed} {total}"));
