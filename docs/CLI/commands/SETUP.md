@@ -26,7 +26,7 @@ El conjunto provisionado es fijo: `parakeet-tdt-v3` y el modelo Base de clonado 
 
 1. **Inicializar el registro de voces** (`VoiceStore::ensure_initialized`), que crea el directorio del registro con el directorio de la voz de fábrica (`default`) y escribe el `reference.qvoice` embebido si falta o si el instalado difiere de él, en cuyo caso borra antes los audios sintetizados de `default` (ver [el modelo de voces](../../DESIGN.md#modelo-de-voces)).
 2. **Calcular lo pendiente** para el resumen previo: repos sin snapshot. Ese cálculo solo alimenta el resumen y la confirmación; no decide qué se ejecuta. Con `--force-update`, la selección completa es lo que se purga y se vuelve a descargar.
-3. **Cabecera y una sola confirmación.** Lo primero que sale por stderr es la cabecera, sin número de modelos: `Setup · descarga de modelos` cuando falta algo, `Setup · descarga forzada` con `--force-update` y `Setup` cuando no falta nada. La pregunta llega después y el tiempo que el usuario tarda en contestarla no cuenta en el reloj del cierre. Con `--force-update` la confirmación es destructiva: su resumen es un único párrafo, «Se borrarán los 5 modelos descargados y se volverán a descargar, unos 3,4 GB de espacio en disco.», y la pregunta es `¿Deseas continuar? [s/N]`. Sin él es no destructiva: su resumen es el párrafo de apertura y, si falta solo una parte de la selección, la línea de lo que falta; la pregunta es `¿Deseas continuar con la descarga? [S/n]`. Se omite si no hay nada que descargar o con `--yes`; sin terminal procede. La confirmación destructiva sin terminal y sin `--yes` es un error (`confirmation_required`, exit 2), igual que en `cleanup`. Desde `self install` **no vuelve a preguntar**, porque esa operación ya mostró su propio resumen (ver [`setup` en el ciclo de vida](../../specs/LIFECYCLE.md#87-setup-en-el-ciclo-de-vida)). Si el usuario cancela, no se purga ni se descarga nada: tras el separador de 50 `─` solo aparece «Cancelado.» (o «Cancelado; no se ha borrado nada.» con `--force-update`) y con `--json` el envelope es `cancelled`, con `models_provisioned` vacío, `context` y `stages: []`, y exit 0.
+3. **Cabecera y una sola confirmación.** Lo primero que sale por stderr es la cabecera, sin número de modelos: `Setup · descarga de modelos` cuando falta algo, `Setup · descarga forzada` con `--force-update` y `Setup` cuando no falta nada. Una línea en blanco la separa de la explicación. La pregunta llega después y el tiempo que el usuario tarda en contestarla no cuenta en el reloj del cierre. Con `--force-update` la confirmación es destructiva: su resumen es un único párrafo de dos líneas, «Se borrarán los 5 modelos descargados y se volverán a descargar;» y «en total suman unos 3,4 GB de espacio en disco.», y la pregunta es `¿Deseas continuar? [s/N]`. Sin él es no destructiva: su resumen es el párrafo de apertura, también de dos líneas, y, si falta solo una parte de la selección, la línea de lo que falta; la pregunta es `¿Deseas continuar con la descarga? [S/n]`. Se omite si no hay nada que descargar o con `--yes`; sin terminal procede. La confirmación destructiva sin terminal y sin `--yes` es un error (`confirmation_required`, exit 2), igual que en `cleanup`. Desde `self install` **no vuelve a preguntar**, porque esa operación ya mostró su propio resumen (ver [`setup` en el ciclo de vida](../../specs/LIFECYCLE.md#87-setup-en-el-ciclo-de-vida)). Si el usuario cancela, no se purga ni se descarga nada: tras el separador de 50 `─` solo aparece «Cancelado.» (o «Cancelado; no se ha borrado nada.» con `--force-update`) y con `--json` el envelope es `cancelled`, con `models_provisioned` vacío, `context` y `stages: []`, y exit 0.
 4. **Borrado de los modelos** (solo con `--force-update`) de **la misma selección** que se va a provisionar: todos los modelos, el de clonado incluido. Es la etapa `purging` (`Borrando los modelos…` y, al terminar, `Modelos borrados`), que precede a las descargas. La purga **pasa por el plan de borrado de modelos** —las mismas reglas de propiedad, R3 entre ellas— y no por purgas ad hoc.
 5. **Descargar** lo pendiente, repo a repo, en la revisión fijada, con una etapa `downloading` por modelo (ver «Progreso» más abajo), y **podar** después las revisiones propias obsoletas. En la carpeta de modelos **exclusiva** la poda retira además todo repo `models--*` que la versión ya no fija, con su carpeta de `.locks`. `setup` no para el daemon: no hay etapa de parada.
 6. **Cierre y envelope `--json`**: separador y cierre por stderr, y con `--json` el envelope por stdout.
@@ -51,21 +51,22 @@ Cada modelo se fija por **commit hash** de HuggingFace, así que un push upstrea
 
 Todos los modelos se provisionan siempre: no hay selección opcional.
 
-**Tamaño.** El tamaño de cada descarga es el `approx_bytes` de su `ModelPin` en [`MODEL_REVISIONS`](../../../crates/avi-shared/src/paths.rs). El tamaño se escribe en escala decimal y con un decimal separado por coma. El párrafo de apertura anuncia el total de la selección completa:
+**Tamaño.** El tamaño de cada descarga es el `approx_bytes` de su `ModelPin` en [`MODEL_REVISIONS`](../../../crates/avi-shared/src/paths.rs). El tamaño se escribe en escala decimal y con un decimal separado por coma. El párrafo de apertura anuncia el total de la selección completa, en dos líneas fijas que caben en cualquier terminal; la segunda es la misma frase del tamaño que cierra el párrafo de la purga:
 
 ```
-Esta aplicación necesita 5 modelos de IA que colaboran en distintas funciones; en total suman unos X,Y GB de espacio en disco.
+Esta aplicación necesita 5 modelos de IA que colaboran en distintas funciones;
+en total suman unos X,Y GB de espacio en disco.
 ```
 
-Solo cuando algo ya existe en disco, una segunda línea indica lo pendiente: `Falta 1 de ellos, unos X,Y GB.` o `Faltan 2 de ellos, unos X,Y GB.`. La pregunta de confirmación es `¿Deseas continuar con la descarga?` (o `¿Deseas continuar?` con `--force-update`, que muestra en su lugar el párrafo único de la purga).
+Solo cuando algo ya existe en disco, una línea más indica lo pendiente: `Falta 1 de ellos, unos X,Y GB.` o `Faltan 2 de ellos, unos X,Y GB.`. La pregunta de confirmación es `¿Deseas continuar con la descarga?` (o `¿Deseas continuar?` con `--force-update`, que muestra en su lugar el párrafo único de la purga).
 
 **Progreso.** Cada modelo pendiente es una etapa numerada `downloading` cuya fila lleva el nombre del modelo desde que se abre y hasta que termina, falla o se interrumpe (y con `--force-update` la etapa `purging` va antes, como `[1/N]`). Con una terminal suficientemente ancha, las etapas `downloading` se pintan como una tabla viva (ver «Tabla de descarga»); en el resto de modos, la fila de la etapa en curso (`●`) es `[n/N] ● <modelo>  <duración> · descargando · <porcentaje> % · <hecho>/<total> · <velocidad>/s`: el porcentaje y el tamaño siguen los bytes recibidos por la red y la velocidad es la de los últimos 3 s. Al terminar, la etapa pasa a `✓` con su duración y la nota `<tamaño> · <velocidad>/s`, con la velocidad media de toda la descarga. Si falla, la etapa queda en `✗ <modelo>`; si se interrumpe con Ctrl+C, en `✗ <modelo>  <duración> · interrumpido`. Sin terminal no hay fila viva: cada etapa se anuncia una vez como `[n/N] ● <modelo> · descargando` y, si dura más, deja un latido cada 10 s con el mismo detalle de la fila viva. Con `--json`, cada etapa lleva el nombre del modelo en `name`. Las muestras de la sección «Muestras de salida» recogen ambas formas.
 
 El cierre es `✓ Setup completado en <duración> · N modelos, <tamaño> de espacio en disco`, donde `<tamaño>` es la suma de los tamaños fijados (`approx_bytes`) de los modelos descargados en esa ejecución —no los bytes de red ni la caché—, por lo que es determinista. Con todo ya descargado, `setup` escribe el párrafo de apertura y a continuación `✓ Los N modelos ya estaban descargados.`, sin tabla, sin pregunta y sin etapas. El cierre lo escribe el comando (`setup` o `self install`), no la provisión.
 
-**Tabla de descarga.** En una terminal, las etapas `downloading` de los modelos se pintan como un único bloque que se repinta en el sitio, con marco redondeado (`╭╮╰╯│├┼┤┬┴`) y siete columnas: `N°`, `MODELO`, `ESTADO`, `PROGRESO`, `VELOCIDAD`, `TIEMPO` y `DESCARGA`. Los encabezados y las celdas del cuerpo van centrados salvo `MODELO`, que va a la izquierda en ambos. Una celda sin dato se muestra como `—`. `ESTADO` es `-` (pendiente), `…` (en curso), `✓` (terminado) o `✗` (fallido). `PROGRESO` es solo el porcentaje; `DESCARGA` es `<hecho> / <total>` mientras descarga y el tamaño final al terminar. No hay estimación del tiempo restante. `N°` es el número `n/N` que la etapa de ese modelo tiene en el recorrido, el mismo de sus líneas de etapa: de `1/5` a `5/5`, o de `2/6` a `6/6` con `--force-update`, porque el borrado ocupa el primer paso. Con el catálogo actual la tabla mide 98 columnas (79 más el nombre de modelo más largo, de 19) y se muestra cuando la terminal tiene al menos 99 columnas.
+**Tabla de descarga.** En una terminal, las etapas `downloading` de los modelos se pintan como un único bloque que se repinta en el sitio, con marco redondeado (`╭╮╰╯│├┼┤┬┴`) y siete columnas: `N°`, `MODELO`, `ESTADO`, `PROGRESO`, `VELOCIDAD`, `TIEMPO` y `DESCARGA`. Los encabezados y las celdas del cuerpo van centrados salvo `MODELO`, que va a la izquierda en ambos. Una celda sin dato se muestra como `—`. `ESTADO` es `-` (pendiente), `…` (en curso), `✓` (terminado) o `✗` (fallido). `PROGRESO` es solo el porcentaje; `DESCARGA` es `<hecho> / <total>` mientras descarga y el tamaño final al terminar. No hay estimación del tiempo restante. `N°` es el número `n/N` que la etapa de ese modelo tiene en el recorrido, el mismo de sus líneas de etapa: de `1/5` a `5/5`, o de `2/6` a `6/6` con `--force-update`, porque el borrado ocupa el primer paso. Con el catálogo actual la tabla mide 98 columnas (79 más el nombre de modelo más largo, de 19) y se muestra cuando la terminal tiene al menos 99 columnas. Una línea en blanco la separa de la pregunta y otra del cierre, y su borde inferior hace de separador: tras la tabla el cierre no lleva la regla de 50 `─`.
 
-Entre 66 y 98 columnas se muestra una forma compacta de una línea por modelo con `n/N <modelo> <estado> <porcentaje> <velocidad> <tiempo> <descarga>`, y el nombre se recorta con `…` cuando hace falta. Con una terminal más estrecha, con más de 20 modelos, sin terminal, con `AVI_NO_PROGRESS` o cuando la salida va anidada (el proceso hijo que lanza `self update`), cada modelo es una fila propia, tal como se describe arriba. La tabla no se produce en `speech denoise`. El ancho se lee de la terminal: en Unix con `TIOCGWINSZ`, con 80 columnas si no se puede consultar, y en Windows de la consola.
+Entre 66 y 98 columnas se muestra una forma compacta de una línea por modelo con `n/N <modelo> <estado> <porcentaje> <velocidad> <tiempo> <descarga>`, y el nombre se recorta con `…` cuando hace falta; esta forma no lleva líneas en blanco y el cierre conserva la regla de 50 `─`. Con una terminal más estrecha, con más de 20 modelos, sin terminal, con `AVI_NO_PROGRESS` o cuando la salida va anidada (el proceso hijo que lanza `self update`), cada modelo es una fila propia, tal como se describe arriba. La tabla no se produce en `speech denoise`. El ancho se lee de la terminal: en Unix con `TIOCGWINSZ`, con 80 columnas si no se puede consultar, y en Windows de la consola.
 
 El watchdog interno de `cargo xtask bootstrap` recibe un latido separado (`AVI_SETUP_HEARTBEAT` con `AVI_SETUP_WATCHDOG`) cuando se observa avance de bytes, como máximo una vez cada cinco segundos por modelo; las muestras repetidas sin avance no renuevan el plazo. El latido sigue activo incluso si `AVI_NO_PROGRESS` silencia la salida visible.
 
@@ -163,7 +164,9 @@ Salidas reales del binario. Las duraciones, tamaños y velocidades son orientati
 
 ```
 Setup · descarga de modelos
-Esta aplicación necesita 5 modelos de IA que colaboran en distintas funciones; en total suman unos 3,4 GB de espacio en disco.
+
+Esta aplicación necesita 5 modelos de IA que colaboran en distintas funciones;
+en total suman unos 3,4 GB de espacio en disco.
   [1/5] ● opus-mt-es-en · descargando
   [1/5] ✓ opus-mt-es-en        5,6 s · 82,5 MB · 14,8 MB/s
   [2/5] ● opus-mt-en-es · descargando
@@ -188,8 +191,11 @@ Esta aplicación necesita 5 modelos de IA que colaboran en distintas funciones; 
 
 ```
 Setup · descarga de modelos
-Esta aplicación necesita 5 modelos de IA que colaboran en distintas funciones; en total suman unos 3,4 GB de espacio en disco.
+
+Esta aplicación necesita 5 modelos de IA que colaboran en distintas funciones;
+en total suman unos 3,4 GB de espacio en disco.
 ¿Deseas continuar con la descarga? [S/n] 
+
 ╭─────┬─────────────────────┬────────┬──────────┬────────────┬─────────────┬─────────────────────╮
 │ N°  │ MODELO              │ ESTADO │ PROGRESO │ VELOCIDAD  │   TIEMPO    │      DESCARGA       │
 ├─────┼─────────────────────┼────────┼──────────┼────────────┼─────────────┼─────────────────────┤
@@ -201,20 +207,20 @@ Esta aplicación necesita 5 modelos de IA que colaboran en distintas funciones; 
 ╰─────┴─────────────────────┴────────┴──────────┴────────────┴─────────────┴─────────────────────╯
 ```
 
-Al terminar todos los modelos, la tabla queda con todas las filas en `✓` y el cierre va tras el separador (ejemplo):
+Al terminar todos los modelos, la tabla queda con todas las filas en `✓` y el cierre va tras una línea en blanco, sin la regla de 50 `─` (salida real):
 
 ```
 ╭─────┬─────────────────────┬────────┬──────────┬────────────┬─────────────┬─────────────────────╮
 │ N°  │ MODELO              │ ESTADO │ PROGRESO │ VELOCIDAD  │   TIEMPO    │      DESCARGA       │
 ├─────┼─────────────────────┼────────┼──────────┼────────────┼─────────────┼─────────────────────┤
-│ 1/5 │ opus-mt-es-en       │   ✓    │  100 %   │ 16,9 MB/s  │    4,9 s    │       82,5 MB       │
-│ 2/5 │ opus-mt-en-es       │   ✓    │  100 %   │ 18,2 MB/s  │    4,5 s    │       82,5 MB       │
-│ 3/5 │ parakeet-tdt-v3     │   ✓    │  100 %   │ 36,8 MB/s  │   18,2 s    │       670,6 MB      │
+│ 1/5 │ opus-mt-es-en       │   ✓    │  100 %   │ 15,6 MB/s  │    5,3 s    │       82,5 MB       │
+│ 2/5 │ opus-mt-en-es       │   ✓    │  100 %   │ 16,5 MB/s  │    5,0 s    │       82,5 MB       │
+│ 3/5 │ parakeet-tdt-v3     │   ✓    │  100 %   │ 21,9 MB/s  │   30,6 s    │      670,6 MB       │
 │ 4/5 │ dpdfnet8            │   ✓    │  100 %   │  3,0 MB/s  │    5,0 s    │       14,9 MB       │
-│ 5/5 │ qwen3-tts-0.6b-base │   ✓    │  100 %   │ 39,3 MB/s  │ 1 min 4 s   │        2,5 GB       │
+│ 5/5 │ qwen3-tts-0.6b-base │   ✓    │  100 %   │ 43,6 MB/s  │   57,7 s    │       2,5 GB        │
 ╰─────┴─────────────────────┴────────┴──────────┴────────────┴─────────────┴─────────────────────╯
-──────────────────────────────────────────────────
-✓ Setup completado en 1 min 37 s · 5 modelos, 3,4 GB de espacio en disco
+
+✓ Setup completado en 1 min 44 s · 5 modelos, 3,4 GB de espacio en disco
 ```
 
 **Descarga en una terminal de 80 columnas** (forma compacta, ejemplo con las mismas filas que la tabla del instante anterior):
@@ -229,7 +235,9 @@ Al terminar todos los modelos, la tabla queda con todas las filas en `✓` y el 
 
 ```
 Setup
-Esta aplicación necesita 5 modelos de IA que colaboran en distintas funciones; en total suman unos 3,4 GB de espacio en disco.
+
+Esta aplicación necesita 5 modelos de IA que colaboran en distintas funciones;
+en total suman unos 3,4 GB de espacio en disco.
 ✓ Los 5 modelos ya estaban descargados.
 ```
 
@@ -316,7 +324,9 @@ Tras una descarga, cada etapa `downloading` lleva en `name` el nombre del modelo
 
 ```
 Setup · descarga forzada
-Se borrarán los 5 modelos descargados y se volverán a descargar, unos 3,4 GB de espacio en disco.
+
+Se borrarán los 5 modelos descargados y se volverán a descargar;
+en total suman unos 3,4 GB de espacio en disco.
   [1/6] ● Borrando los modelos…
   [1/6] ✓ Modelos borrados       0,3 s
   [2/6] ● opus-mt-es-en · descargando

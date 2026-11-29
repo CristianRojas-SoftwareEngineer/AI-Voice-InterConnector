@@ -87,7 +87,9 @@ ai-voice-interconnector setup --force-update --yes   # ídem, sin confirmación 
 
 ```
 Setup · descarga de modelos
-Esta aplicación necesita 5 modelos de IA que colaboran en distintas funciones; en total suman unos 3,4 GB de espacio en disco.
+
+Esta aplicación necesita 5 modelos de IA que colaboran en distintas funciones;
+en total suman unos 3,4 GB de espacio en disco.
   [1/5] ● opus-mt-es-en · descargando
   [1/5] ✓ opus-mt-es-en        5,6 s · 82,5 MB · 14,8 MB/s
   [2/5] ● opus-mt-en-es · descargando
@@ -112,7 +114,9 @@ Con los modelos ya provisionados no descarga nada y cierra enseguida (`already_p
 
 ```
 Setup
-Esta aplicación necesita 5 modelos de IA que colaboran en distintas funciones; en total suman unos 3,4 GB de espacio en disco.
+
+Esta aplicación necesita 5 modelos de IA que colaboran en distintas funciones;
+en total suman unos 3,4 GB de espacio en disco.
 ✓ Los 5 modelos ya estaban descargados.
 ```
 
