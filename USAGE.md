@@ -184,6 +184,7 @@ Entrada → Voz
 Entrada
   [1/3] ✓ Audio leído        0,0 s
         ⚠ La referencia dura 2,9 s; se recomienda al menos 5 s de habla continua para una huella de voz fiable.
+
 Voz
   [2/3] ✓ Voz clonada        1,2 s
   [3/3] ✓ Voz guardada       0,0 s
@@ -573,6 +574,7 @@ Voz → Guardado
 
 Voz
   [1/2] ✓ Audio sintetizado  4,3 s
+
 Guardado
   [2/2] ✓ Audio guardado     0,2 s
         │ %LOCALAPPDATA%\ai-voice-interconnector\data\speech\default\muestra.wav
@@ -589,6 +591,7 @@ Voz → Guardado
 
 Voz
   [1/2] ○ Sintetizando…            · ya existía
+
 Guardado
   [2/2] ○ Guardando…               · ya existía
         │ %LOCALAPPDATA%\ai-voice-interconnector\data\speech\default\muestra.wav
@@ -889,6 +892,7 @@ Entrada → Texto
 
 Entrada
   [1/2] ✓ Audio leído        0,2 s
+
 Texto
   [2/2] ✓ Audio transcrito   3,2 s
         │ los roles que requieren de liderazgo técnico, enfocado en el desarrollo, mantenimiento y evolución de sistemas backend junto a sus respectivas bases de datos.
@@ -1043,11 +1047,13 @@ Entrada → Texto → Voz
 
 Entrada
   [1/5] ✓ Audio leído        0,2 s
+
 Texto
   [2/5] ✓ Audio transcrito   2,8 s
         │ los roles que requieren de liderazgo técnico, enfocado en el desarrollo, mantenimiento y evolución de sistemas backend junto a sus respectivas bases de datos.
   [3/5] ✓ Texto traducido    0,4 s
         │ the roles that require technical leadership, focused on the development, maintenance and evolution of backend systems together with their respective databases.
+
 Voz
   [4/5] ✓ Audio sintetizado  8,3 s · primer audio 2,4 s
   [5/5] ✓ Audio reproducido  9,7 s · en paralelo con la síntesis
@@ -1133,6 +1139,7 @@ Entrada → Voz
 
 Entrada
   [1/3] ✓ Audio leído        0,0 s
+
 Voz
   [2/3] ✓ Voz clonada        1,4 s
   [3/3] ✓ Voz guardada       0,0 s
@@ -1573,6 +1580,7 @@ Parada → Arranque
 
 Parada
   [1/3] ○ Deteniendo el daemon…        · no había ningún daemon en marcha
+
 Arranque
   [2/3] ✓ Daemon iniciado        3,4 s
   [3/3] ✓ Motor listo            4,8 s

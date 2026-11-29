@@ -437,9 +437,12 @@ impl Report {
             .find(|stage| stage.outcome != StageOutcome::Transient)
     }
 
-    /// Título de la fase `phase` si todavía no se pintó y el recorrido tiene al
-    /// menos 2 fases; lo marca como pintado.
-    pub(crate) fn take_phase_title(&mut self, phase: &'static str) -> Option<&'static str> {
+    /// Texto del título de la fase `phase` (con su salto de línea) si todavía
+    /// no se pintó y el recorrido tiene al menos 2 fases; lo marca como
+    /// pintado. Lleva una línea en blanco delante siempre que ya se escribió
+    /// algo antes (el mapa de fases o el título de otra fase): es la única
+    /// regla del respiro entre fases.
+    pub(crate) fn take_phase_title(&mut self, phase: &'static str) -> Option<String> {
         if !self.layout().phased() || self.titled_phases.contains(&phase) {
             return None;
         }
@@ -450,13 +453,19 @@ impl Report {
             .iter()
             .find(|spec| spec.id == phase)?
             .title;
+        let blank = if self.map_printed || !self.titled_phases.is_empty() {
+            "\n"
+        } else {
+            ""
+        };
         self.titled_phases.push(phase);
-        Some(title)
+        Some(format!("{blank}{title}\n"))
     }
 
-    /// Mapa de fases (`Entrada → Texto → Voz`) seguido de una línea en blanco,
-    /// si hay cabecera, el recorrido tiene al menos 2 fases y todavía no se
-    /// pintó; lo marca como pintado.
+    /// Mapa de fases (`Entrada → Texto → Voz`) con su salto de línea, si hay
+    /// cabecera, el recorrido tiene al menos 2 fases y todavía no se pintó; lo
+    /// marca como pintado. La línea en blanco que lo separa de la primera fase
+    /// la aporta el título de esa fase.
     pub(crate) fn take_phase_map(&mut self) -> Option<String> {
         if self.map_printed || self.context.is_none() || !self.layout().phased() {
             return None;
@@ -470,7 +479,7 @@ impl Report {
             .collect::<Vec<_>>()
             .join(" → ");
         self.map_printed = true;
-        Some(format!("{map}\n\n"))
+        Some(format!("{map}\n"))
     }
 
     /// Fija el origen del reloj si todavía no lo tiene.

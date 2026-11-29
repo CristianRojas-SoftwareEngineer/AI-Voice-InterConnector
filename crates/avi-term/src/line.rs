@@ -643,11 +643,11 @@ mod tests {
         report::declare(pipeline());
         context("Doblaje");
         context("Doblaje otra vez");
-        assert_eq!(err(), "Doblaje\nEntrada → Voz\n\nDoblaje otra vez\n");
+        assert_eq!(err(), "Doblaje\nEntrada → Voz\nDoblaje otra vez\n");
         reset();
         context("Doblaje");
         report::declare(pipeline());
-        assert_eq!(err(), "Doblaje\nEntrada → Voz\n\n");
+        assert_eq!(err(), "Doblaje\nEntrada → Voz\n");
         reset();
         report::declare(Pipeline::new(vec![PhaseSpec {
             id: "only",

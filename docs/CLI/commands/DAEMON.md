@@ -228,6 +228,7 @@ Parada → Arranque
 
 Parada
   [1/3] ✓ Daemon detenido        0,3 s
+
 Arranque
   [2/3] ✓ Daemon iniciado        3,6 s
   [3/3] ✓ Motor listo            4,5 s
@@ -241,6 +242,7 @@ Parada → Arranque
 
 Parada
   [1/3] ○ Deteniendo el daemon…        · no había ningún daemon en marcha
+
 Arranque
   [2/3] ✓ Daemon iniciado        3,4 s
   [3/3] ✓ Motor listo            4,8 s

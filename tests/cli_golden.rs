@@ -10903,6 +10903,7 @@ fn synthesize_daemon_warming_wait_is_live_text_of_the_synthesis() {
          Voz\n  \
          [1/2] ● Sintetizando… · calentando el motor\n  \
          [1/2] ✓ Audio sintetizado  <t>\n\
+         \n\
          Guardado\n  \
          [2/2] ● Guardando…\n  \
          [2/2] ✓ Audio guardado     <t>\n        \

@@ -339,6 +339,7 @@ Entrada → Voz
 
 Entrada
   [1/3] ✓ Audio leído        0,0 s
+
 Voz
   [2/3] ✓ Voz clonada        1,4 s
   [3/3] ✓ Voz guardada       0,0 s
@@ -353,6 +354,7 @@ Entrada → Voz
 Entrada
   [1/4] ✓ Audio leído           0,0 s
   [2/4] ✓ Ruido eliminado       7,7 s
+
 Voz
   [3/4] ✓ Voz clonada           1,4 s
   [4/4] ✓ Voz guardada          0,0 s
@@ -367,6 +369,7 @@ Entrada → Voz
 Entrada
   [1/3] ✓ Audio leído        0,0 s
         ⚠ La referencia dura 2,9 s; se recomienda al menos 5 s de habla continua para una huella de voz fiable.
+
 Voz
   [2/3] ✓ Voz clonada        1,2 s
   [3/3] ✓ Voz guardada       0,0 s
@@ -381,8 +384,10 @@ Entrada → Voz
 Se sobrescribirá la voz 'muestra' y se borrarán sus 1 audio sintetizado, grabados con su contenido anterior: con-muestra (~142,3 KB).
   %LOCALAPPDATA%\ai-voice-interconnector\data\voices\muestra (4,1 KB)
   %LOCALAPPDATA%\ai-voice-interconnector\data\speech\muestra (142,3 KB)
+
 Entrada
   [1/3] ✓ Audio leído        0,0 s
+
 Voz
   [2/3] ✓ Voz clonada        1,3 s
   [3/3] ✓ Voz guardada       0,0 s
@@ -396,6 +401,7 @@ Entrada → Voz
 
 Entrada
   [1/3] ✓ Audio leído        0,0 s
+
 Voz
   [2/3] ✓ Voz clonada        1,3 s
   [3/3] ✓ Voz guardada       0,0 s

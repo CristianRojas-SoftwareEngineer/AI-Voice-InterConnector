@@ -533,7 +533,7 @@ impl PhaseProgress {
             return;
         }
         if let Some(title) = current.phase.and_then(|phase| rep.take_phase_title(phase)) {
-            self.raw(&format!("{title}\n"));
+            self.raw(&title);
         }
     }
 
@@ -696,8 +696,7 @@ impl PhaseProgress {
         };
         let mut text = String::new();
         if let Some(title) = record.phase.and_then(|phase| rep.take_phase_title(phase)) {
-            text.push_str(title);
-            text.push('\n');
+            text.push_str(&title);
         }
         if let Some(line) = stage_line(self.color, &rep.layout(), rep.unnumbered_width(), &record) {
             text.push_str(&line);
@@ -1591,6 +1590,7 @@ mod tests {
             "Entrada",
             "  [1/5] ● Grabando…",
             "  [1/5] ✓ Audio grabado      <t>",
+            "",
             "Texto",
             "  [2/5] ● Transcribiendo…",
             "  [2/5] ✓ Audio transcrito   <t>",
@@ -1599,6 +1599,7 @@ mod tests {
             "        ⚠ traducción con baja confianza.",
             "  [3/5] ✓ Texto traducido    <t>",
             "        │ Traducción: Hello, my name is Cristian.",
+            "",
             "Voz",
             "  [4/5] ● Sintetizando…",
             "  [5/5] ● Reproduciendo…",
@@ -1766,6 +1767,7 @@ mod tests {
             [
                 "Texto",
                 "  [1/2] ○ Traduciendo…           · ya existía",
+                "",
                 "Guardado",
                 "  [2/2] ● Guardando…",
                 "  [2/2] ✗ Guardando…       <t>",
