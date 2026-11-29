@@ -279,9 +279,14 @@ impl PhaseProgress {
         line::write_err(text);
     }
 
-    /// Ancho de la terminal en columnas.
+    /// Ancho en columnas de la terminal de stderr.
     fn columns(&self) -> usize {
-        self.width.unwrap_or_else(line::terminal_width)
+        self.columns_of(Stream::Stderr)
+    }
+
+    /// Ancho en columnas de la terminal a la que va `stream`.
+    fn columns_of(&self, stream: Stream) -> usize {
+        self.width.unwrap_or_else(|| line::terminal_width(stream))
     }
 
     /// Forma en que se dibuja la tabla de descargas. Es `Lines` (una fila
@@ -939,21 +944,30 @@ impl PhaseProgress {
         let number = rep.last_shown_stage().and_then(|record| record.number);
         let indent = body_indent(&layout, number);
         if !self.machine {
-            line::write_out_line(&result_line(
+            for result in result_lines(
                 self.stdout_tty,
                 color_enabled(Stream::Stdout),
                 indent,
                 label,
                 text,
-            ));
+                self.columns_of(Stream::Stdout),
+            ) {
+                line::write_out_line(&result);
+            }
         }
         if self.machine || !self.stdout_tty {
-            let pad = " ".repeat(indent);
-            let body = match (self.tty, label) {
-                (true, _) | (false, None) => paint_if(self.color && self.tty, Tone::Strong, text),
-                (false, Some(label)) => format!("{label}: {text}"),
+            // La copia por stderr lleva la barra con o sin terminal; solo con
+            // terminal se ajusta al ancho, y sin ella conserva la etiqueta.
+            let copy = if self.tty {
+                result_lines(true, self.color, indent, None, text, self.columns())
+            } else {
+                let body = match label {
+                    Some(label) => format!("{label}: {text}"),
+                    None => text.to_string(),
+                };
+                vec![format!("{}{RESULT} {body}", " ".repeat(indent))]
             };
-            self.raw(&format!("{pad}{RESULT} {body}\n"));
+            self.raw(&format!("{}\n", copy.join("\n")));
         }
     }
 
@@ -1362,29 +1376,39 @@ pub fn closing_line(color: bool, action: &str, elapsed: Duration, extras: &[Stri
     line
 }
 
-/// Línea de un resultado por stdout. Con terminal, `<sangría>│ <texto>` con el
-/// texto en negrita y sin etiqueta; sin ella, `<Etiqueta>: <texto>` para que un
+/// Líneas de un resultado por stdout. Con terminal, el texto se ajusta a
+/// `columns` y cada línea lleva `<sangría>│ ` delante, con el texto en negrita y
+/// sin etiqueta; sin ella, una sola línea `<Etiqueta>: <texto>` para que un
 /// script lo lea.
-pub fn result_line(
+pub fn result_lines(
     stdout_tty: bool,
     color: bool,
     indent: usize,
     label: Option<&str>,
     text: &str,
-) -> String {
-    if stdout_tty {
-        format!(
-            "{}{RESULT} {}",
-            " ".repeat(indent),
-            paint_if(color, Tone::Strong, text)
-        )
-    } else {
-        match label {
+    columns: usize,
+) -> Vec<String> {
+    if !stdout_tty {
+        return vec![match label {
             Some(label) => format!("{label}: {text}"),
             None => text.to_string(),
-        }
+        }];
     }
+    // Sangría, barra y espacio, más una columna libre al final para que una
+    // línea llena no fuerce el salto de la terminal.
+    let room = columns
+        .saturating_sub(indent + RESULT.chars().count() + 2)
+        .max(MIN_RESULT_WIDTH);
+    let pad = " ".repeat(indent);
+    fmt::wrap(text, room)
+        .into_iter()
+        .map(|part| format!("{pad}{RESULT} {}", paint_if(color, Tone::Strong, &part)))
+        .collect()
 }
+
+/// Ancho mínimo del texto de un resultado con terminal, para que una terminal
+/// muy estrecha no lo parta carácter a carácter.
+const MIN_RESULT_WIDTH: usize = 20;
 
 #[cfg(test)]
 mod tests {
@@ -1559,21 +1583,81 @@ mod tests {
     }
 
     #[test]
-    fn result_line_depends_on_stdout_being_a_terminal() {
-        assert_eq!(result_line(false, false, 8, None, "hola"), "hola");
+    fn result_lines_depend_on_stdout_being_a_terminal() {
+        assert_eq!(result_lines(false, false, 8, None, "hola", 80), ["hola"]);
         assert_eq!(
-            result_line(false, false, 8, Some("Texto"), "hola"),
-            "Texto: hola"
+            result_lines(false, false, 8, Some("Texto"), "hola", 80),
+            ["Texto: hola"]
         );
-        assert_eq!(result_line(true, false, 8, None, "hola"), "        │ hola");
         assert_eq!(
-            result_line(true, false, 2, Some("Texto"), "hola"),
-            "  │ hola",
+            result_lines(true, false, 8, None, "hola", 80),
+            ["        │ hola"]
+        );
+        assert_eq!(
+            result_lines(true, false, 2, Some("Texto"), "hola", 80),
+            ["  │ hola"],
             "con terminal no hay etiqueta"
         );
         assert_eq!(
-            result_line(true, true, 2, None, "hola"),
-            "  │ \x1b[1mhola\x1b[0m"
+            result_lines(true, true, 2, None, "hola", 80),
+            ["  │ \x1b[1mhola\x1b[0m"]
+        );
+    }
+
+    /// `result` escribe el texto largo ajustado al ancho de la terminal, con la
+    /// barra en cada línea, tanto en stdout como en la copia de stderr; la copia
+    /// sin terminal sigue siendo una línea con su etiqueta.
+    #[test]
+    fn result_wraps_on_stdout_and_on_the_stderr_copy_only_with_a_terminal() {
+        let _g = report::test_guard();
+        report::declare(voice_pipeline());
+        let long = "uno dos tres cuatro cinco seis siete ocho nueve diez once doce";
+        let wrapped = [
+            "        │ uno dos tres cuatro cinco",
+            "        │ seis siete ocho nueve diez",
+            "        │ once doce",
+        ];
+        let mut progress = PhaseProgress::for_test(None, true);
+        progress.width = Some(40);
+        progress.stdout_tty = true;
+        progress.phase(&stage::TRANSCRIBING);
+        progress.result(Some("Transcripción"), long);
+        assert_eq!(lines_of(&normalize(&out())), wrapped);
+
+        let mut progress = PhaseProgress::for_test(None, false);
+        progress.width = Some(40);
+        progress.stdout_tty = false;
+        progress.phase(&stage::TRANSCRIBING);
+        progress.result(Some("Transcripción"), long);
+        assert!(
+            err().contains(&format!("│ Transcripción: {long}\n")),
+            "{}",
+            err()
+        );
+    }
+
+    /// Con terminal, un texto largo se ajusta al ancho y cada línea de
+    /// continuación repite la sangría y la barra; sin terminal sigue siendo una
+    /// sola línea.
+    #[test]
+    fn a_long_result_wraps_to_the_width_with_the_bar_on_every_line() {
+        let text = "uno dos tres cuatro cinco seis siete ocho nueve diez";
+        let lines = result_lines(true, false, 4, None, text, 30);
+        assert_eq!(
+            lines,
+            [
+                "    │ uno dos tres cuatro",
+                "    │ cinco seis siete ocho",
+                "    │ nueve diez"
+            ]
+        );
+        assert!(
+            lines.iter().all(|line| line.chars().count() <= 29),
+            "{lines:?}"
+        );
+        assert_eq!(
+            result_lines(false, false, 4, Some("Texto"), text, 30),
+            [format!("Texto: {text}")]
         );
     }
 

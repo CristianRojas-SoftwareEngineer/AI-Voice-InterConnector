@@ -235,6 +235,10 @@ struct DeliveryStats {
     /// si no hubo reproducción o no llegó audio. Es la misma medida que lleva la
     /// fila de `synthesizing`.
     first_audio_ms: Option<u64>,
+    /// Milisegundos desde que el comando tiene toda su entrada hasta que la
+    /// primera muestra llegó al dispositivo (ver `latency_offset`); `None` en
+    /// los mismos casos que `first_audio_ms`.
+    latency_ms: Option<u64>,
     /// Veces que la cola de reproducción se vació con la entrega en curso.
     stalls: u32,
     /// Audio acumulado (PCM de 16 bits, 24 kHz, mono); vacío si no se acumuló.
@@ -262,6 +266,34 @@ fn first_audio_offset(
         .rev()
         .find(|record| record.label == stage::SYNTHESIZING.label)?
         .start;
+    let elapsed = first_audio_at.saturating_duration_since(began);
+    Some(std::time::Duration::from_millis(elapsed.as_millis() as u64))
+}
+
+/// Duración desde que el comando tiene toda su entrada hasta `first_audio_at`,
+/// truncada a milisegundos: lo que espera quien usa el comando antes de oír
+/// algo. Es la única medida de la latencia: el cierre y el JSON de `say` y
+/// `dub` salen de ella. La entrada está completa cuando termina la fase
+/// `input` (la grabación o la lectura del audio); si el comando no tiene esa
+/// fase, su entrada son los argumentos y cuenta desde que abre su primera etapa
+/// visible. `None` si el registro no tiene punto de partida.
+fn latency_offset(
+    snapshot: &avi_term::report::Snapshot,
+    first_audio_at: std::time::Instant,
+) -> Option<std::time::Duration> {
+    let began = snapshot
+        .stages
+        .iter()
+        .rev()
+        .filter(|record| record.phase == Some("input"))
+        .find_map(|record| record.end)
+        .or_else(|| {
+            snapshot
+                .stages
+                .iter()
+                .find(|record| record.outcome != avi_term::report::StageOutcome::Transient)
+                .map(|record| record.start)
+        })?;
     let elapsed = first_audio_at.saturating_duration_since(began);
     Some(std::time::Duration::from_millis(elapsed.as_millis() as u64))
 }
@@ -386,7 +418,8 @@ trait AudioReceiver {
 }
 
 /// Reparte los fragmentos de una síntesis entre un reproductor opcional y un
-/// acumulador opcional. Al terminar devuelve `first_audio_ms` y `stalls`.
+/// acumulador opcional. Al terminar devuelve `first_audio_ms`, `latency_ms` y
+/// `stalls`.
 struct StreamDelivery {
     player: Option<audio::StreamPlayer>,
     accumulated: Option<Vec<i16>>,
@@ -443,7 +476,7 @@ impl StreamDelivery {
     /// el audio acumulado. `first_audio_ms` sale del registro: es la medida de
     /// la fila de `synthesizing`.
     fn finish(mut self, progress: &PhaseProgress) -> Result<DeliveryStats, CliError> {
-        let (first_audio_ms, stalls) = match self.player {
+        let (first_audio_ms, latency_ms, stalls) = match self.player {
             Some(player) => {
                 let stages = &mut self.stages;
                 let playback = player
@@ -454,18 +487,24 @@ impl StreamDelivery {
                     .map_err(|e| playback_error(e, &self.playback_failure))?;
                 stages.playback_finished(progress, playback, std::time::Instant::now());
                 let snapshot = avi_term::report::snapshot();
+                let millis = |offset: std::time::Duration| offset.as_millis() as u64;
                 (
                     playback
                         .first_audio_at
                         .and_then(|at| first_audio_offset(&snapshot, at))
-                        .map(|offset| offset.as_millis() as u64),
+                        .map(millis),
+                    playback
+                        .first_audio_at
+                        .and_then(|at| latency_offset(&snapshot, at))
+                        .map(millis),
                     playback.stalls,
                 )
             }
-            None => (None, 0),
+            None => (None, None, 0),
         };
         Ok(DeliveryStats {
             first_audio_ms,
+            latency_ms,
             stalls,
             pcm: self.accumulated.unwrap_or_default(),
         })
@@ -1699,18 +1738,19 @@ fn finish_progress<T, E>(
     }
 }
 
-/// Extras del cierre de un comando con síntesis en streaming: `primer audio X`,
-/// si hubo reproducción, y los cortes, solo si hubo alguno. El primer audio es
-/// el mismo valor que lleva la fila de `synthesizing` y el JSON.
-fn streaming_closing_extras(first_audio_ms: Option<u64>, stalls: u32) -> Vec<String> {
-    let first_audio = first_audio_ms.map(|ms| {
+/// Extras del cierre de un comando con síntesis en streaming: `latencia X`, si
+/// hubo reproducción, y los cortes, solo si hubo alguno. La latencia es el mismo
+/// valor que lleva el JSON (`latency_ms`); el primer audio, que se mide desde
+/// la síntesis, queda en la fila de `synthesizing`.
+fn streaming_closing_extras(latency_ms: Option<u64>, stalls: u32) -> Vec<String> {
+    let latency = latency_ms.map(|ms| {
         format!(
-            "primer audio {}",
+            "latencia {}",
             avi_term::fmt::duration(std::time::Duration::from_millis(ms))
         )
     });
     let cuts = (stalls > 0).then(|| avi_term::fmt::count(u64::from(stalls), "corte", "cortes"));
-    first_audio.into_iter().chain(cuts).collect()
+    latency.into_iter().chain(cuts).collect()
 }
 
 /// Ruta efectiva de un comando para su línea de contexto.
@@ -4310,7 +4350,7 @@ async fn handle_speech(json_mode: bool, action: SpeechCommands) -> Result<(), Cl
             }
             .await;
             finish_progress(progress, &result, "Reproducción completada", |outcome| {
-                streaming_closing_extras(outcome.stats.first_audio_ms, outcome.stats.stalls)
+                streaming_closing_extras(outcome.stats.latency_ms, outcome.stats.stalls)
             });
             let outcome = result?;
             if json_mode {
@@ -4588,6 +4628,7 @@ async fn handle_speech(json_mode: bool, action: SpeechCommands) -> Result<(), Cl
                         transcript: transcribed,
                         translated: final_text,
                         first_audio_ms: stats.first_audio_ms,
+                        latency_ms: stats.latency_ms,
                         stalls: stats.stalls,
                     })
                 }
@@ -7676,6 +7717,7 @@ fn say_envelope(voice: &str, outcome: &SayOutcome) -> Value {
         "status": "reproduced",
         "voice": voice,
         "first_audio_ms": outcome.stats.first_audio_ms,
+        "latency_ms": outcome.stats.latency_ms,
         "stalls": outcome.stats.stalls,
     });
     if let Some(translated) = &outcome.translated {
@@ -7887,8 +7929,12 @@ struct DubOutcome {
     /// Texto que se sintetiza: la traducción, o la propia transcripción cuando
     /// el idioma de origen y el de destino coinciden.
     translated: String,
-    /// Milisegundos hasta la primera muestra entregada al dispositivo.
+    /// Milisegundos desde que se abre la síntesis hasta la primera muestra
+    /// entregada al dispositivo.
     first_audio_ms: Option<u64>,
+    /// Milisegundos desde que el doblaje tiene toda su entrada hasta esa misma
+    /// muestra.
+    latency_ms: Option<u64>,
     /// Veces que la cola de reproducción se vació con la entrega en curso.
     stalls: u32,
 }
@@ -7901,6 +7947,7 @@ fn dub_envelope(outcome: &DubOutcome) -> Value {
         "text": outcome.transcript,
         "translated": outcome.translated,
         "first_audio_ms": outcome.first_audio_ms,
+        "latency_ms": outcome.latency_ms,
         "stalls": outcome.stalls,
     })
 }
@@ -7915,7 +7962,7 @@ fn finish_dub(
     result: Result<DubOutcome, CliError>,
 ) -> Result<(), CliError> {
     finish_progress(progress, &result, "Doblaje completado", |outcome| {
-        streaming_closing_extras(outcome.first_audio_ms, outcome.stalls)
+        streaming_closing_extras(outcome.latency_ms, outcome.stalls)
     });
     let outcome = result?;
     if json_mode {
@@ -7941,6 +7988,7 @@ fn dub_outcome_from_result(val: &Value, stats: &DeliveryStats) -> Result<DubOutc
         transcript: field("text")?,
         translated: field("translated")?,
         first_audio_ms: stats.first_audio_ms,
+        latency_ms: stats.latency_ms,
         stalls: stats.stalls,
     })
 }
@@ -8100,6 +8148,7 @@ mod tests {
             transcript: "hola mundo".to_string(),
             translated: "hello world".to_string(),
             first_audio_ms: Some(1234),
+            latency_ms: Some(2345),
             stalls: 0,
         };
         assert_eq!(
@@ -8109,6 +8158,7 @@ mod tests {
                 "text": "hola mundo",
                 "translated": "hello world",
                 "first_audio_ms": 1234,
+                "latency_ms": 2345,
                 "stalls": 0,
             })
         );
@@ -8119,12 +8169,26 @@ mod tests {
     #[test]
     fn dub_texts_are_labelled_results_on_stdout() {
         assert_eq!(
-            avi_term::progress::result_line(false, false, 2, Some("Transcripción"), "hola mundo"),
-            "Transcripción: hola mundo"
+            avi_term::progress::result_lines(
+                false,
+                false,
+                2,
+                Some("Transcripción"),
+                "hola mundo",
+                80
+            ),
+            ["Transcripción: hola mundo"]
         );
         assert_eq!(
-            avi_term::progress::result_line(false, false, 2, Some("Traducción"), "hello world"),
-            "Traducción: hello world"
+            avi_term::progress::result_lines(
+                false,
+                false,
+                2,
+                Some("Traducción"),
+                "hello world",
+                80
+            ),
+            ["Traducción: hello world"]
         );
     }
 
@@ -8134,6 +8198,7 @@ mod tests {
             json!({ "event": "result", "status": "dubbed", "text": "hola", "translated": "hello" });
         let stats = DeliveryStats {
             first_audio_ms: Some(950),
+            latency_ms: Some(1500),
             stalls: 2,
             pcm: Vec::new(),
         };
@@ -8141,6 +8206,7 @@ mod tests {
         assert_eq!(outcome.transcript, "hola");
         assert_eq!(outcome.translated, "hello");
         assert_eq!(outcome.first_audio_ms, Some(950));
+        assert_eq!(outcome.latency_ms, Some(1500));
         assert_eq!(outcome.stalls, 2);
     }
 
@@ -8153,6 +8219,7 @@ mod tests {
         ] {
             let stats = DeliveryStats {
                 first_audio_ms: None,
+                latency_ms: None,
                 stalls: 0,
                 pcm: Vec::new(),
             };
@@ -8175,6 +8242,7 @@ mod tests {
     fn say_envelope_carries_translated_only_when_translating() {
         let stats = || DeliveryStats {
             first_audio_ms: Some(600),
+            latency_ms: Some(900),
             stalls: 1,
             pcm: Vec::new(),
         };
@@ -8187,7 +8255,13 @@ mod tests {
         );
         assert_eq!(
             plain,
-            json!({ "status": "reproduced", "voice": "default", "first_audio_ms": 600, "stalls": 1 })
+            json!({
+                "status": "reproduced",
+                "voice": "default",
+                "first_audio_ms": 600,
+                "latency_ms": 900,
+                "stalls": 1
+            })
         );
         let translated = say_envelope(
             "default",
@@ -9358,6 +9432,7 @@ mod tests {
         let stats = delivery.finish(&PhaseProgress::new()).expect("terminar");
         assert_eq!(stats.pcm, vec![1, 2, 3]);
         assert_eq!(stats.first_audio_ms, None);
+        assert_eq!(stats.latency_ms, None);
         assert_eq!(stats.stalls, 0);
     }
 
@@ -9412,10 +9487,45 @@ mod tests {
         );
         let first_audio = first_audio_offset(&snapshot, first_audio_at);
         assert_eq!(first_audio, Some(Duration::from_millis(600)));
+        let latency = latency_offset(&snapshot, first_audio_at);
         assert_eq!(
-            streaming_closing_extras(first_audio.map(|d| d.as_millis() as u64), 1),
-            vec!["primer audio 0,6 s".to_string(), "1 corte".to_string()],
-            "el cierre repite el dato de la línea de Síntesis"
+            latency, first_audio,
+            "sin fase de entrada la latencia cuenta desde la primera etapa visible, la síntesis"
+        );
+        assert_eq!(
+            streaming_closing_extras(latency.map(|d| d.as_millis() as u64), 1),
+            vec!["latencia 0,6 s".to_string(), "1 corte".to_string()],
+        );
+        let _elapsed = progress.close();
+    }
+
+    /// La latencia cuenta desde que termina la fase de entrada, no desde que
+    /// abre la síntesis: lo que dura la grabación no es espera.
+    #[test]
+    fn latency_counts_from_the_end_of_the_input_phase() {
+        use std::time::Duration;
+        let _g = avi_term::report::test_guard();
+        avi_term::report::declare(Pipeline::new(vec![
+            phase_spec("input", "Entrada", vec![&stage::CAPTURING]),
+            phase_spec("voice", "Voz", vec![&stage::SYNTHESIZING]),
+        ]));
+        let progress = PhaseProgress::new();
+        progress.phase(&stage::CAPTURING);
+        progress.phase(&stage::SYNTHESIZING);
+        let snapshot = avi_term::report::snapshot();
+        let capture_end = record_of(&snapshot, &stage::CAPTURING)
+            .end
+            .expect("la grabación se cerró al abrir la síntesis");
+        let synthesis_start = record_of(&snapshot, &stage::SYNTHESIZING).start;
+        let first_audio_at = synthesis_start + Duration::from_millis(600);
+        let expected = first_audio_at.saturating_duration_since(capture_end);
+        assert_eq!(
+            latency_offset(&snapshot, first_audio_at),
+            Some(Duration::from_millis(expected.as_millis() as u64))
+        );
+        assert_eq!(
+            first_audio_offset(&snapshot, first_audio_at),
+            Some(Duration::from_millis(600))
         );
         let _elapsed = progress.close();
     }

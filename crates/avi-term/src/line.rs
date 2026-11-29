@@ -108,18 +108,24 @@ pub(crate) fn write_out_line(text: &str) {
     println!("{text}");
 }
 
-/// Ancho de la terminal de stderr en columnas; 80 si no se puede consultar.
+/// Ancho en columnas de la terminal a la que va `stream`; 80 si no se puede
+/// consultar.
 #[cfg(windows)]
-pub(crate) fn terminal_width() -> usize {
+pub(crate) fn terminal_width(stream: Stream) -> usize {
     use windows_sys::Win32::System::Console::{
         GetConsoleScreenBufferInfo, GetStdHandle, CONSOLE_SCREEN_BUFFER_INFO, STD_ERROR_HANDLE,
+        STD_OUTPUT_HANDLE,
     };
-    // SAFETY: llamada a la API de consola con el descriptor estándar de error
+    let std_handle = match stream {
+        Stream::Stdout => STD_OUTPUT_HANDLE,
+        Stream::Stderr => STD_ERROR_HANDLE,
+    };
+    // SAFETY: llamada a la API de consola con el descriptor estándar del flujo
     // y un puntero a una estructura local, que es de solo datos y admite el
     // valor cero; un descriptor que no es una consola hace fallar la llamada,
     // que es la respuesta por defecto.
     unsafe {
-        let handle = GetStdHandle(STD_ERROR_HANDLE);
+        let handle = GetStdHandle(std_handle);
         let mut info: CONSOLE_SCREEN_BUFFER_INFO = std::mem::zeroed();
         if GetConsoleScreenBufferInfo(handle, &mut info) == 0 {
             return DEFAULT_WIDTH;
@@ -132,17 +138,21 @@ pub(crate) fn terminal_width() -> usize {
     }
 }
 
-/// Ancho de la terminal de stderr en columnas. Consulta `TIOCGWINSZ` sobre
-/// stderr; si la llamada falla (el descriptor no es una terminal) o informa
-/// cero columnas, devuelve 80.
+/// Ancho en columnas de la terminal a la que va `stream`. Consulta
+/// `TIOCGWINSZ` sobre su descriptor; si la llamada falla (el descriptor no es
+/// una terminal) o informa cero columnas, devuelve 80.
 #[cfg(not(windows))]
-pub(crate) fn terminal_width() -> usize {
+pub(crate) fn terminal_width(stream: Stream) -> usize {
+    let descriptor = match stream {
+        Stream::Stdout => libc::STDOUT_FILENO,
+        Stream::Stderr => libc::STDERR_FILENO,
+    };
     // SAFETY: `winsize` es una estructura de solo datos que admite el valor
     // cero; `ioctl` con `TIOCGWINSZ` solo escribe en ella a través del puntero
     // y un descriptor que no es una terminal hace fallar la llamada.
     let columns = unsafe {
         let mut size: libc::winsize = std::mem::zeroed();
-        if libc::ioctl(libc::STDERR_FILENO, libc::TIOCGWINSZ, &mut size) != 0 {
+        if libc::ioctl(descriptor, libc::TIOCGWINSZ, &mut size) != 0 {
             return DEFAULT_WIDTH;
         }
         size.ws_col

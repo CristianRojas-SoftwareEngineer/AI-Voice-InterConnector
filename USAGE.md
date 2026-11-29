@@ -258,6 +258,7 @@ según se sintetiza y no pasa por ningún archivo.
 | `status` | string | Siempre `"reproduced"` |
 | `voice` | string | Nombre de la voz efectivamente usada (`"default"` si no se dio `--voice`) |
 | `first_audio_ms` | número | Milisegundos desde que se abre la etapa de síntesis hasta que suena la primera muestra; incluye la espera de turno, el calentamiento del motor y la carga de la voz |
+| `latency_ms` | número | Milisegundos desde que el comando tiene toda su entrada hasta esa misma primera muestra; `say` no tiene fase de entrada, así que cuenta desde que abre su primera etapa visible (la traducción si los idiomas difieren, si no la síntesis). Es lo que espera quien usa el comando antes de oír algo |
 | `stalls` | número | Veces que la cola de reproducción se vació con la entrega en curso y la voz se pausó; `0` si sonó continua |
 
 **`speech play --json`** / **`speech remove --json`** — identifican el audio sintetizado y el resultado.
@@ -708,17 +709,17 @@ ai-voice-interconnector speech say --text "Hola mundo" --voice mi_voz
 con Qwen3-TTS y el audio suena por los altavoces según se genera: la voz empieza
 en torno a un segundo tras la síntesis (más el arranque del motor en modo
 directo), no al final. Con el daemon activo, el CLI delega vía HTTP y el modelo
-ya está caliente en memoria. Salida típica en modo directo (stderr; stdout queda vacío); la síntesis y la reproducción corren en paralelo, y el `primer audio` es una sola medida, la misma en la etapa y en el cierre:
+ya está caliente en memoria. Salida típica en modo directo (stderr; stdout queda vacío); la síntesis y la reproducción corren en paralelo, y se informan dos medidas: el `primer audio`, en la fila de síntesis (desde que se abre esa etapa), y la `latencia`, en el cierre (desde que el comando abre su primera etapa visible, ya que `say` no tiene fase de entrada):
 
 ```
 Lectura en voz alta es · voz default · local
   [1/2] ✓ Audio sintetizado  5,6 s · primer audio 3,1 s
   [2/2] ✓ Audio reproducido  4,8 s · en paralelo con la síntesis
 ──────────────────────────────────────────────────
-✓ Reproducción completada en 8,2 s · primer audio 3,1 s
+✓ Reproducción completada en 8,2 s · latencia 3,1 s
 ```
 
-Con `--json`, stdout lleva el envelope (`status` `reproduced`, `voice`, `first_audio_ms`, `stalls` y las claves comunes) y stderr lo mismo que arriba. Las duraciones son orientativas.
+Con `--json`, stdout lleva el envelope (`status` `reproduced`, `voice`, `first_audio_ms`, `latency_ms`, `stalls` y las claves comunes) y stderr lo mismo que arriba. Las duraciones son orientativas.
 
 El audio no pasa por ningún archivo, así que el texto no dice ruta; quien quiera
 el fichero en disco usa `speech synthesize`, que lo persiste y sí devuelve su
@@ -1013,9 +1014,12 @@ de síntesis; no guarda nada en el almacén (no tiene `--label`). En modo texto
 escribe la transcripción como resultado (`Transcripción: <texto>` por stdout si no es una terminal) en cuanto termina de transcribir y,
 si los idiomas difieren, la traducción (`Traducción: <texto>`) en cuanto termina de traducir:
 ambas salen antes de que empiece a sonar el audio. La cabecera, las etapas y el
-cierre (`✓ Doblaje completado en <total> · primer audio <t>`) salen por stderr.
+cierre (`✓ Doblaje completado en <total> · latencia <t>`) salen por stderr; la
+`latencia` es el tiempo desde que termina la fase `Entrada` hasta que suena la
+primera muestra, y el `primer audio` de la fila de síntesis, el que va desde que
+esa etapa se abre.
 Con `--json` emite
-`{"status":"dubbed","text","translated","first_audio_ms","stalls"}` más las claves comunes, donde `text` es la
+`{"status":"dubbed","text","translated","first_audio_ms","latency_ms","stalls"}` más las claves comunes, donde `text` es la
 transcripción y `translated` el texto sintetizado (siempre presente), y **sin
 `audio_path`**: el audio suena según se sintetiza y no se guarda. Como `say`,
 `dub` es humo sin puerta de calidad sobre lo que sonó.
@@ -1058,11 +1062,11 @@ Voz
   [4/5] ✓ Audio sintetizado  8,3 s · primer audio 2,4 s
   [5/5] ✓ Audio reproducido  9,7 s · en paralelo con la síntesis
 ──────────────────────────────────────────────────
-✓ Doblaje completado en 15,7 s · primer audio 2,4 s
+✓ Doblaje completado en 15,7 s · latencia 5,6 s
   Entrada 0,2 s · Texto 3,2 s · Voz 12,3 s
 ```
 
-Con `--json`, el envelope trae `text`, `translated`, `first_audio_ms`, `stalls` y, en `stages`, cinco etapas (`reading`, `transcribing`, `translating`, `synthesizing` y `playing`), las dos últimas solapadas porque la reproducción corre en paralelo con la síntesis:
+Con `--json`, el envelope trae `text`, `translated`, `first_audio_ms`, `latency_ms`, `stalls` y, en `stages`, cinco etapas (`reading`, `transcribing`, `translating`, `synthesizing` y `playing`), las dos últimas solapadas porque la reproducción corre en paralelo con la síntesis:
 
 ```json
 {
@@ -1075,6 +1079,7 @@ Con `--json`, el envelope trae `text`, `translated`, `first_audio_ms`, `stalls` 
     "voice": "default"
   },
   "first_audio_ms": 3000,
+  "latency_ms": 7000,
   "schema_version": "7",
   "stages": [
     { "end_ms": 200, "phase": "input", "stage": "reading", "start_ms": 0 },
@@ -1622,11 +1627,11 @@ Lectura en voz alta es · voz default · daemon
   [1/2] ✓ Audio sintetizado  4,0 s · primer audio 1,1 s
   [2/2] ✓ Audio reproducido  4,8 s · en paralelo con la síntesis
 ──────────────────────────────────────────────────
-✓ Reproducción completada en 6,1 s · primer audio 1,1 s
+✓ Reproducción completada en 6,1 s · latencia 1,1 s
 ```
 
 Con `--json`, se emiten las dos cosas: stderr lleva las mismas líneas de arriba y stdout el envelope
-`{"status":"reproduced","voice":…,"first_audio_ms":…,"stalls":…}` con las claves comunes. Las duraciones son orientativas. Si el daemon responde con otra versión de protocolo, la CLI sale con `daemon_version_mismatch` (exit 5) y la solución `daemon restart`.
+`{"status":"reproduced","voice":…,"first_audio_ms":…,"latency_ms":…,"stalls":…}` con las claves comunes. Las duraciones son orientativas. Si el daemon responde con otra versión de protocolo, la CLI sale con `daemon_version_mismatch` (exit 5) y la solución `daemon restart`.
 
 ---
 

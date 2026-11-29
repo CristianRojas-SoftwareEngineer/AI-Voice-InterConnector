@@ -27,6 +27,41 @@ pub fn duration(elapsed: Duration) -> String {
     }
 }
 
+/// Parte `text` en líneas de como máximo `width` caracteres, cortando en los
+/// espacios. Una palabra más larga que `width` se parte en trozos de ese
+/// ancho. Un texto vacío da una sola línea vacía.
+pub fn wrap(text: &str, width: usize) -> Vec<String> {
+    let width = width.max(1);
+    let mut lines = Vec::new();
+    let mut current = String::new();
+    let mut used = 0;
+    for word in text.split_whitespace() {
+        let word: Vec<char> = word.chars().collect();
+        if used > 0 && used + 1 + word.len() <= width {
+            current.push(' ');
+            current.extend(&word);
+            used += 1 + word.len();
+            continue;
+        }
+        if used > 0 {
+            lines.push(std::mem::take(&mut current));
+        }
+        let mut chunks = word.chunks(width).peekable();
+        while let Some(chunk) = chunks.next() {
+            if chunks.peek().is_some() {
+                lines.push(chunk.iter().collect());
+            } else {
+                current = chunk.iter().collect();
+                used = chunk.len();
+            }
+        }
+    }
+    if used > 0 || lines.is_empty() {
+        lines.push(current);
+    }
+    lines
+}
+
 /// Reloj `m:ss`, solo para el contador de la grabación y los de transferencia.
 pub fn clock(elapsed: Duration) -> String {
     let secs = elapsed.as_secs();
@@ -99,6 +134,17 @@ pub fn sentence(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// El ajuste corta en los espacios sin pasar del ancho, parte una palabra
+    /// más larga que el ancho y deja una línea vacía para un texto vacío.
+    #[test]
+    fn wrap_breaks_at_spaces_within_the_width() {
+        assert_eq!(wrap("uno dos tres", 7), ["uno dos", "tres"]);
+        assert_eq!(wrap("uno dos", 7), ["uno dos"]);
+        assert_eq!(wrap("abcdefghij kl", 4), ["abcd", "efgh", "ij", "kl"]);
+        assert_eq!(wrap("áé íó", 2), ["áé", "íó"]);
+        assert_eq!(wrap("", 10), [""]);
+    }
 
     #[test]
     fn duration_follows_the_normative_table() {

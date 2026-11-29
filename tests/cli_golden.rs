@@ -694,12 +694,26 @@ const CLEANUP_ENVELOPE_KEYS: [&str; 8] = [
 /// Claves propias del envelope de `speech dub`. Solo lo usan tests con
 /// `native-stt`; sin ese feature queda sin usar.
 #[allow(dead_code)]
-const DUB_ENVELOPE_KEYS: [&str; 5] = ["status", "text", "translated", "first_audio_ms", "stalls"];
+const DUB_ENVELOPE_KEYS: [&str; 6] = [
+    "status",
+    "text",
+    "translated",
+    "first_audio_ms",
+    "latency_ms",
+    "stalls",
+];
 
 /// Claves posibles del envelope de `speech say`: `translated` solo sale si hubo
 /// traducción. Solo lo usan tests que dependen de features opcionales.
 #[allow(dead_code)]
-const SAY_ENVELOPE_KEYS: [&str; 5] = ["status", "voice", "first_audio_ms", "stalls", "translated"];
+const SAY_ENVELOPE_KEYS: [&str; 6] = [
+    "status",
+    "voice",
+    "first_audio_ms",
+    "latency_ms",
+    "stalls",
+    "translated",
+];
 
 /// Conjunto de claves esperado, para compararlo con [`payload_keys`].
 fn key_set(keys: &[&str]) -> std::collections::BTreeSet<String> {
@@ -10677,8 +10691,8 @@ fn dub_daemon_success_reports_first_audio_and_stalls() {
     assert_eq!(actual["text"], Value::String("hola".to_string()));
     assert_eq!(actual["translated"], Value::String("hola".to_string()));
     assert!(
-        actual["first_audio_ms"].is_u64(),
-        "el envelope informa los ms hasta el primer sonido: {actual}"
+        actual["first_audio_ms"].is_u64() && actual["latency_ms"].is_u64(),
+        "el envelope informa los ms hasta el primer sonido y la latencia: {actual}"
     );
     assert_eq!(actual["stalls"], Value::from(0), "sin cortes: {actual}");
     assert_eq!(
@@ -10813,8 +10827,8 @@ fn say_daemon_success_reports_first_audio_and_stalls() {
         "el envelope debe afirmar que se reprodujo, no solo que no falló: {actual}"
     );
     assert!(
-        actual["first_audio_ms"].is_u64(),
-        "el envelope informa los ms hasta el primer sonido: {actual}"
+        actual["first_audio_ms"].is_u64() && actual["latency_ms"].is_u64(),
+        "el envelope informa los ms hasta el primer sonido y la latencia: {actual}"
     );
     assert_eq!(actual["stalls"], Value::from(0), "sin cortes: {actual}");
     assert!(
@@ -11967,7 +11981,7 @@ fn say_daemon_renders_phases_and_keeps_stderr_with_json() {
         "Voz",
         "  [2/3] ✓ Audio sintetizado  <t>",
         "  [3/3] ✓ Audio reproducido  <t>",
-        "✓ Reproducción completada en <t> · primer audio <t>",
+        "✓ Reproducción completada en <t> · latencia <t>",
     ] {
         assert!(
             lines.iter().any(|line| line.starts_with(expected)),
@@ -11988,6 +12002,7 @@ fn say_daemon_renders_phases_and_keeps_stderr_with_json() {
     assert_eq!(envelope["translated"], "Hello", "{envelope}");
     assert_eq!(envelope["context"]["route"], "daemon", "{envelope}");
     assert!(envelope["first_audio_ms"].is_u64(), "{envelope}");
+    assert!(envelope["latency_ms"].is_u64(), "{envelope}");
     assert_eq!(envelope["stalls"], 0, "{envelope}");
     let stages = envelope["stages"].as_array().expect("stages es una lista");
     let numbered: Vec<&str> = stages
@@ -12069,7 +12084,7 @@ fn dub_daemon_renders_phases_and_keeps_stderr_with_json() {
         "Voz",
         "  [4/5] ✓ Audio sintetizado  <t>",
         "  [5/5] ✓ Audio reproducido  <t>",
-        "✓ Doblaje completado en <t> · primer audio <t>",
+        "✓ Doblaje completado en <t> · latencia <t>",
         "  Entrada <t> · Texto <t> · Voz <t>",
     ] {
         assert!(
@@ -12093,6 +12108,7 @@ fn dub_daemon_renders_phases_and_keeps_stderr_with_json() {
             .lines()
             .map(|line| {
                 line.replace(" · primer audio <t>", "")
+                    .replace(" · latencia <t>", "")
                     .replace(" · en paralelo con la síntesis", "")
                     .trim_end()
                     .to_string()
@@ -12112,6 +12128,7 @@ fn dub_daemon_renders_phases_and_keeps_stderr_with_json() {
     assert_eq!(envelope["text"], "hola", "{envelope}");
     assert_eq!(envelope["translated"], "hello", "{envelope}");
     assert!(envelope["first_audio_ms"].is_u64(), "{envelope}");
+    assert!(envelope["latency_ms"].is_u64(), "{envelope}");
     assert_eq!(envelope["context"]["input"], "file", "{envelope}");
     assert_eq!(envelope["context"]["file"], "entrevista.wav", "{envelope}");
     assert_eq!(envelope["context"]["voice"], "default", "{envelope}");

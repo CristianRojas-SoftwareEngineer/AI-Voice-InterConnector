@@ -346,7 +346,7 @@ rama local — el mismo contrato de salida y de persistencia. Cuando los idiomas
 
 `skipped` lo emite `--skip-existing` sobre una etiqueta ocupada y `discarded` el
 descarte del bucle `--play`. Cada envelope lleva además las claves comunes (`context`, `total_ms`, `stages`, `warnings`); sin `--json`, stdout lleva `Audio: <ruta>` (con `│` en la terminal). (Idéntico vía daemon y en la rama local.) El
-envelope de `synthesize` no lleva `first_audio_ms` ni `stalls`: `--play`, el único
+envelope de `synthesize` no lleva `first_audio_ms`, `latency_ms` ni `stalls`: `--play`, el único
 modo en que la toma suena, es incompatible con `--json`. Si la síntesis falla o
 vence su plazo con la voz de `--play` ya sonando, se corta la reproducción, la
 toma no se ofrece en el menú ni se guarda, y el comando sale con 1
@@ -387,21 +387,26 @@ Despacho: `say_via_daemon` si aplica, o rama directa con
 ### Contrato `--json`
 
 ```json
-{ "status": "reproduced", "voice": "<voz>", "first_audio_ms": 1180, "stalls": 0 }
+{ "status": "reproduced", "voice": "<voz>", "first_audio_ms": 1180, "latency_ms": 1480, "stalls": 0 }
 ```
 
-(Mismo envelope en la rama local y vía daemon.) `first_audio_ms` son los
-milisegundos desde que se abre la etapa de síntesis hasta la primera muestra
-que suena, e incluyen la espera de turno, el calentamiento del motor y la carga
-de la voz (`esperando turno`, `calentando el motor` y
-`cargando la voz` son detalles de la fila de esa misma etapa, con un solo reloj). Es
-una sola medida: el dato `· primer audio` de la etapa `synthesizing`, el extra
-`primer audio` del cierre y `first_audio_ms` dan el mismo valor. `stalls` el número de veces que la cola de reproducción se vació con la entrega en
+(Mismo envelope en la rama local y vía daemon.) Informa dos medidas.
+`first_audio_ms` son los milisegundos desde que se abre la etapa de síntesis
+hasta la primera muestra que suena, e incluyen la espera de turno, el
+calentamiento del motor y la carga de la voz (`esperando turno`,
+`calentando el motor` y `cargando la voz` son detalles de la fila de esa misma
+etapa, con un solo reloj); es el dato `· primer audio` de la fila `synthesizing`.
+`latency_ms` son los milisegundos desde que el comando tiene toda su entrada
+hasta esa misma primera muestra; como `say` no tiene fase de entrada (el texto
+viene en los argumentos), cuenta desde que abre su primera etapa visible: la
+traducción si los idiomas difieren, si no la síntesis. Es lo que espera quien
+usa el comando antes de oír algo, y es el dato `· latencia` del cierre. `stalls`
+el número de veces que la cola de reproducción se vació con la entrega en
 curso.
 
 **No hay `audio_path`.** El audio no pasa por ningún archivo: suena según llega.
-El texto humano cierra con `✓ Reproducción completada en <total> · primer audio <t>`
-por stderr, tras la línea de contexto `Lectura en voz alta <idiomas> · voz <voz> · local|daemon`,
+El texto humano cierra con `✓ Reproducción completada en <total> · latencia <t>`
+por stderr (el total es el tiempo transcurrido, `total_ms`), tras la línea de contexto `Lectura en voz alta <idiomas> · voz <voz> · local|daemon`,
 y sin ruta; stdout queda vacío. Quien
 quiera el fichero en disco usa `speech synthesize`, que sí lo persiste y sí
 devuelve su `audio_path`.
@@ -524,15 +529,19 @@ En caso de error en cualquier etapa, emite `{"event":"error", "reason": "<motivo
 ### Contrato `--json` (CLI)
 
 ```json
-{ "status": "dubbed", "text": "<transcripción>", "translated": "<texto sintetizado>", "first_audio_ms": 1180, "stalls": 0 }
+{ "status": "dubbed", "text": "<transcripción>", "translated": "<texto sintetizado>", "first_audio_ms": 1180, "latency_ms": 4200, "stalls": 0 }
 ```
 
 (Mismo envelope en las dos rutas —local y vía `/dub`—.) Los nombres son los del
 evento `result` del daemon: `text` es la transcripción del audio de entrada y
 `translated` el texto que se sintetizó, que coincide con `text` cuando el
 idioma de origen y el de destino son el mismo. `translated` está siempre
-presente. `first_audio_ms` y `stalls` son los de la entrega en streaming, con el mismo
-significado que en `say`. En la vía daemon, si al evento `result` le falta `text` o
+presente. `first_audio_ms`, `latency_ms` y `stalls` son los de la entrega en streaming:
+`first_audio_ms` y `stalls` con el mismo significado que en `say`, y `latency_ms` los
+milisegundos desde que termina la fase `Entrada` (la grabación con micrófono o la
+lectura del archivo) hasta la primera muestra que suena, es decir, lo que espera
+quien dobla antes de oír algo (incluye la transcripción, la traducción y la
+síntesis hasta ese primer audio). En la vía daemon, si al evento `result` le falta `text` o
 `translated`, la CLI sale con exit 1 `daemon_error`, sin valores por defecto; un evento
 `audio` inválido sale igual con `daemon_error`.
 
@@ -541,7 +550,7 @@ en cuanto termina de transcribir y, solo si los idiomas difieren,
 `Traducción: <texto>` en cuanto termina de traducir; ambas salen antes de que
 suene el audio. Por stderr abre con el contexto `Doblaje <idiomas> · voz <voz> ·
 <fuente> · local|daemon` y cierra con
-`✓ Doblaje completado en <total> · primer audio <t>`.
+`✓ Doblaje completado en <total> · latencia <t>`.
 
 **No hay `audio_path`, por la misma razón que en `say`.** El audio doblado no
 pasa por ningún archivo, ni en el daemon ni en la CLI: suena según llega. Quien
@@ -712,7 +721,7 @@ ai-voice-interconnector --json speech list --voice mi_voz
 
 ## Muestras de salida
 
-Los **resultados** van por stdout, en cuanto existen (con `│` en la terminal y con etiqueta fuera de ella). La cabecera, las etapas y el cierre van por stderr. Las duraciones son orientativas: dependen del equipo.
+Los **resultados** van por stdout, en cuanto existen (con `│` en la terminal, ajustados a su ancho y con la barra en cada línea, y con etiqueta fuera de ella). La cabecera, las etapas y el cierre van por stderr. Las duraciones son orientativas: dependen del equipo.
 
 ```text
 # speech synthesize --text "Hola, esta es una muestra." --label muestra --no-daemon
@@ -747,7 +756,7 @@ Lectura en voz alta es · voz default · local
   [1/2] ✓ Audio sintetizado  5,6 s · primer audio 3,1 s
   [2/2] ✓ Audio reproducido  4,8 s · en paralelo con la síntesis
 ──────────────────────────────────────────────────
-✓ Reproducción completada en 8,2 s · primer audio 3,1 s
+✓ Reproducción completada en 8,2 s · latencia 3,1 s
 
 # speech say con otro idioma de destino
 Lectura en voz alta es → en · voz default · local
@@ -761,7 +770,7 @@ Voz
   [2/3] ✓ Audio sintetizado  3,3 s · primer audio 2,4 s
   [3/3] ✓ Audio reproducido  2,0 s · en paralelo con la síntesis
 ──────────────────────────────────────────────────
-✓ Reproducción completada en 5,0 s · primer audio 2,4 s
+✓ Reproducción completada en 5,0 s · latencia 2,7 s
   Texto 0,4 s · Voz 4,6 s
 
 # speech say en inglés
@@ -769,14 +778,14 @@ Lectura en voz alta en · voz default · local
   [1/2] ✓ Audio sintetizado  4,3 s · primer audio 2,9 s
   [2/2] ✓ Audio reproducido  3,0 s · en paralelo con la síntesis
 ──────────────────────────────────────────────────
-✓ Reproducción completada en 6,1 s · primer audio 2,9 s
+✓ Reproducción completada en 6,1 s · latencia 2,9 s
 
 # speech say por el daemon
 Lectura en voz alta es · voz default · daemon
   [1/2] ✓ Audio sintetizado  4,0 s · primer audio 1,1 s
   [2/2] ✓ Audio reproducido  4,8 s · en paralelo con la síntesis
 ──────────────────────────────────────────────────
-✓ Reproducción completada en 6,1 s · primer audio 1,1 s
+✓ Reproducción completada en 6,1 s · latencia 1,1 s
 
 # speech transcribe --audio clip8.wav --source-language es --no-daemon
 Transcripción es · archivo clip8.wav · local
@@ -823,7 +832,7 @@ Voz
   [4/5] ✓ Audio sintetizado  8,3 s · primer audio 2,4 s
   [5/5] ✓ Audio reproducido  9,7 s · en paralelo con la síntesis
 ──────────────────────────────────────────────────
-✓ Doblaje completado en 15,7 s · primer audio 2,4 s
+✓ Doblaje completado en 15,7 s · latencia 5,6 s
   Entrada 0,2 s · Texto 3,2 s · Voz 12,3 s
 
 # speech dub por el daemon
@@ -843,7 +852,7 @@ Voz
   [4/5] ✓ Audio sintetizado  7,6 s · primer audio 0,9 s
   [5/5] ✓ Audio reproducido  9,6 s · en paralelo con la síntesis
 ──────────────────────────────────────────────────
-✓ Doblaje completado en 11,6 s · primer audio 0,9 s
+✓ Doblaje completado en 11,6 s · latencia 1,8 s
   Entrada 0,2 s · Texto 0,9 s · Voz 10,5 s
 
 # speech play --label muestra
