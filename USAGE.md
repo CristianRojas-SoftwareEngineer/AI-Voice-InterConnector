@@ -83,11 +83,11 @@ ai-voice-interconnector setup --force-update         # purga los snapshots pinne
 ai-voice-interconnector setup --force-update --yes   # ídem, sin confirmación interactiva
 ```
 
-**Qué esperar:** todo sale por stderr con la estructura de [Salida en la terminal](#salida-en-la-terminal): la cabecera `Setup · N modelos` (con `--force-update`, `· descarga forzada`), el plan (qué se descargará y cuánto) y, con `--force-update`, la etapa `Borrando los modelos…` antes de las descargas. Cada modelo que falta es una fila con su nombre desde que empieza: con terminal, la fila viva muestra el porcentaje, el tamaño descargado y la velocidad de los últimos 3 s, y al terminar deja la nota `<tamaño> · <velocidad>/s`; sin terminal, la fila se anuncia una vez y deja un latido cada 10 s con lo descargado hasta ese momento. No hay barras ni tiempo restante. Ejemplo con stderr redirigido a un archivo (`setup --yes 2> log`), con los cinco modelos por descargar:
+**Qué esperar:** todo sale por stderr con la estructura de [Salida en la terminal](#salida-en-la-terminal): la cabecera (`Setup · descarga de modelos`, `Setup · descarga forzada` con `--force-update` y `Setup` cuando no falta nada), un párrafo que dice cuántos modelos necesita la aplicación y cuánto espacio en disco suman (con una línea de lo que falta cuando algunos ya están descargados), la pregunta `¿Deseas continuar con la descarga? [S/n]` y, con `--force-update`, la etapa `Borrando los modelos…` antes de las descargas. En una terminal de al menos 99 columnas, las descargas se pintan como una tabla que se repinta en el sitio, con una fila por modelo y las columnas `N°`, `MODELO`, `ESTADO`, `PROGRESO`, `VELOCIDAD`, `TIEMPO` y `DESCARGA`; entre 66 y 98 columnas se muestra una forma compacta de una línea por modelo. En una terminal más estrecha, sin terminal o con `AVI_NO_PROGRESS`, cada modelo que falta es una fila con su nombre desde que empieza: con terminal, la fila viva muestra el porcentaje, el tamaño descargado y la velocidad de los últimos 3 s, y al terminar deja la nota `<tamaño> · <velocidad>/s`; sin terminal, la fila se anuncia una vez y deja un latido cada 10 s con lo descargado hasta ese momento. No hay barras ni tiempo restante. El cierre suma el espacio en disco de los modelos descargados. Ejemplo con stderr redirigido a un archivo (`setup --yes 2> log`), con los cinco modelos por descargar:
 
 ```
-Setup · 5 modelos
-Se descargarán 5 modelos, unos 3,4 GB.
+Setup · descarga de modelos
+Esta aplicación necesita 5 modelos de IA que colaboran en distintas funciones; en total suman unos 3,4 GB de espacio en disco.
   [1/5] ● opus-mt-es-en · descargando
   [1/5] ✓ opus-mt-es-en        5,6 s · 82,5 MB · 14,8 MB/s
   [2/5] ● opus-mt-en-es · descargando
@@ -105,13 +105,14 @@ Se descargarán 5 modelos, unos 3,4 GB.
   [5/5] ● qwen3-tts-0.6b-base  40,4 s · descargando · 83 % · 2,1 GB/2,5 GB · 47,1 MB/s
   [5/5] ✓ qwen3-tts-0.6b-base  44,3 s · 2,5 GB · 56,8 MB/s
 ──────────────────────────────────────────────────
-✓ Setup completado en 1 min 29 s · 5 modelos, 3,4 GB descargados
+✓ Setup completado en 1 min 29 s · 5 modelos, 3,4 GB de espacio en disco
 ```
 
 Con los modelos ya provisionados no descarga nada y cierra enseguida (`already_provisioned` con `--json`):
 
 ```
-Setup · 5 modelos
+Setup
+Esta aplicación necesita 5 modelos de IA que colaboran en distintas funciones; en total suman unos 3,4 GB de espacio en disco.
 ✓ Los 5 modelos ya estaban descargados.
 ```
 
@@ -124,7 +125,7 @@ final de una instalación, el programa **queda instalado** y el comando sale con
 basta reintentar con `setup`; si Hugging Face rechaza un modelo fijado
 (`model_unavailable`), reintentar no lo resuelve y hace falta una versión que vuelva a
 fijarlo. `setup` no requiere cuenta: descarga sin credenciales e ignora `HF_TOKEN`,
-`HF_TOKEN_PATH` y el token guardado. Pide una sola confirmación antes de actuar: con `--force-update` es destructiva (anuncia que se purgarán los modelos descargados y el tamaño de la selección completa; sin terminal exige `--yes`) y sin él solo informa el tamaño; si la cancelas no se purga ni se descarga nada y, tras el separador, solo aparece `Cancelado.` (o `Cancelado; no se ha borrado nada.` con `--force-update`). La limpieza
+`HF_TOKEN_PATH` y el token guardado. Pide una sola confirmación antes de actuar: con `--force-update` es destructiva (anuncia que se borrarán los modelos descargados y el tamaño de la selección completa, y pregunta `¿Deseas continuar? [s/N]`; sin terminal exige `--yes`) y sin él solo informa el tamaño y pregunta `¿Deseas continuar con la descarga? [S/n]`; si la cancelas no se purga ni se descarga nada y, tras el separador, solo aparece `Cancelado.` (o `Cancelado; no se ha borrado nada.` con `--force-update`). La limpieza
 posterior corresponde a `cleanup` (datos) o `self uninstall` (además programa y PATH).
 
 > **Importante**: hasta que los modelos estén provisionados, `speech say` y `daemon start`
@@ -166,7 +167,7 @@ Todo comando que trabaja por etapas escribe por stderr la misma estructura, con 
 
 1. la **cabecera**, una línea de contexto (por ejemplo `Doblaje es → en · voz default · archivo a.wav · daemon`) que se escribe después de validar la invocación y antes de tocar recursos, de modo que un error de invocación sale sin ella;
 2. el **mapa de fases** (`Entrada → Voz`), si hay dos o más;
-3. las **fases**, cada una con sus etapas numeradas `[n/N]` (la numeración y el nombre de la fase solo aparecen si hay dos o más etapas). Toda etapa tiene una sola forma de fila, `[n/N] <símbolo> <texto>  <duración> · <detalle>`, con la duración siempre en la misma columna: el texto es el gerundio (`Leyendo el audio…`) mientras la etapa está en curso, falla, se interrumpe o se omite, y el participio (`Audio leído`) al terminar; en las listas de modelos y archivos es el nombre del elemento en todos los estados;
+3. las **fases**, cada una con sus etapas numeradas `[n/N]` (la numeración y el nombre de la fase solo aparecen si hay dos o más etapas). Toda etapa tiene una sola forma de fila, `[n/N] <símbolo> <texto>  <duración> · <detalle>`, con la duración siempre en la misma columna: el texto es el gerundio (`Leyendo el audio…`) mientras la etapa está en curso, falla, se interrumpe o se omite, y el participio (`Audio leído`) al terminar; en las listas de modelos y archivos es el nombre del elemento en todos los estados; la única excepción es la descarga de los modelos en una terminal ancha, que pinta una tabla repintada en el sitio en lugar de una fila por modelo;
 4. un **separador** de 50 `─`;
 5. el **cierre** `✓ <acción> en <duración total>`, con ` · <dato>` por cada dato extra y, debajo, el desglose por fase cuando hay fases.
 

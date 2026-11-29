@@ -340,7 +340,7 @@ El recibo `install-receipt.json` vive en el directorio de programa y se escribe 
 
 | Tipo de operación | Con terminal | Sin terminal |
 |---|---|---|
-| No destructiva (`self install`, `self update`, `setup`) | Resumen de cambios y confirmación con la pregunta concreta (`¿Instalar el programa? [S/n] `, `¿Actualizar a la versión X? [S/n] `, `¿Descargar los modelos? [S/n] `); `--yes` la omite | Procede sin preguntar |
+| No destructiva (`self install`, `self update`, `setup`) | Resumen de cambios y confirmación con la pregunta concreta (`¿Instalar el programa? [S/n] `, `¿Actualizar a la versión X? [S/n] `, `¿Deseas continuar con la descarga? [S/n] `); `--yes` la omite | Procede sin preguntar |
 | Destructiva (`self uninstall`, `cleanup`, `setup --force-update`, degradar de versión, `speech remove`, `voice remove`, `xtask clean`) | Plan con cada ruta una vez, su categoría en español y su tamaño, y confirmación con la pregunta concreta (`¿Borrar lo indicado? [s/N] `, `¿Borrar la voz mi_voz? [s/N] `); `--yes` la omite | Exige `--yes`; sin él termina con `confirmation_required` y no borra nada. La línea `Solución:` muestra la orden real repetida con `--yes` |
 
 Los dos prompts terminan con un espacio, para que la respuesta no quede pegada. Cancelar escribe `Cancelado.` (no destructiva) o `Cancelado; no se ha borrado nada.` (destructiva) y sale con 0.
