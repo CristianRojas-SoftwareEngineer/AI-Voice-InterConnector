@@ -301,12 +301,23 @@ fn border_row(cells: &[String]) -> String {
     format!("│{}│", padded.join("│"))
 }
 
+/// Alineación de una columna, la misma en la cabecera y en el cuerpo: `MODELO`
+/// a la izquierda y el resto centrado.
+fn column_align(column: usize) -> Align {
+    if column == 1 {
+        Align::Left
+    } else {
+        Align::Center
+    }
+}
+
 fn table_frame(block: &DownloadBlock) -> Vec<String> {
     let widths = block.widths();
     let header: Vec<String> = HEADERS
         .iter()
         .zip(widths)
-        .map(|(text, width)| cell(text, width, Align::Left))
+        .enumerate()
+        .map(|(column, (text, width))| cell(text, width, column_align(column)))
         .collect();
     let mut lines = vec![
         rule('╭', '┬', '╮', &widths),
@@ -328,14 +339,7 @@ fn table_frame(block: &DownloadBlock) -> Vec<String> {
             .iter()
             .zip(widths)
             .enumerate()
-            .map(|(column, (text, width))| {
-                let align = if column == 1 {
-                    Align::Left
-                } else {
-                    Align::Center
-                };
-                cell(text, width, align)
-            })
+            .map(|(column, (text, width))| cell(text, width, column_align(column)))
             .collect();
         lines.push(border_row(&cells));
     }
@@ -539,7 +543,7 @@ mod tests {
         let lines = frame(&pending_real_block(), 120).expect("tabla");
         assert_eq!(
             lines[1],
-            "│ N°  │ MODELO              │ ESTADO │ PROGRESO │ VELOCIDAD  │ TIEMPO      │ DESCARGA            │"
+            "│ N°  │ MODELO              │ ESTADO │ PROGRESO │ VELOCIDAD  │   TIEMPO    │      DESCARGA       │"
         );
     }
 
@@ -548,7 +552,7 @@ mod tests {
         let lines = frame(&reference_block(), 120).expect("tabla");
         let expected = [
             "╭─────┬─────────────────────┬────────┬──────────┬────────────┬─────────────┬─────────────────────╮",
-            "│ N°  │ MODELO              │ ESTADO │ PROGRESO │ VELOCIDAD  │ TIEMPO      │ DESCARGA            │",
+            "│ N°  │ MODELO              │ ESTADO │ PROGRESO │ VELOCIDAD  │   TIEMPO    │      DESCARGA       │",
             "├─────┼─────────────────────┼────────┼──────────┼────────────┼─────────────┼─────────────────────┤",
             "│ 1/5 │ opus-mt-es-en       │   ✓    │  100 %   │ 16,9 MB/s  │    4,9 s    │       82,5 MB       │",
             "│ 2/5 │ opus-mt-en-es       │   ✓    │  100 %   │ 18,2 MB/s  │    4,5 s    │       82,5 MB       │",

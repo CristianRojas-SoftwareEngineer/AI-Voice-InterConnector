@@ -63,7 +63,7 @@ Solo cuando algo ya existe en disco, una segunda línea indica lo pendiente: `Fa
 
 El cierre es `✓ Setup completado en <duración> · N modelos, <tamaño> de espacio en disco`, donde `<tamaño>` es la suma de los tamaños fijados (`approx_bytes`) de los modelos descargados en esa ejecución —no los bytes de red ni la caché—, por lo que es determinista. Con todo ya descargado, `setup` escribe el párrafo de apertura y a continuación `✓ Los N modelos ya estaban descargados.`, sin tabla, sin pregunta y sin etapas. El cierre lo escribe el comando (`setup` o `self install`), no la provisión.
 
-**Tabla de descarga.** En una terminal, las etapas `downloading` de los modelos se pintan como un único bloque que se repinta en el sitio, con marco redondeado (`╭╮╰╯│├┼┤┬┴`) y siete columnas: `N°`, `MODELO`, `ESTADO`, `PROGRESO`, `VELOCIDAD`, `TIEMPO` y `DESCARGA`. Todos los encabezados van alineados a la izquierda; las celdas del cuerpo van centradas salvo `MODELO`, que va a la izquierda. Una celda sin dato se muestra como `—`. `ESTADO` es `-` (pendiente), `…` (en curso), `✓` (terminado) o `✗` (fallido). `PROGRESO` es solo el porcentaje; `DESCARGA` es `<hecho> / <total>` mientras descarga y el tamaño final al terminar. No hay estimación del tiempo restante. Con el catálogo actual la tabla mide 98 columnas (79 más el nombre de modelo más largo, de 19) y se muestra cuando la terminal tiene al menos 99 columnas.
+**Tabla de descarga.** En una terminal, las etapas `downloading` de los modelos se pintan como un único bloque que se repinta en el sitio, con marco redondeado (`╭╮╰╯│├┼┤┬┴`) y siete columnas: `N°`, `MODELO`, `ESTADO`, `PROGRESO`, `VELOCIDAD`, `TIEMPO` y `DESCARGA`. Los encabezados y las celdas del cuerpo van centrados salvo `MODELO`, que va a la izquierda en ambos. Una celda sin dato se muestra como `—`. `ESTADO` es `-` (pendiente), `…` (en curso), `✓` (terminado) o `✗` (fallido). `PROGRESO` es solo el porcentaje; `DESCARGA` es `<hecho> / <total>` mientras descarga y el tamaño final al terminar. No hay estimación del tiempo restante. Con el catálogo actual la tabla mide 98 columnas (79 más el nombre de modelo más largo, de 19) y se muestra cuando la terminal tiene al menos 99 columnas.
 
 Entre 66 y 98 columnas se muestra una forma compacta de una línea por modelo con `n/N <modelo> <estado> <porcentaje> <velocidad> <tiempo> <descarga>`, y el nombre se recorta con `…` cuando hace falta. Con una terminal más estrecha, con más de 20 modelos, sin terminal, con `AVI_NO_PROGRESS` o cuando la salida va anidada (el proceso hijo que lanza `self update`), cada modelo es una fila propia, tal como se describe arriba. La tabla no se produce en `speech denoise`. El ancho se lee de la terminal: en Unix con `TIOCGWINSZ`, con 80 columnas si no se puede consultar, y en Windows de la consola.
 
@@ -191,7 +191,7 @@ Setup · descarga de modelos
 Esta aplicación necesita 5 modelos de IA que colaboran en distintas funciones; en total suman unos 3,4 GB de espacio en disco.
 ¿Deseas continuar con la descarga? [S/n] 
 ╭─────┬─────────────────────┬────────┬──────────┬────────────┬─────────────┬─────────────────────╮
-│ N°  │ MODELO              │ ESTADO │ PROGRESO │ VELOCIDAD  │ TIEMPO      │ DESCARGA            │
+│ N°  │ MODELO              │ ESTADO │ PROGRESO │ VELOCIDAD  │   TIEMPO    │      DESCARGA       │
 ├─────┼─────────────────────┼────────┼──────────┼────────────┼─────────────┼─────────────────────┤
 │ 1/5 │ opus-mt-es-en       │   ✓    │  100 %   │ 16,9 MB/s  │    4,9 s    │       82,5 MB       │
 │ 2/5 │ opus-mt-en-es       │   ✓    │  100 %   │ 18,2 MB/s  │    4,5 s    │       82,5 MB       │
@@ -205,7 +205,7 @@ Al terminar todos los modelos, la tabla queda con todas las filas en `✓` y el 
 
 ```
 ╭─────┬─────────────────────┬────────┬──────────┬────────────┬─────────────┬─────────────────────╮
-│ N°  │ MODELO              │ ESTADO │ PROGRESO │ VELOCIDAD  │ TIEMPO      │ DESCARGA            │
+│ N°  │ MODELO              │ ESTADO │ PROGRESO │ VELOCIDAD  │   TIEMPO    │      DESCARGA       │
 ├─────┼─────────────────────┼────────┼──────────┼────────────┼─────────────┼─────────────────────┤
 │ 1/5 │ opus-mt-es-en       │   ✓    │  100 %   │ 16,9 MB/s  │    4,9 s    │       82,5 MB       │
 │ 2/5 │ opus-mt-en-es       │   ✓    │  100 %   │ 18,2 MB/s  │    4,5 s    │       82,5 MB       │
