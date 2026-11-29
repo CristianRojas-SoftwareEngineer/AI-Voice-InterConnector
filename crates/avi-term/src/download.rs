@@ -98,6 +98,10 @@ pub(crate) struct DownloadBlock {
     dirty: bool,
     /// El fotograma final ya quedó escrito en pantalla: no se vuelve a pintar.
     frozen: bool,
+    /// El bloque ya se escribió al menos una vez en pantalla.
+    introduced: bool,
+    /// La última vez que se escribió fue como tabla con marco.
+    table: bool,
 }
 
 impl DownloadBlock {
@@ -120,7 +124,24 @@ impl DownloadBlock {
             rows,
             dirty: true,
             frozen: false,
+            introduced: false,
+            table: false,
         }
+    }
+
+    /// Anota que el bloque se escribe en pantalla, como tabla con marco o no.
+    /// Devuelve `true` la primera vez, que es cuando se separa del texto que lo
+    /// precede con una línea en blanco.
+    pub(crate) fn introduce(&mut self, table: bool) -> bool {
+        let first = !self.introduced;
+        self.introduced = true;
+        self.table = table;
+        first
+    }
+
+    /// `true` si el bloque quedó en pantalla como tabla con marco.
+    pub(crate) fn is_table(&self) -> bool {
+        self.table
     }
 
     /// Numera las filas como el recorrido declarado: `numbers[i]` es el número de

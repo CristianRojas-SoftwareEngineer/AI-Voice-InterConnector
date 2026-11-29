@@ -5193,6 +5193,8 @@ async fn handle_setup(json_mode: bool, force_update: bool, yes: bool) -> Result<
             ("force_update", ContextValue::Bool(force_update)),
         ],
     );
+    // Una línea en blanco separa el título de la explicación que sigue.
+    avi_term::line::blank();
 
     let options = lifecycle::setup::Options::user(force_update, yes);
     let outcome = lifecycle::setup::run(&model_store, &options)

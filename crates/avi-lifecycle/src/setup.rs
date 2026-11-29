@@ -557,7 +557,9 @@ pub async fn run(store: &avi_store::ModelStore, options: &Options) -> anyhow::Re
         outcome.provisioned = selection().into_iter().map(String::from).collect();
         outcome.pruned = prune_obsolete()?;
         warn_prune_failures(&outcome.pruned);
-        eprintln!("{}", opening_paragraph());
+        for line in opening_paragraph() {
+            eprintln!("{line}");
+        }
         avi_term::line::ok(&format!(
             "Los {}.",
             avi_term::fmt::count(
@@ -659,16 +661,25 @@ fn full_selection() -> Pending {
     }
 }
 
-/// Párrafo de apertura: cuántos modelos necesita la aplicación y cuánto espacio
-/// en disco suman en total.
-fn opening_paragraph() -> String {
-    let all = full_selection();
+/// Frase del espacio en disco que suma la selección completa. Cierra el párrafo
+/// de apertura y el de borrado, que dicen lo mismo del tamaño.
+fn total_size_sentence() -> String {
     format!(
-        "Esta aplicación necesita {} modelos de IA que colaboran en distintas funciones; \
-         en total suman unos {} de espacio en disco.",
-        all.models.len(),
-        avi_term::fmt::bytes(all.estimated_bytes())
+        "en total suman unos {} de espacio en disco.",
+        avi_term::fmt::bytes(full_selection().estimated_bytes())
     )
+}
+
+/// Párrafo de apertura, en dos líneas: cuántos modelos necesita la aplicación y
+/// cuánto espacio en disco suman en total.
+fn opening_paragraph() -> Vec<String> {
+    vec![
+        format!(
+            "Esta aplicación necesita {} modelos de IA que colaboran en distintas funciones;",
+            full_selection().models.len()
+        ),
+        total_size_sentence(),
+    ]
 }
 
 /// Línea de lo que falta por descargar cuando es menos que la selección completa.
@@ -721,21 +732,18 @@ fn confirmation_summary(
     }
     let all = full_selection();
     if purges {
-        let size_clause = if announces_download {
-            format!(
-                ", unos {} de espacio en disco",
-                avi_term::fmt::bytes(all.estimated_bytes())
-            )
-        } else {
-            String::new()
-        };
-        let paragraph = format!(
-            "Se borrarán los {} modelos descargados y se volverán a descargar{size_clause}.",
+        let erase = format!(
+            "Se borrarán los {} modelos descargados y se volverán a descargar",
             all.models.len()
         );
-        return Some((crate::confirm::Kind::Destructive, vec![paragraph]));
+        let paragraph = if announces_download {
+            vec![format!("{erase};"), total_size_sentence()]
+        } else {
+            vec![format!("{erase}.")]
+        };
+        return Some((crate::confirm::Kind::Destructive, paragraph));
     }
-    let mut summary = vec![opening_paragraph()];
+    let mut summary = opening_paragraph();
     if plan.models.len() < all.models.len() {
         summary.push(missing_line(plan));
     }
@@ -1045,8 +1053,10 @@ pub(crate) mod tests {
         assert_eq!(full_selection().estimated_bytes(), 3_366_655_994);
         assert_eq!(
             opening_paragraph(),
-            "Esta aplicación necesita 5 modelos de IA que colaboran en distintas \
-             funciones; en total suman unos 3,4 GB de espacio en disco."
+            [
+                "Esta aplicación necesita 5 modelos de IA que colaboran en distintas funciones;",
+                "en total suman unos 3,4 GB de espacio en disco.",
+            ]
         );
     }
 
@@ -1059,7 +1069,7 @@ pub(crate) mod tests {
             confirmation_summary(&full_selection(), false, &Options::user(false, false))
                 .expect("hay descarga que anunciar");
         assert_eq!(kind, crate::confirm::Kind::NonDestructive);
-        assert_eq!(summary, vec![opening_paragraph()]);
+        assert_eq!(summary, opening_paragraph());
     }
 
     /// Con una parte de la selección pendiente el resumen añade la línea de lo
@@ -1073,21 +1083,22 @@ pub(crate) mod tests {
         let (_, summary) = confirmation_summary(&one, false, &options).expect("hay descarga");
         assert_eq!(
             summary,
-            vec![
-                opening_paragraph(),
+            [
+                opening_paragraph()[0].clone(),
+                opening_paragraph()[1].clone(),
                 format!(
                     "Falta 1 de ellos, unos {}.",
                     avi_term::fmt::bytes(one.estimated_bytes())
                 ),
             ]
         );
-        assert_eq!(summary[1], "Falta 1 de ellos, unos 2,5 GB.");
+        assert_eq!(summary[2], "Falta 1 de ellos, unos 2,5 GB.");
 
         let two = Pending {
             models: vec!["opus-mt-es-en".to_string(), "opus-mt-en-es".to_string()],
         };
         let (_, summary) = confirmation_summary(&two, false, &options).expect("hay descarga");
-        assert_eq!(summary[1], "Faltan 2 de ellos, unos 165,1 MB.");
+        assert_eq!(summary[2], "Faltan 2 de ellos, unos 165,1 MB.");
     }
 
     /// Sin nada pendiente o desde el ciclo de vida no se pregunta.
@@ -1106,7 +1117,8 @@ pub(crate) mod tests {
     }
 
     /// Con `--force-update` la confirmación es una sola, destructiva, y su
-    /// resumen es un único párrafo con el número de modelos y el espacio total.
+    /// resumen es un único párrafo con el número de modelos y el espacio total,
+    /// cuya segunda línea es la misma frase del tamaño que cierra la apertura.
     #[test]
     fn force_update_composes_one_destructive_paragraph() {
         let (kind, summary) =
@@ -1115,12 +1127,12 @@ pub(crate) mod tests {
         assert_eq!(kind, crate::confirm::Kind::Destructive);
         assert_eq!(
             summary,
-            vec![
-                "Se borrarán los 5 modelos descargados y se volverán a descargar, \
-                 unos 3,4 GB de espacio en disco."
-                    .to_string()
+            [
+                "Se borrarán los 5 modelos descargados y se volverán a descargar;",
+                "en total suman unos 3,4 GB de espacio en disco.",
             ]
         );
+        assert_eq!(summary[1], opening_paragraph()[1]);
     }
 
     /// Desde el ciclo de vida el borrado se sigue confirmando, pero el párrafo

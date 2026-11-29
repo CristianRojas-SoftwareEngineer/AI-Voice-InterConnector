@@ -317,10 +317,27 @@ impl PhaseProgress {
             return false;
         }
         let prefix = surface_prefix(rep.release_surface());
-        self.raw(&format!("{prefix}{}{}", lines.join("\r\n"), up(rows - 1)));
+        let blank = self.table_lead(block);
+        self.raw(&format!(
+            "{prefix}{blank}{}{}",
+            lines.join("\r\n"),
+            up(rows - 1)
+        ));
         line::open_block(rep, rows);
         block.mark_painted();
         true
+    }
+
+    /// Anota que el bloque se escribe y devuelve la línea en blanco que separa
+    /// la tabla con marco del texto anterior: `"\n"` la primera vez que se
+    /// escribe como tabla y nada en el resto de casos, incluido el compacto.
+    fn table_lead(&self, block: &mut DownloadBlock) -> &'static str {
+        let table = self.block_mode(block) == BlockMode::Table;
+        if block.introduce(table) && table {
+            "\n"
+        } else {
+            ""
+        }
     }
 
     /// Escribe el fotograma final de la tabla seguido de un salto de línea: el
@@ -334,7 +351,8 @@ impl PhaseProgress {
             return;
         };
         let prefix = surface_prefix(rep.release_surface());
-        self.raw(&format!("{prefix}{}\n", lines.join("\r\n")));
+        let blank = self.table_lead(block);
+        self.raw(&format!("{prefix}{blank}{}\n", lines.join("\r\n")));
         block.freeze();
     }
 
@@ -981,6 +999,8 @@ impl PhaseProgress {
     /// Como [`PhaseProgress::close`], y escribe por stderr, en una sola
     /// escritura:
     /// 1. el separador, si hay al menos 2 etapas numeradas o se pintó un `✗`;
+    ///    si la tabla de descargas con marco quedó en pantalla, su borde
+    ///    inferior hace de separador y en su lugar va una línea en blanco;
     /// 2. la línea de cierre `✓ <acción> en <duración total>` seguida de
     ///    ` · <extra>` por cada extra;
     /// 3. el desglose por fase, si el recorrido tiene al menos 2 fases.
@@ -991,10 +1011,16 @@ impl PhaseProgress {
         self.close_all(&mut inner, &mut rep);
         line::take_surface(&mut rep);
         inner.closed = true;
+        let table_shown = inner
+            .downloads
+            .as_ref()
+            .is_some_and(DownloadBlock::is_table);
         let snapshot = rep.snapshot();
         let elapsed = snapshot.total();
         let mut text = String::new();
-        if separator_due(&snapshot) {
+        if table_shown {
+            text.push('\n');
+        } else if separator_due(&snapshot) {
             text.push_str(&line::rule_text());
             text.push('\n');
         }
@@ -2404,8 +2430,8 @@ mod tests {
         report::lock().surface()
     }
 
-    /// La primera pintura escribe el fotograma entero y devuelve el cursor a su
-    /// primer renglón.
+    /// La primera pintura de la tabla deja una línea en blanco sobre ella, escribe
+    /// el fotograma entero y devuelve el cursor a su primer renglón.
     #[test]
     fn the_first_frame_ends_above_the_cursor() {
         let _g = report::test_guard();
@@ -2414,8 +2440,9 @@ mod tests {
         progress.download_sample(FIVE[0], DownloadSample::default());
         progress.phase_item(&stage::DOWNLOADING, FIVE[0], "descargando");
         let text = progress.captured();
-        assert_eq!(text, format!("{}\x1b[8A\r", expected_frame(&progress)));
-        assert_eq!(text.matches('\n').count(), 8);
+        assert_eq!(text, format!("\n{}\x1b[8A\r", expected_frame(&progress)));
+        assert_eq!(text.matches('\n').count(), 9);
+        let text = text.trim_start_matches('\n').to_string();
         assert_eq!(surface(), OpenSurface::Block { rows: 9 });
         let lines: Vec<&str> = text.split("\r\n").collect();
         assert!(
@@ -2573,9 +2600,10 @@ mod tests {
         assert_eq!(tail, format!("{}\x1b[8A\r", expected_frame(&progress)));
     }
 
-    /// `finish` cede la tabla viva antes de escribir la regla y el cierre.
+    /// `finish` cede la tabla viva antes de escribir la línea en blanco que
+    /// sustituye a la regla y el cierre.
     #[test]
-    fn finish_takes_the_block_before_the_rule() {
+    fn finish_takes_the_block_before_the_closing() {
         let _g = report::test_guard();
         declare_five();
         let progress = table_progress();
@@ -2585,11 +2613,53 @@ mod tests {
         progress.phase_item(&stage::DOWNLOADING, FIVE[1], "descargando");
         progress.finish("Listo", &[]);
         let text = err();
-        let erase = text.rfind(line::ERASE_FROM_TOP).expect("cede la tabla");
-        let rule = text.find(&line::rule_text()).expect("regla");
-        assert!(erase < rule, "{text:?}");
-        assert!(text.ends_with("✓ Listo en 0,0 s\n"), "{text:?}");
+        assert!(
+            text.ends_with(&format!("{}\n✓ Listo en 0,0 s\n", line::ERASE_FROM_TOP)),
+            "{text:?}"
+        );
         assert_eq!(surface(), OpenSurface::None);
+    }
+
+    /// Con la tabla con marco en pantalla, su borde inferior hace de separador:
+    /// tras ella van una línea en blanco y el cierre, sin la regla de 50.
+    #[test]
+    fn a_frozen_table_is_followed_by_a_blank_line_and_the_closing() {
+        let _g = report::test_guard();
+        declare_five();
+        let progress = table_progress();
+        progress.download_block(&five_models());
+        progress.phase_item(&stage::DOWNLOADING, FIVE[4], "descargando");
+        progress.download_settled(FIVE[4], sample(82_500_000, 82_500_000, 16_900_000));
+        progress.finish("Listo", &[]);
+        let text = err();
+        assert!(text.ends_with("╯\n\n✓ Listo en 0,0 s\n"), "{text:?}");
+    }
+
+    /// La forma compacta no lleva línea en blanco ni sustituye la regla: se
+    /// pinta pegada al texto anterior y el cierre conserva su separador.
+    #[test]
+    fn the_compact_form_keeps_the_rule_and_adds_no_blank_lines() {
+        let _g = report::test_guard();
+        declare_five();
+        let mut progress = PhaseProgress::for_test(None, true);
+        progress.width = Some(80);
+        progress.download_block(&five_models());
+        for name in FIVE {
+            progress.phase_item(&stage::DOWNLOADING, name, "descargando");
+            progress.download_settled(name, sample(82_500_000, 82_500_000, 16_900_000));
+            progress.end_stage();
+        }
+        assert!(
+            progress.captured().starts_with("1/5 opus-mt-es-en"),
+            "{:?}",
+            progress.captured()
+        );
+        progress.finish("Listo", &[]);
+        let text = err();
+        assert!(
+            text.ends_with(&format!("\n{}\n✓ Listo en 0,0 s\n", line::rule_text())),
+            "{text:?}"
+        );
     }
 
     /// Con un ancho que no admite ni el compacto no se escribe la tabla: cada

@@ -172,6 +172,13 @@ pub fn separator() {
     write_err(&format!("{}\n", rule_text()));
 }
 
+/// Escribe una línea en blanco en stderr, cediendo antes la superficie abierta.
+pub fn blank() {
+    let mut report = report::lock();
+    take_surface(&mut report);
+    write_err("\n");
+}
+
 /// Pinta un cierre especial detrás del separador, tomando el registro.
 pub fn special_closing(kind: SpecialClosing) {
     let mut report = report::lock();
@@ -653,6 +660,17 @@ mod tests {
         }]));
         context("Una fase");
         assert_eq!(err(), "Una fase\n", "con una fase no hay mapa");
+    }
+
+    /// La línea en blanco cede la línea abierta y escribe solo un salto de línea.
+    #[test]
+    fn blank_takes_an_open_line_and_writes_one_newline() {
+        let _guard = report::test_guard();
+        publish(OpenSurface::Line);
+        blank();
+        assert_eq!(published(), OpenSurface::None);
+        assert!(err().ends_with('\n'));
+        assert!(!err().trim_end_matches(['\r', '\n']).contains('\n'));
     }
 
     /// Los tres cierres especiales llevan el separador de 50 caracteres.

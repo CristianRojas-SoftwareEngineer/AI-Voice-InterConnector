@@ -7189,12 +7189,19 @@ mod tts {
             run_capture(&["setup", "--force-update"], &inst.contract_args());
         let lines: Vec<&str> = stderr.lines().collect();
         assert_eq!(lines[0], "Setup · descarga forzada", "{stderr}");
-        assert!(
-            lines[1].starts_with(&format!(
-                "Se borrarán los {} modelos descargados y se volverán a descargar, unos ",
+        assert_eq!(lines[1], "", "{stderr}");
+        assert_eq!(
+            lines[2],
+            format!(
+                "Se borrarán los {} modelos descargados y se volverán a descargar;",
                 avi_shared::paths::MODEL_REVISIONS.len()
-            )) && lines[1].ends_with(" de espacio en disco."),
-            "falta el párrafo de borrado:\n{stderr}"
+            ),
+            "{stderr}"
+        );
+        assert!(
+            lines[3].starts_with("en total suman unos ")
+                && lines[3].ends_with(" de espacio en disco."),
+            "falta la segunda línea del párrafo de borrado:\n{stderr}"
         );
     }
 
@@ -7223,13 +7230,20 @@ mod tts {
             let stderr = normalize_times(&stderr, &inst.dir);
             let lines: Vec<&str> = stderr.lines().collect();
             assert_eq!(lines[0], "Setup", "{stderr}");
-            assert!(
-                lines[1].starts_with(&format!(
+            assert_eq!(lines[1], "", "{stderr}");
+            assert_eq!(
+                lines[2],
+                format!(
                     "Esta aplicación necesita {} modelos de IA que colaboran en distintas \
-                     funciones; en total suman unos ",
+                     funciones;",
                     names.len()
-                )) && lines[1].ends_with(" de espacio en disco."),
-                "falta la apertura en prosa:\n{stderr}"
+                ),
+                "{stderr}"
+            );
+            assert!(
+                lines[3].starts_with("en total suman unos ")
+                    && lines[3].ends_with(" de espacio en disco."),
+                "falta la segunda línea de la apertura:\n{stderr}"
             );
             assert!(
                 stderr.contains(&format!(
