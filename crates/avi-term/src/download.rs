@@ -82,6 +82,8 @@ enum RowState {
 #[derive(Debug, Clone)]
 struct DownloadRow {
     name: String,
+    /// Número de la fila en el recorrido (`n` de `n/N`).
+    number: usize,
     expected_bytes: Option<u64>,
     sample: Option<DownloadSample>,
     state: RowState,
@@ -91,28 +93,47 @@ struct DownloadRow {
 #[derive(Debug, Clone)]
 pub(crate) struct DownloadBlock {
     rows: Vec<DownloadRow>,
+    /// Total de etapas del recorrido (`N` de `n/N`).
+    total: usize,
     dirty: bool,
     /// El fotograma final ya quedó escrito en pantalla: no se vuelve a pintar.
     frozen: bool,
 }
 
 impl DownloadBlock {
-    /// Una fila pendiente por modelo, en el orden recibido.
+    /// Una fila pendiente por modelo, en el orden recibido, numeradas de 1 a `N`
+    /// con `N` el número de modelos.
     pub(crate) fn new(models: &[DownloadModel<'_>]) -> Self {
-        let rows = models
+        let rows: Vec<DownloadRow> = models
             .iter()
-            .map(|model| DownloadRow {
+            .enumerate()
+            .map(|(index, model)| DownloadRow {
                 name: model.name.to_string(),
+                number: index + 1,
                 expected_bytes: model.expected_bytes,
                 sample: None,
                 state: RowState::Pending,
             })
             .collect();
         Self {
+            total: rows.len(),
             rows,
             dirty: true,
             frozen: false,
         }
+    }
+
+    /// Numera las filas como el recorrido declarado: `numbers[i]` es el número de
+    /// la fila `i` y `total` el de etapas del recorrido. Con una cantidad de
+    /// números distinta de la de filas conserva la numeración propia.
+    pub(crate) fn numbered(mut self, numbers: &[usize], total: usize) -> Self {
+        if numbers.len() == self.rows.len() {
+            for (row, number) in self.rows.iter_mut().zip(numbers) {
+                row.number = *number;
+            }
+            self.total = total;
+        }
+        self
     }
 
     /// `true` si `name` es una fila de la tabla.
@@ -223,7 +244,7 @@ impl DownloadBlock {
 
     /// Ancho del índice `n/N`.
     fn index_width(&self) -> usize {
-        2 * digits(self.rows.len()) + 1
+        2 * digits(self.total) + 1
     }
 
     /// Anchos de las siete columnas de la tabla.
@@ -324,10 +345,9 @@ fn table_frame(block: &DownloadBlock) -> Vec<String> {
         border_row(&header),
         rule('├', '┼', '┤', &widths),
     ];
-    let total = block.rows.len();
-    for (index, row) in block.rows.iter().enumerate() {
+    for row in &block.rows {
         let texts = [
-            format!("{}/{total}", index + 1),
+            format!("{}/{}", row.number, block.total),
             row.name.clone(),
             state_cell(row),
             progress_cell(row),
@@ -352,12 +372,10 @@ fn compact_frame(block: &DownloadBlock, available: usize) -> Vec<String> {
     // hueco deja una columna libre.
     let hueco = (block.compact_width() >= available)
         .then(|| available.saturating_sub(1 + block.compact_fixed()));
-    let total = block.rows.len();
     block
         .rows
         .iter()
-        .enumerate()
-        .map(|(index, row)| {
+        .map(|row| {
             let name = match hueco {
                 Some(hueco) if row.name.chars().count() > hueco => {
                     let kept: String = row.name.chars().take(hueco - 1).collect();
@@ -366,7 +384,7 @@ fn compact_frame(block: &DownloadBlock, available: usize) -> Vec<String> {
                 _ => row.name.clone(),
             };
             [
-                format!("{}/{total}", index + 1),
+                format!("{}/{}", row.number, block.total),
                 name,
                 state_cell(row),
                 progress_cell(row),
@@ -475,6 +493,44 @@ mod tests {
                 Some(2_500_000_000),
             ],
         )
+    }
+
+    /// Las filas llevan el número que el recorrido les da, y el total del
+    /// recorrido, en la tabla y en el compacto; sin números válidos conservan su
+    /// propia numeración.
+    #[test]
+    fn rows_follow_the_numbering_of_the_journey() {
+        let block = pending_real_block().numbered(&[2, 3, 4, 5, 6], 6);
+        let table = frame(&block, 120).expect("tabla");
+        assert!(
+            table[3].starts_with("│ 2/6 │ opus-mt-es-en"),
+            "{}",
+            table[3]
+        );
+        assert!(
+            table[7].starts_with("│ 6/6 │ qwen3-tts-0.6b-base"),
+            "{}",
+            table[7]
+        );
+        let compact = frame(&block, 90).expect("compacto");
+        assert!(
+            compact[0].starts_with("2/6 opus-mt-es-en"),
+            "{}",
+            compact[0]
+        );
+        assert!(
+            compact[4].starts_with("6/6 qwen3-tts-0.6b-base"),
+            "{}",
+            compact[4]
+        );
+
+        let own = pending_real_block().numbered(&[2, 3], 6);
+        let table = frame(&own, 120).expect("tabla");
+        assert!(
+            table[3].starts_with("│ 1/5 │ opus-mt-es-en"),
+            "{}",
+            table[3]
+        );
     }
 
     fn numbered_block(count: usize) -> DownloadBlock {

@@ -728,15 +728,27 @@ impl PhaseProgress {
     }
 
     /// Declara la tabla de descargas, una fila por modelo y en ese orden, con el
-    /// tamaño que se espera descargar. No pinta nada: la tabla aparece con la
-    /// primera etapa de una de sus filas. No hace nada con el interruptor de la
-    /// tabla apagado ni con una lista vacía; entonces cada modelo sale como una
-    /// fila de etapa.
+    /// tamaño que se espera descargar. Cada fila lleva el número que el recorrido
+    /// declarado da a su etapa `downloading`, el mismo `n/N` de las líneas de
+    /// etapa; sin recorrido numerado, de 1 al número de modelos. No pinta nada:
+    /// la tabla aparece con la primera etapa de una de sus filas. No hace nada
+    /// con el interruptor de la tabla apagado ni con una lista vacía; entonces
+    /// cada modelo sale como una fila de etapa.
     pub fn download_block(&self, models: &[DownloadModel<'_>]) {
         if !self.download_table || models.is_empty() {
             return;
         }
-        self.lock().downloads = Some(DownloadBlock::new(models));
+        let (mut inner, rep) = self.lock_both();
+        let block = DownloadBlock::new(models);
+        let layout = rep.layout();
+        let numbers: Vec<usize> = (0..models.len())
+            .map_while(|nth| rep.declared_number(stage::DOWNLOADING.label, nth))
+            .collect();
+        inner.downloads = Some(if layout.numbered() {
+            block.numbered(&numbers, layout.total)
+        } else {
+            block
+        });
     }
 
     /// Registra la muestra de la descarga del modelo `name`. No pinta: la tabla
@@ -2345,6 +2357,33 @@ mod tests {
         }]));
         let names = FIVE.map(String::from);
         report::declare_items(&stage::DOWNLOADING, &names);
+    }
+
+    /// Con un recorrido que antepone el borrado a las cinco descargas, las filas
+    /// de la tabla llevan el mismo `n/N` que sus líneas de etapa: de `2/6` a `6/6`.
+    #[test]
+    fn rows_follow_the_numbering_of_the_declared_journey() {
+        let _g = report::test_guard();
+        let mut stages = vec![&stage::PURGING];
+        stages.extend(std::iter::repeat_n(&stage::DOWNLOADING, 5));
+        report::declare(Pipeline::new(vec![PhaseSpec {
+            id: "models",
+            title: "Modelos",
+            short: "Modelos",
+            stages,
+        }]));
+        report::declare_items(&stage::DOWNLOADING, &FIVE.map(String::from));
+        let progress = table_progress();
+        progress.download_block(&five_models());
+        progress.download_sample(FIVE[0], DownloadSample::default());
+        progress.phase_item(&stage::DOWNLOADING, FIVE[0], "descargando");
+        let text = progress.captured();
+        let lines: Vec<&str> = text.split("\r\n").collect();
+        assert!(lines[3].starts_with("│ 2/6 │ opus-mt-es-en"), "{lines:?}");
+        assert!(
+            lines[7].starts_with("│ 6/6 │ qwen3-tts-0.6b-base"),
+            "{lines:?}"
+        );
     }
 
     /// Fotograma que corresponde al estado actual de la tabla, con sus líneas

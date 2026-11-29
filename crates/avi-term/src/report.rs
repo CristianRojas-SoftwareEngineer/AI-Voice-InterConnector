@@ -561,6 +561,15 @@ impl Report {
         id
     }
 
+    /// Número de orden que el recorrido declarado asigna a la aparición `nth`
+    /// (desde 0) de la etapa `label`, o `None` si no la declara.
+    pub(crate) fn declared_number(&self, label: &str, nth: usize) -> Option<usize> {
+        self.pipeline
+            .as_ref()
+            .and_then(|pipeline| pipeline.locate_nth(label, nth))
+            .map(|(_, number)| number)
+    }
+
     /// ¿Incluye el recorrido declarado la etapa con ese `label`?
     pub(crate) fn is_declared(&self, label: &str) -> bool {
         self.pipeline
