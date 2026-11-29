@@ -335,6 +335,7 @@ Las duraciones son orientativas: dependen del equipo.
 ```text
 # voice clone --name muestra --speech-reference clip8.wav --no-daemon
 Clonación de la voz muestra · archivo clip8.wav · local
+
 Entrada → Voz
 
 Entrada
@@ -349,6 +350,7 @@ Voz
 
 # voice clone --denoise
 Clonación de la voz muestra-limpia · archivo clip8.wav · local
+
 Entrada → Voz
 
 Entrada
@@ -364,6 +366,7 @@ Voz
 
 # voice clone con una referencia de menos de 5 s
 Clonación de la voz muestra-corta · archivo clip3.wav · local
+
 Entrada → Voz
 
 Entrada
@@ -379,6 +382,7 @@ Voz
 
 # voice clone --force --yes sobre una voz con audios sintetizados
 Clonación de la voz muestra · archivo clip8.wav · local
+
 Entrada → Voz
 
 Se sobrescribirá la voz 'muestra' y se borrarán sus 1 audio sintetizado, grabados con su contenido anterior: con-muestra (~142,3 KB).
@@ -397,6 +401,7 @@ Voz
 
 # voice clone --daemon
 Clonación de la voz muestra-daemon · archivo clip8.wav · daemon
+
 Entrada → Voz
 
 Entrada
@@ -411,6 +416,7 @@ Voz
 
 # voice remove --name muestra-corta --yes
 Borrado de la voz muestra-corta
+
 Se borrará la voz muestra-corta:
   %LOCALAPPDATA%\ai-voice-interconnector\data\voices\muestra-corta (4,1 KB)
 ✓ Voz muestra-corta borrada en 0,0 s

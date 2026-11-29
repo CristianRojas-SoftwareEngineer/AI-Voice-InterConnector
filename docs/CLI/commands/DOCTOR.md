@@ -272,6 +272,7 @@ Solución: Ejecuta `ai-voice-interconnector setup`.
 
 ```
 Reparación de los restos pendientes
+
 ✓ Reparación completada en 0,0 s
 Diagnóstico:
   ✗ Recibo de instalación: no hay recibo de instalación
@@ -396,6 +397,7 @@ y stderr, que sin terminal anuncia la etapa:
 
 ```
 Reparación de los restos pendientes
+
 ● Borrando los restos…
 ✓ Reparación completada en 0,0 s
 ──────────────────────────────────────────────────

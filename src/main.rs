@@ -916,7 +916,11 @@ fn render_clap_error(err: clap::Error, json_mode: bool) -> ! {
             "Error:"
         )
     );
-    eprintln!("{}", lines.join("\n"));
+    let fitted: Vec<String> = lines
+        .iter()
+        .map(|line| avi_term::line::fit_line(line))
+        .collect();
+    eprintln!("{}", fitted.join("\n"));
     avi_process::scratch::terminate(err.exit_code())
 }
 
@@ -5200,8 +5204,8 @@ async fn handle_setup(json_mode: bool, force_update: bool, yes: bool) -> Result<
             ("force_update", ContextValue::Bool(force_update)),
         ],
     );
-    // Una línea en blanco separa el título de la explicación que sigue.
-    avi_term::line::blank();
+    // La línea en blanco que separa el título de la explicación la escribe la
+    // propia cabecera.
 
     let options = lifecycle::setup::Options::user(force_update, yes);
     let outcome = lifecycle::setup::run(&model_store, &options)

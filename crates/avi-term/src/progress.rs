@@ -1775,6 +1775,7 @@ mod tests {
             lines_of(&normalize(&err())),
             [
                 "Lectura en voz alta es · voz default",
+                "",
                 "  [1/2] ● Sintetizando…",
                 "  [1/2] ✓ Audio sintetizado  <t>",
                 "  [2/2] ● Reproduciendo…",

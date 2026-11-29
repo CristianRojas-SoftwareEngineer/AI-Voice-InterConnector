@@ -254,6 +254,7 @@ Salidas reales del binario. Las duraciones y los tamaños son orientativos. La c
 
 ```
 Instalación de ai-voice-interconnector 0.47.0 · sin modificar el PATH
+
 Se instalará ai-voice-interconnector 0.47.0 (x86_64-pc-windows-msvc)
   Programa:  %LOCALAPPDATA%\Programs\ai-voice-interconnector
   Comando:   %LOCALAPPDATA%\Programs\ai-voice-interconnector\ai-voice-interconnector.exe
@@ -305,6 +306,7 @@ Se instalará ai-voice-interconnector 0.47.0 (x86_64-pc-windows-msvc)
 
 ```
 Reparación de ai-voice-interconnector 0.47.0 · sin modificar el PATH
+
 Se reparará ai-voice-interconnector 0.47.0 (x86_64-pc-windows-msvc)
   Programa:  %LOCALAPPDATA%\Programs\ai-voice-interconnector   (reparación: no se copian archivos)
   Comando:   %LOCALAPPDATA%\Programs\ai-voice-interconnector\ai-voice-interconnector.exe
@@ -365,6 +367,7 @@ y stderr, igual con y sin `--json`:
 
 ```
 Instalación de ai-voice-interconnector 0.47.0 · sin modificar el PATH
+
 Se instalará ai-voice-interconnector 0.47.0 (x86_64-pc-windows-msvc)
   Programa:  %LOCALAPPDATA%\Programs\ai-voice-interconnector
   Comando:   %LOCALAPPDATA%\Programs\ai-voice-interconnector\ai-voice-interconnector.exe
@@ -407,6 +410,7 @@ Con `--json`:
 
 ```
 Actualización desde la versión 0.47.0
+
 ✓ Ya tienes la última versión (0.47.0)
 ```
 
@@ -414,6 +418,7 @@ Actualización desde la versión 0.47.0
 
 ```
 Desinstalación de ai-voice-interconnector · simulación
+
 Se desinstalará ai-voice-interconnector, incluido el estado de usuario.
 4 rutas a tocar y 0 rutas conservadas:
   modelos: %LOCALAPPDATA%\ai-voice-interconnector\cache\models (6,7 GB)
@@ -452,6 +457,7 @@ Con `--json`, `removed` va vacío y el plan está solo en `planned`:
 
 ```
 Desinstalación de ai-voice-interconnector
+
 Se desinstalará ai-voice-interconnector, incluido el estado de usuario.
 4 rutas a tocar y 0 rutas conservadas:
   modelos: %LOCALAPPDATA%\ai-voice-interconnector\cache\models (6,7 GB)

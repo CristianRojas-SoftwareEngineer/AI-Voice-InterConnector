@@ -45,6 +45,15 @@ static MACHINE_MODE: AtomicBool = AtomicBool::new(false);
 /// La salida de este proceso va dentro de la etapa de otro proceso.
 static NESTED: AtomicBool = AtomicBool::new(false);
 
+/// Ya se escribió algo por stderr en esta ejecución.
+static WROTE: AtomicBool = AtomicBool::new(false);
+
+/// Lo último escrito por stderr termina en una línea en blanco.
+static ENDS_BLANK: AtomicBool = AtomicBool::new(false);
+
+/// Lo último escrito por stderr es el separador de 50 `─`.
+static ENDS_RULE: AtomicBool = AtomicBool::new(false);
+
 /// Espacios que llevan delante las etapas, avisos y latidos en modo anidado:
 /// la sangría del cuerpo de una etapa numerada.
 const NESTED_INDENT: usize = 8;
@@ -73,6 +82,7 @@ pub enum SpecialClosing {
 /// global, porque stderr no se puede capturar de forma portable. Quien llama
 /// tiene tomada la guarda del registro.
 pub(crate) fn write_err(text: &str) {
+    note_written(text);
     #[cfg(test)]
     test_capture::ERR
         .lock()
@@ -183,10 +193,16 @@ pub fn separator() {
 }
 
 /// Escribe una línea en blanco en stderr, cediendo antes la superficie abierta.
+/// Si la salida ya termina en una línea en blanco no escribe nada: así, quien
+/// separa la cabecera del cuerpo y el cierre del cuerpo puede llamar sin
+/// acumular blancos. Antes de la primera línea escrita empieza la salida y no
+/// añade nada.
 pub fn blank() {
     let mut report = report::lock();
     take_surface(&mut report);
-    write_err("\n");
+    let mut out = String::new();
+    separate(&mut out);
+    write_err(&out);
 }
 
 /// Pinta un cierre especial detrás del separador, tomando el registro.
@@ -322,21 +338,112 @@ pub fn warn(msg: impl std::fmt::Display) {
     report.add_warning(&text);
     take_surface(&mut report);
     let shown = report.last_shown_stage().map(|stage| stage.number);
-    let nest = nested_prefix();
-    let line = match shown {
-        Some(number) => {
-            let indent = " ".repeat(body_indent(&report.layout(), number));
-            format!(
-                "{nest}{indent}{} {text}\n",
-                paint(Stream::Stderr, Tone::Warning, WARN)
-            )
-        }
-        None => format!(
-            "{nest}{} {text}\n",
-            paint(Stream::Stderr, Tone::Warning, "Aviso:")
-        ),
-    };
+    let indent = shown.map_or(0, |number| body_indent(&report.layout(), number));
+    let nest = nested_prefix().chars().count();
+    let line = warning_line(shown.is_some(), nest + indent, &text, stderr_columns());
     write_err(&line);
+}
+
+/// Línea de un aviso ya puntuado: `<sangría>⚠ <texto>` bajo una etapa mostrada
+/// o `<sangría>Aviso: <texto>` sin ella, ajustada a `columns`. La continuación
+/// de una línea larga queda bajo el texto.
+fn warning_line(under_stage: bool, indent: usize, text: &str, columns: Option<usize>) -> String {
+    let lead = " ".repeat(indent);
+    let label = if under_stage { WARN } else { "Aviso:" };
+    let prefix_width = indent + label.chars().count() + 1;
+    fit(
+        &format!("{lead}{} ", paint(Stream::Stderr, Tone::Warning, label)),
+        &" ".repeat(prefix_width),
+        prefix_width,
+        text,
+        columns,
+    )
+}
+
+/// Ancho mínimo del texto de una línea ajustada, para que una terminal muy
+/// estrecha no lo parta palabra a palabra.
+pub(crate) const MIN_TEXT_WIDTH: usize = 20;
+
+/// Ancho de la terminal de stderr si lo es, o `None`: solo con terminal el
+/// texto se ajusta.
+fn stderr_columns() -> Option<usize> {
+    #[cfg(test)]
+    {
+        None
+    }
+    #[cfg(not(test))]
+    {
+        use std::io::IsTerminal;
+        std::io::stderr()
+            .is_terminal()
+            .then(|| terminal_width(Stream::Stderr))
+    }
+}
+
+/// Compone las líneas de `text` con `first` delante de la primera y `rest`
+/// delante de las demás (`prefix_width` es el ancho visible del prefijo),
+/// ajustadas a `columns`. Sin ancho (`None`), una sola línea. Cada línea
+/// termina en salto de línea.
+fn fit(first: &str, rest: &str, prefix_width: usize, text: &str, columns: Option<usize>) -> String {
+    let Some(columns) = columns else {
+        return format!("{first}{text}\n");
+    };
+    let room = columns.saturating_sub(prefix_width + 1).max(MIN_TEXT_WIDTH);
+    crate::fmt::wrap(text, room)
+        .iter()
+        .enumerate()
+        .map(|(index, part)| format!("{}{part}\n", if index == 0 { first } else { rest }))
+        .collect()
+}
+
+/// Ajusta a la terminal de stderr una línea cualquiera, sin salto final: las
+/// etapas, los resultados y los errores pueden ajustarse por su cuenta, pero el
+/// resto de líneas (la explicación de un plan, los pasos de un error de uso) se
+/// ajustan aquí, conservando su sangría.
+pub fn fit_line(line: &str) -> String {
+    fit_line_at(line, stderr_columns())
+}
+
+/// [`fit_line`] con el ancho dado, para poder probar el ajuste.
+fn fit_line_at(line: &str, columns: Option<usize>) -> String {
+    let indent = line.len() - line.trim_start().len();
+    let fitted = fit(
+        &" ".repeat(indent),
+        &" ".repeat(indent),
+        indent,
+        line.trim_start(),
+        columns,
+    );
+    fitted.trim_end_matches('\n').to_string()
+}
+
+/// Ajusta a la terminal de stderr una línea de un plan, sin salto final. Una
+/// línea con etiqueta (`  PATH:      texto`) sigue alineada bajo su texto y las
+/// demás conservan su sangría; sin terminal, la línea queda como está.
+pub fn fit_summary_line(line: &str) -> String {
+    fit_summary_line_at(line, stderr_columns())
+}
+
+/// [`fit_summary_line`] con el ancho dado, para poder probar el ajuste.
+fn fit_summary_line_at(line: &str, columns: Option<usize>) -> String {
+    let trimmed = line.trim_start();
+    let lead = line.len() - trimmed.len();
+    let hanging = trimmed
+        .find(':')
+        .filter(|colon| trimmed[colon + 1..].starts_with("  "))
+        .map_or(lead, |colon| {
+            let after = &trimmed[colon + 1..];
+            lead + colon + 1 + (after.len() - after.trim_start().len())
+        });
+    let (head, body) = line.split_at(hanging);
+    let fitted = fit(
+        head,
+        &" ".repeat(hanging),
+        hanging,
+        body.trim_start(),
+        columns,
+    );
+    fitted.trim_end_matches('\n').to_string()
 }
 
 /// Escribe la línea de contexto de un comando por stderr y la guarda en el
@@ -347,7 +454,8 @@ pub fn context(text: &str) {
 
 /// Como [`context`], con pares clave/valor tipados para el `context` del
 /// JSON. Si el recorrido declarado tiene al menos 2 fases, añade bajo la
-/// cabecera el mapa de fases y una línea en blanco.
+/// cabecera el mapa de fases. En todos los casos la cabecera queda separada del
+/// cuerpo por una línea en blanco.
 pub fn context_with(text: &str, pairs: &[(&str, ContextValue)]) {
     let mut report = report::lock();
     report.set_context(text, pairs);
@@ -356,14 +464,54 @@ pub fn context_with(text: &str, pairs: &[(&str, ContextValue)]) {
     if let Some(map) = report.take_phase_map() {
         out.push_str(&map);
     }
+    // La cabecera (y el mapa de fases, si lo hay) queda separada del cuerpo por
+    // una línea en blanco. De la primera fase la separa además su título, que
+    // no añade blanco cuando ya la hay.
+    out.push('\n');
     write_err(&out);
 }
 
-/// Escribe `✓ <texto>` por stderr, para los cierres sin indicador.
+/// Registra el texto que se acaba de escribir por stderr. Además de
+/// [`write_err`], lo llama quien escribe en stderr sin pasar por él (el plan de
+/// una confirmación, en `avi-lifecycle`), para que la separación siga siendo
+/// correcta.
+pub fn note_written(text: &str) {
+    if text.is_empty() {
+        return;
+    }
+    WROTE.store(true, Ordering::Relaxed);
+    let trimmed = text.trim_end_matches('\n');
+    ENDS_BLANK.store(text.ends_with("\n\n") || text == "\n", Ordering::Relaxed);
+    ENDS_RULE.store(trimmed.ends_with(RULE), Ordering::Relaxed);
+}
+
+/// Si toca separar con una línea en blanco lo que se va a escribir: ya se
+/// escribió algo, la salida no termina ya en una línea en blanco y lo último no
+/// es el separador, que ya separa por sí mismo. Es la única regla del respiro,
+/// compartida por la cabecera, los títulos de fase, los cierres y el plan de una
+/// confirmación.
+pub(crate) fn blank_needed() -> bool {
+    WROTE.load(Ordering::Relaxed)
+        && !ENDS_BLANK.load(Ordering::Relaxed)
+        && !ENDS_RULE.load(Ordering::Relaxed)
+}
+
+/// Añade un salto de línea a `out` si toca separar.
+fn separate(out: &mut String) {
+    if blank_needed() {
+        out.push('\n');
+    }
+}
+
+/// Escribe `✓ <texto>` por stderr, para los cierres sin indicador. Queda
+/// separado del cuerpo por una línea en blanco.
 pub fn ok(text: &str) {
     let mut report = report::lock();
     take_surface(&mut report);
-    write_err(&format!("{} {text}\n", paint(Stream::Stderr, Tone::Ok, OK)));
+    let mut out = String::new();
+    separate(&mut out);
+    out.push_str(&format!("{} {text}\n", paint(Stream::Stderr, Tone::Ok, OK)));
+    write_err(&out);
 }
 
 /// Escribe un error por stderr: `Error: <mensaje>.` y, si hay solución,
@@ -372,18 +520,35 @@ pub fn ok(text: &str) {
 pub fn error(message: &str, solution: Option<&str>) {
     let mut report = report::lock();
     take_surface(&mut report);
-    let mut out = format!(
-        "{} {}\n",
-        paint(Stream::Stderr, Tone::Error, "Error:"),
-        sentence(message)
-    );
-    if let Some(solution) = solution {
-        out.push_str(&format!("Solución: {}\n", sentence(solution)));
-    }
+    let out = error_at(message, solution, stderr_columns());
     write_err(&out);
 }
 
-/// Escribe una línea atenuada por stderr, para los detalles de un cierre.
+/// Texto de un error ajustado a `columns`, con `Error:` en rojo y la solución,
+/// si la hay, en su línea con la puntuación garantizada.
+fn error_at(message: &str, solution: Option<&str>, columns: Option<usize>) -> String {
+    let mut out = fit(
+        &format!("{} ", paint(Stream::Stderr, Tone::Error, "Error:")),
+        &" ".repeat(7),
+        7,
+        &sentence(message),
+        columns,
+    );
+    if let Some(solution) = solution {
+        out.push_str(&fit(
+            "Solución: ",
+            &" ".repeat(10),
+            10,
+            &sentence(solution),
+            columns,
+        ));
+    }
+    out
+}
+
+/// Escribe una línea atenuada por stderr, para los detalles de un cierre y las
+/// notas de una exploración de archivos. Va pegada a lo anterior: no abre con
+/// línea en blanco.
 pub fn detail(text: &str) {
     let mut report = report::lock();
     take_surface(&mut report);
@@ -414,6 +579,9 @@ pub fn init_console() {
 pub(crate) fn reset_for_tests() {
     MACHINE_MODE.store(false, Ordering::Relaxed);
     NESTED.store(false, Ordering::Relaxed);
+    WROTE.store(false, Ordering::Relaxed);
+    ENDS_BLANK.store(false, Ordering::Relaxed);
+    ENDS_RULE.store(false, Ordering::Relaxed);
     #[cfg(test)]
     {
         test_capture::ERR
@@ -596,6 +764,132 @@ mod tests {
         assert_eq!(report.surface(), OpenSurface::None);
     }
 
+    /// La cabecera termina en una línea en blanco y la aporta una sola vez: el
+    /// cierre que llega detrás no añade otra.
+    #[test]
+    fn the_header_ends_with_a_blank_line_and_the_closing_does_not_repeat_it() {
+        let _guard = report::test_guard();
+        context("Cabecera");
+        assert_eq!(err(), "Cabecera\n\n");
+        ok("Hecho");
+        assert_eq!(err(), "Cabecera\n\n✓ Hecho\n");
+        detail("detalle");
+        assert_eq!(
+            err(),
+            "Cabecera\n\n✓ Hecho\ndetalle\n",
+            "el detalle va pegado"
+        );
+    }
+
+    /// Sin nada escrito antes, el cierre no abre con una línea en blanco.
+    #[test]
+    fn a_closing_without_a_body_has_no_leading_blank() {
+        let _guard = report::test_guard();
+        ok("Hecho");
+        assert_eq!(err(), "✓ Hecho\n");
+    }
+
+    /// El cierre y el detalle abren con una línea en blanco cuando el cuerpo no
+    /// la dejó.
+    #[test]
+    fn a_closing_after_the_body_opens_with_a_blank_line() {
+        let _guard = report::test_guard();
+        context("Cabecera");
+        report::declare(Pipeline::new(vec![PhaseSpec {
+            id: "only",
+            title: "Única",
+            stages: vec![&stage::CAPTURING],
+        }]));
+        ok("Hecho");
+        assert_eq!(err(), "Cabecera\n\n✓ Hecho\n");
+    }
+
+    /// Un aviso largo se ajusta a la terminal y la continuación queda bajo el
+    /// texto, con la misma sangría.
+    #[test]
+    fn a_long_warning_wraps_under_its_text() {
+        assert_eq!(
+            warning_line(false, 0, "uno dos tres cuatro cinco", Some(16)),
+            "Aviso: uno dos tres cuatro\n       cinco\n"
+        );
+        assert_eq!(
+            warning_line(true, 8, "uno dos tres", Some(18)),
+            "        ⚠ uno dos tres\n"
+        );
+    }
+
+    /// Sin ancho de terminal el aviso va en una sola línea.
+    #[test]
+    fn a_warning_without_a_terminal_stays_on_one_line() {
+        assert_eq!(
+            warning_line(false, 0, "uno dos tres cuatro cinco", None),
+            "Aviso: uno dos tres cuatro cinco\n"
+        );
+    }
+
+    /// El error y su solución se ajustan a la terminal, cada uno con su prefijo.
+    #[test]
+    fn a_long_error_wraps_message_and_solution() {
+        let text = error_at(
+            "no se encontró el modelo base uno dos tres",
+            Some("ejecuta setup otra vez uno dos tres"),
+            Some(20),
+        );
+        assert_eq!(
+            text,
+            "Error: no se encontró el\n       modelo base uno dos\n       tres.\n\
+Solución: ejecuta setup otra\n          vez uno dos tres.\n"
+        );
+    }
+
+    /// Sin terminal el error va como siempre: mensaje y solución en una línea
+    /// cada uno.
+    #[test]
+    fn an_error_without_a_terminal_is_not_wrapped() {
+        assert_eq!(
+            error_at("falló algo", Some("repítelo"), None),
+            "Error: falló algo.\nSolución: repítelo.\n"
+        );
+    }
+
+    /// Una línea de plan con etiqueta ajusta la continuación bajo su texto, y
+    /// una sin etiqueta la deja bajo su sangría.
+    #[test]
+    fn a_plan_line_wraps_under_its_text() {
+        assert_eq!(
+            fit_summary_line_at("  PATH:      se añadirá uno dos tres", Some(24)),
+            "  PATH:      se añadirá uno dos\n             tres"
+        );
+        assert_eq!(
+            fit_summary_line_at("  /a/una/ruta uno dos tres", Some(12)),
+            "  /a/una/ruta uno dos\n  tres"
+        );
+    }
+
+    /// Una línea cualquiera conserva su sangría en la continuación y una ruta
+    /// larga se deja entera.
+    #[test]
+    fn a_plain_line_keeps_its_indent_and_long_words() {
+        assert_eq!(
+            fit_line_at("  uno dos C:\\a\\ruta\\muy\\larga tres", Some(14)),
+            "  uno dos\n  C:\\a\\ruta\\muy\\larga\n  tres"
+        );
+    }
+
+    /// El cierre tras el separador no abre otro blanco: el separador ya separa.
+    #[test]
+    fn a_closing_after_the_separator_adds_no_blank() {
+        let _guard = report::test_guard();
+        context("Cabecera");
+        separator();
+        ok("Hecho");
+        assert_eq!(
+            err(),
+            format!("Cabecera\n\n{}\n✓ Hecho\n", rule_text()),
+            "sin blanco detrás del separador"
+        );
+    }
+
     /// Un aviso con la línea cerrada la deja cerrada.
     #[test]
     fn warn_with_a_closed_line_keeps_it_closed() {
@@ -631,8 +925,9 @@ mod tests {
         );
     }
 
-    /// El mapa de fases sale bajo la cabecera con 2 fases o más, en cualquier
-    /// orden de declaración, y una sola vez.
+    /// El mapa de fases sale una sola vez bajo la cabecera con 2 fases o más.
+    /// Si la cabecera se escribe antes de declarar el recorrido, el mapa sale
+    /// igual, detrás del bloque de la cabecera.
     #[test]
     fn the_phase_map_follows_the_header_in_either_order() {
         let _guard = report::test_guard();
@@ -653,11 +948,11 @@ mod tests {
         report::declare(pipeline());
         context("Doblaje");
         context("Doblaje otra vez");
-        assert_eq!(err(), "Doblaje\nEntrada → Voz\nDoblaje otra vez\n");
+        assert_eq!(err(), "Doblaje\nEntrada → Voz\n\nDoblaje otra vez\n\n");
         reset();
         context("Doblaje");
         report::declare(pipeline());
-        assert_eq!(err(), "Doblaje\nEntrada → Voz\n");
+        assert_eq!(err(), "Doblaje\n\nEntrada → Voz\n");
         reset();
         report::declare(Pipeline::new(vec![PhaseSpec {
             id: "only",
@@ -665,7 +960,7 @@ mod tests {
             stages: vec![&stage::CAPTURING],
         }]));
         context("Una fase");
-        assert_eq!(err(), "Una fase\n", "con una fase no hay mapa");
+        assert_eq!(err(), "Una fase\n\n", "con una fase no hay mapa");
     }
 
     /// La línea en blanco cede la línea abierta y escribe solo un salto de línea.

@@ -4951,7 +4951,7 @@ mod tts {
         assert_eq!(
             text_stderr,
             format!(
-                "Borrado del audio sintetizado {label} · voz default\n\
+                "Borrado del audio sintetizado {label} · voz default\n\n\
                  Se borrará el audio sintetizado {label} de la voz default:\n  \
                  <sandbox>\\speech\\default\\{label}.wav (46 B)\n\
                  ● Borrando…\n\
@@ -10967,7 +10967,7 @@ fn translate_daemon_single_stage_leaves_only_the_closing_line() {
         );
         assert_eq!(
             normalize_times(&stderr, dir),
-            "Traducción es → en · daemon\n\
+            "Traducción es → en · daemon\n\n\
              ● Traduciendo…\n  \
              │ Traducción: Hello\n\
              ✓ Traducción completada en <t>\n",

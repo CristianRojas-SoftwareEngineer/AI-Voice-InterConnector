@@ -726,6 +726,7 @@ Los **resultados** van por stdout, en cuanto existen (con `│` en la terminal, 
 ```text
 # speech synthesize --text "Hola, esta es una muestra." --label muestra --no-daemon
 Síntesis es · voz default · etiqueta muestra · local
+
 Voz → Guardado
 
 Voz
@@ -740,6 +741,7 @@ Guardado
 
 # speech synthesize --skip-existing sobre una etiqueta ocupada
 Síntesis es · voz default · etiqueta muestra · local
+
 Voz → Guardado
 
 Voz
@@ -753,6 +755,7 @@ Guardado
 
 # speech say --text "Hola, esta es una muestra de la salida por fases." --no-daemon
 Lectura en voz alta es · voz default · local
+
   [1/2] ✓ Audio sintetizado  5,6 s · primer audio 3,1 s
   [2/2] ✓ Audio reproducido  4,8 s · en paralelo con la síntesis
 ──────────────────────────────────────────────────
@@ -760,6 +763,7 @@ Lectura en voz alta es · voz default · local
 
 # speech say con otro idioma de destino
 Lectura en voz alta es → en · voz default · local
+
 Texto → Voz
 
 Texto
@@ -775,6 +779,7 @@ Voz
 
 # speech say en inglés
 Lectura en voz alta en · voz default · local
+
   [1/2] ✓ Audio sintetizado  4,3 s · primer audio 2,9 s
   [2/2] ✓ Audio reproducido  3,0 s · en paralelo con la síntesis
 ──────────────────────────────────────────────────
@@ -782,6 +787,7 @@ Lectura en voz alta en · voz default · local
 
 # speech say por el daemon
 Lectura en voz alta es · voz default · daemon
+
   [1/2] ✓ Audio sintetizado  4,0 s · primer audio 1,1 s
   [2/2] ✓ Audio reproducido  4,8 s · en paralelo con la síntesis
 ──────────────────────────────────────────────────
@@ -789,6 +795,7 @@ Lectura en voz alta es · voz default · daemon
 
 # speech transcribe --audio clip8.wav --source-language es --no-daemon
 Transcripción es · archivo clip8.wav · local
+
 Entrada → Texto
 
 Entrada
@@ -803,6 +810,7 @@ Texto
 
 # speech transcribe por el daemon
 Transcripción es · archivo clip8.wav · daemon
+
 Entrada → Texto
 
 Entrada
@@ -817,6 +825,7 @@ Texto
 
 # speech dub --audio clip8.wav --source-language es --target-language en --no-daemon
 Doblaje es → en · voz default · archivo clip8.wav · local
+
 Entrada → Texto → Voz
 
 Entrada
@@ -837,6 +846,7 @@ Voz
 
 # speech dub por el daemon
 Doblaje es → en · voz default · archivo clip8.wav · daemon
+
 Entrada → Texto → Voz
 
 Entrada
@@ -857,6 +867,7 @@ Voz
 
 # speech play --label muestra
 Reproducción del audio sintetizado muestra · voz default
+
 ✓ Reproducción completada en 3,0 s
 
 # speech list
@@ -867,12 +878,14 @@ Audios sintetizados guardados:
 
 # speech remove --label muestra --yes
 Borrado del audio sintetizado muestra · voz default
+
 Se borrará el audio sintetizado muestra de la voz default:
   %LOCALAPPDATA%\ai-voice-interconnector\data\speech\default\muestra.wav (134,4 KB)
 ✓ Audio sintetizado muestra de la voz default borrado en 0,0 s
 
 # speech denoise clip8.wav clip3.wav --output-dir limpios
 Eliminación de ruido · 2 archivos
+
   [1/2] ✓ clip3.wav  3,7 s · 286,6 KB
         │ C:\Users\usuario\Audio\limpios\clip3_denoised.wav
   [2/2] ✓ clip8.wav  7,0 s · 766,6 KB
@@ -882,8 +895,10 @@ Eliminación de ruido · 2 archivos
 
 # speech denoise ... --dry-run
 Eliminación de ruido · 2 archivos
+
 C:\Users\usuario\Audio\clip3.wav → C:\Users\usuario\Audio\limpios\clip3_denoised.wav (se procesaría)
 C:\Users\usuario\Audio\clip8.wav → C:\Users\usuario\Audio\limpios\clip8_denoised.wav (se procesaría)
+
 ✓ Simulación completada · no se ha borrado nada
 ```
 

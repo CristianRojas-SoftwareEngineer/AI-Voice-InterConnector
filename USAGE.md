@@ -117,6 +117,7 @@ Setup
 
 Esta aplicación necesita 5 modelos de IA que colaboran en distintas funciones;
 en total suman unos 3,4 GB de espacio en disco.
+
 ✓ Los 5 modelos ya estaban descargados.
 ```
 
@@ -175,10 +176,13 @@ Todo comando que trabaja por etapas escribe por stderr la misma estructura, con 
 4. un **separador** de 50 `─`;
 5. el **cierre** `✓ <acción> en <duración total>`, con ` · <dato>` por cada dato extra y, debajo, el desglose por fase cuando hay fases.
 
+El **respiro** es una sola regla en toda la salida: una línea en blanco separa el bloque de arriba del de abajo siempre que ya se haya escrito algo y lo último no sea otra línea en blanco ni el separador. Así la cabecera (y su mapa de fases) queda separada del cuerpo, cada fase de la anterior, el plan de una confirmación de su pregunta y el cierre del cuerpo. Con la salida de stderr en una terminal, los avisos, el `Error:` con su `Solución:` y las líneas de un plan se ajustan al ancho de la terminal, con la continuación alineada bajo el texto; una ruta o una URL más ancha que la columna no se parte. Sin terminal, cada uno de esos textos va en una sola línea, sin ajuste.
+
 Un ejemplo con una referencia corta (`voice clone`), que muestra el mapa de fases, un aviso bajo la etapa que lo causa y el cierre con desglose:
 
 ```
 Clonación de la voz muestra-corta · archivo clip3.wav · local
+
 Entrada → Voz
 
 Entrada
@@ -571,6 +575,7 @@ ai-voice-interconnector speech synthesize --text "Bienvenido" --label saludo --v
 
 ```
 Síntesis es · voz default · etiqueta muestra · local
+
 Voz → Guardado
 
 Voz
@@ -588,6 +593,7 @@ Con `--skip-existing` sobre una etiqueta que ya existe, las dos etapas quedan om
 
 ```
 Síntesis es · voz default · etiqueta muestra · local
+
 Voz → Guardado
 
 Voz
@@ -713,6 +719,7 @@ ya está caliente en memoria. Salida típica en modo directo (stderr; stdout que
 
 ```
 Lectura en voz alta es · voz default · local
+
   [1/2] ✓ Audio sintetizado  5,6 s · primer audio 3,1 s
   [2/2] ✓ Audio reproducido  4,8 s · en paralelo con la síntesis
 ──────────────────────────────────────────────────
@@ -889,6 +896,7 @@ ai-voice-interconnector speech transcribe --mic --duration 5 --source-language e
 
 ```
 Transcripción es · archivo clip8.wav · local
+
 Entrada → Texto
 
 Entrada
@@ -983,6 +991,7 @@ ai-voice-interconnector speech denoise voz.wav --preset default --json
 
 ```
 Eliminación de ruido · 2 archivos
+
   [1/2] ✓ clip3.wav  3,7 s · 286,6 KB
         │ C:\Users\usuario\Audio\limpios\clip3_denoised.wav
   [2/2] ✓ clip8.wav  7,0 s · 766,6 KB
@@ -995,8 +1004,10 @@ Eliminación de ruido · 2 archivos
 
 ```
 Eliminación de ruido · 2 archivos
+
 C:\Users\usuario\Audio\clip3.wav → C:\Users\usuario\Audio\limpios\clip3_denoised.wav (se procesaría)
 C:\Users\usuario\Audio\clip8.wav → C:\Users\usuario\Audio\limpios\clip8_denoised.wav (se procesaría)
+
 ✓ Simulación completada · no se ha borrado nada
 ```
 
@@ -1047,6 +1058,7 @@ modo push-to-talk hasta que presiones Enter o hasta el techo
 
 ```
 Doblaje es → en · voz default · archivo clip8.wav · local
+
 Entrada → Texto → Voz
 
 Entrada
@@ -1140,6 +1152,7 @@ ai-voice-interconnector voice clone --name mi_voz --speech-reference condicion.w
 
 ```
 Clonación de la voz muestra · archivo clip8.wav · local
+
 Entrada → Voz
 
 Entrada
@@ -1236,6 +1249,7 @@ ai-voice-interconnector voice remove --name mi_voz --yes
 
 ```
 Borrado de la voz muestra-corta
+
 Se borrará la voz muestra-corta:
   %LOCALAPPDATA%\ai-voice-interconnector\data\voices\muestra-corta (4,1 KB)
 ✓ Voz muestra-corta borrada en 0,0 s
@@ -1270,6 +1284,7 @@ ai-voice-interconnector translate --text "Hello there" --source-language en --ta
 
 ```
 Traducción es → en · local
+
   │ "Hello, world."
 ✓ Traducción completada en 0,4 s
 ```
@@ -1335,6 +1350,7 @@ ai-voice-interconnector cleanup --voices --yes        # omite confirmación ( -y
 
 ```
 Limpieza · voces
+
 Se borrarán 3 rutas, 12,3 KB en total:
   voces: %LOCALAPPDATA%\ai-voice-interconnector\data\voices\muestra (4,1 KB)
   voces: %LOCALAPPDATA%\ai-voice-interconnector\data\voices\muestra-daemon (4,1 KB)
@@ -1350,6 +1366,7 @@ Sin daemon, la misma orden deja solo el plan y el cierre (`✓ Limpieza completa
 
 ```
 Limpieza · todo · simulación
+
 Se borrarán 3 rutas, 6,7 GB en total:
   modelos: %LOCALAPPDATA%\ai-voice-interconnector\cache\models (6,7 GB)
   temporales: %LOCALAPPDATA%\ai-voice-interconnector\cache\tmp (0 B)
@@ -1383,6 +1400,7 @@ conserva—, con cada ruta etiquetada por su categoría (`modelos: <ruta> (5,9 G
 
 ```
 Desinstalación de ai-voice-interconnector
+
 Se desinstalará ai-voice-interconnector, incluido el estado de usuario.
 4 rutas a tocar y 0 rutas conservadas:
   modelos: %LOCALAPPDATA%\ai-voice-interconnector\cache\models (6,7 GB)
@@ -1441,6 +1459,7 @@ recibo sin copiar archivos. Abre con la cabecera `Instalación de ai-voice-inter
 
 ```
 Instalación de ai-voice-interconnector 0.47.0 · sin modificar el PATH
+
 Se instalará ai-voice-interconnector 0.47.0 (x86_64-pc-windows-msvc)
   Programa:  %LOCALAPPDATA%\Programs\ai-voice-interconnector
   Comando:   %LOCALAPPDATA%\Programs\ai-voice-interconnector\ai-voice-interconnector.exe
@@ -1456,6 +1475,7 @@ Y una reparación, que no copia archivos:
 
 ```
 Reparación de ai-voice-interconnector 0.47.0 · sin modificar el PATH
+
 Se reparará ai-voice-interconnector 0.47.0 (x86_64-pc-windows-msvc)
   Programa:  %LOCALAPPDATA%\Programs\ai-voice-interconnector   (reparación: no se copian archivos)
   Comando:   %LOCALAPPDATA%\Programs\ai-voice-interconnector\ai-voice-interconnector.exe
@@ -1501,6 +1521,7 @@ Con la versión ya al día, `self update` no descarga nada y termina con éxito:
 
 ```
 Actualización desde la versión 0.47.0
+
 ✓ Ya tienes la última versión (0.47.0)
 ```
 
@@ -1547,6 +1568,7 @@ y espera hasta `10s` el resultado de su arranque: listo (el daemon publica su di
 
 ```
 Daemon · 127.0.0.1:8765
+
   [1/2] ✓ Daemon iniciado       3,4 s
   [2/2] ✓ Motor listo           4,2 s
 ──────────────────────────────────────────────────
@@ -1557,6 +1579,7 @@ Si el plazo del calentamiento vence o el calentamiento falla, el daemon sigue en
 
 ```
 Daemon · 127.0.0.1:8765
+
 ✓ El daemon ya estaba en marcha · pid 7320
 ```
 
@@ -1574,6 +1597,7 @@ Warmup: tras enlazar la dirección resuelta (default `127.0.0.1:8765`), el daemo
 
 ```
 Daemon · 127.0.0.1:8765
+
 ✓ Daemon detenido en 0,5 s
 ```
 
@@ -1581,6 +1605,7 @@ Daemon · 127.0.0.1:8765
 
 ```
 Daemon · 127.0.0.1:8765
+
 Parada → Arranque
 
 Parada
@@ -1624,6 +1649,7 @@ el cliente muestra cada etapa con su tiempo (traduciendo, sintetizando) y, mient
 
 ```
 Lectura en voz alta es · voz default · daemon
+
   [1/2] ✓ Audio sintetizado  4,0 s · primer audio 1,1 s
   [2/2] ✓ Audio reproducido  4,8 s · en paralelo con la síntesis
 ──────────────────────────────────────────────────

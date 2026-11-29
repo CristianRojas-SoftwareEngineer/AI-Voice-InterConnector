@@ -200,21 +200,32 @@ fn affirmative(line: &str, kind: Kind) -> bool {
 }
 
 /// Imprime el plan: el resumen de cambios y, si los hay, las rutas con tamaños.
+/// Cada línea se ajusta al ancho de la terminal y la continuación queda alineada
+/// bajo su texto; el plan se anota como escrito para que el cierre quede
+/// separado por una línea en blanco.
 fn print_plan(request: &Confirmation<'_>, out: &mut dyn Write) -> anyhow::Result<()> {
+    let mut text = String::new();
     for line in request.summary {
-        writeln!(out, "{line}")?;
+        text.push_str(&avi_term::line::fit_summary_line(line));
+        text.push('\n');
     }
     for entry in request.entries {
-        match entry.size {
-            Some(size) => writeln!(
-                out,
+        let line = match entry.size {
+            Some(size) => format!(
                 "  {} ({})",
                 entry.path.display(),
                 avi_term::fmt::bytes(size)
-            )?,
-            None => writeln!(out, "  {}", entry.path.display())?,
-        }
+            ),
+            None => format!("  {}", entry.path.display()),
+        };
+        text.push_str(&avi_term::line::fit_summary_line(&line));
+        text.push('\n');
     }
+    if text.is_empty() {
+        return Ok(());
+    }
+    write!(out, "{text}")?;
+    avi_term::line::note_written(&text);
     Ok(())
 }
 

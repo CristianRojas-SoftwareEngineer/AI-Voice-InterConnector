@@ -219,11 +219,13 @@ El **resultado** va por stdout: `Traducción: <texto>` fuera de la terminal y `�
 ```text
 # translate --text "Hola, mundo." --source-language es --target-language en --no-daemon
 Traducción es → en · local
+
   │ "Hello, world."
 ✓ Traducción completada en 0,4 s
 
 # translate por el daemon
 Traducción es → en · daemon
+
   │ "Hello, world."
 ✓ Traducción completada en 0,1 s
 

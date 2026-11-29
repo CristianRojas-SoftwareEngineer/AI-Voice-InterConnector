@@ -453,7 +453,7 @@ impl Report {
             .iter()
             .find(|spec| spec.id == phase)?
             .title;
-        let blank = if self.map_printed || !self.titled_phases.is_empty() {
+        let blank = if crate::line::blank_needed() {
             "\n"
         } else {
             ""
@@ -465,7 +465,7 @@ impl Report {
     /// Mapa de fases (`Entrada → Texto → Voz`) con su salto de línea, si hay
     /// cabecera, el recorrido tiene al menos 2 fases y todavía no se pintó; lo
     /// marca como pintado. La línea en blanco que lo separa de la primera fase
-    /// la aporta el título de esa fase.
+    /// la aporta la cabecera.
     pub(crate) fn take_phase_map(&mut self) -> Option<String> {
         if self.map_printed || self.context.is_none() || !self.layout().phased() {
             return None;

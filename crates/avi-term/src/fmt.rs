@@ -28,33 +28,26 @@ pub fn duration(elapsed: Duration) -> String {
 }
 
 /// Parte `text` en líneas de como máximo `width` caracteres, cortando en los
-/// espacios. Una palabra más larga que `width` se parte en trozos de ese
-/// ancho. Un texto vacío da una sola línea vacía.
+/// espacios. Una palabra más larga que `width` (una ruta, una dirección) se deja
+/// entera en su propia línea, para que siga siendo copiable y sea la terminal
+/// la que la envuelva. Un texto vacío da una sola línea vacía.
 pub fn wrap(text: &str, width: usize) -> Vec<String> {
-    let width = width.max(1);
     let mut lines = Vec::new();
     let mut current = String::new();
     let mut used = 0;
     for word in text.split_whitespace() {
-        let word: Vec<char> = word.chars().collect();
-        if used > 0 && used + 1 + word.len() <= width {
+        let length = word.chars().count();
+        if used > 0 && used + 1 + length <= width {
             current.push(' ');
-            current.extend(&word);
-            used += 1 + word.len();
+            current.push_str(word);
+            used += 1 + length;
             continue;
         }
         if used > 0 {
             lines.push(std::mem::take(&mut current));
         }
-        let mut chunks = word.chunks(width).peekable();
-        while let Some(chunk) = chunks.next() {
-            if chunks.peek().is_some() {
-                lines.push(chunk.iter().collect());
-            } else {
-                current = chunk.iter().collect();
-                used = chunk.len();
-            }
-        }
+        current = word.to_string();
+        used = length;
     }
     if used > 0 || lines.is_empty() {
         lines.push(current);
@@ -135,13 +128,16 @@ pub fn sentence(text: &str) -> String {
 mod tests {
     use super::*;
 
-    /// El ajuste corta en los espacios sin pasar del ancho, parte una palabra
-    /// más larga que el ancho y deja una línea vacía para un texto vacío.
+    /// El ajuste corta en los espacios sin pasar del ancho, deja entera una
+    /// palabra más larga que el ancho y da una línea vacía para un texto vacío.
     #[test]
     fn wrap_breaks_at_spaces_within_the_width() {
         assert_eq!(wrap("uno dos tres", 7), ["uno dos", "tres"]);
         assert_eq!(wrap("uno dos", 7), ["uno dos"]);
-        assert_eq!(wrap("abcdefghij kl", 4), ["abcd", "efgh", "ij", "kl"]);
+        assert_eq!(
+            wrap("ver C:\\datos\\una\\ruta\\muy\\larga.wav ahora", 12),
+            ["ver", "C:\\datos\\una\\ruta\\muy\\larga.wav", "ahora"]
+        );
         assert_eq!(wrap("áé íó", 2), ["áé", "íó"]);
         assert_eq!(wrap("", 10), [""]);
     }

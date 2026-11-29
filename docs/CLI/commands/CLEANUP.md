@@ -210,6 +210,7 @@ En la ejecución real, la cabecera, el plan y la pregunta van por stderr; las et
 
 ```
 Limpieza · voces
+
 Se borrarán 3 rutas, 12,3 KB en total:
   voces: %LOCALAPPDATA%\ai-voice-interconnector\data\voices\muestra (4,1 KB)
   voces: %LOCALAPPDATA%\ai-voice-interconnector\data\voices\muestra-daemon (4,1 KB)
@@ -225,6 +226,7 @@ Se borrarán 3 rutas, 12,3 KB en total:
 
 ```
 Limpieza · voces
+
 Se borrará 1 ruta, 4,1 KB en total:
   voces: %LOCALAPPDATA%\ai-voice-interconnector\data\voices\muestra (4,1 KB)
 ✓ Limpieza completada en 0,0 s · 1 ruta borrada
@@ -234,6 +236,7 @@ Se borrará 1 ruta, 4,1 KB en total:
 
 ```
 Limpieza · modelos
+
 Se borrará 1 ruta, 6,7 GB en total:
   modelos: %LOCALAPPDATA%\ai-voice-interconnector\cache\models (6,7 GB)
 ✓ Limpieza completada en 0,6 s · 1 ruta borrada
@@ -243,6 +246,7 @@ Se borrará 1 ruta, 6,7 GB en total:
 
 ```
 Limpieza · todo · simulación
+
 Se borrarán 3 rutas, 6,7 GB en total:
   modelos: %LOCALAPPDATA%\ai-voice-interconnector\cache\models (6,7 GB)
   temporales: %LOCALAPPDATA%\ai-voice-interconnector\cache\tmp (0 B)
@@ -258,6 +262,7 @@ Con `--json` el envelope de la simulación es el del «Contrato JSON», con `rem
 
 ```
 Limpieza · voces
+
 Se borrarán 3 rutas, 12,3 KB en total:
   voces: %LOCALAPPDATA%\ai-voice-interconnector\data\voices\muestra (4,1 KB)
   voces: %LOCALAPPDATA%\ai-voice-interconnector\data\voices\muestra-daemon (4,1 KB)
@@ -285,6 +290,7 @@ y stderr lleva la cabecera, el plan, el error y su solución:
 
 ```
 Limpieza · voces
+
 Se borrarán 3 rutas, 12,3 KB en total:
   voces: %LOCALAPPDATA%\ai-voice-interconnector\data\voices\muestra (4,1 KB)
   voces: %LOCALAPPDATA%\ai-voice-interconnector\data\voices\muestra-daemon (4,1 KB)

@@ -238,6 +238,7 @@ Setup
 
 Esta aplicación necesita 5 modelos de IA que colaboran en distintas funciones;
 en total suman unos 3,4 GB de espacio en disco.
+
 ✓ Los 5 modelos ya estaban descargados.
 ```
 

@@ -205,6 +205,7 @@ La línea de contexto, las etapas y el cierre van por stderr; solo `daemon statu
 ```text
 # daemon start
 Daemon · 127.0.0.1:8765
+
   [1/2] ✓ Daemon iniciado       3,4 s
   [2/2] ✓ Motor listo           4,2 s
 ──────────────────────────────────────────────────
@@ -212,18 +213,22 @@ Daemon · 127.0.0.1:8765
 
 # daemon start, con el daemon ya en marcha
 Daemon · 127.0.0.1:8765
+
 ✓ El daemon ya estaba en marcha · pid 7320
 
 # daemon stop, con el daemon en marcha
 Daemon · 127.0.0.1:8765
+
 ✓ Daemon detenido en 0,5 s
 
 # daemon stop, sin daemon en marcha
 Daemon · 127.0.0.1:8765
+
 ✓ No había ningún daemon en marcha.
 
 # daemon restart, con el daemon en marcha
 Daemon · 127.0.0.1:8765
+
 Parada → Arranque
 
 Parada
@@ -238,6 +243,7 @@ Arranque
 
 # daemon restart, sin daemon en marcha
 Daemon · 127.0.0.1:8765
+
 Parada → Arranque
 
 Parada
