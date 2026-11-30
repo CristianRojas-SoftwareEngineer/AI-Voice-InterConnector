@@ -2029,7 +2029,7 @@ mod tests {
     }
 
     /// El argv de clonado guarda solo la huella de timbre y no lleva transcripción
-    /// ni idioma; tampoco las opciones del motor C que se retiraron.
+    /// ni idioma.
     #[test]
     fn build_clone_command_omits_transcription_and_language() {
         let (program, args) = build_clone_command(

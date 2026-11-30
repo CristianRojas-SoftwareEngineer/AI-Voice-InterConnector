@@ -227,7 +227,7 @@ La implementación está completa únicamente cuando:
 - [x] El español latinoamericano suena natural
 - [x] La transcripción STT, la traducción `es↔en` y el doblaje voz→voz están implementados y funcionan en local
 - [x] Toda la inferencia corre en CPU, sin requerir GPU
-- [x] El pipeline de CI produce el artefacto de cada SO (Windows, Linux, macOS) y publica los dos bootstrap del one-liner (`install.sh` e `install.ps1`) como assets del release; en la raíz del repositorio no queda ningún script de ciclo de vida, y los que se ejecutan antes del binario viven en `packaging/bootstrap/`
+- [x] El pipeline de CI produce el artefacto de cada SO (Windows, Linux, macOS) y publica los dos bootstrap del one-liner (`install.sh` e `install.ps1`) como assets del release; los scripts de ciclo de vida viven en `packaging/bootstrap/`
 - [ ] Los instaladores funcionan sin ninguna dependencia externa (validación E2E por SO, ver "Validación E2E" arriba: smoke test automatizado en CI + validación manual Windows del propietario + feedback de usuarios reales en Linux y macOS)
 - [ ] La experiencia de instalación, uso, actualización y desinstalación es equivalente en los 3 SO: las [brechas conocidas](specs/LIFECYCLE.md#brechas-conocidas) no incluyen ninguna **de código** abierta (las de *firma de código* y *provisión en los canales sin `self install`* permanecen registradas como diferidas al goal a largo plazo y no bloquean esta condición)
 - [x] **README.md** resume la arquitectura en un párrafo y remite a docs/DESIGN.md, su único dueño

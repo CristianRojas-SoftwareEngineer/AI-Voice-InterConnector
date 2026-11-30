@@ -2430,12 +2430,11 @@ mod tests {
     /// empieza por `\\` es aquí un nombre de archivo, y tratarla como una de Windows
     /// haría comparar dos cosas distintas.
     ///
-    /// Lo que la normalización sí hace en Unix es re-codificar `/` como `\`, y conservar
-    /// **un** separador inicial: es lo que distingue una ruta absoluta de una relativa
-    /// con el mismo nombre, que es la propiedad que hacía falta y que `trim_matches`
-    /// rompía. La primera aserción decía `\?` donde la coherencia con la segunda —y con
-    /// el propósito— exige `\\?`: quitar un separador inicial de una cadena que tiene dos
-    /// es quitar contenido, no normalizar. La expectativa se corrige; el código, no.
+    /// Lo que la normalización sí hace en Unix es re-codificar `/` como `\` y conservar
+    /// **un** separador inicial: eso distingue una ruta absoluta de una relativa con el
+    /// mismo nombre, la propiedad que hace falta y que `trim_matches` rompe. Por eso la
+    /// expectativa es `\\?`: quitar un separador inicial de una cadena que tiene dos es
+    /// quitar contenido, no normalizar.
     #[cfg(not(windows))]
     #[test]
     fn canonical_path_key_keeps_backslashes_on_unix() {
@@ -2861,9 +2860,9 @@ mod tests {
         assert!(label.starts_with("La etiqueta '.'"), "{label}");
     }
 
-    /// Regresión: `voice remove --name .` borraba `voices/` y `speech/` completos.
-    /// El nombre `.` ya no se puede construir, y un directorio `.`/`..` que
-    /// aparezca en disco nunca se lista como voz.
+    /// `VoiceName` y `Label` no admiten `.` ni `..`, y un directorio `.`/`..` que
+    /// aparezca en disco nunca se lista como voz, así que ese nombre no alcanza los
+    /// almacenes.
     #[test]
     fn dot_names_never_reach_the_stores() {
         assert!(VoiceName::parse(".").is_err());

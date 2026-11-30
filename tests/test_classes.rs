@@ -280,7 +280,7 @@ fn well_formed_class_gates() -> String {
     .join("\n")
 }
 
-/// Regresión: sembrar los dos patrones prohibidos pone el detector en rojo.
+/// Sembrar los dos patrones prohibidos pone el detector en rojo.
 #[test]
 fn detector_flags_seeded_silent_skip() {
     let sites = find_rule_sites(&seeded_silent_skip());

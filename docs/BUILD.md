@@ -402,8 +402,7 @@ primer uso y se guarda después.
 Lo restaurado solo se reutiliza si su marcador `.ffmpeg-sha256` coincide con el
 SHA-256 fijado y el ejecutable pasa el humo de versión y de codificadores; si
 no, `xtask` lo descarga y lo verifica de nuevo. Así se evita descargar y
-descomprimir el artefacto en cada corrida, a cambio de que la descarga ya no
-compruebe en cada release que la URL fijada sigue sirviéndolo: lo comprueba la
+descomprimir el artefacto en cada corrida, y la URL fijada se comprueba en la
 primera corrida tras cambiar `packaging/pins.json` o tras expirar la caché.
 
 `version` y `voice list` **no cargan el modelo** (las voces de fábrica viajan

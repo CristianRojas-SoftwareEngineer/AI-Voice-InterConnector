@@ -284,7 +284,7 @@ voice clone --name <nombre> [--speech-reference <wav> | --mic [--duration <N>]]
         └─ Salida JSON global (--json, antes de `voice`): { "status": "cloned", "name": "...", "speech": "...", "precomputed": bool, "removed_speech": [...], "context": {...}, "total_ms": N, "stages": [...], "warnings": [...], "schema_version": "7" }
 ```
 
-La tabla de errores de archivo conserva el orden previo del CLI: nombre, límite de referencia, routing/modelo y después comprobación de existencia/lectura según destino. Las guardas nuevas de micrófono no cambian ese orden.
+La tabla de errores de archivo valida en este orden: nombre, límite de referencia, routing/modelo y después comprobación de existencia/lectura según destino. Las guardas de micrófono no alteran ese orden.
 
 ### 7.3 Preparación de la fuente para clonación
 
@@ -459,7 +459,7 @@ La matriz se ejecuta en cada host y plataforma accesibles con micrófono, modelo
 - **`voice clone --name invalido# --mic --duration 5`**: Verificar que sale con exit `2` (`invalid_voice_name`) antes de capturar audio.
 - **Colisión**: sembrar una voz clonada y verificar exit `6` antes de captura, por las dos rutas; las voces factory no son una regla adicional de colisión.
 - **Re-clonado con audios sintetizados**: sembrar una voz con un audio sintetizado y verificar que `--force` sin terminal ni `--yes` sale con exit `2` (`confirmation_required`) sin cambiar nada, por las dos rutas.
-- La captura real y la clonación con modelos quedan como E2E por plataforma y recurso, no se simulan con stubs nuevos. Las pruebas deterministas inspeccionan parser, WAV codificado y el payload del daemon con los helpers ya existentes.
+- La captura real y la clonación con modelos son E2E por plataforma y recurso; las pruebas deterministas inspeccionan parser, WAV codificado y el payload del daemon con los helpers ya existentes.
 
 ---
 

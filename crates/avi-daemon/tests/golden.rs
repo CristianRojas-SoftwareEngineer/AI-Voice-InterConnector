@@ -1897,8 +1897,8 @@ fn ndjson_events(bytes: &[u8]) -> Vec<Value> {
 }
 
 /// PCM (16 bits, 24 kHz, mono) que entregan los eventos `audio` de una síntesis, en
-/// orden. Exige que el evento final sea un `result` sin `audio_b64`: el audio ya no
-/// viaja en el resultado.
+/// orden. Exige que el evento final sea un `result` sin `audio_b64`: el audio llega en
+/// los eventos `audio`.
 fn delivered_pcm(events: &[Value]) -> Vec<u8> {
     let result = events.last().expect("debe haber un evento final");
     assert_eq!(result["event"], "result", "evento final: {result:?}");

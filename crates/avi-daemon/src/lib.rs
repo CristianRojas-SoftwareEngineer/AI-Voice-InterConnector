@@ -3015,9 +3015,8 @@ pub async fn run_daemon_server(
         #[cfg(unix)]
         let mut sigterm = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
             .expect("suscribir SIGTERM del sistema");
-        // El `select!` resuelve al primer evento de cierre y no reintenta: cada
-        // brazo era terminal (rompía el `loop`), así que la espera es de un solo
-        // disparo sin bucle.
+        // El `select!` resuelve al primer evento de cierre y no reintenta: la
+        // espera es de un solo disparo, sin bucle.
         #[cfg(unix)]
         {
             tokio::select! {

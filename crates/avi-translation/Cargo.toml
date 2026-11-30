@@ -46,7 +46,7 @@ native-translation = ["dep:ct2rs"]
 # JSON).
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
-# Resolución por la raíz de modelos (`models_cache_dir()/ct2`) para tests sin path legado `models/ct2` CWD.
+# Resolución de modelos por la raíz de modelos (`models_cache_dir()/ct2`) en los tests.
 avi-store = { path = "../avi-store" }
 # Directorios de prueba con dueño: se borran al soltarse.
 tempfile = "3"

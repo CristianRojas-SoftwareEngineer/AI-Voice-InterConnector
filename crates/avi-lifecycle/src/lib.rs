@@ -7,10 +7,10 @@
 //! Motor del ciclo de vida del usuario: `self install` con reparación,
 //! `self uninstall`, `cleanup` y la sección de ciclo de vida de `doctor`.
 //!
-//! Aquí se trasladó la lógica que vivía partida entre el binario —los
-//! cuerpos de `uninstall`, `cleanup`, `setup`, el protocolo de parada del daemon
-//! y los ayudantes de pidfile— y los scripts de la raíz, de modo que cada
-//! regla de rutas tenga una única implementación por target.
+//! Este crate concentra los cuerpos de `uninstall`, `cleanup` y `setup`, el
+//! protocolo de parada del daemon y los ayudantes de pidfile; el binario le
+//! pasa el parseo y el cableado, de modo que cada regla de rutas tenga una única
+//! implementación por target.
 //!
 //! Es una biblioteca sin punto de entrada propio: el parseo de la CLI y el
 //! cableado se quedan en el binario, que es quien conoce `clap` y el envelope

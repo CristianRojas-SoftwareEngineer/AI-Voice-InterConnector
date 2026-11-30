@@ -21,13 +21,13 @@ DPDFNet (`Ceva-IP/DPDFNet_EvalSet`, Apache 2.0). Nunca se generan en
 Las referencias se generaron con **DPDFNet 48 kHz HR**
 (`dpdfnet8_48khz_hr.onnx`, Ceva-IP/DPDFNet, Apache 2.0) ejecutado por este
 crate y se congelaron como línea base de regresión. La referencia del par de
-3 s es la salida previa al gate de pausa. La del par de 65 s incluye el gate de
-pausa: se regenera con `examples/process_wav.rs` sobre `voz65s_noisy.wav`
-(mismo camino `denoise_wav`), sin necesidad del conjunto de evaluación. La
-paridad con sherpa-onnx (1 LSB PCM16) se verificó en el pipeline previo al
-gate; con el gate activo la voz es bit-idéntica (×1.0), pero la salida completa
-no, porque las pausas se atenúan −25 dB tras la síntesis. Ambos dorados pasan
-con 67,77 dB y 100,00 dB, sobre el umbral de ≥60 dB.
+3 s se congeló sin el gate de pausa; la del par de 65 s lo incluye y se regenera
+con `examples/process_wav.rs` sobre `voz65s_noisy.wav` (mismo camino
+`denoise_wav`), sin necesidad del conjunto de evaluación. La paridad con
+sherpa-onnx (1 LSB PCM16) se verificó sin el gate; con el gate, la voz es
+bit-idéntica (×1.0) pero la salida completa no, porque las pausas se atenúan
+−25 dB tras la síntesis. Ambos dorados pasan con 67,77 dB y 100,00 dB, sobre el
+umbral de ≥60 dB.
 
 ## Archivos
 

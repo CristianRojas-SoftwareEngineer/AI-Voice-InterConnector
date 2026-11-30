@@ -897,8 +897,8 @@ fn render_clap_error(err: clap::Error, json_mode: bool) -> ! {
         lines.push(format!("Uso: {text}"));
     }
     lines.push("Para más información, ejecuta '--help'.".to_string());
-    // Con `--json` el mismo texto español entra al envelope por stdout y stderr
-    // queda en silencio; sin él se conserva la salida histórica por stderr.
+    // Con `--json` el mismo texto entra al envelope por stdout y stderr queda en
+    // silencio; sin él, el texto va por stderr.
     if json_mode {
         emit_raw_json(json!({
             "error": lines.join("\n"),
@@ -6277,8 +6277,8 @@ fn lifecycle_error_to_cli(err: anyhow::Error) -> CliError {
 /// El motor trae el **protocolo** —`daemon.pid`, `POST /shutdown`, el árbol por PID, el
 /// plazo global de 8 s— y entra por un rasgo el **control de procesos**, que vive aquí
 /// porque arrastraría el árbol de `avi-daemon` y `avi-tts` al crate del motor. Es la
-/// misma división que el motor documenta, y la guarda `pid != process::id()` que evita
-/// el auto-mate del bug v0.18.10–v0.18.25 está en ambos lados.
+/// misma división que el motor documenta, y la guarda `pid != process::id()` que impide
+/// que la parada mate al propio proceso está en ambos lados.
 struct ProductProcesses;
 
 impl lifecycle::daemon_stop::ProcessControl for ProductProcesses {

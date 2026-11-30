@@ -1353,8 +1353,8 @@ mod tests {
         );
     }
 
-    /// Regresión: con un almacén vacío, la provisión de install descarga los dos
-    /// modelos de traducción ya convertidos, sin ejecutar `setup`.
+    /// Con un almacén vacío, la provisión de install descarga los dos modelos de
+    /// traducción ya convertidos, sin ejecutar `setup`.
     #[test]
     fn install_provision_downloads_translation_from_empty_store() {
         let _registry = avi_term::report::test_guard();
@@ -1411,8 +1411,7 @@ mod tests {
              variable de reubicación. Cambiarlo sería tocar `avi-store`."
         );
         // El prefijo verbatim de Windows lo quita `canonical_path_key`, que es la
-        // fuente única de la semántica de comparación de rutas. Antes lo hacía este
-        // módulo, y el arreglo permanente está en `avi-store`.
+        // fuente única de la semántica de comparación de rutas.
         //
         // La rama va con `#[cfg(windows)]` y no con `cfg!(windows)`: en Unix el prefijo
         // no existe, `canonical_path_key` no lo quita, y la aserción sería falsa por

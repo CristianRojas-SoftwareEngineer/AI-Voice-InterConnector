@@ -329,7 +329,7 @@ rechazar). Redirige stdin para que **no** sea terminal:
 ```bash
 ai-voice-interconnector speech transcribe --mic --source-language es < /dev/null ; echo "exit=$?"
 ```
-**Esperado**: **exit 2** (`usage_error`), `Error:` en **stderr** que explica que `--mic` necesita `--duration` sin terminal. **Sin panic ni backtrace** (regresión histórica ya corregida).
+**Esperado**: **exit 2** (`usage_error`), `Error:` en **stderr** que explica que `--mic` necesita `--duration` sin terminal. **Sin panic ni backtrace**.
 
 **Duración fija sigue intacta** (no interactiva, no push-to-talk):
 

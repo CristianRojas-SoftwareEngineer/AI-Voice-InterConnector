@@ -496,9 +496,9 @@ fn word_set() -> &'static HashSet<&'static str> {
 }
 
 /// Tokenizador de identificadores. **Unicode y no ASCII**: Rust admite
-/// identificadores no ASCII, y una letra fuera de la clase ASCII rompía la
-/// tokenización (`añadir` se leía como `adir`, que además caía por el gate de
-/// longitud y era invisible).
+/// identificadores no ASCII, y `añadir` contiene una letra fuera de la clase ASCII
+/// que debe tokenizarse entera; con una clase ASCII el identificador se partiría y
+/// caería por el gate de longitud, invisible.
 fn identifier_re() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
     RE.get_or_init(|| Regex::new(r"[_\p{L}][\p{L}\p{N}_]*").unwrap())

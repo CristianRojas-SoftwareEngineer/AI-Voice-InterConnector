@@ -5324,8 +5324,8 @@ mod tts {
         );
     }
 
-    /// Regresión: `voice remove --name . --yes` borraba `voices/` y `speech/`
-    /// completos, voces de fábrica incluidas, con exit 0.
+    /// `voice remove --name . --yes` se rechaza con `invalid_voice_name`, y los
+    /// almacenes y las voces de fábrica quedan intactos.
     #[test]
     fn voice_remove_dot_keeps_the_stores() {
         let inst = IsolatedInstance::new("voice_remove_dot");
@@ -5343,7 +5343,7 @@ mod tts {
         assert!(inst.dir.join("speech/default/canary.wav").is_file());
     }
 
-    /// Regresión: `speech remove --voice .. --label canary` borraba un archivo
+    /// `speech remove --voice .. --label canary` se rechaza y no borra archivos
     /// fuera del almacén de locuciones.
     #[test]
     fn speech_remove_dotdot_keeps_outside_files() {
@@ -6125,9 +6125,9 @@ mod tts {
         );
     }
 
-    /// Regresión: `voice clone --denoise` mantiene vivo el WAV limpio mientras
-    /// el motor clona. Si el directorio temporal se libera antes, el motor
-    /// recibe una ruta inexistente y la orden falla con `voice_clone_failed`.
+    /// `voice clone --denoise` mantiene vivo el WAV limpio mientras el motor
+    /// clona: si el directorio temporal se liberara antes, el motor recibiría una
+    /// ruta inexistente y la orden fallaría con `voice_clone_failed`.
     #[cfg(feature = "native-denoise")]
     #[test]
     #[ignore = "requiere el modelo Base de Qwen3-TTS, el binario del motor y DPDFNet"]
@@ -7354,8 +7354,8 @@ mod tts {
 
     /// Afirma el fallo por puerto ocupado de `daemon start`: exit 6
     /// `port_in_use` con el puerto y `AVI_DAEMON_PORT` en el mensaje, en menos
-    /// de 5 s (la regresión esperaría 10 s), sin `daemon.ready` y sin tocar el
-    /// `daemon.pid` previo (el señuelo sembrado o su ausencia).
+    /// de 5 s, sin `daemon.ready` y sin tocar el `daemon.pid` previo (el señuelo
+    /// sembrado o su ausencia).
     fn assert_start_port_in_use(inst: &IsolatedInstance, port: u16, extra: &[&str]) {
         let mut args = vec!["--json", "daemon", "start"];
         args.extend_from_slice(extra);

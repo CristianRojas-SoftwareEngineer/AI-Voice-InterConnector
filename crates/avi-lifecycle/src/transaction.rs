@@ -591,8 +591,7 @@ mod tests {
 
     /// Un reemplazo confirmado deja el bundle nuevo completo, sin aparcado y sin
     /// diario, y el origen se queda vacío porque la colocación es un renombrado.
-    /// Lo que la versión anterior tenía y la nueva no trae, como el motor que
-    /// antes vivía en un subdirectorio `vendor`, no sobrevive al reemplazo.
+    /// Los archivos que el bundle nuevo no incluye no sobreviven al reemplazo.
     #[test]
     fn committed_replacement_leaves_no_residue() {
         let dir = scratch("txn-ok");
@@ -639,7 +638,7 @@ mod tests {
         assert_eq!(
             content(&program),
             expected_content(triple),
-            "solo queda el bundle nuevo: el directorio `vendor` anterior se retiró"
+            "solo queda el bundle nuevo, completo y sin archivos ajenos al bundle"
         );
         assert!(read_journal(&program).unwrap().is_none(), "sin diario");
         assert!(
