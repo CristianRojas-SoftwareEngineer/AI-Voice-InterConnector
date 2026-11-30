@@ -80,7 +80,7 @@ Un cambio en el código fuente no invalida ninguna caché y siempre se compila; 
 
 El `variant` de la clave (`test`, `shared`, `full`, `xtask`, `lint`) separa conjuntos de features distintos y el `os` separa los targets: sin ellos, jobs distintos compartirían una entrada incompatible. La variante `xtask` es la de los jobs pequeños que solo ejecutan `cargo xtask` (`validate-licenses`, que la guarda, y `publish-release` y `publish-metadata`, que la restauran): con ella `xtask` solo recompila los crates propios, y esos jobs no restauran `sccache`. La variante `shared` añade el pin de `cargo-llvm-cov` a su clave; la variante `lint` aísla el target de clippy del de tests.
 
-Los jobs bootstrap también cachean: `install_bats` guarda `~/.local` con la clave `bats-v1-…` en Linux y macOS, y `test-bootstrap-windows` guarda el módulo Pester con `pester-v1-…`. En los cuatro builds, `cargo xtask bootstrap` asegura ort, ffmpeg y engine antes de compilar, y los tres `save_cache` van justo después: un fallo de compilación no pierde los bundles y el reintento no los vuelve a descargar.
+Los jobs bootstrap también cachean: `install_bats` guarda `~/.local` con la clave `bats-v1-…` en Linux y macOS, y `test-bootstrap-windows` guarda el módulo Pester con `pester-v1-…`. En los cuatro builds, los tres `save_cache` de ort, ffmpeg y engine van al final del job con `when: on_success`: un fallo de compilación no guarda un bundle incompleto y el reintento reutiliza el bundle si la corrida anterior tuvo éxito.
 
 ### Raíz del job en la clave
 

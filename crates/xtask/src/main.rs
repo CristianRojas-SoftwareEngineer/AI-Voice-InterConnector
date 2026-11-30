@@ -2175,7 +2175,7 @@ mod tests {
     fn test_ffmpeg_bundle_is_cached_before_first_use() {
         let cfg = read_ci_config();
         let tests = &["- provision_ffmpeg_unix", "- provision_ffmpeg_windows"][..];
-        let builds = &["name: Aprovisionar bundles fijados"][..];
+        let builds = &["name: Compilar y empaquetar bundle con xtask package"][..];
         let jobs = [
             ("test-linux", tests),
             ("test-shared-process", tests),

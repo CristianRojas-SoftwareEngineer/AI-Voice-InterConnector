@@ -1707,23 +1707,6 @@ jobs:
       - engine_restore_cache:
           triple: x86_64-pc-windows-msvc
       - run:
-          name: Aprovisionar bundles fijados
-          command: |
-            Write-Host "[STEP] Aprovisionar bundles fijados - INICIO"
-            $env:PATH = "$env:USERPROFILE\.cargo\bin;$env:PATH"
-            cargo --quiet xtask bootstrap
-            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-            Write-Host "[STEP] Aprovisionar bundles fijados - FIN"
-      - save_cache:
-          key: ort-v5-{{ checksum ".cache-root" }}-win-x64-<< pipeline.parameters.ort_pin >>
-          paths:
-            - ort-bundle
-          when: on_success
-      - ffmpeg_save_cache:
-          triple: x86_64-pc-windows-msvc
-      - engine_save_cache:
-          triple: x86_64-pc-windows-msvc
-      - run:
           # Compilación y empaquetado canónicos en un mismo paso, porque la
           # compilación necesita el entorno MSVC y sccache que se prepara aquí:
           # `xtask package` aborta si VERSION != tag, compila el binario release
@@ -1797,6 +1780,15 @@ jobs:
           os: windows
           variant: full
       - engine_self_test
+      - save_cache:
+          key: ort-v5-{{ checksum ".cache-root" }}-win-x64-<< pipeline.parameters.ort_pin >>
+          paths:
+            - ort-bundle
+          when: on_success
+      - ffmpeg_save_cache:
+          triple: x86_64-pc-windows-msvc
+      - engine_save_cache:
+          triple: x86_64-pc-windows-msvc
       - run:
           # Humo de instalación: instala el artefacto empaquetado en un
           # sandbox con las cuatro raíces reubicadas y comprueba que el
@@ -1884,22 +1876,6 @@ jobs:
       - engine_restore_cache:
           triple: x86_64-unknown-linux-gnu
       - run:
-          name: Aprovisionar bundles fijados
-          command: |
-            echo "[STEP] Aprovisionar bundles fijados - INICIO"
-            set -euo pipefail
-            cargo --quiet xtask bootstrap
-            echo "[STEP] Aprovisionar bundles fijados - FIN"
-      - save_cache:
-          key: ort-v5-{{ checksum ".cache-root" }}-linux-x64-<< pipeline.parameters.ort_pin >>
-          paths:
-            - ort-bundle
-          when: on_success
-      - ffmpeg_save_cache:
-          triple: x86_64-unknown-linux-gnu
-      - engine_save_cache:
-          triple: x86_64-unknown-linux-gnu
-      - run:
           # Compilación y empaquetado canónicos: `xtask package` aborta si
           # VERSION != tag, compila el binario release con `--features full`
           # desde el árbol del tag, le pasa el único humo del binario (su
@@ -1935,6 +1911,15 @@ jobs:
           os: linux-el8
           variant: full
       - engine_self_test
+      - save_cache:
+          key: ort-v5-{{ checksum ".cache-root" }}-linux-x64-<< pipeline.parameters.ort_pin >>
+          paths:
+            - ort-bundle
+          when: on_success
+      - ffmpeg_save_cache:
+          triple: x86_64-unknown-linux-gnu
+      - engine_save_cache:
+          triple: x86_64-unknown-linux-gnu
       - sandbox_install_unix:
           artifact_glob: "ai-voice-interconnector-*-x86_64-linux.tar.gz"
       - run:
@@ -1991,22 +1976,6 @@ jobs:
           triple: aarch64-unknown-linux-gnu
       - engine_restore_cache:
           triple: aarch64-unknown-linux-gnu
-      - run:
-          name: Aprovisionar bundles fijados
-          command: |
-            echo "[STEP] Aprovisionar bundles fijados - INICIO"
-            set -euo pipefail
-            cargo --quiet xtask bootstrap
-            echo "[STEP] Aprovisionar bundles fijados - FIN"
-      - save_cache:
-          key: ort-v5-{{ checksum ".cache-root" }}-linux-arm64-<< pipeline.parameters.ort_pin >>
-          paths:
-            - ort-bundle
-          when: on_success
-      - ffmpeg_save_cache:
-          triple: aarch64-unknown-linux-gnu
-      - engine_save_cache:
-          triple: aarch64-unknown-linux-gnu
       # No hay test-linux-arm64 (suite mockeada): el humo del binario que corre
       # `xtask package` es, junto con las dos verify-portability-arm64, la única
       # validación del stack aarch64.
@@ -2046,6 +2015,15 @@ jobs:
           os: linux-el8
           variant: full
       - engine_self_test
+      - save_cache:
+          key: ort-v5-{{ checksum ".cache-root" }}-linux-arm64-<< pipeline.parameters.ort_pin >>
+          paths:
+            - ort-bundle
+          when: on_success
+      - ffmpeg_save_cache:
+          triple: aarch64-unknown-linux-gnu
+      - engine_save_cache:
+          triple: aarch64-unknown-linux-gnu
       - sandbox_install_unix:
           artifact_glob: "ai-voice-interconnector-*-arm64-linux.tar.gz"
       - run:
@@ -2118,23 +2096,6 @@ jobs:
       - engine_restore_cache:
           triple: aarch64-apple-darwin
       - run:
-          name: Aprovisionar bundles fijados
-          command: |
-            echo "[STEP] Aprovisionar bundles fijados - INICIO"
-            set -euo pipefail
-            export PATH="$HOME/.cargo/bin:$PATH"
-            cargo --quiet xtask bootstrap
-            echo "[STEP] Aprovisionar bundles fijados - FIN"
-      - save_cache:
-          key: ort-v5-{{ checksum ".cache-root" }}-darwin-arm64-<< pipeline.parameters.ort_pin >>
-          paths:
-            - ort-bundle
-          when: on_success
-      - ffmpeg_save_cache:
-          triple: aarch64-apple-darwin
-      - engine_save_cache:
-          triple: aarch64-apple-darwin
-      - run:
           # Compilación y empaquetado canónicos: `xtask package` aborta si
           # VERSION != tag, compila el binario release con `--features full`
           # desde el árbol del tag, le pasa el único humo del binario (su
@@ -2174,6 +2135,15 @@ jobs:
           os: macos
           variant: full
       - engine_self_test
+      - save_cache:
+          key: ort-v5-{{ checksum ".cache-root" }}-darwin-arm64-<< pipeline.parameters.ort_pin >>
+          paths:
+            - ort-bundle
+          when: on_success
+      - ffmpeg_save_cache:
+          triple: aarch64-apple-darwin
+      - engine_save_cache:
+          triple: aarch64-apple-darwin
       - sandbox_install_unix:
           artifact_glob: "ai-voice-interconnector-*-arm64-macos.tar.gz"
       - run:
