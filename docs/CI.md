@@ -7,7 +7,7 @@ Este documento explica **por qué** el pipeline de CircleCI tiene la forma que t
 - [Análisis del pipeline de CI (CI.md)](#análisis-del-pipeline-de-ci-cimd)
   - [Tabla de contenidos](#tabla-de-contenidos)
   - [1. Forma del pipeline](#1-forma-del-pipeline)
-    - [Por qué un pipeline y no dos](#por-qué-un-pipeline-y-no-dos)
+    - [Por qué el release es un solo pipeline](#por-qué-el-release-es-un-solo-pipeline)
     - [Feedback pre-release](#feedback-pre-release)
     - [Simetría de puertas y builds](#simetría-de-puertas-y-builds)
     - [Modos de ejecución de la suite](#modos-de-ejecución-de-la-suite)
@@ -26,15 +26,15 @@ Este documento explica **por qué** el pipeline de CircleCI tiene la forma que t
 
 ## 1. Forma del pipeline
 
-### Por qué un pipeline y no dos
+### Por qué el release es un solo pipeline
 
 La publicación es irreversible, así que debe estar condicionada a los tests por una dependencia real, no por confianza. CircleCI no encadena pipelines distintas: un job solo puede depender de otro dentro del mismo workflow. La única forma de que los tests **bloqueen** el release es tenerlos en el grafo de `requires:` de la publicación, es decir, en el mismo pipeline (`build-all`, disparado solo por tags `v*`). Las puertas (tests por SO, cobertura, suites de bootstrap y la validación de licencias y changelog) son `requires:` de `publish-release`, junto con los builds y las verificaciones de portabilidad. Los builds nativos no consumen nada de las puertas, así que no las esperan: corren en paralelo con ellas y la ruta crítica deja de sumar la suite más lenta al build más lento.
 
-No hay un pipeline de rama `validate`: como el corte empuja commit y tag juntos, ese workflow dispararía una segunda pipeline que re-ejecutaría la misma suite sobre el mismo commit, en paralelo con `build-all`, sin adelantar la señal ni aportar cobertura única. Con las puertas dentro del pipeline de release, los tests corren una vez por release y bloquean de verdad la publicación.
+`main-gate` es el otro workflow: corre `test-linux` y `test-windows` en cada push a `main`, con sus propios filtros, y `build-all` sigue siendo el único pipeline de release. El gate no corre en el evento del tag, pero el push del commit que se taggea sí lo ejecuta: alrededor de una release, esos dos jobs corren dos veces sobre el mismo commit, una en el gate y otra en `build-all`. Es el precio de tener señal antes del corte; la matriz que solo existe en el tag (macOS, cobertura, instaladores y licencias) se ejecuta una sola vez.
 
 ### Feedback pre-release
 
-El repo es trunk-based sobre `main`, sin ramas de larga vida, y los commits de rama no disparan CI. La red de seguridad es la puerta al taggear: si la suite falla, nada se publica (se corrige hacia adelante o se revierte y se vuelve a taggear). Como los builds corren en paralelo con las puertas, un test fallido no evita que se ejecuten: ese tiempo de executor se gasta en una release que no se publica, a cambio de no esperar a la suite en cada release que sí se publica. No existe un estado de `main` sin tag que publique, así que no hace falta *branch protection* estricta para sostener la garantía «commit taggeado probado».
+El repo es trunk-based sobre `main`, sin ramas de larga vida. Cada push a `main` ejecuta `main-gate` (`test-linux` y `test-windows`), que adelanta los fallos de entorno —rutas con separador de cada SO y privilegios del runner de Windows— antes del tag; el resto de la matriz se estrena en el corte. La condición de terminal que destapó los ANSI bajo `cargo llvm-cov` no se reproduce en nextest, que captura la salida de cada prueba: esa la ejerce `coverage` con `cargo llvm-cov`, dentro del tag. La red de seguridad de la publicación sigue siendo la puerta al taggear: si la suite completa falla, nada se publica (se corrige hacia adelante o se revierte y se vuelve a taggear). Como los builds corren en paralelo con las puertas, un test fallido no evita que los builds se ejecuten: ese tiempo de executor se gasta en una release que no se publica, a cambio de no esperar a la suite en cada release que sí se publica. No existe un estado de `main` sin tag que publique, así que no hace falta *branch protection* estricta para sostener la garantía «commit taggeado probado»; `main-gate` es señal, no enforcement, y convertirlo en check requerido de `main` es una decisión de configuración de GitHub, fuera de este config.
 
 ### Simetría de puertas y builds
 

@@ -5,14 +5,20 @@
 # SPDX-License-Identifier: MPL-2.0
 
 # Pipeline CircleCI Tier 1 — Rust nativo 3 SO (Linux/Windows/macOS)
-# UN pipeline de release (`build-all`), disparado SOLO en tags v* (ver
-# `workflows:`): la triple puerta `cargo nextest run --all` por plataforma
+# Dos workflows. `main-gate` corre en cada push a `main` el subconjunto que
+# compra señal de entorno (test-linux y test-windows): las rutas con separador
+# de cada SO y los privilegios del runner de Windows se estrenan antes del tag.
+# El color no entra aquí: nextest captura la salida de cada prueba, así que la
+# condición de terminal solo la ejerce `coverage` con `cargo llvm-cov`, en el
+# tag. `build-all`, disparado SOLO en tags v* (ver `workflows:`), es el pipeline
+# de release: la triple puerta `cargo nextest run --all` por plataforma
 # (test-linux/windows/macos), `coverage`, las suites de instaladores y la puerta
 # de licencias/changelog son requisito de `publish-release`, de modo que la
 # publicación queda condicionada a los tests dentro de la MISMA pipeline
 # (CircleCI no encadena pipelines distintas). Los 4 builds y su empaquetado
 # corren en paralelo con esos gates.
-# El trabajo diario vive en `main` (trunk-based); sus commits no disparan CI.
+# El trabajo diario vive en `main` (trunk-based); el gate de rama adelanta los
+# fallos que dependen del SO, pero no sustituye a la matriz completa del tag.
 # Artefactos: archivos comprimidos (tar.gz/zip) con binario Rust, FFmpeg y los
 # documentos de licencia, más la configuración de build de FFmpeg de cada target.
 # Los jobs de build los pasan por `persist_to_workspace` a `publish-release`, que
@@ -2452,4 +2458,37 @@ workflows:
               ignore: /.*/
           requires:
             - publish-release
+
+  # ── Gate de rama: subconjunto en cada push a `main` ──
+  # `build-all` estrena la matriz completa en el tag; este workflow adelanta en
+  # `main` los fallos que dependen del SO sobre el mismo commit que luego se
+  # taggea. `test-linux` cubre las rutas POSIX; `test-windows` cubre la
+  # elevación del runner y las rutas de Windows. Se dispara solo en push a
+  # `main` y no en pull requests: el flujo es trunk-based y puede no haber PRs,
+  # así que la rama que se valida es la que se publica.
+  # `test-macos` queda fuera por coste: cubre código `cfg(target_os =
+  # "macos")` que ningún otro job ejecuta, pero es el executor más caro y ese
+  # código cambia poco; el tag lo conserva.
+  # `coverage` queda fuera por coste: instrumenta toda la suite y su señal no
+  # depende del SO; el tag la conserva.
+  # `validate-licenses` queda fuera porque descarga ORT, FFmpeg y el motor en
+  # cada corrida, y porque `source-offer --check` y `changelog --check` exigen
+  # la versión vigente y su sección, que entre releases fallarían
+  # legítimamente. El tag conserva esa puerta.
+  # Los filtros son por invocación: cada workflow declara los suyos, así que
+  # estos jobs no heredan el `tags: only /^v.*/` de `build-all` ni al revés.
+  main-gate:
+    jobs:
+      - test-linux:
+          filters:
+            branches:
+              only: /^main$/
+            tags:
+              ignore: /.*/
+      - test-windows:
+          filters:
+            branches:
+              only: /^main$/
+            tags:
+              ignore: /.*/
 
