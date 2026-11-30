@@ -2691,6 +2691,18 @@ fn cleanup_dry_run_matches_fixture() {
         let path = normalize(entry["path"].as_str().expect("ruta en texto"));
         entry["path"] = Value::String(path);
     }
+    // El aviso de privilegios de administrador depende del entorno que ejecuta la
+    // prueba (el CI de Windows corre elevado) y no forma parte del plan de limpieza.
+    if let Some(warnings) = actual
+        .get_mut("warnings")
+        .and_then(|value| value.as_array_mut())
+    {
+        warnings.retain(|warning| {
+            !warning
+                .as_str()
+                .is_some_and(|text| text.contains("privilegios de administrador"))
+        });
+    }
     assert_eq!(actual, fixture("cli_cleanup_dry_run.json"));
 }
 
@@ -4951,12 +4963,13 @@ mod tts {
             Some(format!("✓ Audio sintetizado {label} de la voz default borrado en <t>").as_str()),
             "{text_stderr}"
         );
+        let sep = std::path::MAIN_SEPARATOR;
         assert_eq!(
             text_stderr,
             format!(
                 "Borrado del audio sintetizado {label} · voz default\n\n\
                  Se borrará el audio sintetizado {label} de la voz default:\n  \
-                 <sandbox>\\speech\\default\\{label}.wav (46 B)\n\
+                 <sandbox>{sep}speech{sep}default{sep}{label}.wav (46 B)\n\
                  ● Borrando…\n\
                  ✓ Audio sintetizado {label} de la voz default borrado en <t>\n"
             ),
@@ -10912,9 +10925,11 @@ fn synthesize_daemon_warming_wait_is_live_text_of_the_synthesis() {
         &envs,
     );
     assert_eq!(code, 0, "{stderr}");
+    let sep = std::path::MAIN_SEPARATOR;
     assert_eq!(
         normalize_times(&stderr, dir),
-        "Síntesis es · voz default · etiqueta espera-calentando · daemon\n\
+        format!(
+            "Síntesis es · voz default · etiqueta espera-calentando · daemon\n\
          Voz → Guardado\n\
          \n\
          Voz\n  \
@@ -10924,10 +10939,11 @@ fn synthesize_daemon_warming_wait_is_live_text_of_the_synthesis() {
          Guardado\n  \
          [2/2] ● Guardando…\n  \
          [2/2] ✓ Audio guardado     <t>\n        \
-         │ Audio: <sandbox>\\data\\speech\\default\\espera-calentando.wav\n\
+         │ Audio: <sandbox>{sep}data{sep}speech{sep}default{sep}espera-calentando.wav\n\
          ──────────────────────────────────────────────────\n\
          ✓ Síntesis completada en <t> · <t> de audio\n  \
-         Voz <t> · Guardado <t>\n",
+         Voz <t> · Guardado <t>\n"
+        ),
         "la espera se anuncia como detalle de la síntesis"
     );
 }
