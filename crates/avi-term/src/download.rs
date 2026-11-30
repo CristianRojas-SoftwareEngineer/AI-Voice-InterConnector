@@ -15,9 +15,6 @@ use std::time::Duration;
 
 use crate::fmt;
 
-/// Interruptor único: `false` devuelve la salida en una línea por bloque.
-pub(crate) const DOWNLOAD_TABLE: bool = true;
-
 /// Altura máxima, en renglones, que puede ocupar la tabla o el compacto.
 pub(crate) const HEIGHT_LIMIT: usize = 20;
 

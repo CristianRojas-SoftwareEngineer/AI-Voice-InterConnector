@@ -42,9 +42,7 @@ use std::io::IsTerminal;
 use std::sync::{Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
-use crate::download::{
-    self, BlockMode, DownloadBlock, DownloadModel, DownloadSample, DOWNLOAD_TABLE,
-};
+use crate::download::{self, BlockMode, DownloadBlock, DownloadModel, DownloadSample};
 use crate::fmt;
 use crate::line;
 use crate::report::{self, Layout, OpenSurface, ReportGuard, Snapshot, StageOutcome, StageRecord};
@@ -192,8 +190,6 @@ pub struct PhaseProgress {
     beat_every: Duration,
     /// Ancho fijado a mano; `None` consulta la terminal en cada repintado.
     width: Option<usize>,
-    /// La descarga de modelos se dibuja como tabla cuando hay terminal.
-    download_table: bool,
     inner: Mutex<Inner>,
 }
 
@@ -218,7 +214,6 @@ impl PhaseProgress {
             repaint_every: MIN_REPAINT,
             beat_every: BEAT_INTERVAL,
             width: None,
-            download_table: DOWNLOAD_TABLE,
             inner: Mutex::new(Inner {
                 current: None,
                 overlapped: None,
@@ -290,11 +285,11 @@ impl PhaseProgress {
     }
 
     /// Forma en que se dibuja la tabla de descargas. Es `Lines` (una fila
-    /// de etapa por modelo) con el interruptor apagado, el indicador silenciado,
-    /// sin terminal o en modo anidado, y cuando el ancho o la altura no dejan
-    /// sitio a la tabla ni al compacto. El ancho se lee en cada llamada.
+    /// de etapa por modelo) con el indicador silenciado, sin terminal o en modo
+    /// anidado, y cuando el ancho o la altura no dejan sitio a la tabla ni al
+    /// compacto. El ancho se lee en cada llamada.
     fn block_mode(&self, block: &DownloadBlock) -> BlockMode {
-        if !self.download_table || !self.enabled || !self.tty || line::nested() {
+        if !self.enabled || !self.tty || line::nested() {
             return BlockMode::Lines;
         }
         download::select_mode(block, self.columns())
@@ -753,11 +748,10 @@ impl PhaseProgress {
     /// tamaño que se espera descargar. Cada fila lleva el número que el recorrido
     /// declarado da a su etapa `downloading`, el mismo `n/N` de las líneas de
     /// etapa; sin recorrido numerado, de 1 al número de modelos. No pinta nada:
-    /// la tabla aparece con la primera etapa de una de sus filas. No hace nada
-    /// con el interruptor de la tabla apagado ni con una lista vacía; entonces
-    /// cada modelo sale como una fila de etapa.
+    /// la tabla aparece con la primera etapa de una de sus filas. No hace nada con
+    /// una lista vacía; entonces cada modelo sale como una fila de etapa.
     pub fn download_block(&self, models: &[DownloadModel<'_>]) {
-        if !self.download_table || models.is_empty() {
+        if models.is_empty() {
             return;
         }
         let (mut inner, rep) = self.lock_both();
@@ -2789,47 +2783,6 @@ mod tests {
         silenced.tick();
         silenced.download_settled(FIVE[4], sample(82_500_000, 82_500_000, 16_900_000));
         assert_eq!(err(), "");
-    }
-
-    /// Con el interruptor apagado cada modelo es una fila de etapa con su `✓`.
-    #[test]
-    fn the_switch_off_restores_one_line_per_model() {
-        let _g = report::test_guard();
-        let mut progress = table_progress();
-        progress.download_table = false;
-        progress.download_block(&five_models());
-        progress.phase_item(&stage::DOWNLOADING, FIVE[0], "descargando");
-        progress.download_settled(FIVE[0], sample(82_500_000, 82_500_000, 16_900_000));
-        progress.end_stage();
-        let text = progress.captured();
-        assert!(
-            text.starts_with(&format!("{CLEAR_LINE}● opus-mt-es-en")),
-            "{text:?}"
-        );
-        assert!(text.contains("✓ opus-mt-es-en"), "{text:?}");
-        assert!(!text.contains('╭'), "{text:?}");
-        assert!(!text.contains(line::ERASE_FROM_TOP), "{text:?}");
-    }
-
-    /// La nota de la línea terminada conserva su formato, haya o no tabla.
-    #[test]
-    fn settled_note_keeps_todays_format() {
-        let _g = report::test_guard();
-        let progress = PhaseProgress::for_test(None, false);
-        progress.phase_item(&stage::DOWNLOADING, FIVE[0], "descargando");
-        progress.download_settled(FIVE[0], sample(82_500_000, 82_500_000, 16_900_000));
-        progress.end_stage();
-        let snapshot = report::snapshot();
-        assert_eq!(
-            snapshot.stages[0].note.as_deref(),
-            Some("82,5 MB · 16,9 MB/s")
-        );
-        assert!(
-            normalize(&progress.captured())
-                .ends_with("✓ opus-mt-es-en  <t> · 82,5 MB · 16,9 MB/s\n"),
-            "{:?}",
-            progress.captured()
-        );
     }
 
     /// Una fila pendiente muestra el tamaño esperado, o una raya sin él.
