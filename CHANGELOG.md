@@ -145,6 +145,8 @@ y el proyecto adhiere a [Versionado Semántico](https://semver.org/lang/es/).
 
 ## [No publicado]
 
+El pipeline duplicaba tests entre `main-gate` y `build-all`, `main` no se validaba antes del tag, CI no ejecutaba `fmt` ni `clippy`, los jobs bootstrap descargaban sus herramientas en cada corrida y los bundles se guardaban al final del job. Ahora las puertas se distribuyen por fase, `main-gate` incluye `lint` y la centinela del SHA bloquea la publicación sin gate, y cada caché es canónica y reutilizable entre corridas.
+
 ### Cambiado
 
 - La verificación de CI se reestructura en dos workflows sin solapamiento: `main-gate` corre `test-linux`, `test-windows` y `test-macos` en cada push a `main` y guarda una centinela del SHA; `build-all` no repite esos tests y exige la centinela con `verify-gate` antes de publicar. El job `coverage` pasa a llamarse `test-shared-process` (modo `cargo test` con instrumentación LLVM y lcov), su variante de caché es `shared` y su artifact `lcov`; `validate-licenses` reutiliza la caché del engine. El corte empuja `main`, espera el gate y luego empuja el tag; la skill de release y la documentación describen el flujo.
