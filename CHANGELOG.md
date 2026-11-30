@@ -192,6 +192,8 @@ Cada comando mostraba su propio bloque plano de líneas: no decía en qué paso 
 - **Temperatura de síntesis 0,45:** la de producción pasa de 0,35 a 0,45, la nueva temperatura por defecto del motor `qwen-tts-engine` 1.4.0. Es la que menos voz crujiente añade al cierre de las frases y la que suena más natural a la escucha. Cambia el audio de toda síntesis sin `--temperature`.
 - **Motor `qwen-tts-engine` 1.4.0:** queda fijado como versión del motor, y `SOURCE-OFFER.md` apunta a su tag y a su archivo de fuentes.
 - **Dependencias:** se retira `indicatif` de `avi-lifecycle`.
+- **Cabecera de licencia en la configuración del pipeline y en los manifiestos:** `cargo xtask headers --check` pasa a exigirla también en los `.yml` y `.toml` propios. La llevan `.circleci/config.yml`, `Cargo.toml`, `rust-toolchain.toml` y los 14 `Cargo.toml` de los crates, que antes quedaban fuera del control.
+- **`crates/denoise` pasa a la MPL-2.0:** su `Cargo.toml`, su `LICENSE` y sus 20 archivos `.rs` declaran la MPL-2.0 como el resto del repositorio, así que el control de cabeceras ya no excluye ningún crate. `THIRD-PARTY-LICENSES.md` se regenera sin su entrada MIT.
 - **Pruebas sobre la documentación retiradas:** se eliminan las dos pruebas que leían las guías y el contrato para vigilar versiones y flags, y los envelopes de referencia de `translate --daemon` y de `daemon stop` con la parada sin concluir pasan a ser los reales y se comparan en toda su forma.
 
 ### Corregido

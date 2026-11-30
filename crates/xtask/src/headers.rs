@@ -14,7 +14,8 @@
 //! Los `.ps1` son ASCII puro, así que su cabecera escribe el titular sin tilde.
 //!
 //! Quedan fuera los crates cuyo `Cargo.toml` declara una licencia distinta de MPL-2.0
-//! (`crates/denoise`, bajo MIT): su cabecera sería falsa.
+//! (hoy ninguno): ponerles la cabecera de la MPL afirmaría una licencia que su manifiesto
+//! desmiente.
 //!
 //! El control falla si algún archivo es ilegible o si el barrido no encuentra ninguno:
 //! un barrido vacío no demuestra nada.
@@ -36,13 +37,16 @@ const HEADER: [&str; 5] = [
 /// Licencia que declara un crate cuyos archivos llevan esta cabecera.
 const LICENSE: &str = "MPL-2.0";
 
-/// Tipos de archivo propio que deben llevar cabecera: código Rust y scripts.
+/// Tipos de archivo propio que deben llevar cabecera: código Rust, scripts, la
+/// configuración del pipeline y los manifiestos del workspace.
 const KINDS: &[&str] = &[
     "rs",
     "sh",
     "bash",
     "bats",
     "ps1",
+    "yml",
+    "toml",
     first_party::SHEBANG_SCRIPTS,
 ];
 
@@ -324,8 +328,23 @@ mod tests {
             ),
             ("crates/propio/src/lib.rs", "fn a() {}\n".to_string()),
         ]);
-        assert_eq!(hits.len(), 1);
-        assert_eq!(hits[0].file, "crates/propio/src/lib.rs");
+        assert_eq!(hits.len(), 2);
+        assert_eq!(hits[0].file, "crates/propio/Cargo.toml");
+        assert_eq!(hits[1].file, "crates/propio/src/lib.rs");
+    }
+
+    #[test]
+    fn the_pipeline_configuration_and_the_manifests_need_the_header() {
+        let hits = scan_tree(&[
+            (".circleci/config.yml", "version: 2.1\n".to_string()),
+            ("Cargo.toml", "[package]\nname = \"a\"\n".to_string()),
+            (
+                "crates/uno/Cargo.toml",
+                "[package]\nlicense = \"MPL-2.0\"\n".to_string(),
+            ),
+        ]);
+        assert_eq!(hits.len(), 3);
+        assert!(hits.iter().all(|hit| hit.problem == Problem::Missing));
     }
 
     #[test]

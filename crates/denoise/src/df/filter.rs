@@ -1,3 +1,9 @@
+// This Source Code Form is subject to the terms of the Mozilla Public License, v. 2.0.
+// If a copy of the MPL was not distributed with this file, You can obtain one at https://mozilla.org/MPL/2.0/.
+//
+// Copyright (c) 2026 Cristián Rojas Arredondo.
+// SPDX-License-Identifier: MPL-2.0
+
 //! Filtros digitales IIR biquad para pre-procesamiento de la señal.
 //! Implementa un filtro pasa-altos Butterworth de 2º orden (biquad) a 70 Hz
 //! para eliminar rumble subgrave (golpes de mesa, viento, fuentes de

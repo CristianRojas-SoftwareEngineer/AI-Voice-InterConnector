@@ -780,8 +780,8 @@ Public License instead of this License.  But first, please read
 ## Inventario de las dependencias distribuidas
 
 <!-- inventario:inicio -->
-Generado desde el grafo de dependencias distribuidas (401 paquetes resueltos, 374 crates únicos): dependencias normales de `ai-voice-interconnector` con `--features full`, para los triples de `packaging/bundle-manifest.json`, sin dependencias de desarrollo ni de compilación.
-Resumen por familia (paquetes resueltos): Apache-2.0 21, BSD 3, CDLA-Permissive-2.0 1, ISC 3, MIT 346, MPL-2.0 3, Unicode-3.0 18, Zlib 6.
+Generado desde el grafo de dependencias distribuidas (400 paquetes resueltos, 373 crates únicos): dependencias normales de `ai-voice-interconnector` con `--features full`, para los triples de `packaging/bundle-manifest.json`, sin dependencias de desarrollo ni de compilación.
+Resumen por familia (paquetes resueltos): Apache-2.0 21, BSD 3, CDLA-Permissive-2.0 1, ISC 3, MIT 345, MPL-2.0 3, Unicode-3.0 18, Zlib 6.
 
 | Paquete | Versión | Licencia (metadato) | Familia |
 |---------|---------|---------------------|--------|
@@ -863,7 +863,6 @@ Resumen por familia (paquetes resueltos): Apache-2.0 21, BSD 3, CDLA-Permissive-
 | `darling_macro` | 0.24.1 | MIT | MIT |
 | `dary_heap` | 0.3.9 | MIT OR Apache-2.0 | MIT |
 | `dasp_sample` | 0.11.0 | MIT OR Apache-2.0 | MIT |
-| `denoise` | 1.0.0 | MIT | MIT |
 | `deranged` | 0.5.8 | MIT OR Apache-2.0 | MIT |
 | `derive_builder` | 0.20.2 | MIT OR Apache-2.0 | MIT |
 | `derive_builder_core` | 0.20.2 | MIT OR Apache-2.0 | MIT |
@@ -1195,7 +1194,7 @@ Resumen por familia (paquetes resueltos): Apache-2.0 21, BSD 3, CDLA-Permissive-
 ## Avisos de licencia
 
 <!-- avisos:inicio -->
-Generado desde los archivos de licencia de los crates distribuidos y de los componentes de la tabla siguiente: 53 textos distintos para 401 crates y 11 componentes.
+Generado desde los archivos de licencia de los crates distribuidos y de los componentes de la tabla siguiente: 52 textos distintos para 400 crates y 11 componentes.
 
 ### Componentes que no vienen de Cargo
 
@@ -4993,39 +4992,6 @@ limitations under the License.
 
 ### Texto 31: MIT
 
-Titulares:
-
-- Copyright (c) 2026 denoise contributors
-
-Aplica a: `denoise` 1.0.0.
-
-```text
-MIT License
-
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the "Software"), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
-
-The above copyright notice and this permission notice shall be included in all
-copies or substantial portions of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-SOFTWARE.
-
-Modelo DPDFNet: Apache-2.0 © Ceva-IP
-(https://huggingface.co/Ceva-IP/DPDFNet)
-```
-
-### Texto 32: MIT
-
 Aplica a: `encode_unicode` 1.0.0.
 
 ```text
@@ -5048,7 +5014,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE
 ```
 
-### Texto 33: MIT
+### Texto 32: MIT
 
 Titulares:
 
@@ -5082,7 +5048,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
-### Texto 34: MIT
+### Texto 33: MIT
 
 Titulares:
 
@@ -5112,7 +5078,7 @@ IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN
 CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 ```
 
-### Texto 35: MIT
+### Texto 34: MIT
 
 Titulares:
 
@@ -5149,7 +5115,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 ```
 
-### Texto 36: MIT
+### Texto 35: MIT
 
 Titulares:
 
@@ -5186,7 +5152,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 ```
 
-### Texto 37: MIT
+### Texto 36: MIT
 
 Aplica a: `ntapi` 0.4.3.
 
@@ -5210,7 +5176,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
-### Texto 38: MIT
+### Texto 37: MIT
 
 Aplica a: `onig_sys` 69.9.3.
 
@@ -5247,7 +5213,7 @@ information.
 > SOFTWARE.
 ```
 
-### Texto 39: MIT
+### Texto 38: MIT
 
 Aplica a: `onig` 6.5.3.
 
@@ -5283,7 +5249,7 @@ under the original license.
 > SOFTWARE.
 ```
 
-### Texto 40: MIT
+### Texto 39: MIT
 
 Titulares:
 
@@ -5313,7 +5279,7 @@ Aplica a: `windows-collections` 0.3.2, `windows-core` 0.62.2, `windows-future` 0
     SOFTWARE
 ```
 
-### Texto 41: MIT
+### Texto 40: MIT
 
 Titulares:
 
@@ -5346,7 +5312,7 @@ Some files in the "tests/data" subdirectory of this repository are under other
 licences; see files named LICENSE.*.txt for details.
 ```
 
-### Texto 42: MIT, Unicode-3.0
+### Texto 41: MIT, Unicode-3.0
 
 Titulares:
 
@@ -5393,7 +5359,7 @@ dealings in these Data Files or Software without prior written
 authorization of the copyright holder.
 ```
 
-### Texto 43: MIT y Zlib
+### Texto 42: MIT y Zlib
 
 Titulares:
 
@@ -5456,7 +5422,7 @@ freely, subject to the following restrictions:
 3. This notice may not be removed or altered from any source distribution.
 ```
 
-### Texto 44: MPL-2.0
+### Texto 43: MPL-2.0
 
 Titulares:
 
@@ -5839,7 +5805,7 @@ Exhibit B - "Incompatible With Secondary Licenses" Notice
   defined by the Mozilla Public License, v. 2.0.
 ```
 
-### Texto 45: MPL-2.0
+### Texto 44: MPL-2.0
 
 Titulares:
 
@@ -6222,7 +6188,7 @@ Exhibit B - "Incompatible With Secondary Licenses" Notice
   defined by the Mozilla Public License, v. 2.0.
 ```
 
-### Texto 46: MPL-2.0
+### Texto 45: MPL-2.0
 
 Aplica a: qwen-tts-engine.
 
@@ -6602,7 +6568,7 @@ Exhibit B - "Incompatible With Secondary Licenses" Notice
   defined by the Mozilla Public License, v. 2.0.
 ```
 
-### Texto 47: NOTICE de qwen-tts-engine
+### Texto 46: NOTICE de qwen-tts-engine
 
 Aplica a: qwen-tts-engine.
 
@@ -6671,7 +6637,7 @@ Los avisos de copyright y las licencias de los componentes que entran en el
 binario están en `THIRD-PARTY-LICENSES.md`.
 ```
 
-### Texto 48: THIRD-PARTY-LICENSES.md de qwen-tts-engine
+### Texto 47: THIRD-PARTY-LICENSES.md de qwen-tts-engine
 
 Aplica a: qwen-tts-engine.
 
@@ -8091,7 +8057,7 @@ That's all there is to it!
 ```
 ````
 
-### Texto 49: THIRD-PARTY-PROGRAMS de oneDNN
+### Texto 48: THIRD-PARTY-PROGRAMS de oneDNN
 
 Titulares:
 
@@ -8938,7 +8904,7 @@ limitations under the License.
 --------------------------------------------------------------------------------
 ```
 
-### Texto 50: ThirdPartyNotices de ONNX Runtime
+### Texto 49: ThirdPartyNotices de ONNX Runtime
 
 Titulares:
 
@@ -14925,7 +14891,7 @@ Redistribution and use in source and binary forms, with or without modification,
 THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS" AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 ```
 
-### Texto 51: Unicode-3.0
+### Texto 50: Unicode-3.0
 
 Titulares:
 
@@ -14979,7 +14945,7 @@ Portions of ICU4X may have been adapted from ICU4C and/or ICU4J.
 ICU 1.8.1 to ICU 57.1 © 1995-2016 International Business Machines Corporation and others.
 ```
 
-### Texto 52: Zlib
+### Texto 51: Zlib
 
 Titulares:
 
@@ -15007,7 +14973,7 @@ Aplica a: Código de terceros de CTranslate2 para ARM64.
  (this is the zlib license)
 ```
 
-### Texto 53: Zlib
+### Texto 52: Zlib
 
 Titulares:
 

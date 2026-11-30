@@ -1,11 +1,17 @@
+# This Source Code Form is subject to the terms of the Mozilla Public License, v. 2.0.
+# If a copy of the MPL was not distributed with this file, You can obtain one at https://mozilla.org/MPL/2.0/.
+#
+# Copyright (c) 2026 Cristián Rojas Arredondo.
+# SPDX-License-Identifier: MPL-2.0
+
 [package]
 name = "denoise"
 version = "1.0.0"
 edition = "2021"
 rust-version = "1.88"
-# Crate de limpieza de ruido (MIT). El aviso Apache-2.0 del modelo DPDFNet vive
-# en `src/models.rs`.
-license = "MIT"
+# Crate de limpieza de ruido. El aviso Apache-2.0 del modelo DPDFNet vive en
+# `src/models.rs`.
+license = "MPL-2.0"
 publish = false
 description = "Limpieza de ruido DPDFNet ONNX para la pista de audio de audio y vídeo."
 
