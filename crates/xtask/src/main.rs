@@ -2065,14 +2065,43 @@ mod tests {
         let cfg = read_ci_config();
         let section = build_section(&cfg, "test-shared-process");
         assert!(
-            section.contains("extra: \"-llvm-cov-<< pipeline.parameters.llvm_cov_pin >>\""),
-            "test-shared-process debe versionar llvm-cov: {section}"
+            section
+                .matches("extra: \"-llvm-cov-<< pipeline.parameters.llvm_cov_pin >>\"")
+                .count()
+                >= 2,
+            "restore y save de toolchain deben pasar el pin: {section}"
+        );
+        assert!(
+            cfg.contains(
+                "toolchain-v1-{{ checksum \".cache-root\" }}-{{ arch }}-<< parameters.os >>-<< pipeline.parameters.rust_pin >><< parameters.extra >>"
+            ),
+            "la clave toolchain debe aceptar extra"
         );
         assert!(
             section.contains(
                 "cargo install cargo-llvm-cov --version \"<< pipeline.parameters.llvm_cov_pin >>\" --locked"
             ),
             "debe instalar la versión pineada de cargo-llvm-cov"
+        );
+    }
+
+    /// `validate-licenses` debe restaurar, descargar y guardar registry.
+    #[test]
+    fn test_validate_licenses_fetches_and_saves_registry() {
+        let cfg = read_ci_config();
+        let section = build_section(&cfg, "validate-licenses");
+        let restore = section
+            .find("- cargo_restore_caches")
+            .expect("validate-licenses debe restaurar cachés");
+        let fetch = section
+            .find("- cargo_fetch")
+            .expect("validate-licenses debe hacer cargo_fetch");
+        let save = section
+            .find("- cargo_save_registry")
+            .expect("validate-licenses debe guardar registry");
+        assert!(
+            restore < fetch && fetch < save,
+            "orden esperado restore → fetch → save: {section}"
         );
     }
 

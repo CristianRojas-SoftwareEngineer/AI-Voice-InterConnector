@@ -317,24 +317,30 @@ commands:
   # inmutable y se reconstruye al bumpear rust_pin. Evita rustup-init (Win/macOS) y el `cargo install
   # cargo-llvm-cov --locked` (test-shared-process) en cada corrida.
   toolchain_restore_cache:
-    description: Restaura ~/.rustup y ~/.cargo/bin por arch + rust_pin + OS
+    description: Restaura ~/.rustup y ~/.cargo/bin por arch + rust_pin + OS + extra
     parameters:
       os:
         type: string
         default: "linux"
+      extra:
+        type: string
+        default: ""
     steps:
       - restore_cache:
           keys:
-            - toolchain-v1-{{ checksum ".cache-root" }}-{{ arch }}-<< parameters.os >>-<< pipeline.parameters.rust_pin >>
+            - toolchain-v1-{{ checksum ".cache-root" }}-{{ arch }}-<< parameters.os >>-<< pipeline.parameters.rust_pin >><< parameters.extra >>
   toolchain_save_cache:
-    description: Guarda ~/.rustup y ~/.cargo/bin (clave inmutable por arch + rust_pin + OS)
+    description: Guarda ~/.rustup y ~/.cargo/bin (clave inmutable por arch + rust_pin + OS + extra)
     parameters:
       os:
         type: string
         default: "linux"
+      extra:
+        type: string
+        default: ""
     steps:
       - save_cache:
-          key: toolchain-v1-{{ checksum ".cache-root" }}-{{ arch }}-<< parameters.os >>-<< pipeline.parameters.rust_pin >>
+          key: toolchain-v1-{{ checksum ".cache-root" }}-{{ arch }}-<< parameters.os >>-<< pipeline.parameters.rust_pin >><< parameters.extra >>
           paths:
             - ~/.rustup
             - ~/.cargo/bin
@@ -912,6 +918,7 @@ jobs:
       - cargo_save_registry
       - toolchain_restore_cache:
           os: linux
+          extra: "-llvm-cov-<< pipeline.parameters.llvm_cov_pin >>"
       - run:
           name: Instalar cargo-llvm-cov
           command: |
@@ -928,6 +935,7 @@ jobs:
             echo "[STEP] Instalar cargo-llvm-cov - FIN"
       - toolchain_save_cache:
           os: linux
+          extra: "-llvm-cov-<< pipeline.parameters.llvm_cov_pin >>"
       - sccache_restore_cache:
           os: linux
           variant: shared
@@ -990,6 +998,8 @@ jobs:
       - cargo_restore_caches:
           os: linux
           variant: xtask
+      - cargo_fetch
+      - cargo_save_registry
       - validate_pins
       - validate_features
       - engine_restore_cache:
