@@ -1220,6 +1220,10 @@ jobs:
     environment:
       # Sin estado incremental: sccache no lo cachea y no debe viajar en la caché de target/.
       CARGO_INCREMENTAL: "0"
+      # Bajo `cargo llvm-cov` los tests heredan un flujo que `avi-term` ve como
+      # terminal y emiten ANSI; nextest captura cada prueba y no. `NO_COLOR`
+      # fija la misma salida sin color en ambos arneses (`style::color_allowed`).
+      NO_COLOR: "1"
     steps:
       # Sin paquetes de sistema: con native-stt y native-translation apagados por
       # defecto, coverage compila la workspace sin los stacks C++, `aws-lc-sys` se

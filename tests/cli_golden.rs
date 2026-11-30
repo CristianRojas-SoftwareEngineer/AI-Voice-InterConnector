@@ -428,6 +428,71 @@ fn fixture(name: &str) -> Value {
         .unwrap_or_else(|e| panic!("fixture {} no es JSON válido: {}", name, e))
 }
 
+/// Texto del aviso que `avi-lifecycle` emite cuando el proceso corre elevado en
+/// Windows. Depende de la cuenta que ejecuta la prueba —el CI de Windows corre
+/// elevado— y no forma parte de lo que describe ninguna fixture, así que los
+/// helpers de captura lo descartan antes de devolver la salida.
+const ADMINISTRATOR_WARNING: &str = "privilegios de administrador";
+
+/// Quita del envelope el aviso de privilegios de administrador. Solo actúa si el
+/// aviso estaba: entonces, si el array queda vacío, retira la clave, porque el
+/// envelope que nunca lo emitió no la declara y su fixture tampoco.
+fn drop_administrator_warnings(envelope: &mut Value) {
+    let Some(object) = envelope.as_object_mut() else {
+        return;
+    };
+    let mut emptied = false;
+    if let Some(Value::Array(warnings)) = object.get_mut("warnings") {
+        let before = warnings.len();
+        warnings.retain(|warning| {
+            !warning
+                .as_str()
+                .is_some_and(|text| text.contains(ADMINISTRATOR_WARNING))
+        });
+        emptied = warnings.is_empty() && warnings.len() != before;
+    }
+    if emptied {
+        object.remove("warnings");
+    }
+}
+
+/// Quita del `stderr` capturado las líneas del aviso de privilegios de
+/// administrador, conservando el resto del texto y sus terminadores.
+fn drop_administrator_warning_lines(text: &mut String) {
+    if !text.contains(ADMINISTRATOR_WARNING) {
+        return;
+    }
+    *text = text
+        .split_inclusive('\n')
+        .filter(|line| !line.contains(ADMINISTRATOR_WARNING))
+        .collect();
+}
+
+#[test]
+fn administrator_warning_leaves_the_rest_of_the_envelope_and_stderr_intact() {
+    let warning =
+        format!("ai-voice-interconnector se está ejecutando con {ADMINISTRATOR_WARNING}.");
+    let mut with_others = serde_json::json!({ "warnings": [warning.clone(), "otro aviso"] });
+    drop_administrator_warnings(&mut with_others);
+    assert_eq!(
+        with_others,
+        serde_json::json!({ "warnings": ["otro aviso"] })
+    );
+
+    let mut only_warning = serde_json::json!({ "warnings": [warning] });
+    drop_administrator_warnings(&mut only_warning);
+    assert!(only_warning.get("warnings").is_none());
+
+    let mut untouched = serde_json::json!({ "warnings": [] });
+    drop_administrator_warnings(&mut untouched);
+    assert_eq!(untouched, serde_json::json!({ "warnings": [] }));
+
+    let mut stderr =
+        String::from("Cabecera\n  Aviso: uno con privilegios de administrador.\nHecho\n");
+    drop_administrator_warning_lines(&mut stderr);
+    assert_eq!(stderr, "Cabecera\nHecho\n");
+}
+
 /// Quita del envelope los instantes (`total_ms` y los `start_ms`/`end_ms` de cada
 /// etapa), que cambian en cada ejecución, y conserva la forma: identificadores de
 /// etapa, fases y desenlaces. Es lo que se compara contra una fixture cuyo comando
@@ -565,8 +630,9 @@ fn run_json_env(args: &[&str], envs: &[(&str, &str)]) -> (i32, Value) {
     let code = status
         .code()
         .expect("el proceso debe terminar con un código");
-    let json: Value = serde_json::from_str(stdout.trim())
+    let mut json: Value = serde_json::from_str(stdout.trim())
         .unwrap_or_else(|e| panic!("stdout no es JSON válido ({}): {:?}", e, stdout));
+    drop_administrator_warnings(&mut json);
     milestone(&format!(
         "run_json_env: `{}` → exit {} en {} ms",
         args.join(" "),
@@ -625,6 +691,7 @@ fn run_capture(args: &[&str], envs: &[(&str, &str)]) -> (i32, String, String) {
     let code = status
         .code()
         .expect("el proceso debe terminar con un código");
+    drop_administrator_warning_lines(&mut stderr);
     (code, stdout, stderr)
 }
 
@@ -2690,18 +2757,6 @@ fn cleanup_dry_run_matches_fixture() {
     {
         let path = normalize(entry["path"].as_str().expect("ruta en texto"));
         entry["path"] = Value::String(path);
-    }
-    // El aviso de privilegios de administrador depende del entorno que ejecuta la
-    // prueba (el CI de Windows corre elevado) y no forma parte del plan de limpieza.
-    if let Some(warnings) = actual
-        .get_mut("warnings")
-        .and_then(|value| value.as_array_mut())
-    {
-        warnings.retain(|warning| {
-            !warning
-                .as_str()
-                .is_some_and(|text| text.contains("privilegios de administrador"))
-        });
     }
     assert_eq!(actual, fixture("cli_cleanup_dry_run.json"));
 }
