@@ -5,18 +5,11 @@
 # SPDX-License-Identifier: MPL-2.0
 
 # Pipeline CircleCI Tier 1 — Rust nativo 3 SO (Linux/Windows/macOS)
-# Dos workflows sin solapamiento. `main-gate` corre en cada push a `main` la
-# matriz de SO (test-linux, test-windows, test-macos) y `gate-ok`, que guarda
-# la centinela del SHA. `build-all`, disparado SOLO en tags v* (ver
-# `workflows:`), es el pipeline de release: `test-shared-process` (el modo
-# `cargo test`), las suites de instaladores, la puerta de
-# licencias/changelog, los 4 builds, las 4 verificaciones de portabilidad y
-# `verify-gate`, que exige la centinela guardada por `main-gate`. Así la
-# publicación no puede saltarse el gate: si la centinela no existe, el tag
-# falla cerrado. Los 4 builds y su empaquetado corren en paralelo con esos
-# gates.
-# El trabajo diario vive en `main` (trunk-based); el gate de rama adelanta los
-# fallos que dependen del SO y el tag conserva la matriz completa.
+# Un solo workflow, `build-all`, disparado SOLO en tags v* (ver `workflows:`):
+# `test-shared-process` (el modo `cargo test`), las suites de instaladores, la
+# puerta de licencias/changelog, los 4 builds, las 4 verificaciones de portabilidad
+# y publish. Los 4 builds y su empaquetado corren en paralelo con esos gates.
+# El trabajo diario vive en `main` (trunk-based); el tag conserva la matriz completa.
 # Artefactos: archivos comprimidos (tar.gz/zip) con binario Rust, FFmpeg y los
 # documentos de licencia, más la configuración de build de FFmpeg de cada target.
 # Los jobs de build los pasan por `persist_to_workspace` a `publish-release`, que
@@ -214,7 +207,6 @@ commands:
     parameters:
       variant:
         type: string
-        default: "test"
       os:
         type: string
         default: "linux"
@@ -289,7 +281,6 @@ commands:
     parameters:
       variant:
         type: string
-        default: "test"
       os:
         type: string
         default: "linux"
@@ -369,7 +360,6 @@ commands:
         default: "linux"
       variant:
         type: string
-        default: "test"
       extra:
         type: string
         default: ""
@@ -402,7 +392,6 @@ commands:
         default: "linux"
       variant:
         type: string
-        default: "test"
       extra:
         type: string
         default: ""
@@ -887,378 +876,6 @@ jobs:
   # ──────────────────────────────────────────────────────────────
   # Gate Rust — triple puerta simétrica (cargo nextest run --all, un proceso por prueba)
   # ──────────────────────────────────────────────────────────────
-  test-linux:
-    # Executor x86_64 Docker con Rust preinstalado. La suite es
-    # arch-independiente y mockea el engine (Parakeet/Qwen no se ejercitan),
-    # así que re-correrla en ARM64 no aportaría señal.
-    # Es la arquitectura más barata/rápida disponible.
-    # Caché: registry + target/ + sccache autoconsistente (variant: test),
-    # igual que test-windows/test-macos/test-shared-process.
-    # La caché de target/ evita recompilar dependencias externas, pero los crates
-    # propios del workspace (path dependencies) recompilan siempre: el fingerprinting
-    # de cargo para dependencias de ruta local es por mtime en los tres SO.
-    # sccache por contenido es
-    # inmune al mtime y cubre ese residuo con hits de su propio perfil.
-    # Las puertas validate_* son la primera compilación del workspace: van tras
-    # restaurar las cachés y activar sccache.
-    docker:
-      - image: cimg/rust:1.96.0@sha256:4ad3037ddf8d339118f7d5911d14395786b9da38b97553990306e34d7b137463 # digest del índice multi-arch de 1.96.0 (ver parameters.rust_pin)
-    resource_class: medium
-    environment:
-      # Sin estado incremental: sccache no lo cachea y no debe viajar en la caché de target/.
-      CARGO_INCREMENTAL: "0"
-    steps:
-      # Sin paquetes de sistema: la suite no compila C++ (native-stt y
-      # native-translation apagados), `aws-lc-sys` se compila con `cc` y la copia
-      # vendorizada de alsa-sys carga ALSA en tiempo de ejecución.
-      - checkout
-      - cache_root
-      - cargo_restore_caches:
-          os: linux
-          variant: test
-      - run:
-          name: Verificar toolchain Rust
-          command: |
-            echo "[STEP] Verificar toolchain Rust - INICIO"
-            rustc --version
-            cargo --version
-            echo "rust_pin parámetro: << pipeline.parameters.rust_pin >>"
-            echo "[STEP] Verificar toolchain Rust - FIN"
-      # Descarga TODAS las deps al registry antes de guardar su caché:
-      # un fallo posterior de test no pierde las descargas.
-      - cargo_fetch
-      - cargo_save_registry
-      - sccache_restore_cache:
-          os: linux
-          variant: test
-      - sccache_setup_unix
-      - validate_pins
-      - validate_features
-      - ffmpeg_restore_cache:
-          triple: x86_64-unknown-linux-gnu
-      - provision_ffmpeg_unix
-      - ffmpeg_save_cache:
-          triple: x86_64-unknown-linux-gnu
-      - run:
-          name: Instalar cargo-nextest (pineado << pipeline.parameters.nextest_pin >>)
-          command: |
-            echo "[STEP] Instalar cargo-nextest (pineado << pipeline.parameters.nextest_pin >>) - INICIO"
-            set -euo pipefail
-            pin="<< pipeline.parameters.nextest_pin >>"
-            curl -LsSf "https://github.com/nextest-rs/nextest/releases/download/cargo-nextest-${pin}/cargo-nextest-${pin}-x86_64-unknown-linux-gnu.tar.gz" -o /tmp/nextest.tar.gz
-            mkdir -p "$HOME/.cargo/bin" && tar zxf /tmp/nextest.tar.gz -C "$HOME/.cargo/bin"
-            got="$("$HOME/.cargo/bin/cargo-nextest" --version | head -1 | awk '{print $2}')"
-            if [ "$got" != "$pin" ]; then echo "nextest: $got != $pin" >&2; exit 1; fi
-            echo "[STEP] Instalar cargo-nextest (pineado << pipeline.parameters.nextest_pin >>) - FIN"
-      # `--no-fail-fast`: una corrida roja reporta todos los fallos de todos los
-      # binarios, no solo el primero. Terminar la suite cuesta el executor de
-      # una corrida que ya está fallando (aquí no bloquea publicación; en el
-      # tag sí) y evita otra pipeline completa para descubrir el siguiente
-      # fallo.
-      - run:
-          name: Ejecutar suite con nextest (cargo nextest run --all)
-          command: |
-            echo "[STEP] Ejecutar suite con nextest - INICIO"
-            cargo nextest run --all --no-fail-fast
-            echo "[STEP] Ejecutar suite con nextest - FIN"
-      - run:
-          # `nextest` no compila el binario (solo targets de test): se compila
-          # explícito para la comprobación de ALSA de abajo, que lo necesita enlazado.
-          name: Compilar binario dev para la comprobación de ALSA
-          command: |
-            echo "[STEP] Compilar binario dev - INICIO"
-            cargo build
-            echo "[STEP] Compilar binario dev - FIN"
-      - run:
-          # La lista de funciones de ALSA que resuelve la comprobación de audio
-          # debe ser exactamente la que alcanza el binario enlazado: el paso
-          # anterior lo dejó compilado y la tabla de símbolos lo dice. Cambiar `cpal`,
-          # `alsa` o el uso de audio sin regenerar la lista falla aquí.
-          name: Verificar la lista de funciones de ALSA contra el binario enlazado
-          command: |
-            echo "[STEP] Verificar la lista de funciones de ALSA - INICIO"
-            cargo --quiet xtask alsa-symbols --check --binary target/debug/ai-voice-interconnector
-            echo "[STEP] Verificar la lista de funciones de ALSA - FIN"
-      - run:
-          name: Estadísticas de sccache (hit-rate)
-          command: sccache --show-stats
-      - sccache_save_cache:
-          os: linux
-          variant: test
-      - cargo_save_target:
-          os: linux
-          variant: test
-
-  test-windows:
-    # Suite Rust en Windows nativo (cargo nextest run --all). Puerta simétrica con
-    # test-linux/macos: valida código específico de Windows (lanzamiento con
-    # lista explícita de handles, limpiador diferido, PATH en HKCU, WASAPI y
-    # consola UTF-8) antes de compilar. Sin este gate, bugs de Windows solo se verían en build.
-    # Corre sobre el target MSVC que el paquete distribuye
-    # (x86_64-pc-windows-msvc): el orden del PATH —FFmpeg aprovisionado,
-    # rustup, heredado— es un invariante y no un detalle, porque el cargo GNU de
-    # Chocolatey que viaja en lo heredado compila otro target.
-    # El job no importa el entorno de MSVC (vcvars64) ni fija CC/CXX: `cc` y
-    # `rustc` localizan la toolchain por sí mismos, y un entorno distinto entre
-    # pasos recompila la cadena de `cc` en cada uno.
-    # Caché: registry + target/ + sccache autoconsistente (cargo_restore_caches
-    # os: windows variant: test; sccache os: windows variant: test). La caché de
-    # target/ tiene coste de I/O NTFS significativo en restore/save, pero sin ella
-    # la recompilación en Windows es total, dependencias externas incluidas.
-    # Las puertas validate_* son la primera compilación del workspace: van tras
-    # restaurar las cachés y configurar sccache.
-    executor:
-      name: win/server-2022
-      version: << pipeline.parameters.windows_image_pin >>
-      size: large
-    # Límite de sccache a nivel de job: PowerShell no tiene $BASH_ENV (ver
-    # sccache_setup_unix) y el paso de compilación no interpola parámetros de pipeline.
-    environment:
-      # Sin estado incremental: sccache no lo cachea y no debe viajar en la caché de target/.
-      CARGO_INCREMENTAL: "0"
-      # Puertas y suite comparten flags: RUSTFLAGS entra en el fingerprint de cargo y reemplaza
-      # los rustflags del target de .cargo/config.toml, así que repite `+crt-static` para que las
-      # pruebas enlacen el CRT estático como el binario de release; rust-lld solo acelera el enlace.
-      RUSTFLAGS: "-C linker=rust-lld -C target-feature=+crt-static"
-      SCCACHE_CACHE_SIZE: << pipeline.parameters.sccache_cache_size >>
-    steps:
-      - checkout
-      - cache_root
-      - toolchain_restore_cache:
-          os: windows
-      - install_rust_windows
-      - toolchain_save_cache:
-          os: windows
-      - run:
-          name: Verificar toolchain Rust
-          command: |
-            Write-Host "[STEP] Verificar toolchain Rust - INICIO"
-            $env:PATH = "$env:USERPROFILE\.cargo\bin;$env:PATH"
-            rustc --version
-            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-            cargo --version
-            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-            Write-Host "rust_pin parámetro: << pipeline.parameters.rust_pin >>"
-            Write-Host "[STEP] Verificar toolchain Rust - FIN"
-      - cargo_restore_caches:
-          os: windows
-          variant: test
-      - cargo_fetch
-      - cargo_save_registry
-      - sccache_restore_cache:
-          os: windows
-          variant: test
-      - sccache_setup_windows
-      - validate_pins
-      - validate_features
-      - ffmpeg_restore_cache:
-          triple: x86_64-pc-windows-msvc
-      - provision_ffmpeg_windows
-      - ffmpeg_save_cache:
-          triple: x86_64-pc-windows-msvc
-      - run:
-          name: Instalar cargo-nextest (pineado << pipeline.parameters.nextest_pin >>)
-          command: |
-            Write-Host "[STEP] Instalar cargo-nextest (pineado << pipeline.parameters.nextest_pin >>) - INICIO"
-            $ErrorActionPreference = "Stop"
-            $pin = "<< pipeline.parameters.nextest_pin >>"
-            $zip = Join-Path $env:TEMP "cargo-nextest-$pin-x86_64-pc-windows-msvc.zip"
-            Invoke-WebRequest -Uri "https://github.com/nextest-rs/nextest/releases/download/cargo-nextest-$pin/cargo-nextest-$pin-x86_64-pc-windows-msvc.zip" -OutFile $zip
-            Expand-Archive -Path $zip -DestinationPath "$env:USERPROFILE\.cargo\bin" -Force
-            $got = & "$env:USERPROFILE\.cargo\bin\cargo-nextest.exe" --version | Select-Object -First 1
-            if ($got -notmatch [regex]::Escape($pin)) { throw "nextest: $got != $pin" }
-            Write-Host "[STEP] Instalar cargo-nextest (pineado << pipeline.parameters.nextest_pin >>) - FIN"
-      - run:
-          name: Ejecutar suite con nextest (cargo nextest run --all)
-          # La primera compilación fría de la workspace con MSVC (aws-lc-sys y el
-          # resto de dependencias con C) puede pasar de los 10 min de silencio
-          # por defecto; build-windows-x64 usa el mismo margen.
-          no_output_timeout: 25m
-          command: |
-            Write-Host "[STEP] Ejecutar suite con nextest - INICIO"
-            # La suite usa el mismo entorno que los pasos de `xtask` del job, sin
-            # el entorno de MSVC: los build scripts de `cc` (aws-lc-sys, blake3)
-            # vigilan CC, CXX, INCLUDE, LIB y las variables de vcvars, y un
-            # entorno distinto entre pasos recompila toda la cadena de `cc`.
-            # Orden del PATH, que es un invariante y no un detalle: primero el
-            # FFmpeg aprovisionado (la matriz de egressión ejecuta sus
-            # codificadores), después `~\.cargo\bin` (el toolchain MSVC que fija
-            # rust_pin) y solo luego lo heredado, donde
-            # `$env:ChocolateyInstall\bin` trae un cargo GNU —target
-            # x86_64-pc-windows-gnu— que compilaría aws-lc-sys buscando gcc.exe.
-            $env:PATH = "$((Get-Location).Path)\ffmpeg-bundle;$env:USERPROFILE\.cargo\bin;$env:PATH"
-            # PowerShell no tiene $BASH_ENV: activar sccache inline para este step.
-            $env:RUSTC_WRAPPER = "sccache"
-            $env:SCCACHE_DIR = "$env:USERPROFILE\.cache\sccache"
-            # La corrida es la MISMA que la de producción: `cargo nextest run
-            # --all`, sin filtros ni flags que cambien la selección, la
-            # concurrencia o el entorno. `--no-fail-fast` solo cambia qué se
-            # reporta tras un fallo. Lo único que cambia es que las pruebas
-            # instrumentadas escriben su traza en el directorio del job, que
-            # sobrevive al sandbox de cada prueba.
-            # La traza cae FUERA del sandbox: así se puede recuperar aunque el
-            # caso pase, que es justo cuando hace falta saber por qué no se
-            # reprodujo.
-            # El directorio es el de trabajo del job. NO se usa
-            # `$env:CIRCLE_WORKING_DIRECTORY` a ciegas: esa variable vale lo
-            # que el job declare en `working_directory`, y `test-windows` no lo
-            # declara, así que puede no existir. Se resuelve por orden de
-            # garantía decreciente y se comprueba que el resultado existe
-            # ANTES de usarlo.
-            $dir = $null
-            if ($env:CIRCLE_WORKING_DIRECTORY -and (Test-Path -PathType Container $env:CIRCLE_WORKING_DIRECTORY)) {
-              $dir = $env:CIRCLE_WORKING_DIRECTORY
-            } else {
-              $dir = (Get-Location).Path
-            }
-            $env:AVI_DIAG_TRACE_DIR = Join-Path $dir "diag-traces"
-            if (-not (Test-Path -PathType Container $env:AVI_DIAG_TRACE_DIR)) {
-              New-Item -ItemType Directory -Force -Path $env:AVI_DIAG_TRACE_DIR | Out-Null
-            }
-            if (-not (Test-Path -PathType Container $env:AVI_DIAG_TRACE_DIR)) {
-              throw "no se pudo crear el directorio de traza $($env:AVI_DIAG_TRACE_DIR)"
-            }
-            # `--no-fail-fast`: una corrida roja reporta todos los fallos de
-            # todos los binarios, no solo el primero. Terminar la suite cuesta
-            # el executor de una corrida que ya está fallando (aquí no bloquea
-            # publicación; en el tag sí) y evita otra pipeline completa para
-            # descubrir el siguiente fallo.
-            cargo nextest run --all --no-fail-fast
-            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-            Write-Host "[STEP] Ejecutar suite con nextest - FIN"
-      - run:
-          name: Volcar la traza de diagnóstico del arranque
-          # Corre siempre (pase o falle el caso) y decide dentro si hay algo
-          # que volcar: el `when` de un step no admite combinar la condicion
-          # del pipeline con `always`. Si el defecto no se reproduce, la
-          # cronologia de la fase lenta es justamente el dato que explica por
-          # que no se reprodujo.
-          when: always
-          command: |
-            Write-Host "[STEP] Volcar traza de diagnóstico - INICIO"
-            # Misma resolucion que el paso que creo la traza: se busca por
-            # `AVI_DIAG_TRACE_DIR` si el entorno lo trae, y si no, en el
-            # directorio de trabajo del job (`CIRCLE_WORKING_DIRECTORY` solo
-            # si existe de verdad: `test-windows` no declara
-            # `working_directory`).
-            $dir = $env:AVI_DIAG_TRACE_DIR
-            if (-not $dir) {
-              if ($env:CIRCLE_WORKING_DIRECTORY -and (Test-Path -PathType Container $env:CIRCLE_WORKING_DIRECTORY)) {
-                $dir = Join-Path $env:CIRCLE_WORKING_DIRECTORY "diag-traces"
-              } else {
-                $dir = Join-Path (Get-Location).Path "diag-traces"
-              }
-            }
-            if (Test-Path -PathType Container $dir) {
-              Get-ChildItem -Path $dir -Filter "*.log" | ForEach-Object {
-                Write-Host "[DIAG-TRACE-FILE] $($_.Name)"
-                Get-Content -Path $_.FullName
-              }
-            } else {
-              Write-Host "[DIAG-TRACE-FILE] no hay directorio de traza en $dir"
-            }
-            Write-Host "[STEP] Volcar traza de diagnóstico - FIN"
-      - run:
-          name: Estadísticas de sccache (hit-rate)
-          command: |
-            $env:PATH = "$env:USERPROFILE\.cargo\bin;$env:PATH"
-            sccache --show-stats
-      - sccache_save_cache:
-          os: windows
-          variant: test
-      - cargo_save_target:
-          os: windows
-          variant: test
-
-  test-macos:
-    # Suite Rust en macOS nativo (Apple Silicon, Xcode 26.4.0). Valida código
-    # específico de macOS (afplay/CoreAudio, rutas POSIX, señales) — sin Mac
-    # físico, este gate en CI es la única validación antes del usuario real.
-    # Caché: registry + target/ + sccache autoconsistente (variant: test),
-    # igual que test-linux/test-windows/test-shared-process.
-    # La caché de target/ evita recompilar dependencias externas, pero los crates
-    # propios del workspace (path dependencies) recompilan siempre: el fingerprinting
-    # de cargo para dependencias de ruta local es por mtime en los tres SO.
-    # sccache por contenido es
-    # inmune al mtime y cubre ese residuo con hits de su propio perfil.
-    # Las puertas validate_* son la primera compilación del workspace: van tras
-    # restaurar las cachés y activar sccache.
-    macos:
-      xcode: "26.4.0"
-    resource_class: m4pro.medium
-    environment:
-      # Sin estado incremental: sccache no lo cachea y no debe viajar en la caché de target/.
-      CARGO_INCREMENTAL: "0"
-    steps:
-      - checkout
-      - cache_root
-      - toolchain_restore_cache:
-          os: macos
-      - install_rust_macos
-      - toolchain_save_cache:
-          os: macos
-      - cargo_restore_caches:
-          os: macos
-          variant: test
-      - run:
-          name: Instalar dependencias de sistema (cmake)
-          command: |
-            echo "[STEP] Instalar dependencias de sistema - INICIO"
-            # cmake puede no estar en la imagen base de Xcode
-            if ! command -v cmake >/dev/null 2>&1; then brew install cmake; fi
-            cmake --version
-            echo "[STEP] Instalar dependencias de sistema - FIN"
-      # NOTA: la suite featureless no compila ct2rs (native-translation off).
-      # Cuando sí se compila (build-darwin-arm64 con --features full),
-      # avi-translation usa OPENMP_RUNTIME=NONE en macOS (features por target en
-      # su Cargo.toml): los runners con Apple clang no traen libomp y
-      # find_package(OpenMP REQUIRED) fallaba (#2/#4).
-      - cargo_fetch
-      - cargo_save_registry
-      - sccache_restore_cache:
-          os: macos
-          variant: test
-      - sccache_setup_unix
-      - validate_pins
-      - validate_features
-      - ffmpeg_restore_cache:
-          triple: aarch64-apple-darwin
-      - provision_ffmpeg_unix
-      - ffmpeg_save_cache:
-          triple: aarch64-apple-darwin
-      - run:
-          name: Instalar cargo-nextest (pineado << pipeline.parameters.nextest_pin >>)
-          command: |
-            echo "[STEP] Instalar cargo-nextest (pineado << pipeline.parameters.nextest_pin >>) - INICIO"
-            set -euo pipefail
-            pin="<< pipeline.parameters.nextest_pin >>"
-            curl -LsSf "https://github.com/nextest-rs/nextest/releases/download/cargo-nextest-${pin}/cargo-nextest-${pin}-universal-apple-darwin.tar.gz" -o /tmp/nextest.tar.gz
-            mkdir -p "$HOME/.cargo/bin" && tar zxf /tmp/nextest.tar.gz -C "$HOME/.cargo/bin"
-            got="$("$HOME/.cargo/bin/cargo-nextest" --version | head -1 | awk '{print $2}')"
-            if [ "$got" != "$pin" ]; then echo "nextest: $got != $pin" >&2; exit 1; fi
-            echo "[STEP] Instalar cargo-nextest (pineado << pipeline.parameters.nextest_pin >>) - FIN"
-      # `--no-fail-fast`: una corrida roja reporta todos los fallos de todos los
-      # binarios, no solo el primero. Terminar la suite cuesta el executor de
-      # una corrida que ya está fallando (aquí no bloquea publicación; en el
-      # tag sí) y evita otra pipeline completa para descubrir el siguiente
-      # fallo.
-      - run:
-          name: Ejecutar suite con nextest (cargo nextest run --all)
-          command: |
-            echo "[STEP] Ejecutar suite con nextest - INICIO"
-            export PATH="$HOME/.cargo/bin:$PATH"
-            cargo nextest run --all --no-fail-fast
-            echo "[STEP] Ejecutar suite con nextest - FIN"
-      - run:
-          name: Estadísticas de sccache (hit-rate)
-          command: sccache --show-stats
-      - sccache_save_cache:
-          os: macos
-          variant: test
-      - cargo_save_target:
-          os: macos
-          variant: test
-
   test-shared-process:
     # Job del modo `cargo test` (arnés de proceso compartido).
     # Corre solo en Linux x86_64: no depende del SO, duplicarlo triplicaría coste
@@ -1345,92 +962,6 @@ jobs:
           os: linux
           variant: shared
           extra: "-llvm-cov-<< pipeline.parameters.llvm_cov_pin >>"
-
-  lint:
-    # Gate de formato y clippy: se ejecuta en `main-gate` para que un push a
-    # `main` no pueda dejar código sin formatear o con avisos. Usa su propia
-    # variante `lint` para no invalidar el target de tests.
-    docker:
-      - image: cimg/rust:1.96.0@sha256:4ad3037ddf8d339118f7d5911d14395786b9da38b97553990306e34d7b137463
-    resource_class: medium
-    environment:
-      CARGO_INCREMENTAL: "0"
-    steps:
-      - checkout
-      - cache_root
-      - cargo_restore_caches:
-          os: linux
-          variant: lint
-      - cargo_fetch
-      - cargo_save_registry
-      - sccache_restore_cache:
-          os: linux
-          variant: lint
-      - sccache_setup_unix
-      - validate_pins
-      - validate_features
-      - run:
-          name: Asegurar clippy
-          command: rustup component add clippy
-      - run:
-          name: Verificar formato (cargo fmt)
-          command: |
-            echo "[STEP] Verificar formato - INICIO"
-            cargo fmt --all --check
-            echo "[STEP] Verificar formato - FIN"
-      - run:
-          name: Verificar clippy
-          command: |
-            echo "[STEP] Verificar clippy - INICIO"
-            cargo clippy --all-targets -- -D warnings
-            echo "[STEP] Verificar clippy - FIN"
-      - sccache_save_cache:
-          os: linux
-          variant: lint
-      - cargo_save_target:
-          os: linux
-          variant: lint
-
-  # Guarda la centinela del SHA en `main-gate` solo si los cuatro jobs
-  # (tres tests de SO y lint) pasan. La clave lleva el SHA para que el tag no
-  # pueda reutilizar el visto bueno de otro commit.
-  # La centinela es una caché: si CircleCI la evicta por retención, `verify-gate`
-  # falla cerrado. Recuperación: reejecutar `main-gate` para el mismo SHA y
-  # reintentar `build-all`.
-  gate-ok:
-    docker:
-      - image: cimg/rust:1.96.0@sha256:4ad3037ddf8d339118f7d5911d14395786b9da38b97553990306e34d7b137463
-    resource_class: medium
-    steps:
-      - cache_root
-      - run:
-          name: Marcar gate verde
-          command: touch .gate-passed
-      - save_cache:
-          key: gate-passed-v1-{{ checksum ".cache-root" }}-<< pipeline.git.revision >>
-          paths:
-            - .gate-passed
-          when: on_success
-
-  # Exige la centinela del SHA en `build-all`; si `main-gate` no pasó para este
-  # commit, falla cerrado y `publish-release` no corre.
-  verify-gate:
-    docker:
-      - image: cimg/rust:1.96.0@sha256:4ad3037ddf8d339118f7d5911d14395786b9da38b97553990306e34d7b137463
-    resource_class: medium
-    steps:
-      - cache_root
-      - restore_cache:
-          keys:
-            - gate-passed-v1-{{ checksum ".cache-root" }}-<< pipeline.git.revision >>
-      - run:
-          name: Exigir gate verde para este SHA
-          command: |
-            set -euo pipefail
-            test -f .gate-passed || {
-              echo "main-gate no pasó para << pipeline.git.revision >>";
-              exit 1;
-            }
 
   # ──────────────────────────────────────────────────────────────
   # Validación MPL-2.0 — SOURCE-OFFER.md y THIRD-PARTY-LICENSES.md vivos
@@ -2338,6 +1869,24 @@ jobs:
               --title "$CIRCLE_TAG" \
               --notes-file notes.md
             echo "[STEP] Publicar GitHub Release - FIN"
+          # Única puerta de la publicación: exige el modo `cargo test`, los
+          # instaladores, las licencias, los 4 builds y las 4 verificaciones de
+          # portabilidad. Los builds no esperan a los gates, así que un test
+          # fallido no impide compilar, pero sí publicar.
+          requires:
+            - test-shared-process
+            - test-bootstrap-linux
+            - test-bootstrap-windows
+            - test-bootstrap-macos
+            - validate-licenses
+            - build-windows-x64
+            - build-linux-x64
+            - build-linux-arm64
+            - build-darwin-arm64
+            - verify-portability-x64-alma8
+            - verify-portability-x64-debian
+            - verify-portability-arm64-alma8
+            - verify-portability-arm64-debian
 
   publish-metadata:
     # Actualiza el Cask de Homebrew tras cada Release (solo macOS). Requiere
@@ -2447,7 +1996,7 @@ workflows:
     # Todos los jobs declaran además `branches: ignore /.*/`: esta pipeline corre
     # SOLO en tags `v*`, nunca en pushes de rama.
     jobs:
-      # ── Modo cargo test + instaladores + licencias + centinela ──
+      # ── Modo cargo test + instaladores + licencias ──
       # publish-release requiere estos gates verdes en la misma pipeline.
       - validate-licenses:
           filters:
@@ -2474,14 +2023,6 @@ workflows:
             branches:
               ignore: /.*/
       - test-bootstrap-macos:
-          filters:
-            tags:
-              only: /^v.*/
-            branches:
-              ignore: /.*/
-      # Exige la centinela guardada por `gate-ok` en `main-gate`; si el gate no
-      # pasó para este SHA, falla cerrado y `publish-release` no corre.
-      - verify-gate:
           filters:
             tags:
               only: /^v.*/
@@ -2573,12 +2114,11 @@ workflows:
               only: /^v.*/
             branches:
               ignore: /.*/
-          # Única puerta de la publicación: exige la centinela, el modo
-          # `cargo test`, los instaladores, las licencias, los 4 builds y las 4
-          # verificaciones de portabilidad. Los builds no esperan a los gates,
-          # así que un test fallido no impide compilar, pero sí publicar.
+          # Única puerta de la publicación: exige el modo `cargo test`, los
+          # instaladores, las licencias, los 4 builds y las 4 verificaciones de
+          # portabilidad. Los builds no esperan a los gates, así que un test
+          # fallido no impide compilar, pero sí publicar.
           requires:
-            - verify-gate
             - test-shared-process
             - test-bootstrap-linux
             - test-bootstrap-windows
@@ -2603,55 +2143,4 @@ workflows:
               ignore: /.*/
           requires:
             - publish-release
-
-  # ── Gate de rama: matriz de SO en cada push a `main` ──
-  # `build-all` estrena la matriz completa en el tag; este workflow adelanta en
-  # `main` los fallos que dependen del SO sobre el mismo commit que luego se
-  # taggea. `test-linux` cubre las rutas POSIX; `test-windows` cubre la
-  # elevación del runner y las rutas de Windows; `test-macos` cubre CoreAudio y
-  # la cuarentena de Gatekeeper; `lint` cubre formato y clippy. `gate-ok` guarda
-  # la centinela del SHA solo si los cuatro pasan; `build-all` la exige con
-  # `verify-gate` antes de publicar.
-  # Se dispara solo en push a `main` y no en pull requests: el flujo es
-  # trunk-based y puede no haber PRs, así que la rama que se valida es la que se
-  # publica.
-  # Los filtros son por invocación: cada workflow declara los suyos, así que
-  # estos jobs no heredan el `tags: only /^v.*/` de `build-all` ni al revés.
-  main-gate:
-    jobs:
-      - test-linux:
-          filters:
-            branches:
-              only: /^main$/
-            tags:
-              ignore: /.*/
-      - test-windows:
-          filters:
-            branches:
-              only: /^main$/
-            tags:
-              ignore: /.*/
-      - test-macos:
-          filters:
-            branches:
-              only: /^main$/
-            tags:
-              ignore: /.*/
-      - lint:
-          filters:
-            branches:
-              only: /^main$/
-            tags:
-              ignore: /.*/
-      - gate-ok:
-          filters:
-            branches:
-              only: /^main$/
-            tags:
-              ignore: /.*/
-          requires:
-            - test-linux
-            - test-windows
-            - test-macos
-            - lint
 

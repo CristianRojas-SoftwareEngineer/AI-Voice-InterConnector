@@ -2005,7 +2005,6 @@ mod tests {
         assert!(
             expected.iter().any(|n| n.starts_with("test-"))
                 && expected.contains(&"test-shared-process")
-                && expected.contains(&"verify-gate")
                 && expected.contains(&"validate-licenses")
                 && expected
                     .iter()
@@ -2022,94 +2021,6 @@ mod tests {
             publish.len(),
             expected.len(),
             "publish-release solo requiere gates, builds y verificaciones: {publish:?}"
-        );
-    }
-
-    /// `main-gate` ejecuta la matriz de SO y `gate-ok`, y `build-all` no repite
-    /// esos tests: el gate adelanta la señal y el tag exige la centinela.
-    #[test]
-    fn test_main_gate_runs_the_three_suites_and_gate_ok() {
-        let cfg = read_ci_config();
-        let entries = workflow_entries(&cfg, "main-gate");
-        let names: Vec<&str> = entries.iter().map(|(name, _)| name.as_str()).collect();
-        assert_eq!(
-            names,
-            vec![
-                "test-linux",
-                "test-windows",
-                "test-macos",
-                "lint",
-                "gate-ok"
-            ],
-            "main-gate debe tener exactamente los tres tests, lint y gate-ok: {names:?}"
-        );
-        let (_, gate) = entries
-            .iter()
-            .find(|(name, _)| name == "gate-ok")
-            .expect("main-gate debe incluir gate-ok");
-        let gate_names: Vec<&str> = gate.iter().map(String::as_str).collect();
-        assert_eq!(
-            gate_names,
-            vec!["test-linux", "test-windows", "test-macos", "lint"],
-            "gate-ok debe requerir los tres tests de SO y lint: {gate_names:?}"
-        );
-        let build = workflow_entries(&cfg, "build-all");
-        for name in ["test-linux", "test-windows", "test-macos"] {
-            assert!(
-                build.iter().all(|(entry, _)| entry != name),
-                "build-all no debe repetir {name}: lo corre main-gate"
-            );
-        }
-        let (_, publish) = build
-            .iter()
-            .find(|(name, _)| name == "publish-release")
-            .expect("build-all debe incluir publish-release");
-        assert!(
-            publish.iter().any(|r| r == "verify-gate"),
-            "publish-release debe requerir verify-gate: {publish:?}"
-        );
-        assert!(
-            publish.iter().any(|r| r == "test-shared-process"),
-            "publish-release debe requerir test-shared-process: {publish:?}"
-        );
-        let gate_section = build_section(&cfg, "gate-ok");
-        assert!(
-            gate_section.contains(
-                "key: gate-passed-v1-{{ checksum \".cache-root\" }}-<< pipeline.git.revision >>"
-            ),
-            "gate-ok debe guardar la centinela con la clave del SHA"
-        );
-        assert!(
-            gate_section.contains("when: on_success"),
-            "gate-ok debe guardar la centinela solo si el job tiene éxito"
-        );
-        let verify_section = build_section(&cfg, "verify-gate");
-        assert!(
-            verify_section.contains("test -f .gate-passed"),
-            "verify-gate debe exigir el archivo de la centinela"
-        );
-    }
-
-    /// `lint` corre en `main-gate` con variante propia y ejecuta fmt y clippy.
-    #[test]
-    fn test_lint_job_runs_fmt_and_clippy_with_its_own_variant() {
-        let cfg = read_ci_config();
-        let section = build_section(&cfg, "lint");
-        assert!(
-            section.contains("variant: lint"),
-            "lint debe usar la variante lint: {section}"
-        );
-        assert!(
-            section.contains("cargo fmt --all --check"),
-            "lint debe ejecutar cargo fmt"
-        );
-        assert!(
-            section.contains("cargo clippy --all-targets -- -D warnings"),
-            "lint debe ejecutar clippy"
-        );
-        assert!(
-            section.contains("- cargo_save_target:"),
-            "lint debe guardar target"
         );
     }
 
@@ -2177,10 +2088,7 @@ mod tests {
         let tests = &["- provision_ffmpeg_unix", "- provision_ffmpeg_windows"][..];
         let builds = &["name: Compilar y empaquetar bundle con xtask package"][..];
         let jobs = [
-            ("test-linux", tests),
             ("test-shared-process", tests),
-            ("test-macos", tests),
-            ("test-windows", tests),
             ("build-windows-x64", builds),
             ("build-linux-x64", builds),
             ("build-linux-arm64", builds),
@@ -2478,8 +2386,8 @@ mod tests {
         ];
         let jobs = cargo_jobs(&cfg);
         assert!(
-            jobs.len() >= 11,
-            "se esperaban al menos 11 jobs con cargo, hay {}",
+            jobs.len() >= 8,
+            "se esperaban al menos 8 jobs con cargo, hay {}",
             jobs.len()
         );
         for (job, section) in jobs {
@@ -2634,52 +2542,6 @@ mod tests {
             "sccache_restore_cache debe usar clave por prefijo segmentada por variante"
         );
         // Secciones scoping por job (delimitadas por siguiente job header para evitar falso-positivo cross-job)
-        let linux_section = build_section(&cfg, "test-linux");
-        assert!(
-            linux_section.contains("cargo_restore_caches"),
-            "test-linux debe usar cargo_restore_caches (registry + caché de target/)"
-        );
-        assert!(
-            linux_section.contains("variant: test"),
-            "test-linux debe usar variant: test"
-        );
-        assert!(
-            linux_section.contains("cargo_save_target"),
-            "test-linux debe guardar la caché de target/ (cargo_save_target)"
-        );
-        assert!(
-            linux_section.contains("sccache_restore_cache"),
-            "test-linux debe restaurar sccache autoconsistente (variant: test)"
-        );
-        assert!(
-            linux_section.contains("sccache_save_cache"),
-            "test-linux debe guardar sccache (sccache_save_cache)"
-        );
-        let windows_section = build_section(&cfg, "test-windows");
-        assert!(
-            windows_section.contains("cargo_restore_caches"),
-            "test-windows debe usar cargo_restore_caches"
-        );
-        assert!(
-            windows_section.contains("os: windows"),
-            "test-windows debe usar os: windows"
-        );
-        assert!(
-            windows_section.contains("variant: test"),
-            "test-windows debe usar variant: test"
-        );
-        assert!(
-            windows_section.contains("cargo_save_target"),
-            "test-windows debe guardar la caché de target/ (cargo_save_target)"
-        );
-        assert!(
-            windows_section.contains("sccache_restore_cache"),
-            "test-windows debe usar sccache"
-        );
-        assert!(
-            windows_section.contains("sccache_save_cache"),
-            "test-windows debe guardar sccache (sccache_save_cache)"
-        );
         // test-shared-process debe usar cargo_restore_caches con os: linux y variant: shared y guardar la caché de target/
         let shared_section = build_section(&cfg, "test-shared-process");
         assert!(
@@ -2701,28 +2563,6 @@ mod tests {
         assert!(
             shared_section.contains("sccache_save_cache"),
             "test-shared-process debe guardar sccache (sccache_save_cache)"
-        );
-        // test-macos usa cargo_restore_caches (registry + caché de target/) y sccache autoconsistente (variant: test), igual que test-linux
-        let macos_section = build_section(&cfg, "test-macos");
-        assert!(
-            macos_section.contains("cargo_restore_caches"),
-            "test-macos debe usar cargo_restore_caches (registry + caché de target/)"
-        );
-        assert!(
-            macos_section.contains("variant: test"),
-            "test-macos debe usar variant: test"
-        );
-        assert!(
-            macos_section.contains("sccache_restore_cache"),
-            "test-macos debe restaurar sccache autoconsistente (variant: test)"
-        );
-        assert!(
-            macos_section.contains("sccache_save_cache"),
-            "test-macos debe guardar sccache (sccache_save_cache)"
-        );
-        assert!(
-            macos_section.contains("cargo_save_target"),
-            "test-macos debe guardar la caché de target/ (cargo_save_target)"
         );
         // build-* deben usar cargo_restore_caches con la caché de target/ full (heterogéneo con target en build-*).
         // NO deben ejecutar `cargo clean -p ai-voice-interconnector`: sin --release/--profile
@@ -3096,7 +2936,7 @@ mod tests {
                 "{job} debe ejecutar cache_root antes de su primera caché"
             );
         }
-        assert_eq!(jobs_with_cache, 17, "se esperaban los 17 jobs con caché");
+        assert_eq!(jobs_with_cache, 11, "se esperaban los 11 jobs con caché");
         assert!(
             cfg.contains("printf '%s\\n%s\\n' \"$HOME\" \"$(pwd)\" > .cache-root"),
             ".cache-root debe registrar HOME y el directorio de trabajo"
@@ -3147,71 +2987,6 @@ mod tests {
 
     fn indent(l: &str) -> usize {
         l.len() - l.trim_start().len()
-    }
-
-    /// La traza de diagnóstico del arranque es permanente y vive en el job
-    /// ordinario `test-windows`: el volcado debe correr SIEMPRE (pase o falle
-    /// el caso), porque cuando el defecto no se reproduce la cronología de la
-    /// fase lenta es el dato que explica por qué. Y la traza debe caer en el
-    /// directorio del job, no en el sandbox de la prueba: el sandbox se borra
-    /// al terminar el caso, y con ella la evidencia.
-    #[test]
-    fn test_daemon_start_trace_is_dumped_always_in_test_windows() {
-        let cfg = read_ci_config();
-        let windows = build_section(&cfg, "test-windows");
-        assert!(
-            windows.contains("Volcar la traza de diagnóstico del arranque"),
-            "test-windows debe tener el paso que vuelca la traza"
-        );
-        assert!(
-            windows.contains("when: always"),
-            "el volcado de la traza debe correr siempre (pase o falle el caso)"
-        );
-        assert!(
-            windows.contains("AVI_DIAG_TRACE_DIR"),
-            "la traza debe fijarse en un directorio que sobreviva al sandbox"
-        );
-        // La traza vive en el directorio de trabajo del job. `CIRCLE_WORKING_DIRECTORY`
-        // vale lo que el job declare en `working_directory`, y `test-windows` no lo
-        // declara: la variable puede no existir o apuntar a otro sitio, y entonces
-        // la traza se escribiría fuera del directorio de trabajo y el volcado
-        // final no la recogería. La resolución debe caer al directorio de
-        // trabajo actual y comprobar que el directorio existe antes de usarlo.
-        assert!(
-            !windows.contains("working_directory:"),
-            "test-windows no debe declarar working_directory: la resolución de la traza asume que el directorio de trabajo es el actual"
-        );
-        assert!(
-            windows.contains("(Get-Location).Path"),
-            "la traza debe resolverse al directorio de trabajo actual como respaldo"
-        );
-        assert!(
-            windows.contains("Test-Path -PathType Container $env:CIRCLE_WORKING_DIRECTORY"),
-            "CIRCLE_WORKING_DIRECTORY solo se usa si existe de verdad"
-        );
-        // La corrida de la suite no puede cambiar: el defecto depende de la
-        // condición de la corrida completa. `--no-fail-fast` solo cambia qué se
-        // reporta tras un fallo, no qué se selecciona ni cómo se ejecuta.
-        assert!(
-            windows.contains("cargo nextest run --all --no-fail-fast\n"),
-            "la corrida de la suite debe ser la de producción, sin filtros:\n{windows}"
-        );
-    }
-
-    /// `test-windows` compila con un único entorno en todos sus pasos: los build
-    /// scripts de `cc` (aws-lc-sys, blake3) vigilan CC, CXX y las variables que
-    /// fija vcvars64, así que importarlo solo en la suite recompila toda la
-    /// cadena de `cc` entre los pasos de `xtask` y la suite.
-    #[test]
-    fn test_test_windows_compiles_with_one_environment() {
-        let cfg = read_ci_config();
-        let windows = build_section(&cfg, "test-windows");
-        for forbidden in ["vcvars64.bat", "$env:CC", "$env:CXX"] {
-            assert!(
-                !windows.contains(forbidden),
-                "test-windows no debe contener `{forbidden}`: cambiaría el entorno de `cc` entre pasos"
-            );
-        }
     }
 
     /// La instrumentación de diagnóstico es permanente y acotada: solo cuatro

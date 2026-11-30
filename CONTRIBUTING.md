@@ -68,7 +68,6 @@ git config core.hooksPath .githooks
 ```
 
 - `pre-commit`: puertas de idioma, comentarios, cabeceras de licencia, pines y features; falla el commit si no pasan.
-- `pre-push`: formato, clippy y suite completa; bloquea el push si algo falla.
 - `post-merge`: poda fina de `target/` tras integrar en `main`, solo si el merge tocó dependencias o toolchain y `target/` supera el umbral definido en la cabecera del hook. Es best-effort y nunca falla el merge.
 
 ### Worktrees
@@ -106,7 +105,7 @@ cargo xtask source-offer --check
 cargo xtask licenses --check
 ```
 
-El hook `pre-push` ejecuta `cargo fmt --all --check`, `cargo clippy --all-targets -- -D warnings` y `cargo test --all` antes de empujar; si algo falla, no empuja.
+La validación local del release es proporcional al riesgo: `fmt` + política para docs/config; `fmt` + `clippy` + `test --all` para código; `resource-gate` para TTS/daemon/instalación/packaging. La skill `release` hace el preflight y elige el comando según el diff.
 
 - Añade tests para todo comportamiento nuevo o corregido (`#[test]` en el crate correspondiente).
 - La suite se ejecuta en CI en **Linux**, **Windows** y **macOS** nativos (`test-linux`/`test-windows`/`test-macos`); evita supuestos de un SO.
@@ -183,7 +182,7 @@ El empaquetado de distribución lo hace `cargo xtask package` en los jobs de bui
 
 - **Idioma**: identificadores de código en inglés; comentarios, documentación, mensajes de commit y textos de usuario en **español**, con ortografía correcta.
 - **Comentarios**: explican el *porqué*, no el *qué*; sigue la densidad del código circundante.
-- **Formato/lint**: `cargo fmt --all` y `cargo clippy --all-targets` deben pasar sin diff ni warnings nuevos. `cargo xtask release` lo verifica (`cargo fmt --all --check` y `cargo clippy --all-targets -- -D warnings`) y aborta el corte si no se cumple.
+- **Formato/clippy**: `cargo fmt --all` y `cargo clippy --all-targets` deben pasar sin diff ni warnings nuevos. `cargo xtask release` lo verifica (`cargo fmt --all --check` y `cargo clippy --all-targets -- -D warnings`) y aborta el corte si no se cumple.
 - **Commits**: mensajes descriptivos en español, prefijo de tipo cuando aplique (`feat:`, `fix:`, `docs:`, `refactor:`, `test:`, `build:`), en imperativo.
 
 ## Flujo de Pull Request

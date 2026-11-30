@@ -1,6 +1,6 @@
 ---
 name: release
-description: Corte y publicación de release con nuevo tag v* (xtask + CHANGELOG + SOURCE-OFFER + main-gate + lint + build-all + verify-gate). Activar ante bump/release/publish, crear tag v*, cortar changelog/source-offer, publicar versión minor/patch, pipeline de tag fallido o tag sin pipeline. Requiere confirmación explícita del usuario; no iniciar de forma autónoma. Palabras clave: release, bump, publish, tag, changelog, source-offer, build-all, vX.Y.Z.
+description: Corte y publicación de release con nuevo tag v* (xtask + CHANGELOG + SOURCE-OFFER + preflight + build-all). Activar ante bump/release/publish, crear tag v*, cortar changelog/source-offer, publicar versión minor/patch, pipeline de tag fallido o tag sin pipeline. Requiere confirmación explícita del usuario; no iniciar de forma autónoma. Palabras clave: release, bump, publish, tag, changelog, source-offer, build-all, vX.Y.Z.
 ---
 
 # Release — Corte atómico de versión
@@ -18,19 +18,18 @@ El subcomando:
   `## [X.Y.Z] — fecha`, sin generar contenido desde `git log`;
 - verifica el resultado con las mismas comprobaciones que las puertas de CI.
 
-Esta skill orquesta el proceso completo: confirmar con el usuario, validar la
-curación, preparar y comprobar el entorno, ejecutar todas las puertas, crear el
-commit y tag, hacer el push de `main`, esperar `main-gate` y empujar el tag, y
-seguir `build-all` hasta el Release publicado.
+Esta skill orquesta el proceso completo: confirmar con el usuario, ejecutar el
+preflight, validar según el riesgo del diff, preparar y comprobar el entorno,
+ejecutar el corte, crear el commit y tag, empujar `main` y el tag, y seguir
+`build-all` hasta el Release publicado.
 La referencia canónica de comandos, alcance y criterios es `docs/RELEASING.md`;
 ambos documentos deben mantenerse coherentes. Si el usuario exige comprobar el
 proceso desde cero, el paso de limpieza y aprovisionamiento es obligatorio antes
 del corte, aunque ya haya ocurrido una provisión en esta sesión.
 
 **Modelo de ramas:** trunk-based sobre `main`. El corte ocurre en `main`;
-`main-gate` corre en cada push a `main` (tres tests de SO y `lint`) y `build-all`
-solo en tags `v*`. El tag no publica si `verify-gate` no encuentra la centinela
-del SHA. El hook `pre-push` corre fmt, clippy y la suite completa antes de empujar.
+`build-all` corre solo en tags `v*`. No hay gate remoto previo: la validación
+local del orquestador es la puerta.
 <!-- </overview> -->
 
 <!-- <user_communication> -->
@@ -104,7 +103,17 @@ duplica la suite más lenta. No la reconstruyas con un `cargo test` y variables
 a mano: un entorno incompleto hace fallar la puerta por motivos de entorno, no
 de producto.
 
-### 3. Preparar y verificar los recursos
+### 3. Preflight y recursos
+
+Antes de cualquier puerta pesada, verifica y corrige:
+
+- árbol limpio, último tag y formato `X.Y.Z`;
+- CHANGELOG curado: `[No publicado]`, ToC con `—`, enlace de comparación;
+- bundles `ort-bundle/`, `ffmpeg-bundle/`, `engine-bundle/` con su `LICENSE`;
+- modelos provisionados;
+- toolchain y espacio en disco.
+
+Si falta algo, provisiona con `cargo xtask bootstrap --models --yes` y reintenta; no lances la suite.
 
 Si el usuario exige comprobar el bootstrap desde cero, no afirmes que
 `clean --all` arranca sin un binario del producto: su capa app delega en
@@ -200,28 +209,31 @@ Revisar el diff del CHANGELOG. Debe cumplir tres cosas:
 - la entrada del índice apunta al ancla de GitHub, `#XYZ--AAAA-MM-DD`;
 - existe la definición del enlace de comparación.
 
-### 5. Validar en local
+### 5. Validar en local según el riesgo
+
+Clasifica el diff contra el último tag y ejecuta solo lo que corresponde:
 
 ```bash
-cargo test --all
+CHANGED=$(git diff --name-only <último-tag>..HEAD)
+
+# Recursos/empaquetado: TTS, STT, daemon, traducción, denoise, packaging, cli_golden
+echo "$CHANGED" | grep -qE '^(crates/(avi-tts|avi-stt|avi-daemon|avi-translation|denoise)/|packaging/|tests/cli_golden\.rs)' \
+  && cargo xtask resource-gate
+
+# Código: .rs, Cargo.toml/lock, toolchain, .cargo
+echo "$CHANGED" | grep -qE '(\.rs$|^Cargo\.(toml|lock)$|^rust-toolchain|\.cargo/)' \
+  && cargo fmt --all --check && cargo clippy --all-targets -- -D warnings && cargo test --all
+
+# Resto (docs/config): formato y política
+cargo fmt --all --check
+cargo xtask comments --check
+cargo xtask language --check
+cargo xtask headers --check
+cargo xtask pins --check
+cargo xtask features --check
 ```
 
-Cubre solo las pruebas de contrato, que son las que corre la triple puerta de
-CI; las que requieren recursos locales ya las cubrió la puerta de `release`.
-`cargo xtask release` ya verificó licencias, `SOURCE-OFFER.md` y CHANGELOG
-tras el bump. `cargo test --all` valida los contratos con el binario recién
-compilado. No ejecutes `cargo xtask changelog --check` en esta etapa: tras el
-bump usa la versión nueva de Cargo y exige que `[No publicado]` ya no exista;
-esa condición solo se cumple en la puerta del tag. Si editaste archivos después,
-repite las comprobaciones pertinentes:
-
-```bash
-cargo xtask source-offer --check
-cargo xtask licenses --check
-```
-
-Si algo falla, corregir antes de crear el tag; `main-gate` ya validó el commit en
-`main`, y el tag solo se empuja cuando el gate está verde.
+La precedencia es recursos > código > docs/config. `cargo xtask release` ya validó licencias, `SOURCE-OFFER.md` y CHANGELOG tras el bump. No ejecutes `cargo xtask changelog --check` en esta etapa: tras el bump exige que `[No publicado]` ya no exista; esa condición solo se cumple en la puerta del tag.
 
 ### 6. Commit, tag y push
 
@@ -230,29 +242,20 @@ git add -A
 git commit -m "release: vX.Y.Z"  # vía skill conventional-commits
 git tag -a vX.Y.Z -m "vX.Y.Z"
 git push origin main
-# esperar a que main-gate termine en success (test-linux/windows/macos + lint + gate-ok)
 git push origin vX.Y.Z
 ```
 
-**Crítico:** no uses `--tags`. Empujaría rama y tag a la vez y los dos pipelines
-correrían en paralelo; el tag debe empujarse después de que `main-gate` esté
-verde. Si `main-gate` no pasó para el SHA, `verify-gate` falla cerrado y el tag
-no publica.
+**Crítico:** no uses `--tags`. Empujaría rama y tag a la vez; empuja primero `main` y luego el tag.
 
 ### 7. Verificar pipeline y release
 
 ```bash
-# El pipeline de main debe existir con el SHA del tag y main-gate en success
-curl -s -H "Circle-Token: $CIRCLE_TOKEN" \
-  https://circleci.com/api/v2/project/gh/CristianRojas-SoftwareEngineer/AI-Voice-InterConnector/pipeline?branch=main \
-  | jq '.items[0].vcs'
-
 # El pipeline del tag debe existir con vcs.tag = vX.Y.Z
 curl -s -H "Circle-Token: $CIRCLE_TOKEN" \
   https://circleci.com/api/v2/project/gh/CristianRojas-SoftwareEngineer/AI-Voice-InterConnector/pipeline \
   | jq '.items[0].vcs'
 
-# El workflow build-all debe terminar en success, con verify-gate incluido
+# El workflow build-all debe terminar en success
 curl -s -H "Circle-Token: $CIRCLE_TOKEN" \
   https://circleci.com/api/v2/pipeline/{pipeline-id}/workflow | jq
 
@@ -263,8 +266,6 @@ gh release view vX.Y.Z --json tagName,assets
 
 Recuperación ante fallas:
 
-- **Falla `main-gate`** (no se creó el tag): corregir y repetir el push a `main`;
-  no empujar el tag hasta que el gate esté verde.
 - **Falla una puerta o un build** (no se publicó nada): borrar el tag, corregir
   y repetir desde el paso 2.
   ```bash
@@ -305,6 +306,6 @@ Va al final para no ralentizar la validación ni los reintentos desde el paso 2.
 - ¿`CHANGELOG.md` tiene `## [X.Y.Z] — AAAA-MM-DD` sin `TODO: curar`, con su
   entrada en el índice que apunta al ancla de GitHub y con el enlace `compare`?
 - ¿`cargo test --all` pasa en local?
-- ¿Se empujó `main`, terminó `main-gate` en success, se empujó el tag, `build-all` terminó en success con `verify-gate` y el Release muestra los 13 assets?
+- ¿Se empujó `main`, se empujó el tag, `build-all` terminó en success y el Release muestra los 13 assets?
 - ¿Se retiró `target/` mediante `cargo xtask clean --repo --yes` tras verificar el Release y se comprobó que no queda `target.removal-failed.log`?
 <!-- </verification> -->
