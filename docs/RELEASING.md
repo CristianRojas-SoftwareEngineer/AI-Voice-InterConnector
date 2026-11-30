@@ -201,7 +201,9 @@ y que las verificaciones independientes confirmen todos los recursos.
 
 El repo es **trunk-based sobre `main`**. Los cambios previos al bump se
 commitean primero; `cargo xtask release` exige árbol limpio y commits desde el
-último tag, luego modifica los portadores. El commit del bump es posterior.
+último tag, luego modifica los portadores. El commit del bump es posterior. El
+hook `pre-push` corre `cargo fmt --all --check`, `cargo clippy --all-targets
+-- -D warnings` y `cargo test --all` antes de empujar.
 
 ```bash
 cargo xtask release X.Y.Z   # puertas + bump de portadores; todavía no crea commit/tag
@@ -209,7 +211,7 @@ git add -A
 git commit -m "release: vX.Y.Z"      # conventional-commits
 git tag -a vX.Y.Z -m "vX.Y.Z"
 git push origin main                  # dispara main-gate
-# esperar a que main-gate termine en success (test-linux/windows/macos + gate-ok)
+# esperar a que main-gate termine en success (test-linux/windows/macos + lint + gate-ok)
 git push origin vX.Y.Z                # dispara build-all; verify-gate exige la centinela
 ```
 
@@ -276,6 +278,7 @@ en `.circleci/config.yml`. Con el tag publicado, ejecuta sin intervención:
    | Puerta | Qué comprueba |
    |---|---|
    | `test-linux`, `test-windows`, `test-macos` | `cargo nextest run --all` en cada SO nativo (solo `main-gate`) |
+    | `lint` | `cargo fmt --all --check` y `cargo clippy --all-targets -- -D warnings` (solo `main-gate`) |
    | `test-shared-process` | Modo `cargo test` con instrumentación LLVM y lcov; todas las pruebas de un binario en un mismo proceso |
    | `test-bootstrap-linux`, `test-bootstrap-windows`, `test-bootstrap-macos` | Suites de `tests/bootstrap/`: bats contra `openssl s_server` y Pester contra `Serve.ps1` |
    | `validate-licenses` | `SOURCE-OFFER.md` coincide con su render desde los pines, el inventario y los avisos de `THIRD-PARTY-LICENSES.md` con las dependencias distribuidas, todo archivo propio lleva la cabecera MPL-2.0 (`headers --check`) y los comentarios cumplen su política (`comments --check`); y, con `changelog --check`, que `CHANGELOG.md` tenga la sección `[X.Y.Z]`, su entrada del índice/ancla y su enlace de comparación, sin `TODO: curar` ni `[No publicado]` |

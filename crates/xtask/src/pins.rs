@@ -95,8 +95,8 @@ pub(crate) fn run(check: bool, sync: bool, root: Option<&Path>) -> Result<()> {
     Ok(())
 }
 
-/// Las nueve claves con su valor, en el orden del manifiesto.
-fn all_pins(pins: &Pins) -> [(&'static str, &String); 9] {
+/// Las diez claves con su valor, en el orden del manifiesto.
+fn all_pins(pins: &Pins) -> [(&'static str, &String); 10] {
     [
         ("rust", &pins.rust),
         ("ort", &pins.ort),
@@ -106,6 +106,7 @@ fn all_pins(pins: &Pins) -> [(&'static str, &String); 9] {
         ("pwsh", &pins.pwsh),
         ("pester", &pins.pester),
         ("nextest", &pins.nextest),
+        ("llvm_cov", &pins.llvm_cov),
         ("windows_image", &pins.windows_image),
     ]
 }
@@ -202,6 +203,9 @@ fn check_text(pins: &Pins, cfg: &str, toolchain: &str) -> Vec<String> {
         {
             errors.push(format!("clave {key} sin parámetro espejo en la CI"));
         }
+    }
+    if pins.llvm_cov.trim().is_empty() {
+        errors.push("llvm_cov no fija ninguna versión".to_string());
     }
     match channel_of(toolchain) {
         Some(channel) if channel == pins.rust => {}
@@ -362,6 +366,7 @@ mod tests {
             pwsh: "7.6.6".to_string(),
             pester: "5.8.0".to_string(),
             nextest: "0.9.148".to_string(),
+            llvm_cov: "0.9.2".to_string(),
             windows_image: "2026.10.1".to_string(),
         }
     }
@@ -637,7 +642,7 @@ mod tests {
                 "rust": "1.96.0", "ort": "1.28.0", "ort_nupkg_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "ffmpeg": "9.0.2", "ffmpeg_sha256": {}, "ffmpeg_source_sha256": {}, "sccache": "0.8.2",
                 "qwen_tts_engine": "1.0.0", "qwen_tts_engine_sha256": engine_fixture_hashes(), "qwen_tts_engine_source_sha256": engine_fixture_source_hash(),
                 "ninja": "1.13.2", "bats": "1.14.0", "pwsh": "7.6.6", "pester": "5.8.0",
-                "nextest": "0.9.148", "windows_image": "2026.10.1",
+                "nextest": "0.9.148", "llvm_cov": "0.9.2", "windows_image": "2026.10.1",
             }))
             .unwrap(),
         )
@@ -659,7 +664,7 @@ mod tests {
                 "rust": "1.96.0", "ort": "1.28.0", "ort_nupkg_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "ffmpeg": "9.0.2", "ffmpeg_sha256": {}, "ffmpeg_source_sha256": {}, "sccache": "0.8.2",
                 "qwen_tts_engine": "1.0.0", "qwen_tts_engine_sha256": engine_fixture_hashes(), "qwen_tts_engine_source_sha256": engine_fixture_source_hash(),
                 "ninja": "1.13.2", "bats": "1.14.0", "pwsh": "7.6.6", "pester": "5.8.0",
-                "nextest": "0.9.148", "windows_image": "2026.10.1",
+                "nextest": "0.9.148", "llvm_cov": "0.9.2", "windows_image": "2026.10.1",
             }))
             .unwrap(),
         )
@@ -667,5 +672,20 @@ mod tests {
         std::fs::write(dir.join(".circleci/config.yml"), fixture_config()).unwrap();
         std::fs::write(dir.join("rust-toolchain.toml"), fixture_toolchain()).unwrap();
         run(true, false, Some(dir)).unwrap();
+    }
+
+    /// `llvm_cov` debe fijar una versión: sin ella la clave `shared` no puede
+    /// versionar la herramienta.
+    #[test]
+    fn llvm_cov_empty_is_rejected() {
+        let mut pins = fixture_pins();
+        pins.llvm_cov = " ".to_string();
+        let errors = check_text(&pins, &fixture_config(), &fixture_toolchain());
+        assert!(
+            errors
+                .iter()
+                .any(|e| e.contains("llvm_cov no fija ninguna versión")),
+            "{errors:?}"
+        );
     }
 }

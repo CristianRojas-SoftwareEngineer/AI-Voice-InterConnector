@@ -2034,8 +2034,14 @@ mod tests {
         let names: Vec<&str> = entries.iter().map(|(name, _)| name.as_str()).collect();
         assert_eq!(
             names,
-            vec!["test-linux", "test-windows", "test-macos", "gate-ok"],
-            "main-gate debe tener exactamente los tres tests y gate-ok: {names:?}"
+            vec![
+                "test-linux",
+                "test-windows",
+                "test-macos",
+                "lint",
+                "gate-ok"
+            ],
+            "main-gate debe tener exactamente los tres tests, lint y gate-ok: {names:?}"
         );
         let (_, gate) = entries
             .iter()
@@ -2044,8 +2050,8 @@ mod tests {
         let gate_names: Vec<&str> = gate.iter().map(String::as_str).collect();
         assert_eq!(
             gate_names,
-            vec!["test-linux", "test-windows", "test-macos"],
-            "gate-ok debe requerir los tres tests de SO: {gate_names:?}"
+            vec!["test-linux", "test-windows", "test-macos", "lint"],
+            "gate-ok debe requerir los tres tests de SO y lint: {gate_names:?}"
         );
         let build = workflow_entries(&cfg, "build-all");
         for name in ["test-linux", "test-windows", "test-macos"] {
@@ -2084,6 +2090,81 @@ mod tests {
         );
     }
 
+    /// `lint` corre en `main-gate` con variante propia y ejecuta fmt y clippy.
+    #[test]
+    fn test_lint_job_runs_fmt_and_clippy_with_its_own_variant() {
+        let cfg = read_ci_config();
+        let section = build_section(&cfg, "lint");
+        assert!(
+            section.contains("variant: lint"),
+            "lint debe usar la variante lint: {section}"
+        );
+        assert!(
+            section.contains("cargo fmt --all --check"),
+            "lint debe ejecutar cargo fmt"
+        );
+        assert!(
+            section.contains("cargo clippy --all-targets -- -D warnings"),
+            "lint debe ejecutar clippy"
+        );
+        assert!(
+            section.contains("- cargo_save_target:"),
+            "lint debe guardar target"
+        );
+    }
+
+    /// bats y Pester se cachean por raíz del job y pin.
+    #[test]
+    fn test_bootstrap_jobs_cache_bats_and_pester() {
+        let cfg = read_ci_config();
+        let bats_cmd = cfg
+            .split("\n  install_bats:")
+            .nth(1)
+            .and_then(|s| s.split("\n  sandbox_install_unix:").next())
+            .expect("debe existir el command install_bats");
+        assert!(
+            bats_cmd.contains(
+                "bats-v1-{{ checksum \".cache-root\" }}-<< pipeline.parameters.bats_pin >>"
+            ),
+            "install_bats debe cachear bats"
+        );
+        for job in ["test-bootstrap-linux", "test-bootstrap-macos"] {
+            let section = build_section(&cfg, job);
+            assert!(
+                section.contains("- cache_root"),
+                "{job} debe ejecutar cache_root"
+            );
+            assert!(
+                section.contains("- install_bats"),
+                "{job} debe instalar bats"
+            );
+        }
+        let windows = build_section(&cfg, "test-bootstrap-windows");
+        assert!(
+            windows.contains(
+                "pester-v1-{{ checksum \".cache-root\" }}-<< pipeline.parameters.pester_pin >>"
+            ),
+            "test-bootstrap-windows debe cachear Pester"
+        );
+    }
+
+    /// La variante `shared` incluye el pin de llvm-cov en sus claves.
+    #[test]
+    fn test_shared_variant_keys_include_llvm_cov_pin() {
+        let cfg = read_ci_config();
+        let section = build_section(&cfg, "test-shared-process");
+        assert!(
+            section.contains("extra: \"-llvm-cov-<< pipeline.parameters.llvm_cov_pin >>\""),
+            "test-shared-process debe versionar llvm-cov: {section}"
+        );
+        assert!(
+            section.contains(
+                "cargo install cargo-llvm-cov --version \"<< pipeline.parameters.llvm_cov_pin >>\" --locked"
+            ),
+            "debe instalar la versión pineada de cargo-llvm-cov"
+        );
+    }
+
     /// `ffmpeg-bundle/` se restaura antes de su primer uso en los ocho jobs que
     /// aseguran FFmpeg, y la clave solo depende del triple y de
     /// `packaging/pins.json`: la caché es segura porque `xtask` reutiliza el
@@ -2094,7 +2175,7 @@ mod tests {
     fn test_ffmpeg_bundle_is_cached_before_first_use() {
         let cfg = read_ci_config();
         let tests = &["- provision_ffmpeg_unix", "- provision_ffmpeg_windows"][..];
-        let builds = &["name: Compilar y empaquetar bundle con xtask package"][..];
+        let builds = &["name: Aprovisionar bundles fijados"][..];
         let jobs = [
             ("test-linux", tests),
             ("test-shared-process", tests),
@@ -2521,7 +2602,7 @@ mod tests {
             .and_then(|s| s.split("\n  sccache_setup_unix:").next())
             .expect("debe existir el comando sccache_save_cache");
         assert!(
-            save.contains("key: sccache-v1-{{ checksum \".cache-root\" }}-{{ arch }}-<< parameters.os >>-<< pipeline.parameters.rust_pin >>-<< parameters.variant >>-{{ checksum \".sccache-week\" }}"),
+            save.contains("key: sccache-v1-{{ checksum \".cache-root\" }}-{{ arch }}-<< parameters.os >>-<< pipeline.parameters.rust_pin >>-<< parameters.variant >><< parameters.extra >>-{{ checksum \".sccache-week\" }}"),
             "sccache_save_cache debe usar clave por semana ISO segmentada por variante"
         );
         assert!(
@@ -2549,7 +2630,7 @@ mod tests {
             "la semana debe escribirse antes de restaurar la caché de sccache"
         );
         assert!(
-            cfg.contains("sccache-v1-{{ checksum \".cache-root\" }}-{{ arch }}-<< parameters.os >>-<< pipeline.parameters.rust_pin >>-<< parameters.variant >>-"),
+            cfg.contains("sccache-v1-{{ checksum \".cache-root\" }}-{{ arch }}-<< parameters.os >>-<< pipeline.parameters.rust_pin >>-<< parameters.variant >><< parameters.extra >>-"),
             "sccache_restore_cache debe usar clave por prefijo segmentada por variante"
         );
         // Secciones scoping por job (delimitadas por siguiente job header para evitar falso-positivo cross-job)
@@ -3015,7 +3096,7 @@ mod tests {
                 "{job} debe ejecutar cache_root antes de su primera caché"
             );
         }
-        assert_eq!(jobs_with_cache, 14, "se esperaban los 14 jobs con caché");
+        assert_eq!(jobs_with_cache, 17, "se esperaban los 17 jobs con caché");
         assert!(
             cfg.contains("printf '%s\\n%s\\n' \"$HOME\" \"$(pwd)\" > .cache-root"),
             ".cache-root debe registrar HOME y el directorio de trabajo"

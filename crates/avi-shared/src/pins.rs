@@ -59,6 +59,10 @@ pub struct Pins {
     pub pwsh: String,
     pub pester: String,
     pub nextest: String,
+    /// Versión de `cargo-llvm-cov` que instala `test-shared-process`; la CI la
+    /// interpola como parámetro y la clave `shared` la incluye para que un cambio
+    /// de versión no reutilice target instrumentado por otra.
+    pub llvm_cov: String,
     /// Versión de la imagen `windows-server-2022-gui` de los jobs de Windows de
     /// la CI: fija el compilador MSVC y el redist del que salen las DLL de VC++.
     pub windows_image: String,

@@ -68,6 +68,7 @@ git config core.hooksPath .githooks
 ```
 
 - `pre-commit`: puertas de idioma, comentarios, cabeceras de licencia, pines y features; falla el commit si no pasan.
+- `pre-push`: formato, clippy y suite completa; bloquea el push si algo falla.
 - `post-merge`: poda fina de `target/` tras integrar en `main`, solo si el merge tocó dependencias o toolchain y `target/` supera el umbral definido en la cabecera del hook. Es best-effort y nunca falla el merge.
 
 ### Worktrees
@@ -105,6 +106,8 @@ cargo xtask source-offer --check
 cargo xtask licenses --check
 ```
 
+El hook `pre-push` ejecuta `cargo fmt --all --check`, `cargo clippy --all-targets -- -D warnings` y `cargo test --all` antes de empujar; si algo falla, no empuja.
+
 - Añade tests para todo comportamiento nuevo o corregido (`#[test]` en el crate correspondiente).
 - La suite se ejecuta en CI en **Linux**, **Windows** y **macOS** nativos (`test-linux`/`test-windows`/`test-macos`); evita supuestos de un SO.
 - Verificación rápida de sintaxis Rust: `cargo check --all`.
@@ -116,7 +119,7 @@ cargo xtask licenses --check
 La cobertura es **opt-in** y usa `cargo-llvm-cov`. El job `test-shared-process` de CI la mide:
 
 ```bash
-cargo install cargo-llvm-cov --locked
+cargo install cargo-llvm-cov --version 0.9.2 --locked
 cargo llvm-cov --workspace --lcov --output-path lcov.info
 cargo llvm-cov --workspace --summary-only
 ```
