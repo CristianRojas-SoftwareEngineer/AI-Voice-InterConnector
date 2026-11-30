@@ -7,7 +7,7 @@ y el proyecto adhiere a [Versionado Semántico](https://semver.org/lang/es/).
 
 ## Tabla de contenidos
 
-- [No publicado](#no-publicado)
+- [0.48.0 — 2026-11-30](#0480--2026-11-30)
 - [0.47.0 — 2026-11-26](#0470--2026-11-26)
 - [0.46.1 — 2026-11-25](#0461--2026-11-25)
 - [0.46.0 — 2026-11-24](#0460--2026-11-24)
@@ -143,7 +143,7 @@ y el proyecto adhiere a [Versionado Semántico](https://semver.org/lang/es/).
 - [0.1.1 — 2026-07-07](#011--2026-07-07)
 - [0.1.0 — 2026-07-03](#010--2026-07-03)
 
-## [No publicado]
+## [0.48.0] — 2026-11-30
 
 Cada comando mostraba su propio bloque plano de líneas: no decía en qué paso iba ni dónde se iba el tiempo, `--json` cambiaba lo que se veía por stderr, el JSON sabía menos que el texto, la síntesis se daba por terminada con el primer audio aunque siguiera sintetizando y Ctrl+C detenía el daemon del usuario. Ahora todos los comandos muestran su recorrido por fases con una duración por etapa, el texto y el JSON salen de un mismo registro de ejecución, `--json` solo cambia stdout y Ctrl+C deja la salida honesta sin tocar un daemon ajeno. El contrato, las guías de comando y los documentos de uso y de diseño describen esta salida con muestras reales.
 
@@ -4316,3 +4316,4 @@ estado con el que nace el producto.
 [0.46.0]: https://github.com/CristianRojas-SoftwareEngineer/AI-Voice-InterConnector/compare/v0.45.2...v0.46.0
 [0.46.1]: https://github.com/CristianRojas-SoftwareEngineer/AI-Voice-InterConnector/compare/v0.46.0...v0.46.1
 [0.47.0]: https://github.com/CristianRojas-SoftwareEngineer/AI-Voice-InterConnector/compare/v0.46.1...v0.47.0
+[0.48.0]: https://github.com/CristianRojas-SoftwareEngineer/AI-Voice-InterConnector/compare/v0.47.0...v0.48.0
