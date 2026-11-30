@@ -140,7 +140,7 @@ fn test_remux_video_copy() {
 
 #[test]
 #[ignore = "requiere ffmpeg"]
-fn test_remux_duracion_contenedor() {
+fn test_remux_container_duration() {
     let ffmpeg = find_ffmpeg().expect("falta el FFmpeg fijado en PATH: ejecútalo con `cargo xtask resource-gate` o antepón al PATH la carpeta que imprime `cargo xtask ffmpeg`");
     let temp_dir = std::env::temp_dir();
     let fixture_path = temp_dir.join("test_remux_dur_in.mp4");

@@ -1275,7 +1275,7 @@ fn diff_lines(a: &str, b: &str) -> Vec<String> {
     out
 }
 
-// Minimal diff helper inline to avoid extra dep
+// Ayudante de diff mínimo en línea para no añadir otra dependencia.
 mod diff {
     pub enum Result<'a> {
         Left(&'a str),
@@ -1294,7 +1294,8 @@ mod diff {
                 i += 1;
                 j += 1;
             } else {
-                // Simple: treat as left then right
+                // Sin buscar el mejor emparejamiento: la línea cuenta como
+                // retirada y como añadida.
                 res.push(Result::Left(a_lines[i]));
                 res.push(Result::Right(b_lines[j]));
                 i += 1;
@@ -1918,7 +1919,7 @@ mod tests {
                 return t;
             }
         }
-        // Fallback via CARGO_MANIFEST_DIR
+        // Respaldo por `CARGO_MANIFEST_DIR`, que apunta a `crates/xtask`.
         let m = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.circleci/config.yml");
         std::fs::read_to_string(&m).expect("no se pudo leer .circleci/config.yml")
     }

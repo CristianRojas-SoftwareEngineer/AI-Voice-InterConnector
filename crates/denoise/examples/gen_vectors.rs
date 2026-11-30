@@ -184,7 +184,7 @@ fn main() -> anyhow::Result<()> {
 
     // Par corto 3s a SNR 0 dB: el test golden exige mejora >= 5 dB, que con
     // una mezcla suave a 10 dB no se alcanza (el modelo ya parte de 10 dB).
-    let (_voz_3s, mezcla_3s) =
+    let (_voice_3s, mix_3s) =
         build_pair(data_dir, "voz", SHORT_SECS, &clean_short, &noisy_short, 0.0)?;
     println!(
         " -> Generado voz_clean.wav y voz_noisy.wav ({})",
@@ -192,13 +192,13 @@ fn main() -> anyhow::Result<()> {
     );
     let ref_3s = data_dir.join("referencia_dpdfnet.wav");
     println!(" -> Procesando referencia_dpdfnet.wav...");
-    denoise_wav(&mezcla_3s, &ref_3s, |cur, tot| {
+    denoise_wav(&mix_3s, &ref_3s, |cur, tot| {
         print!("\r Progreso {}s: {:.1}s / {:.1}s", SHORT_SECS, cur, tot);
     })?;
     println!("\n -> referencia_dpdfnet.wav creada.");
 
     // Par largo 65s, sobre un clip fuente mas largo que la ventana pedida.
-    let (_voz_65s, mezcla_65s) = build_pair(
+    let (_voice_65s, mix_65s) = build_pair(
         data_dir,
         "voz65s",
         LONG_SECS,
@@ -213,7 +213,7 @@ fn main() -> anyhow::Result<()> {
 
     let ref_65s = data_dir.join("referencia65s_dpdfnet.wav");
     println!(" -> Procesando referencia65s_dpdfnet.wav...");
-    denoise_wav(&mezcla_65s, &ref_65s, |cur, tot| {
+    denoise_wav(&mix_65s, &ref_65s, |cur, tot| {
         print!("\r Progreso {}s: {:.1}s / {:.1}s", LONG_SECS, cur, tot);
     })?;
     println!("\n -> referencia65s_dpdfnet.wav creada.");

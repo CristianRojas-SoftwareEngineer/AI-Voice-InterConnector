@@ -1987,7 +1987,10 @@ fn clone_reference_zero_sample_rate_is_invalid_audio() {
             ],
             &envs,
         );
-        assert_eq!(code, 2, "voice clone {mode}: exit 2 expected ({actual})");
+        assert_eq!(
+            code, 2,
+            "voice clone {mode}: se esperaba la salida 2 ({actual})"
+        );
         assert_eq!(actual["reason"], "invalid_audio", "{mode}: {actual}");
     }
 }

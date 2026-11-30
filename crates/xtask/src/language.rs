@@ -26,9 +26,11 @@ use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
 /// Longitud mínima de un segmento ya normalizado para que se considere marca de
-/// identificador en español. **4 y no 5**: `solo` y `caso` son tan castellanas
-/// como `linea`, y con 5 se escapaban.
-const MIN_SEGMENT: usize = 4;
+/// identificador en español. **3 y no 4**: con 4 se escapaba `voz`, que delimita un
+/// identificador castellano tan bien como `linea`; las palabras de tres letras que
+/// no deben disparar (`fin`, `uno`, `dos`, `eso`, `si` y `no`) no están en la lista,
+/// así que bajarlo no las reactiva.
+const MIN_SEGMENT: usize = 3;
 
 /// Palabras castellanas que delatan un identificador en español. Cualquier palabra
 /// que también sea inglés válido queda fuera a propósito.
@@ -166,6 +168,7 @@ const ES_WORDS: &[&str] = &[
     "esperada",
     "duplicado",
     "duplicada",
+    "duracion",
     "interrumpir",
     "integracion",
     "recuperacion",
@@ -212,9 +215,13 @@ const ES_WORDS: &[&str] = &[
     "madre",
     "anadir",
     "solo",
-    // Seis palabras —`fin`, `uno`, `dos`, `eso`, `si` y `no`— están por debajo del
-    // umbral de 4 caracteres, así que no pueden disparar nada: quedan por
-    // completitud de vocabulario.
+    "hueco",
+    "mezcla",
+    "muestras",
+    "voz",
+    // Seis palabras —`fin`, `uno`, `dos`, `eso`, `si` y `no`— no están en la lista
+    // porque también son inglés válido: el umbral ya no las filtra, así que su
+    // ausencia es la que impide los falsos positivos.
     "ventana",
     "arbol",
     "casilla",
@@ -239,7 +246,6 @@ const ES_WORDS: &[&str] = &[
     "minimo",
     "maximo",
     "inicio",
-    "fin",
     "aviso",
     "alerta",
     "avanzar",
@@ -272,7 +278,6 @@ const ES_WORDS: &[&str] = &[
     "donde",
     "aqui",
     "uno",
-    "dos",
     "tres",
     "casi",
     "esta",
@@ -900,13 +905,14 @@ mod tests {
         }
     }
 
-    /// El gate es de 4 caracteres, no de 5: `solo` y `caso` son tan castellanas
-    /// como `linea`. Y por debajo del gate no se marca nada, aunque la palabra
-    /// esté en la lista.
+    /// El gate es de 3 caracteres: `solo`, `caso` y `voz` son tan castellanas como
+    /// `linea`. Por debajo no se marca nada, aunque la palabra esté en la lista, y
+    /// `fin` y `dos` no están en ella porque también son inglés válido.
     #[test]
-    fn test_four_character_gate() {
+    fn test_three_character_gate() {
         assert_eq!(detected("fn solo() {}\n"), ["solo".to_string()]);
         assert_eq!(detected("fn caso() {}\n"), ["caso".to_string()]);
+        assert_eq!(detected("fn voz() {}\n"), ["voz".to_string()]);
         assert!(detected("fn no() {}\nfn si() {}\nfn fin() {}\nfn dos() {}\n").is_empty());
     }
 

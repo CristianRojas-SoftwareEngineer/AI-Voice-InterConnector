@@ -31,31 +31,28 @@ fn read_wav_f32(path: &Path) -> Vec<f32> {
 #[ignore = "requiere ffmpeg y modelo DPDFNet aprovisionado"]
 fn test_golden_3s() {
     let data_dir = Path::new("tests/data");
-    let voz_path = data_dir.join("voz_clean.wav");
-    let mezcla_path = data_dir.join("voz_noisy.wav");
+    let voice_path = data_dir.join("voz_clean.wav");
+    let mix_path = data_dir.join("voz_noisy.wav");
     let ref_path = data_dir.join("referencia_dpdfnet.wav");
     let out_path = std::env::temp_dir().join("golden_3s_out.wav");
 
     assert!(
-        voz_path.exists(),
+        voice_path.exists(),
         "tests/data/voz_clean.wav debe existir (ejecutar 'cargo run --example gen_vectors')"
     );
-    assert!(
-        mezcla_path.exists(),
-        "tests/data/voz_noisy.wav debe existir"
-    );
+    assert!(mix_path.exists(), "tests/data/voz_noisy.wav debe existir");
     assert!(
         ref_path.exists(),
         "tests/data/referencia_dpdfnet.wav debe existir"
     );
 
-    denoise_wav(&mezcla_path, &out_path, |cur, tot| {
+    denoise_wav(&mix_path, &out_path, |cur, tot| {
         eprintln!("test_golden_3s avance: {:.1}s / {:.1}s", cur, tot);
     })
     .expect("Ejecución denoise_wav 3s");
 
-    let clean = read_wav_f32(&voz_path);
-    let mix = read_wav_f32(&mezcla_path);
+    let clean = read_wav_f32(&voice_path);
+    let mix = read_wav_f32(&mix_path);
     let denoised = read_wav_f32(&out_path);
     let reference = read_wav_f32(&ref_path);
 
@@ -91,17 +88,17 @@ fn test_golden_3s() {
 #[ignore = "requiere ffmpeg y modelo DPDFNet aprovisionado"]
 fn test_golden_65s() {
     let data_dir = Path::new("tests/data");
-    let voz_path = data_dir.join("voz65s_clean.wav");
-    let mezcla_path = data_dir.join("voz65s_noisy.wav");
+    let voice_path = data_dir.join("voz65s_clean.wav");
+    let mix_path = data_dir.join("voz65s_noisy.wav");
     let ref_path = data_dir.join("referencia65s_dpdfnet.wav");
     let out_path = std::env::temp_dir().join("golden_65s_out.wav");
 
     assert!(
-        voz_path.exists(),
+        voice_path.exists(),
         "tests/data/voz65s_clean.wav debe existir (ejecutar 'cargo run --example gen_vectors')"
     );
     assert!(
-        mezcla_path.exists(),
+        mix_path.exists(),
         "tests/data/voz65s_noisy.wav debe existir"
     );
     assert!(
@@ -109,13 +106,13 @@ fn test_golden_65s() {
         "tests/data/referencia65s_dpdfnet.wav debe existir"
     );
 
-    denoise_wav(&mezcla_path, &out_path, |cur, tot| {
+    denoise_wav(&mix_path, &out_path, |cur, tot| {
         eprintln!("test_golden_65s avance: {:.1}s / {:.1}s", cur, tot);
     })
     .expect("Ejecución denoise_wav 65s");
 
-    let clean = read_wav_f32(&voz_path);
-    let mix = read_wav_f32(&mezcla_path);
+    let clean = read_wav_f32(&voice_path);
+    let mix = read_wav_f32(&mix_path);
     let denoised = read_wav_f32(&out_path);
     let reference = read_wav_f32(&ref_path);
 

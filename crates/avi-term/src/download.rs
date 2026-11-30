@@ -391,15 +391,15 @@ fn table_frame(block: &DownloadBlock) -> Vec<String> {
 fn compact_frame(block: &DownloadBlock, available: usize) -> Vec<String> {
     // Con el peor caso fuera de `available`, solo se recorta el nombre; el
     // hueco deja una columna libre.
-    let hueco = (block.compact_width() >= available)
+    let gap = (block.compact_width() >= available)
         .then(|| available.saturating_sub(1 + block.compact_fixed()));
     block
         .rows
         .iter()
         .map(|row| {
-            let name = match hueco {
-                Some(hueco) if row.name.chars().count() > hueco => {
-                    let kept: String = row.name.chars().take(hueco - 1).collect();
+            let name = match gap {
+                Some(gap) if row.name.chars().count() > gap => {
+                    let kept: String = row.name.chars().take(gap - 1).collect();
                     format!("{kept}…")
                 }
                 _ => row.name.clone(),

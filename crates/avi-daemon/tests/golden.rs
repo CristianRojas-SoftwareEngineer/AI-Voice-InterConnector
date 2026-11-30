@@ -1067,8 +1067,8 @@ fn assert_events_carry_no_human_text(events: &[Value]) {
 /// Un WAV de un segundo de silencio: la cabecera que el handler mide antes
 /// de buscar el modelo.
 fn minimal_wav() -> Vec<u8> {
-    let muestras: Vec<i16> = vec![0; 16_000];
-    let samples = muestras
+    let samples: Vec<i16> = vec![0; 16_000];
+    let samples = samples
         .iter()
         .flat_map(|s| s.to_le_bytes())
         .collect::<Vec<u8>>();
