@@ -11,6 +11,9 @@
 use std::io::IsTerminal;
 use std::sync::OnceLock;
 
+#[cfg(any(test, feature = "test-support"))]
+use std::sync::atomic::{AtomicU8, Ordering};
+
 /// Símbolo de una etapa terminada.
 pub const OK: &str = "✓";
 /// Símbolo de un fallo.
@@ -89,6 +92,10 @@ pub fn paint(stream: Stream, tone: Tone, text: &str) -> String {
 
 /// ¿Se emite color en este flujo? Se calcula una vez por flujo.
 pub fn color_enabled(stream: Stream) -> bool {
+    #[cfg(any(test, feature = "test-support"))]
+    if let Some(enabled) = color_override() {
+        return enabled;
+    }
     static STDOUT: OnceLock<bool> = OnceLock::new();
     static STDERR: OnceLock<bool> = OnceLock::new();
     let cell = match stream {
@@ -103,6 +110,44 @@ pub fn color_enabled(stream: Stream) -> bool {
         let no_color = std::env::var("NO_COLOR").ok();
         color_allowed(is_terminal, no_color.as_deref(), vt_enabled(stream))
     })
+}
+
+/// Override del color para las pruebas: `0` deja la decisión al entorno, `1`
+/// apaga y `2` enciende.
+///
+/// Existe porque `color_enabled` decide con `is_terminal()` y `NO_COLOR`, que
+/// describen el proceso y no la prueba: con la salida no capturada (un pty,
+/// `cargo llvm-cov`) la misma prueba vería ANSI y fallaría. `report::test_guard`
+/// lo apaga al empezar cada prueba y una prueba puede moverlo para comprobar
+/// ambos estados. Fuera de las pruebas el símbolo no existe y la decisión es la
+/// del proceso, sin cambios en el binario.
+#[cfg(any(test, feature = "test-support"))]
+static COLOR_OVERRIDE: AtomicU8 = AtomicU8::new(0);
+
+#[cfg(any(test, feature = "test-support"))]
+const COLOR_OVERRIDE_OFF: u8 = 1;
+#[cfg(any(test, feature = "test-support"))]
+const COLOR_OVERRIDE_ON: u8 = 2;
+
+/// Fija el override del color: `Some` lo enciende o apaga sin consultar el
+/// entorno y `None` devuelve la decisión al proceso.
+#[cfg(any(test, feature = "test-support"))]
+pub(crate) fn set_color_override(enabled: Option<bool>) {
+    let value = match enabled {
+        None => 0,
+        Some(false) => COLOR_OVERRIDE_OFF,
+        Some(true) => COLOR_OVERRIDE_ON,
+    };
+    COLOR_OVERRIDE.store(value, Ordering::Relaxed);
+}
+
+#[cfg(any(test, feature = "test-support"))]
+fn color_override() -> Option<bool> {
+    match COLOR_OVERRIDE.load(Ordering::Relaxed) {
+        COLOR_OVERRIDE_OFF => Some(false),
+        COLOR_OVERRIDE_ON => Some(true),
+        _ => None,
+    }
 }
 
 /// ¿Acepta la consola secuencias ANSI en este flujo? Se intenta activar una

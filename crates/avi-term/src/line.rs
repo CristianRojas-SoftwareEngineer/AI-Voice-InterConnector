@@ -1013,6 +1013,21 @@ Solución: ejecuta setup otra\n          vez uno dos tres.\n"
         assert_eq!(err(), format!("{rule}\nCancelado.\n"));
     }
 
+    /// El override de color decide la salida sin consultar el entorno: encendido
+    /// emite SGR y apagado no. Deja el valor que fija `test_guard`.
+    #[test]
+    fn the_color_override_decides_the_error_line() {
+        let _guard = report::test_guard();
+        crate::style::set_color_override(Some(true));
+        error("falló algo", Some("repítelo"));
+        assert!(err().contains("\x1b[31mError:\x1b[0m"), "{:?}", err());
+        reset();
+        crate::style::set_color_override(Some(false));
+        error("falló algo", Some("repítelo"));
+        assert!(!err().contains('\x1b'), "{:?}", err());
+        crate::style::set_color_override(Some(false));
+    }
+
     /// El manifiesto declara la dependencia del sistema solo para Windows:
     /// en Unix el crate sigue siendo puro.
     #[test]

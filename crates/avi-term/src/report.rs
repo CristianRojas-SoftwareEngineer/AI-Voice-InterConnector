@@ -783,8 +783,9 @@ pub fn end_question(confirmed: bool) {
 static TEST_LOCK: Mutex<()> = Mutex::new(());
 
 /// Toma el cerrojo de pruebas y reinicia el registro, la marca de envelope
-/// emitido y el estado global de `line`. Toda prueba que cree un
-/// indicador, emita un envelope o lea el registro empieza con esta guarda.
+/// emitido, el estado global de `line` y el override de color. Toda prueba que
+/// cree un indicador, emita un envelope o lea el registro empieza con esta
+/// guarda.
 #[cfg(any(test, feature = "test-support"))]
 pub fn test_guard() -> MutexGuard<'static, ()> {
     use std::sync::atomic::Ordering;
@@ -793,6 +794,7 @@ pub fn test_guard() -> MutexGuard<'static, ()> {
     lock().reset();
     ENVELOPE_EMITTED.store(false, Ordering::SeqCst);
     crate::line::reset_for_tests();
+    crate::style::set_color_override(Some(false));
     guard
 }
 
