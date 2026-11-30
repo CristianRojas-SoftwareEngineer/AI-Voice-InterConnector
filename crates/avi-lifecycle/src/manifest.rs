@@ -4,8 +4,8 @@
 // Copyright (c) 2026 Cristián Rojas Arredondo.
 // SPDX-License-Identifier: MPL-2.0
 
-//! Lista canónica de archivos del bundle y su validación, que es el paso 2 de la
-//! instalación.
+//! Lista canónica de archivos del bundle y la validación que la instalación hace
+//! contra ella antes de tocar el disco.
 //!
 //! La lista vive en `packaging/bundle-manifest.json`, un archivo de datos del
 //! repositorio, y se embebe aquí con `include_str!`: empaquetado e instalación

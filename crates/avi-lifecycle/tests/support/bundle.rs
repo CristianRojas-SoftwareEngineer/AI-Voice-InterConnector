@@ -36,7 +36,7 @@ impl Sandbox {
     /// Escribe un bundle sintético **completo** en `dest`, con los nombres exactos
     /// que `packaging/bundle-manifest.json` exige para el target del host, y devuelve
     /// el ejecutable. La lista no se escribe a mano: si el manifiesto cambiara, la
-    /// seguiría la validación del paso 2 de la instalación.
+    /// seguiría la validación del bundle de la instalación.
     pub fn write_bundle(&self, dest: &Path) -> PathBuf {
         let section = avi_lifecycle::manifest::target_section(avi_lifecycle::target::host_triple())
             .expect("el target del host tiene sección en el manifiesto");

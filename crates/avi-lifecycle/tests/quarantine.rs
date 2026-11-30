@@ -220,8 +220,8 @@ impl Tree {
     }
 
     /// Los archivos del bundle **en el directorio de programa**. Es la traducción de
-    /// "mover lo que hay en el staging al directorio de programa", que es el paso 6 de
-    /// la instalación.
+    /// "mover lo que hay en el staging al directorio de programa", que es lo que hace
+    /// el reemplazo transaccional de la instalación.
     fn placed(&self) -> Vec<PathBuf> {
         self.files
             .iter()
@@ -236,7 +236,7 @@ impl Tree {
 
     /// Los mismos archivos, pero **escritos en disco**: el recorrido empieza por un
     /// `read_dir` del directorio de programa, así que sin un árbol real no preguntaría
-    /// por nada. Es el estado en el que está el directorio después del paso 6.
+    /// por nada. Es el estado en el que está el directorio tras el reemplazo transaccional.
     fn materialize(&self) -> Vec<PathBuf> {
         let placed = self.placed();
         for file in &placed {
@@ -657,7 +657,8 @@ fn quarantine_strip_walks_the_whole_program_dir_and_nothing_outside() {
         );
     }
 
-    // 3. Y se preguntó por el motor, que es el caso que motiva el paso 7.
+    // 3. Y se preguntó por el motor, que es el caso que motiva limpiar la cuarentena
+    //    de todo el directorio.
     assert!(
         asks_about_engine(&asked, &program),
         "el motor se limpia también, no solo el ejecutable: {asked:?}"

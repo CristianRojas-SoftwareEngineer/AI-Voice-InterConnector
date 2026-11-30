@@ -426,7 +426,7 @@ pub fn resolve_outputs(
     validate_affix(pfx, "prefijo")?;
     validate_affix(sfx, "sufijo")?;
 
-    // Regla 1: --output-name con lote == 1
+    // --output-name solo se permite con un lote de exactamente un archivo.
     if let Some(name) = output_name {
         if expanded.len() > 1 {
             return Err(E::EInvalidInput(

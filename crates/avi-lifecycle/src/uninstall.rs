@@ -25,14 +25,14 @@
 //! desinstalar funciona aunque `AVI_DATA_DIR` o `AVI_CACHE_DIR` ya no estén
 //! definidas.
 //!
-//! **La regla del directorio de programa** gobierna el paso 8 y por eso tiene su propia
-//! función pública ([`program_dir_is_removable`]): el directorio de programa solo se
-//! borra si contiene el recibo o el ejecutable, y nunca si es la raíz de una unidad,
-//! `$HOME`, un ancestro de `$HOME` o una de las otras raíces del producto. Ni una
-//! variable de reubicación ni un recibo manipulado pueden ampliar el alcance. Se aplica
-//! en [`compose_plan`] y no solo en el paso 8: el plan no puede prometer un directorio
-//! que la ejecución real conservaría, así que cuando la regla lo rechaza entra como
-//! `preserved`.
+//! **La regla del directorio de programa** gobierna el borrado del directorio de
+//! programa y por eso tiene su propia función pública ([`program_dir_is_removable`]):
+//! el directorio de programa solo se borra si contiene el recibo o el ejecutable, y
+//! nunca si es la raíz de una unidad, `$HOME`, un ancestro de `$HOME` o una de las
+//! otras raíces del producto. Ni una variable de reubicación ni un recibo manipulado
+//! pueden ampliar el alcance. Se aplica en [`compose_plan`] y no solo al ejecutar el
+//! borrado: el plan no puede prometer un directorio que la ejecución real conservaría,
+//! así que cuando la regla lo rechaza entra como `preserved`.
 //!
 //! **Idempotencia**: sin recibo de instalación, éxito con `not_installed` y sin
 //! adoptar ni modificar las raíces convencionales del perfil.
@@ -54,8 +54,8 @@ use avi_term::progress::PhaseProgress;
 use avi_term::stage;
 use std::path::{Path, PathBuf};
 
-/// Comando de Homebrew que sustituye a la desinstalación de la copia del Cask
-/// (paso 1).
+/// Comando de Homebrew que sustituye a la desinstalación de la copia del Cask,
+/// que se detecta nada más empezar.
 pub const HOMEBREW_UNINSTALL: &str = "brew uninstall --cask --zap ai-voice-interconnector";
 
 /// Opciones de `self uninstall`. El parseo se queda en el binario, que es quien ve
@@ -86,7 +86,7 @@ pub trait ProgramDirRemover: PathRemover {
     fn exe_lives_inside(&self, program_dir: &Path) -> anyhow::Result<bool>;
 }
 
-/// Plan del paso 2.
+/// Plan que se compone antes de la confirmación destructiva.
 ///
 /// El estado **no** se recalcula: sale del planificador de `cleanup`, con **una**
 /// diferencia deliberada —sin `--keep-data` el destino es la raíz de datos entera y no
@@ -206,7 +206,8 @@ pub struct Env<'a> {
 pub enum Removal {
     /// Borrado ya, de forma síncrona.
     Now,
-    /// Programado para cuando termine el proceso en curso (paso 8, en Windows).
+    /// Programado para cuando termine el proceso en curso, como exige Windows con el
+    /// ejecutable en uso.
     Scheduled {
         /// Ruta que borrará el limpiador.
         target: PathBuf,
@@ -245,7 +246,7 @@ pub struct Outcome {
     /// programado para después de salir, o si la regla del directorio de programa lo
     /// impidió.
     pub program_dir_removed: bool,
-    /// Mensaje (ruta y causa) si el paso 8 no pudo borrar ni programar el directorio de
+    /// Mensaje (ruta y causa) si no se pudo borrar ni programar el directorio de
     /// programa. La exclusión por la regla del directorio de programa no cuenta: es
     /// preservación deliberada.
     pub program_dir_kept: Option<String>,
@@ -262,8 +263,8 @@ impl Outcome {
     /// otro desenlace.
     ///
     /// Es éxito parcial con código propio: el resto de la desinstalación se completó y
-    /// quedaron rutas sin borrar. Si entre ellas está el directorio de programa (el paso 8
-    /// no pudo borrarlo ni programar su borrado) el `reason` es `program_dir_kept`, que
+    /// quedaron rutas sin borrar. Si entre ellas está el directorio de programa (no se
+    /// pudo borrarlo ni programar su borrado) el `reason` es `program_dir_kept`, que
     /// tiene prioridad; si no, es `uninstall_incomplete`. La exclusión por la regla del
     /// directorio de programa no es un fallo sino preservación deliberada, así que no
     /// llega aquí. Quien cablea emite el envelope con este `reason` y sale por veredicto
@@ -287,19 +288,18 @@ impl Outcome {
 
 /// Ejecuta `self uninstall`.
 ///
-/// El orden es el de los nueve pasos, y dos de ellos tienen una consecuencia que
-/// conviene dejar escrita: la recuperación y el barrido (paso 1) ocurren **antes** de
-/// que se componga el plan, para que el plan que el usuario ve y confirma sea el que
-/// queda; y la parada del daemon (paso 5) ocurre **después** de la confirmación, de
-/// modo que un `daemon_stop_failed` no deja nada borrado, que es lo que la operación
-/// exige.
+/// El orden importa en dos momentos, que conviene dejar escritos: la recuperación y
+/// el barrido ocurren **antes** de que se componga el plan, para que el plan que el
+/// usuario ve y confirma sea el que queda; y la parada del daemon ocurre **después**
+/// de la confirmación, de modo que un `daemon_stop_failed` no deja nada borrado, que
+/// es lo que la operación exige.
 pub async fn run(
     env: &Env<'_>,
     options: &Options,
     remover: &dyn ProgramDirRemover,
     control: &dyn ProcessControl,
 ) -> anyhow::Result<Outcome> {
-    // ── Paso 1. El canal decide si se puede actuar; luego, recuperación y bloqueo ─
+    // ── El canal decide si se puede actuar; luego, recuperación y bloqueo ─
     if env.channel == Channel::Homebrew {
         return Err(LifecycleError::new(
             "externally_managed",
@@ -324,7 +324,7 @@ pub async fn run(
         });
     }
 
-    // ── Paso 3. `--dry-run`: plan impreso, disco intacto ──────────────────────────
+    // ── `--dry-run`: plan impreso, disco intacto ──────────────────────────
     // Antes del bloqueo a propósito: tomar el bloqueo crea el archivo, y una
     // simulación que deja un archivo detrás no es una simulación.
     if options.dry_run {
@@ -339,7 +339,7 @@ pub async fn run(
     let lock = crate::lock::acquire_exclusive(&roots.program_dir)?;
     let recovery = crate::recovery::recover(roots.recovery_roots())?;
 
-    // ── Paso 2. Plan ──────────────────────────────────────────────────────────────
+    // ── Plan ──────────────────────────────────────────────────────────────
     let plan = compose_plan(roots, receipt, &program_dir, options);
     let entries = plan.entries();
     // El recibo del plan, que el desenlace publica para comparar el simulacro con
@@ -371,7 +371,7 @@ pub async fn run(
         },
     ]));
 
-    // ── Paso 4. Confirmación destructiva, fuera del reloj del comando ────────────
+    // ── Confirmación destructiva, fuera del reloj del comando ────────────
     let summary = plan_lines(&plan, options, None);
     let decision = confirm(&summary, options)?;
     if decision == Decision::Cancelled {
@@ -384,15 +384,15 @@ pub async fn run(
         });
     }
 
-    // El indicador nace tras la confirmación destructiva: ni `--dry-run` (paso 3)
-    // ni la cancelación emiten progreso.
+    // El indicador nace tras la confirmación destructiva: ni `--dry-run` ni la
+    // cancelación emiten progreso.
     //
     // El cierre es **explícito** y vive fuera del bloque de trabajo: `close`
     // consume el indicador, así que cerrarlo dentro de un `map_err` lo
     // consumiría en una rama que puede no ejecutarse.
     let progress = PhaseProgress::new();
     let work: anyhow::Result<_> = async {
-        // ── Paso 5. Parar el daemon; si falla, `daemon_stop_failed` sin borrar nada ──
+        // ── Parar el daemon; si falla, `daemon_stop_failed` sin borrar nada ──
         // La etapa solo existe si había un daemon activo; la parada se hace igual.
         if daemon_active {
             progress.phase(&stage::STOPPING);
@@ -412,7 +412,7 @@ pub async fn run(
         let mut removed = Vec::new();
         let mut failed = Vec::new();
 
-        // ── Paso 6. Borrar el estado: la raíz de datos entera salvo `--keep-data` ─
+        // ── Borrar el estado: la raíz de datos entera salvo `--keep-data` ─
         progress.phase(&stage::STATE);
         let report = ownership::execute(&roots.ownership_tree(), &plan.state.ownership);
         removed.extend(report.removed.iter().map(|p| p.display().to_string()));
@@ -430,7 +430,7 @@ pub async fn run(
         );
         close_step(&progress, &step_failures);
 
-        // ── Paso 7. Revertir el `PATH` exactamente según el recibo ───────────────
+        // ── Revertir el `PATH` exactamente según el recibo ───────────────
         // El valor que se publica sale del mismo predicado que usa el simulacro, y se
         // consulta **antes** de revertir: después no quedaría nada que prever, y la
         // reversión —que sí se hace, y siempre— es la que decide qué se tocó.
@@ -446,14 +446,14 @@ pub async fn run(
         close_step(&progress, &step_failures);
         let path_reverted = revert_report.touched && path_pending;
 
-        // ── Paso 8. Borrar el directorio de programa según la regla de borrado ───
+        // ── Borrar el directorio de programa según la regla de borrado ───
         // La decisión no se vuelve a tomar aquí: sale del plan, que ya la aplicó al
         // componerse. `program_dir` solo es destino si la regla del directorio de
         // programa lo permite, y esa regla exige recibo o ejecutable **dentro** del
         // directorio, así que ser destino implica que el directorio existe.
         // Los contenedores del árbol que solo retienen el programa y sus archivos de
-        // bloqueo se planifican aquí, sobre el disco ya sin estado: el estado se borró en el
-        // paso 6 y no pudo podarlos porque el programa seguía dentro.
+        // bloqueo se planifican aquí, sobre el disco ya sin estado: el estado se borró
+        // antes y no pudo podarlos porque el programa seguía dentro.
         progress.phase(&stage::PROGRAM);
         let tree = roots.ownership_tree();
         let tail = if plan.program_dir.is_some() {
@@ -495,7 +495,7 @@ pub async fn run(
             avi_term::line::warn(message);
         }
 
-        // ── Paso 9. Borrar el archivo de bloqueo y la compuerta ───────────────────
+        // ── Borrar el archivo de bloqueo y la compuerta ───────────────────
         // Viven en el hermano del directorio de programa, así que se borran también cuando
         // ese quedó programado: el bloqueo es del ciclo de vida, no del directorio.
         // Es el último paso con efectos y se hace con el bloqueo aún tomado. En Unix la
@@ -593,7 +593,7 @@ fn close_step(progress: &PhaseProgress, failures: &[String]) {
     }
 }
 
-/// Compone el plan del paso 2.
+/// Compone el plan que se muestra antes de la confirmación destructiva.
 ///
 /// El estado se compone con el planificador de `cleanup` y no con un segundo alcance en
 /// paralelo: dos implementaciones de un mismo alcance divergirían en cuanto una cambiara.
@@ -609,9 +609,9 @@ fn close_step(progress: &PhaseProgress, failures: &[String]) {
 /// filtrado, que es lo coherente: el usuario ha pedido conservar el estado.
 ///
 /// El directorio de programa es el otro destino, y lo decide [`program_dir_is_removable`]
-/// —y lo decide aquí, no en el paso 8— porque es la misma regla la que gobierna las dos
-/// ramas: si no lo permite, el plan lo anuncia como `preserved` en vez de listarlo como
-/// destino, que es lo que la ejecución real hace al conservarlo.
+/// —y lo decide aquí, no al ejecutar el borrado— porque es la misma regla la que gobierna
+/// las dos ramas: si no lo permite, el plan lo anuncia como `preserved` en vez de
+/// listarlo como destino, que es lo que la ejecución real hace al conservarlo.
 pub fn compose_plan(
     roots: &Roots,
     receipt: Option<&InstallReceipt>,
@@ -689,8 +689,8 @@ pub fn compose_plan(
             .cmp(&b.category)
             .then_with(|| a.path.cmp(&b.path))
     });
-    // Si el directorio de programa se borra por su cuenta (paso 8), sale del disco
-    // después del estado, junto con sus archivos de bloqueo. Un contenedor del árbol que
+    // Si el directorio de programa se borra por su cuenta, sale del disco después del
+    // estado, junto con sus archivos de bloqueo. Un contenedor del árbol que
     // solo lo retiene a él se prevé podado, y no se informa como ajeno.
     let departing = if program_dir_is_removable(roots, program_dir) && program_dir.is_dir() {
         program_departing(program_dir)
@@ -700,7 +700,7 @@ pub fn compose_plan(
     let mut state = cleanup::finish(roots, targets, preserved, &departing);
     let mut preserved = std::mem::take(&mut state.preserved);
     let path_revert = receipt.map(describe_path_integration).unwrap_or_default();
-    // La regla del directorio de programa gobierna el paso 8, y el plan no puede
+    // La regla del directorio de programa gobierna el borrado, y el plan no puede
     // prometer lo que ella impide: un directorio de programa dentro de una raíz del
     // producto, de `$HOME` o de una unidad no se borraría por su cuenta, así que no
     // entra como destino. Pero la regla dice «no lo borro yo», no «no se borra»: si el directorio vive dentro de una raíz que
@@ -795,7 +795,7 @@ fn describe_path_integration(receipt: &InstallReceipt) -> Vec<PathRevert> {
     out
 }
 
-/// Paso 3: la simulación.
+/// La simulación.
 ///
 /// Es el mismo plan que la ejecución real, serializado con `status: "planned"`: el
 /// recibo (`planned`) sale de [`compose_plan`] y `removed` va vacío porque no se
@@ -855,7 +855,7 @@ pub fn simulate(
 }
 
 /// Plan legible: la única composición del plan de `self uninstall`, que imprimen
-/// igual la simulación y la confirmación del paso 2. Cada entrada del plan aparece
+/// igual la simulación y la confirmación previa. Cada entrada del plan aparece
 /// una vez, con la categoría de su destino cuando la tiene y su tamaño cuando
 /// existe; después, el barrido que se haría (solo en la simulación, que recibe
 /// `preview`), la reversión del `PATH` y lo que se conserva.
@@ -1025,7 +1025,7 @@ fn block_would_be_removed(path: &Path, bin_dir: &Path, home: &Path) -> bool {
             .is_some_and(|before| !before.is_empty())
 }
 
-/// Paso 7: revertir el `PATH` exactamente según el recibo.
+/// Revertir el `PATH` exactamente según el recibo.
 ///
 /// Unix: el enlace, **solo si apunta al directorio de programa** —un enlace que apunta
 /// a otro sitio pertenece a otra instalación y no se toca—, y los bloques delimitados
@@ -1035,7 +1035,8 @@ fn block_would_be_removed(path: &Path, bin_dir: &Path, home: &Path) -> bool {
 ///
 /// Devuelve si **tocó** algo, que no es lo mismo que la marca del recibo:
 /// [`path_would_be_reverted`] es lo que responde a la pregunta de qué se va a revertir, y
-/// el paso 7 lo consulta antes de revertir. Los fallos de cada reversión no se tragan:
+/// la reversión del `PATH` lo consulta antes de tocar nada. Los fallos de cada
+/// reversión no se tragan:
 /// quedan en [`PathRevertReport::failures`], uno por resto que no se pudo revertir.
 ///
 /// `--no-modify-path` dejó `modify_path: false` en el recibo: no hay nada que
@@ -1170,9 +1171,9 @@ fn receipt_bin_dir(receipt: &InstallReceipt) -> std::io::Result<PathBuf> {
 /// Motivo con el que se conserva el directorio de programa cuando
 /// [`program_dir_is_removable`] lo rechaza.
 ///
-/// Lo comparten las dos ramas: el plan lo anuncia como `preserved` y el paso 8 lo avisa
-/// por stderr, así que el motivo que ve el usuario es el mismo en el simulacro y en la
-/// ejecución real.
+/// Lo comparten las dos ramas: el plan lo anuncia como `preserved` y el borrado real lo
+/// avisa por stderr, así que el motivo que ve el usuario es el mismo en el simulacro y
+/// en la ejecución real.
 pub const PROGRAM_DIR_PRESERVED_REASON: &str = "no se borra un directorio de programa sin \
                                         recibo ni ejecutable, ni uno que sea raíz del sistema \
                                         o del perfil";
@@ -1229,7 +1230,7 @@ pub fn program_dir_is_removable(roots: &Roots, program_dir: &Path) -> bool {
         || program_dir.join(executable_name_default()).is_file()
 }
 
-/// Paso 8: borra el directorio de programa, o lo programa si el ejecutable en uso
+/// Borra el directorio de programa, o lo programa si el ejecutable en uso
 /// está dentro.
 ///
 /// En el caso diferido el destino programado es el contenedor más externo de `tail` (el

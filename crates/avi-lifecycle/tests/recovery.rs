@@ -197,8 +197,8 @@ fn write_journal(program_dir: &Path, journal: &Journal) {
 }
 
 /// Raíces de la recuperación del sandbox. El staging de la operación lleva el token de
-/// este proceso, vivo, así que el barrido no lo toca: barrerse a sí mismo entre el paso 1 y
-/// el paso 2 dejaría a `self install` instalando un bundle vacío.
+/// este proceso, vivo, así que el barrido no lo toca: barrerse a sí mismo entre la
+/// recuperación y la validación dejaría a `self install` instalando un bundle vacío.
 fn roots(sandbox: &Sandbox) -> recovery::Roots<'_> {
     recovery::Roots {
         program_dir: &sandbox.program_dir,
@@ -209,8 +209,8 @@ fn roots(sandbox: &Sandbox) -> recovery::Roots<'_> {
 }
 
 /// Residuo de una operación de ciclo de vida: aparcados y scratch. El staging no se
-/// cuenta, porque durante una operación es suyo y no huérfano, y porque borrarlo es el
-/// paso 10 del bootstrap, que corresponde al bootstrap y no al motor.
+/// cuenta, porque durante una operación es suyo y no huérfano, y porque borrarlo le
+/// corresponde al bootstrap y no al motor.
 fn residue(sandbox: &Sandbox) -> Vec<String> {
     let mut out: Vec<String> = listing::list(&sandbox.program_dir)
         .into_iter()
@@ -235,9 +235,8 @@ fn operational_previous_version(sandbox: &Sandbox) -> bool {
 }
 
 /// Estado del sandbox sin el archivo de bloqueo, que la recuperación crea al tomar el
-/// bloqueo —el
-/// paso 1, antes de la recuperación— y que no es «nada modificado» sino el mecanismo que
-/// serializa las operaciones.
+/// bloqueo —al comienzo de la operación, antes de la recuperación— y que no es «nada
+/// modificado» sino el mecanismo que serializa las operaciones.
 fn state_without_lock(sandbox: &Sandbox) -> Vec<(String, u64)> {
     let mut out: Vec<(String, u64)> = sandbox
         .snapshot()

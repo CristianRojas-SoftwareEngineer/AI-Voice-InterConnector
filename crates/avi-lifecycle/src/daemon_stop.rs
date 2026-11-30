@@ -4,8 +4,8 @@
 // Copyright (c) 2026 Cristián Rojas Arredondo.
 // SPDX-License-Identifier: MPL-2.0
 
-//! Protocolo de parada del daemon y del proceso residente. Es el paso 5 de la
-//! instalación y de la desinstalación, y un paso propio de la limpieza.
+//! Protocolo de parada del daemon y del proceso residente. Lo usan la instalación,
+//! la desinstalación y la limpieza antes de borrar o reemplazar nada.
 //!
 //! El protocolo es: `daemon.pid` con esquema plano, `POST /shutdown` acotado,
 //! árbol preciso por PID con guarda anti-auto-muerte, verificación a nivel de
@@ -45,8 +45,8 @@ use std::time::Duration;
 /// modo que los 8 s del protocolo se afirmen en un solo sitio.
 pub const STOP_DEADLINE_GLOBAL: Duration = Duration::from_secs(8);
 
-/// Presupuesto del `POST /shutdown` acotado. El daemon puede tardar en cerrar; el
-/// paso 2 lo reclama por PID si no llega.
+/// Presupuesto del `POST /shutdown` acotado. El daemon puede tardar en cerrar; si
+/// no llega, el reclamo del árbol por PID lo resuelve.
 pub const SHUTDOWN_TIMEOUT: Duration = Duration::from_millis(1500);
 
 /// Presupuesto del sondeo de vida y del POST: ninguno de los dos puede heredar el
@@ -333,7 +333,8 @@ pub async fn stop(
 
     // 2b) Residente por identidad estable. Con PID registrado se mata su árbol
     // preciso; sin PID registrado no hay residente que reclamar y nada se mata
-    // por imagen. La verificación por `resident_pid` muerto vive en el paso 3.
+    // por imagen. Que el `resident_pid` haya muerto lo confirma la comprobación
+    // final del protocolo.
     let resident = read_resident_pid_silent(data_dir);
     if resident != 0
         && resident != std::process::id()
@@ -676,7 +677,8 @@ pub async fn probe(addr: &str) -> bool {
 }
 
 /// `POST /shutdown` acotado. El cuerpo de la respuesta se ignora: lo que importa
-/// es que el daemon lo haya recibido, y la verificación es el paso 3.
+/// es que el daemon lo haya recibido, y la muerte la confirma la comprobación
+/// final del protocolo.
 pub async fn post_shutdown(addr: &str) -> std::io::Result<()> {
     request(addr, "POST", "/shutdown", Connection::Work)
         .await

@@ -103,7 +103,7 @@ impl LifecycleError {
         Self::new("unsupported_platform", message.into())
     }
 
-    /// Falta un archivo obligatorio del bundle (paso 2). Nada modificado.
+    /// Falta un archivo obligatorio del bundle al validarlo. Nada modificado.
     pub fn bundle_invalid(message: impl Into<String>) -> Self {
         Self::new("bundle_invalid", message.into())
     }
@@ -113,13 +113,12 @@ impl LifecycleError {
         Self::new("lifecycle_locked", message.into())
     }
 
-    /// La copia la gestiona otra herramienta, con el comando correcto en el mensaje
-    /// (paso 1 de la desinstalación).
+    /// La copia la gestiona otra herramienta, con el comando correcto en el mensaje.
     pub fn externally_managed(message: impl Into<String>) -> Self {
         Self::new("externally_managed", message.into())
     }
 
-    /// No se pudo detener el daemon y nada se ha modificado (paso 5).
+    /// No se pudo detener el daemon y nada se ha modificado.
     pub fn daemon_stop_failed(message: impl Into<String>) -> Self {
         Self::new("daemon_stop_failed", message.into())
     }
@@ -154,7 +153,7 @@ impl LifecycleError {
     }
 
     /// El resto de la desinstalación se completó y el directorio de programa sigue en
-    /// disco: no se pudo borrar ni programar su borrado (paso 8).
+    /// disco: no se pudo borrar ni programar su borrado.
     pub fn program_dir_kept(message: impl Into<String>) -> Self {
         Self::new("program_dir_kept", message.into())
     }
@@ -173,14 +172,13 @@ impl LifecycleError {
         Self::new("uninstall_incomplete", message.into())
     }
 
-    /// El binario descargado no arranca o no informa la versión objetivo (paso 8
-    /// de la actualización).
+    /// El binario descargado no arranca o no informa la versión objetivo.
     pub fn binary_incompatible(message: impl Into<String>) -> Self {
         Self::new("binary_incompatible", message.into())
     }
 
-    /// Fallo de transporte o del servidor acotado por los reintentos (pasos 3 a 5
-    /// y 7 de la actualización, y descarga de modelos): reintentar puede
+    /// Fallo de transporte o del servidor acotado por los reintentos (resolver la
+    /// versión, descargar el bundle y descargar modelos): reintentar puede
     /// resolverlo.
     pub fn network_error(message: impl Into<String>) -> Self {
         Self::new("network_error", message.into())

@@ -32,9 +32,9 @@
 //!      directorio de programa y a sus aparcados: se retiran cuando el destino ya
 //!      no existe, y mientras exista se informan como fallo pendiente.
 //!
-//! **Se llama con el bloqueo tomado** (paso 1 de la instalación): si no, el barrido
-//! podría llevarse por delante el staging que otra operación está usando. Por eso este
-//! módulo no toma el bloqueo por su cuenta.
+//! **Se llama al comienzo de cada operación, con el bloqueo tomado**: si no, el
+//! barrido podría llevarse por delante el staging que otra operación está usando.
+//! Por eso este módulo no toma el bloqueo por su cuenta.
 //!
 //! Lo que no se puede borrar **no es un fallo**: son archivos en uso, y el
 //! borrado diferido los recoge después. El resultado enumera lo que se

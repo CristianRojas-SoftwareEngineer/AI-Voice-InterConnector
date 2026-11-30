@@ -38,15 +38,15 @@ pub enum FaultPoint {
     BeforePathIntegration,
     /// Antes de escribir el recibo de la instalación.
     BeforeReceipt,
-    /// Al parar el daemon (paso 5).
+    /// Al parar el daemon durante la instalación, la desinstalación o la limpieza.
     OnDaemonStop,
     /// Al escribir el diario de la transacción, en la recuperación.
     OnJournalWrite,
-    /// Antes del traspaso de `self update` al binario nuevo (paso 9).
+    /// Antes del traspaso de `self update` al binario nuevo.
     BeforeHandover,
-    /// Con el traspaso ya ejecutado y antes de la limpieza del staging (paso
-    /// 10): simula la interrupción que deja el staging para la
-    /// recuperación de la siguiente operación.
+    /// Con el traspaso ya ejecutado y antes de la limpieza del staging: simula
+    /// la interrupción que deja el staging para la recuperación de la siguiente
+    /// operación.
     DuringHandover,
 }
 

@@ -42,9 +42,8 @@ use runtime::runtime;
 use std::path::{Path, PathBuf};
 use support::{write, Sandbox};
 
-/// Removedor diferido: no borra nada y dice que lo programa. Es el caso del paso 8 de la
-/// desinstalación,
-/// en Windows.
+/// Removedor diferido: no borra nada y dice que lo programa. Es el caso del borrado
+/// del directorio de programa con el ejecutable en uso, en Windows.
 struct Deferred;
 
 impl avi_lifecycle::removal::PathRemover for Deferred {
@@ -73,7 +72,8 @@ impl uninstall::ProgramDirRemover for Deferred {
 }
 
 /// Removedor sin auxiliar disponible: el ejecutable está dentro y `schedule` falla. Es el
-/// paso 8 cuando el borrado diferido no puede garantizarse, en cualquier plataforma.
+/// borrado del directorio de programa cuando el borrado diferido no puede garantizarse,
+/// en cualquier plataforma.
 struct Unschedulable;
 
 impl avi_lifecycle::removal::PathRemover for Unschedulable {
@@ -1093,9 +1093,8 @@ fn uninstall_dry_run_touches_nothing() {
     assert!(outcome.removed.is_empty(), "una simulación no borra nada");
 }
 
-/// La reversión del `PATH` sale del recibo, no de donde esté el ejecutable (paso 7
-/// de la desinstalación). En Unix: el enlace, solo si apunta al directorio de programa, y
-/// los bloques
+/// La reversión del `PATH` sale del recibo, no de donde esté el ejecutable. En Unix: el
+/// enlace, solo si apunta al directorio de programa, y los bloques
 /// delimitados de los perfiles.
 #[cfg(unix)]
 #[test]

@@ -42,7 +42,7 @@ use std::path::{Path, PathBuf};
 
 /// Los dos modos de ejecución por posición del ejecutable. El tercero —
 /// ejecutable sin bundle alrededor— no es un modo sino un desenlace de la
-/// validación del paso 2, y por eso lo produce [`crate::manifest::validate_bundle`]
+/// validación del bundle, y por eso lo produce [`crate::manifest::validate_bundle`]
 /// con `bundle_invalid` y no [`Mode`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Mode {
@@ -74,7 +74,8 @@ pub struct Env {
     /// Ejecutable que se invoca, ya resuelto a ruta real: es lo que decide el modo.
     pub exe: PathBuf,
     pub version: String,
-    /// Triple del target, que es lo que el paso 2 valida contra el manifiesto.
+    /// Triple del target, que es lo que la validación del bundle contrasta con el
+    /// manifiesto.
     pub target: String,
     /// Directorio de programa.
     pub program_dir: PathBuf,
@@ -323,7 +324,7 @@ pub struct Outcome {
     pub receipt: InstallReceipt,
     /// Textos de los avisos que el propio flujo emitió, en el orden en que salieron.
     pub warnings: Vec<String>,
-    /// Resumen previo, paso 4, el que se mostró **antes** de confirmar. Se
+    /// Resumen previo, el que se mostró **antes** de confirmar. Se
     /// conserva porque es el que anuncia los cambios y con el que el binario compone
     /// el envelope; el final es el estado.
     pub summary_before: Vec<String>,
@@ -338,12 +339,12 @@ pub struct Outcome {
     /// Desenlace de la parada del daemon, que el resumen necesita para indicar cómo
     /// reiniciarlo en el resumen final.
     pub daemon: StopOutcome,
-    /// Una instalación ajena detectada, que el paso 3 solo avisa: coexistir con un
-    /// Cask no bloquea.
+    /// Una instalación ajena detectada, que la detección de instalación previa solo
+    /// avisa: coexistir con un Cask no bloquea.
     pub foreign_in_path: Option<PathBuf>,
     /// Archivos que la recuperación no pudo limpiar.
     pub recovery_kept: Vec<PathBuf>,
-    /// Cómo quedó el aparcado que el reemplazo transaccional (paso 6) no pudo
+    /// Cómo quedó el aparcado que el reemplazo transaccional no pudo
     /// borrar por tener algo en uso, tras retirarlo como unidad. `None` en
     /// reparación (sin reemplazo) y cuando nada quedó pendiente.
     pub parked: Option<Retirement>,
@@ -393,8 +394,8 @@ impl Outcome {
     /// así que es salida 0 y ningún `reason`. El producto ya responde `Cancelado.`, y
     /// por eso esto es un desenlace y no un error.
     ///
-    /// No hay recibo ni nada tocado en este punto: la confirmación es el paso 4 y el
-    /// primer cambio en disco es del paso 6.
+    /// No hay recibo ni nada tocado en este punto: todavía no se ha confirmado y el
+    /// primer cambio en disco es del reemplazo transaccional.
     fn cancelled(env: &Env, mode: Mode) -> Self {
         Self {
             status: "cancelled",
@@ -444,7 +445,7 @@ pub fn detect_mode(exe: &Path, program_dir: &Path) -> Mode {
 ///
 /// Devuelve `Ordering` y no un booleano porque el plan necesita distinguir los tres
 /// casos: instalar una versión menor es una degradación y se confirma como operación
-/// destructiva (paso 4).
+/// destructiva.
 ///
 /// Una componente que no es un número (o una versión vacía) es `usage_error`: no se
 /// sustituye por cero, porque eso compararía como iguales dos versiones distintas.
@@ -477,8 +478,8 @@ pub fn compare_versions(a: &str, b: &str) -> Result<std::cmp::Ordering, Lifecycl
     Ok(std::cmp::Ordering::Equal)
 }
 
-/// Directorio donde vive el bundle alrededor del ejecutable, que es el que valida
-/// el paso 2.
+/// Directorio donde vive el bundle alrededor del ejecutable, que es el que se
+/// valida contra el manifiesto antes de instalar.
 pub fn bundle_dir(exe: &Path) -> PathBuf {
     exe.parent().unwrap_or(Path::new(".")).to_path_buf()
 }
@@ -603,7 +604,7 @@ pub async fn install(
         warn_recorded(&mut warnings, warning);
     }
 
-    // ── Paso 1. Recuperación y bloqueo ────────────────────────────────────────
+    // ── Recuperación y bloqueo ────────────────────────────────────────
     // La recuperación va con el bloqueo tomado: si no, el barrido podría llevarse por
     // delante el staging que otra operación está usando. El staging propio de esta
     // operación (el bundle ya preparado o la copia que se hace más abajo) no corre
@@ -621,11 +622,11 @@ pub async fn install(
     // ── Modo, por posición del ejecutable ─────────────────────────────────────
     let mode = detect_mode(&env.exe, &env.program_dir);
 
-    // ── Paso 2. Validar el bundle, sin modificar nada antes ───────────────────
+    // ── Validar el bundle, sin modificar nada antes ───────────────────
     let files = manifest::validate_bundle(&env.target, &bundle)?;
     let executable = manifest::target_section(&env.target)?.executable_path();
 
-    // ── Paso 3. Detectar la instalación previa ────────────────────────────────
+    // ── Detectar la instalación previa ────────────────────────────────
     // Un recibo ilegible aborta la instalación: solo la ausencia del fichero equivale
     // a «sin instalación previa».
     let previous = receipt::read_from(&env.program_dir)
@@ -642,11 +643,11 @@ pub async fn install(
         None => false,
     };
 
-    // ── Paso 4. Resumen previo y confirmación ─────────────────────────────────
+    // ── Resumen previo y confirmación ─────────────────────────────────
     let pending = pending_models()?;
     let path_plan = plan_path(env, options);
     let previous_summary = compose_summary(env, options, mode, &replaces, &path_plan, &pending);
-    // Una degradación se confirma como operación destructiva (paso 4), aunque
+    // Una degradación se confirma como operación destructiva, aunque
     // instalar no borre nada por sí mismo.
     let kind = if degradation {
         confirm::Kind::Destructive
@@ -733,9 +734,9 @@ pub async fn install(
         return Ok(Outcome::cancelled(env, mode));
     }
 
-    // El indicador nace tras la confirmación (los pasos 1–4 son rápidos y el
+    // El indicador nace tras la confirmación (lo que la precede es rápido y el
     // prompt no debe intercalar con una línea de progreso) y termina tras la
-    // provisión del paso 10, cuyas descargas son etapas suyas.
+    // provisión de modelos, cuyas descargas son etapas suyas.
     //
     // El cierre es **explícito** y vive fuera del bloque de trabajo: `close`
     // consume el indicador, así que cerrarlo dentro de un `map_err` lo
@@ -748,7 +749,7 @@ pub async fn install(
         PhaseProgress::new()
     };
     let work: anyhow::Result<_> = async {
-        // ── Paso 5. Parar el daemon; si no se detiene, nada modificado ─────────
+        // ── Parar el daemon; si no se detiene, nada modificado ─────────
         // La etapa solo existe si había un daemon activo; la parada se hace igual.
         if daemon_active {
             crate::progress::beat_stage();
@@ -767,7 +768,7 @@ pub async fn install(
             );
         }
 
-        // ── Paso 6. Reemplazo transaccional ───────────────────────────────────
+        // ── Reemplazo transaccional ───────────────────────────────────
         // En reparación **no se copia nada**: se reaplican integración, permisos,
         // cuarentena y recibo sobre lo que ya está.
         let mut parked = None;
@@ -805,7 +806,7 @@ pub async fn install(
             }
         }
 
-        // ── Paso 7. Cuarentena, en macOS ──────────────────────────────────────
+        // ── Cuarentena, en macOS ──────────────────────────────────────
         // No es un fallo de la instalación: la cuarentena que no se quita degrada el
         // arranque, y el aviso lo informa. Es rápida y no fatal, así que no abre
         // fase propia.
@@ -820,7 +821,7 @@ pub async fn install(
             );
         }
 
-        // ── Paso 8. Integración del PATH ───────────────────────────────────────
+        // ── Integración del PATH ───────────────────────────────────────
         // Con `--no-modify-path` no hay etapa: `apply_path` no toca nada.
         crate::faults::trip(crate::faults::FaultPoint::BeforePathIntegration)?;
         if !options.no_modify_path {
@@ -843,7 +844,7 @@ pub async fn install(
             }
         }
 
-        // ── Paso 9. Recibo atómico ─────────────────────────────────────────────
+        // ── Recibo atómico ─────────────────────────────────────────────
         crate::faults::trip(crate::faults::FaultPoint::BeforeReceipt)?;
         crate::progress::beat_stage();
         progress.phase(&stage::RECEIPT);
@@ -872,7 +873,7 @@ pub async fn install(
         }
     };
 
-    // ── Paso 10. `setup` en el mismo proceso, salvo `--no-setup` ──────────────
+    // ── `setup` en el mismo proceso, salvo `--no-setup` ──────────────
     // El bloqueo exclusivo se retiene hasta aquí: `setup` descarga y purga modelos, y
     // ningún comando de uso ni otra operación puede cruzarse con esa escritura. Las
     // descargas son etapas del mismo indicador, que se cierra después.
@@ -883,7 +884,7 @@ pub async fn install(
     };
     drop(lock);
 
-    // ── Paso 11. Cierre ───────────────────────────────────────────────────────
+    // ── Cierre ───────────────────────────────────────────────────────
     // Con la provisión fallida, la etapa de descarga ya quedó `✗` y el cierre lo
     // escribe quien convierte el desenlace en error (`setup_failed`). Con
     // `handover`, el cierre es del proceso padre.
@@ -1068,7 +1069,8 @@ pub fn apply_path(
     }
 }
 
-/// Modelos pendientes de provisionar: solo alimenta el resumen previo del paso 4.
+/// Modelos pendientes de provisionar: solo alimenta el resumen previo a la
+/// confirmación.
 /// No gobierna la ejecución: la provisión decide con el estado real del almacén.
 ///
 /// El almacén se construye por `avi-store`, que resuelve la raíz de modelos por
@@ -1086,8 +1088,7 @@ fn pending_models() -> Result<setup::Pending, LifecycleError> {
 }
 
 /// Provisión de modelos: la misma que `setup` (descarga de la selección según el
-/// estado real del almacén), sin la confirmación, que ya mostró el resumen del
-/// paso 4.
+/// estado real del almacén), sin la confirmación, que ya mostró el resumen previo.
 ///
 /// Un fallo **no** es un `Err`: `setup_failed` es éxito parcial con el
 /// programa instalado, así que es un estado del desenlace y
@@ -1150,7 +1151,7 @@ fn command_path(env: &Env) -> PathBuf {
     ))
 }
 
-/// Resumen previo, paso 4.
+/// Resumen previo a la confirmación.
 fn compose_summary(
     env: &Env,
     options: &Options,
@@ -1517,7 +1518,7 @@ mod tests {
     }
 
     /// La degradación se distingue de la actualización y de la misma versión, que es
-    /// lo que el paso 4 necesita para decidir la clase de confirmación.
+    /// lo que la confirmación necesita para decidir su clase.
     #[test]
     fn version_ordering_separates_downgrade() {
         use std::cmp::Ordering;

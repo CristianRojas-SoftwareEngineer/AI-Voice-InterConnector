@@ -775,7 +775,7 @@ Voz
   [3/3] ✓ Audio reproducido  2,0 s · en paralelo con la síntesis
 ──────────────────────────────────────────────────
 ✓ Reproducción completada en 5,0 s · latencia 2,7 s
-  Texto 0,4 s · Voz 4,6 s
+  Texto 0,3 s · Voz 4,7 s
 
 # speech say en inglés
 Lectura en voz alta en · voz default · local

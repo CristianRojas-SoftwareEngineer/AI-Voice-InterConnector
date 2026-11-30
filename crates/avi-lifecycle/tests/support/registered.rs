@@ -18,8 +18,8 @@ use avi_lifecycle::uninstall;
 use avi_process::registry::{write_pid_file, PidFile};
 use std::path::Path;
 
-/// Removedor que borra ya. El caso diferido de Windows es el del paso 8 de la
-/// desinstalación, y no es lo que se ejercita aquí.
+/// Removedor que borra ya. El caso diferido de Windows es el del borrado del
+/// directorio de programa en uso, y no es lo que se ejercita aquí.
 pub struct Now;
 
 impl avi_lifecycle::removal::PathRemover for Now {

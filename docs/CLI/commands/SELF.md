@@ -128,7 +128,7 @@ Los pasos de [`self uninstall`](../../specs/LIFECYCLE.md#85-self-uninstall), en 
 8. **Borrar el directorio de programa** aplicando la regla del directorio de programa.
 9. **Borrar el archivo de bloqueo y la compuerta**, que viven en el hermano del directorio de programa: se borran también cuando el directorio quedó programado para después, y es el último paso con efectos. En Unix se borran con el bloqueo aún tomado; en Windows se sueltan primero los descriptores propios, y si otro proceso los tiene abiertos en ese instante el fichero se queda (sin consecuencias) y se informa en `failed`.
 
-### El paso 6: la raíz de datos entera, no el plan de `cleanup --all`
+### La raíz de datos entera, no el plan de `cleanup --all`
 
 **Sin `--keep-data`, el destino del estado es la raíz de datos completa.** No es el plan de `cleanup --all`, y la diferencia es deliberada:
 
@@ -139,19 +139,19 @@ Por eso la composición del plan vive en `uninstall::compose_plan` y tiene dos r
 
 | Invocación | Destinos del estado |
 |---|---|
-| Sin `--keep-data` | Los del plan de modelos (raíz de modelos según R1–R3) **más la raíz de datos entera** |
+| Sin `--keep-data` | Los del plan de modelos (raíz de modelos según las reglas de propiedad: solo dentro de raíces exclusivas y, en una caché compartida, solo los repos fijados y sus bloqueos) **más la raíz de datos entera** |
 | Con `--keep-data` | El plan de `cleanup --all` **filtrado**: fuera modelos, voces y audios sintetizados; dentro configuración, logs y estado del daemon |
 
 Con `--keep-data` el directorio de programa **se borra igual**: la bandera conserva el estado, no el programa.
 
-**La regla del directorio de programa gobierna el paso 8 y por eso tiene su propia función pública** (`program_dir_is_removable`). Exige las dos mitades de la regla: la positiva —el directorio contiene el recibo o el ejecutable, que es lo que lo convierte *en* el directorio de programa— y la negativa —nunca es la raíz de una unidad, `$HOME`, un ancestro de `$HOME` ni coincide con otra raíz del producto—. Ni una variable de reubicación ni un recibo manipulado pueden ampliar el alcance.
+**La regla del directorio de programa gobierna el borrado del directorio y por eso tiene su propia función pública** (`program_dir_is_removable`). Exige las dos mitades de la regla: la positiva —el directorio contiene el recibo o el ejecutable, que es lo que lo convierte *en* el directorio de programa— y la negativa —nunca es la raíz de una unidad, `$HOME`, un ancestro de `$HOME` ni coincide con otra raíz del producto—. Ni una variable de reubicación ni un recibo manipulado pueden ampliar el alcance.
 
-**La consulta ocurre en el planificador, no en el paso 8.** `compose_plan` es la fuente única que usan el simulacro y la ejecución, así que es él quien decide si el directorio de programa entra como destino. Cuando esa regla lo prohíbe no entra, y ahí hay dos casos que el plan distingue porque dicen cosas distintas:
+**La consulta ocurre en el planificador, no al ejecutar el borrado.** `compose_plan` es la fuente única que usan el simulacro y la ejecución, así que es él quien decide si el directorio de programa entra como destino. Cuando esa regla lo prohíbe no entra, y ahí hay dos casos que el plan distingue porque dicen cosas distintas:
 
 - **Ningún destino del plan lo contiene** → se conserva de verdad, y pasa a la lista `preserved` con el motivo de la regla del directorio de programa. Es el caso de un directorio de programa que es `$HOME` o un ancestro suyo.
-- **Un destino del plan lo contiene** —típico con `AVI_INSTALL_DIR` dentro de la raíz de datos— → **no se conserva**: el paso 6 borra la raíz entera y se lo lleva. El plan no lo anuncia ni como destino propio ni como conservado, porque la raíz que lo borra ya está en la lista.
+- **Un destino del plan lo contiene** —típico con `AVI_INSTALL_DIR` dentro de la raíz de datos— → **no se conserva**: el borrado del estado borra la raíz entera y se lo lleva. El plan no lo anuncia ni como destino propio ni como conservado, porque la raíz que lo borra ya está en la lista.
 
-R2 dice «no lo borro yo», no «no se borra»: el plan distingue los dos casos porque dicen cosas distintas.
+La regla del directorio de programa dice «no lo borro yo», no «no se borra»: el plan distingue los dos casos porque dicen cosas distintas.
 
 En Windows, si el ejecutable en uso está dentro del directorio de programa, el borrado se **programa** para cuando termine el proceso (`removal_scheduled`, que es éxito) en vez de hacerse de forma síncrona. Quien espera y borra es el Windows PowerShell 5.1 del sistema, lanzado oculto y, cuando el proceso anfitrión lo permite, desacoplado de él, sin copiar ningún ejecutable: el destino y la identidad esperada (`<pid>` e inicio del proceso) viajan por variables de entorno, el script espera por identidad (un PID reutilizado por otro proceso cuenta como muerto) y borra con 10 reintentos. El destino es el contenedor más externo del árbol de propiedad que, retirados el programa y sus archivos de bloqueo, queda vacío (o el propio directorio de programa si no hay ninguno). Un borrado correcto no deja ningún registro; si fallan todos los reintentos escribe `<destino>.removal-failed.log` junto al destino, que la recuperación retira en cuanto el destino ya no existe, también cuando el destino era un contenedor del árbol de propiedad, y que `doctor` informa mientras exista. Si el borrado no se puede programar (o, fuera de Windows, el directorio no se puede borrar), el resto de la desinstalación se completa y el comando termina con `status` `uninstalled`, `reason` `program_dir_kept` y salida 22, sin borrado parcial del directorio. Si el anfitrión no permite desacoplar el limpiador, `self uninstall` lo dice y nombra la ruta que habría que borrar a mano si el proceso que ejecuta el comando se cierra antes de terminar.
 

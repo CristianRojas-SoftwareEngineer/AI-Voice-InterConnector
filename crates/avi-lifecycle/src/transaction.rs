@@ -23,8 +23,8 @@
 //!    algo de dentro sigue en uso, el aparcado se devuelve entero como pendiente
 //!    y quien lo retira es el llamador, como unidad: un archivo abierto no hace
 //!    fallar el commit.
-//! 5. **Revertir** si falla el paso 2 o el 3: retirar lo colocado, restaurar lo
-//!    aparcado, borrar el diario → `rolled_back`.
+//! 5. **Revertir** si falla la colocación o el ajuste de permisos: retirar lo
+//!    colocado, restaurar lo aparcado, borrar el diario → `rolled_back`.
 //!
 //! **El diario se escribe antes de cada paso**, no después, y de forma atómica:
 //! una interrupción en cualquier punto deja el disco en un estado que
@@ -190,7 +190,7 @@ fn run(
     faults::trip(FaultPoint::BeforePlace)?;
 
     // 2. Colocar. El diario declara qué se va a colocar **antes** de colocar
-    //    nada: una interrupción a mitad del paso 2 debe saber qué retirar.
+    //    nada: una interrupción a mitad de la colocación debe saber qué retirar.
     let placed = relative_entries(source_dir)?;
     journal.placed = placed.clone();
     journal.state = JournalState::Placed;
@@ -651,10 +651,10 @@ mod tests {
     /// operativa y utilizable, y la siguiente operación completa la recuperación
     /// dejando cero residuo.
     ///
-    /// Los cuatro puntos son los del paso 6 del flujo. Los tres primeros fallan
-    /// antes de que el bundle nuevo toque el disco de programa; el cuarto, con el
-    /// bundle ya colocado, se recupera por rollback porque la transacción nunca
-    /// llegó a confirmarse.
+    /// Los cuatro puntos son los del reemplazo transaccional de la instalación. Los
+    /// tres primeros fallan antes de que el bundle nuevo toque el disco de programa;
+    /// el cuarto, con el bundle ya colocado, se recupera por rollback porque la
+    /// transacción nunca llegó a confirmarse.
     #[test]
     #[cfg(feature = "faults")]
     fn interrupted_transaction_leaves_previous_version_usable() {

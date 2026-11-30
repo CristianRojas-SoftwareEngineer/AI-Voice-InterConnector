@@ -309,8 +309,8 @@ fn already_up_to_date_downloads_nothing() {
 /// En un sandbox limpio con la 0.23.1 instalada se ejecuta el camino de `--check`
 /// (resolución sin staging ni traspaso): el objetivo es la 0.24.0 con veredicto de
 /// actualización y el disco queda idéntico, tamaños incluidos. "Sin cambios" son
-/// sin cambios de actualización: el barrido de recuperación del paso 1 vive en el
-/// binario, no en este camino.
+/// sin cambios de actualización: el barrido de recuperación del comienzo de la
+/// operación vive en el binario, no en este camino.
 #[test]
 fn check_leaves_disk_untouched() {
     let _guard = process_env::exclusively();

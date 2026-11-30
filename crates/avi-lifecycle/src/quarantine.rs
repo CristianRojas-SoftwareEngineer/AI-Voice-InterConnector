@@ -4,7 +4,8 @@
 // Copyright (c) 2026 Cristián Rojas Arredondo.
 // SPDX-License-Identifier: MPL-2.0
 
-//! Limpieza de la cuarentena de macOS, que es el paso 7 de la instalación.
+//! Limpieza de la cuarentena de macOS, que la instalación aplica a todo el
+//! directorio de programa.
 //!
 //! Un bundle descargado con el navegador y extraído con el Finder llega a
 //! `com.apple.quarantine` puesto en **todos** sus archivos. Quitarlo solo del

@@ -440,7 +440,7 @@ async fn bundle_without_required_files_is_rejected() {
     assert_eq!(
         state(&sandbox.root),
         before,
-        "nada modificado: la validación es del paso 2, antes de tocar el disco"
+        "nada modificado: la validación del bundle ocurre antes de tocar el disco"
     );
     assert!(
         receipt::read_from(&sandbox.program_dir).unwrap().is_none(),
@@ -532,8 +532,8 @@ async fn integrated_install_announces_no_path_change() {
 /// El nombre dice "no instala nada" y la afirmación es más estrecha a propósito: la
 /// tabla de reasons
 /// solo declara "nada modificado" para `daemon_stop_failed` y `bundle_invalid`, no para
-/// `path_conflict`, y el conflicto se detecta en el **paso 8**, después de la colocación
-/// transaccional del paso 6. El disco, por tanto, no queda idéntico —el bundle está en
+/// `path_conflict`, y el conflicto se detecta al integrar el `PATH`, después de la
+/// colocación transaccional. El disco, por tanto, no queda idéntico —el bundle está en
 /// el directorio de programa y el archivo de bloqueo existe— y afirmar lo contrario sería
 /// afirmar más de lo que la especificación promete. Lo que sí tiene que ser cierto, y es
 /// lo que se afirma, es que la ruta ajena no se toca, que el `PATH` no se integra y que
@@ -589,8 +589,8 @@ async fn foreign_path_is_conflict_and_installs_nothing() {
             .program_dir
             .join(avi_lifecycle::uninstall::executable_name_default())
             .is_file(),
-        "el bundle quedó colocado en el directorio de programa: el conflicto es del \
-         paso 8, no de la colocación"
+        "el bundle quedó colocado en el directorio de programa: el conflicto es de la \
+         integración del PATH, no de la colocación"
     );
 }
 
@@ -598,10 +598,10 @@ async fn foreign_path_is_conflict_and_installs_nothing() {
 /// supone que no modifica nada.
 ///
 /// El **archivo de bloqueo queda fuera a propósito**: la recuperación lo crea al tomar el
-/// bloqueo, que es el paso 1, y el «nada modificado» de `bundle_invalid` se refiere al
-/// estado de la instalación —programa, datos, perfiles, registro y receipt—, no al
-/// mecanismo que serializa las operaciones. Exigir que ni el bloqueo aparezca sería
-/// exigir que el paso 1 no ocurriera, que es otra cosa.
+/// bloqueo, al comienzo de la operación, y el «nada modificado» de `bundle_invalid` se
+/// refiere al estado de la instalación —programa, datos, perfiles, registro y receipt—,
+/// no al mecanismo que serializa las operaciones. Exigir que ni el bloqueo aparezca sería
+/// exigir que no se tomara el bloqueo, que es otra cosa.
 fn state(root: &Path) -> Vec<String> {
     listing::list(root)
         .into_iter()

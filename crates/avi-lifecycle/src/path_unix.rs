@@ -355,8 +355,9 @@ pub fn create_symlink(link: &Path, program_exe: &Path, force: bool) -> Result<()
     }
 }
 
-/// Revierte el enlace, **solo si apunta al directorio de programa** (paso 7
-/// de la desinstalación). Un enlace a otra cosa no es de la instalación y no se toca.
+/// Revierte el enlace, **solo si apunta al directorio de programa**. La
+/// desinstalación lo llama al revertir el `PATH`; un enlace a otra cosa no es de la
+/// instalación y no se toca.
 #[cfg(unix)]
 pub fn revert_symlink(link: &Path, program_exe: &Path) -> bool {
     match classify_existing(link, program_exe) {
