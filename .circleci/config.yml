@@ -5,20 +5,18 @@
 # SPDX-License-Identifier: MPL-2.0
 
 # Pipeline CircleCI Tier 1 — Rust nativo 3 SO (Linux/Windows/macOS)
-# Dos workflows. `main-gate` corre en cada push a `main` el subconjunto que
-# compra señal de entorno (test-linux y test-windows): las rutas con separador
-# de cada SO y los privilegios del runner de Windows se estrenan antes del tag.
-# El color no entra aquí: nextest captura la salida de cada prueba, así que la
-# condición de terminal solo la ejerce `coverage` con `cargo llvm-cov`, en el
-# tag. `build-all`, disparado SOLO en tags v* (ver `workflows:`), es el pipeline
-# de release: la triple puerta `cargo nextest run --all` por plataforma
-# (test-linux/windows/macos), `coverage`, las suites de instaladores y la puerta
-# de licencias/changelog son requisito de `publish-release`, de modo que la
-# publicación queda condicionada a los tests dentro de la MISMA pipeline
-# (CircleCI no encadena pipelines distintas). Los 4 builds y su empaquetado
-# corren en paralelo con esos gates.
+# Dos workflows sin solapamiento. `main-gate` corre en cada push a `main` la
+# matriz de SO (test-linux, test-windows, test-macos) y `gate-ok`, que guarda
+# la centinela del SHA. `build-all`, disparado SOLO en tags v* (ver
+# `workflows:`), es el pipeline de release: `test-shared-process` (el modo
+# `cargo test`), las suites de instaladores, la puerta de
+# licencias/changelog, los 4 builds, las 4 verificaciones de portabilidad y
+# `verify-gate`, que exige la centinela guardada por `main-gate`. Así la
+# publicación no puede saltarse el gate: si la centinela no existe, el tag
+# falla cerrado. Los 4 builds y su empaquetado corren en paralelo con esos
+# gates.
 # El trabajo diario vive en `main` (trunk-based); el gate de rama adelanta los
-# fallos que dependen del SO, pero no sustituye a la matriz completa del tag.
+# fallos que dependen del SO y el tag conserva la matriz completa.
 # Artefactos: archivos comprimidos (tar.gz/zip) con binario Rust, FFmpeg y los
 # documentos de licencia, más la configuración de build de FFmpeg de cada target.
 # Los jobs de build los pasan por `persist_to_workspace` a `publish-release`, que
@@ -264,7 +262,7 @@ commands:
     description: Guarda target/ — la clave es inmutable, solo se escribe si aún no existe
     # `variant` debe coincidir con el pasado a cargo_restore_caches en el mismo job.
     # `os` debe coincidir también: target/ es OS-específico.
-    # Usado por test-windows/test-linux/test-macos/coverage (variant test/test/test/cov),
+    # Usado por test-windows/test-linux/test-macos/test-shared-process (variant test/test/test/shared),
     # validate-licenses (variant xtask) y build-* (variant full). build-* combina sccache (Rust por contenido) + target
     # (C++ OUT_DIR de ct2rs/oneDNN): el bump de VERSION en el crate raíz ya
     # invalida su propio fingerprint de cargo (mtime del checkout + `-C metadata`
@@ -312,7 +310,7 @@ commands:
   # (binarios instalados: rustup, cargo, cargo-llvm-cov). Clave sin checksum de
   # contenido —depende de la raíz del job, arch, os y rust_pin—, así que es
   # inmutable y se reconstruye al bumpear rust_pin. Evita rustup-init (Win/macOS) y el `cargo install
-  # cargo-llvm-cov --locked` (coverage) en cada corrida.
+  # cargo-llvm-cov --locked` (test-shared-process) en cada corrida.
   toolchain_restore_cache:
     description: Restaura ~/.rustup y ~/.cargo/bin por arch + rust_pin + OS
     parameters:
@@ -641,7 +639,7 @@ commands:
             rustc --version
             echo "[STEP] Instalar Rust << pipeline.parameters.rust_pin >> vía rustup - FIN"
   # Aprovisionamiento del FFmpeg fijado, compartido por los jobs de prueba Unix
-  # (test-linux, coverage y test-macos). `cargo xtask ffmpeg` lee versión, URL y
+  # (test-linux, test-shared-process y test-macos). `cargo xtask ffmpeg` lee versión, URL y
   # SHA-256 de packaging/pins.json —fuente única—, verifica el hash, extrae el
   # ejecutable y le pasa el humo de versión y de los seis codificadores de la
   # matriz de egresión. El pipeline no declara nada propio de FFmpeg: no puede
@@ -860,7 +858,7 @@ jobs:
     # así que re-correrla en ARM64 no aportaría señal.
     # Es la arquitectura más barata/rápida disponible.
     # Caché: registry + target/ + sccache autoconsistente (variant: test),
-    # igual que test-windows/test-macos/coverage.
+    # igual que test-windows/test-macos/test-shared-process.
     # La caché de target/ evita recompilar dependencias externas, pero los crates
     # propios del workspace (path dependencies) recompilan siempre: el fingerprinting
     # de cargo para dependencias de ruta local es por mtime en los tres SO.
@@ -1142,7 +1140,7 @@ jobs:
     # específico de macOS (afplay/CoreAudio, rutas POSIX, señales) — sin Mac
     # físico, este gate en CI es la única validación antes del usuario real.
     # Caché: registry + target/ + sccache autoconsistente (variant: test),
-    # igual que test-linux/test-windows/coverage.
+    # igual que test-linux/test-windows/test-shared-process.
     # La caché de target/ evita recompilar dependencias externas, pero los crates
     # propios del workspace (path dependencies) recompilan siempre: el fingerprinting
     # de cargo para dependencias de ruta local es por mtime en los tres SO.
@@ -1226,9 +1224,9 @@ jobs:
           os: macos
           variant: test
 
-  coverage:
-    # Job de cobertura Rust (cargo-llvm-cov, LLVM instrumentation). Corre solo
-    # en Linux x86_64: coverage es agnóstico de SO, duplicarlo triplicaría coste
+  test-shared-process:
+    # Job del modo `cargo test` (arnés de proceso compartido).
+    # Corre solo en Linux x86_64: no depende del SO, duplicarlo triplicaría coste
     # sin señal nueva. Genera lcov.info y resumen por líneas. Sin gate de % por diseño — solo valida
     # que la instrumentación no rompa la suite.
     # Es, a propósito, la única ejecución del CI con el arnés de `cargo test`
@@ -1249,14 +1247,14 @@ jobs:
       # vez de exponerla.
     steps:
       # Sin paquetes de sistema: con native-stt y native-translation apagados por
-      # defecto, coverage compila la workspace sin los stacks C++, `aws-lc-sys` se
+      # defecto, test-shared-process compila la workspace sin los stacks C++, `aws-lc-sys` se
       # compila con `cc` y la copia vendorizada de alsa-sys carga ALSA en tiempo
       # de ejecución.
       - checkout
       - cache_root
       - cargo_restore_caches:
           os: linux
-          variant: cov
+          variant: shared
       - cargo_fetch
       - cargo_save_registry
       - toolchain_restore_cache:
@@ -1279,7 +1277,7 @@ jobs:
           os: linux
       - sccache_restore_cache:
           os: linux
-          variant: cov
+          variant: shared
       - sccache_setup_unix
       - validate_pins
       - validate_features
@@ -1301,13 +1299,51 @@ jobs:
           command: sccache --show-stats
       - sccache_save_cache:
           os: linux
-          variant: cov
+          variant: shared
       - store_artifacts:
           path: lcov.info
-          destination: coverage-lcov
+          destination: lcov
       - cargo_save_target:
           os: linux
-          variant: cov
+          variant: shared
+
+  # Guarda la centinela del SHA en `main-gate` solo si los tres tests de SO
+  # pasan. La clave lleva el SHA para que el tag no pueda reutilizar el visto
+  # bueno de otro commit.
+  gate-ok:
+    docker:
+      - image: cimg/rust:1.96.0@sha256:4ad3037ddf8d339118f7d5911d14395786b9da38b97553990306e34d7b137463
+    resource_class: medium
+    steps:
+      - cache_root
+      - run:
+          name: Marcar gate verde
+          command: touch .gate-passed
+      - save_cache:
+          key: gate-passed-v1-{{ checksum ".cache-root" }}-<< pipeline.git.revision >>
+          paths:
+            - .gate-passed
+          when: on_success
+
+  # Exige la centinela del SHA en `build-all`; si `main-gate` no pasó para este
+  # commit, falla cerrado y `publish-release` no corre.
+  verify-gate:
+    docker:
+      - image: cimg/rust:1.96.0@sha256:4ad3037ddf8d339118f7d5911d14395786b9da38b97553990306e34d7b137463
+    resource_class: medium
+    steps:
+      - cache_root
+      - restore_cache:
+          keys:
+            - gate-passed-v1-{{ checksum ".cache-root" }}-<< pipeline.git.revision >>
+      - run:
+          name: Exigir gate verde para este SHA
+          command: |
+            set -euo pipefail
+            test -f .gate-passed || {
+              echo "main-gate no pasó para << pipeline.git.revision >>";
+              exit 1;
+            }
 
   # ──────────────────────────────────────────────────────────────
   # Validación MPL-2.0 — SOURCE-OFFER.md y THIRD-PARTY-LICENSES.md vivos
@@ -1338,6 +1374,8 @@ jobs:
           variant: xtask
       - validate_pins
       - validate_features
+      - engine_restore_cache:
+          triple: x86_64-unknown-linux-gnu
       - run:
           # Los avisos reproducen los documentos del paquete del motor fijado, que
           # `bootstrap` descarga y verifica en engine-bundle/.
@@ -1346,6 +1384,8 @@ jobs:
             echo "[STEP] Aprovisionar los recursos fijados - INICIO"
             cargo --quiet xtask bootstrap
             echo "[STEP] Aprovisionar los recursos fijados - FIN"
+      - engine_save_cache:
+          triple: x86_64-unknown-linux-gnu
       - run:
           name: Verificar SOURCE-OFFER.md
           command: |
@@ -2286,7 +2326,7 @@ jobs:
 #   encadenar pipelines distintas, de modo que la única garantía mecánica es
 #   tener los tests en el grafo de dependencias del release.
 #
-#   `coverage`, instaladores y licencias/changelog completan los gates de
+#   `test-shared-process`, instaladores y licencias/changelog completan los gates de
 #   publish-release. Los 4 builds nativos, que compilan las 4 plataformas en
 #   modo release, no consumen nada de los gates y arrancan en paralelo con
 #   ellos: si un test falla, los builds ya se habrán ejecutado, pero nada se
@@ -2307,33 +2347,15 @@ workflows:
     # Todos los jobs declaran además `branches: ignore /.*/`: esta pipeline corre
     # SOLO en tags `v*`, nunca en pushes de rama.
     jobs:
-      # ── Triple suite (gate) + cobertura + instaladores + licencias ──
-      # publish-release requiere estos 8 gates verdes en la misma pipeline.
+      # ── Modo cargo test + instaladores + licencias + centinela ──
+      # publish-release requiere estos gates verdes en la misma pipeline.
       - validate-licenses:
           filters:
             tags:
               only: /^v.*/
             branches:
               ignore: /.*/
-      - test-linux:
-          filters:
-            tags:
-              only: /^v.*/
-            branches:
-              ignore: /.*/
-      - test-windows:
-          filters:
-            tags:
-              only: /^v.*/
-            branches:
-              ignore: /.*/
-      - test-macos:
-          filters:
-            tags:
-              only: /^v.*/
-            branches:
-              ignore: /.*/
-      - coverage:
+      - test-shared-process:
           filters:
             tags:
               only: /^v.*/
@@ -2352,6 +2374,14 @@ workflows:
             branches:
               ignore: /.*/
       - test-bootstrap-macos:
+          filters:
+            tags:
+              only: /^v.*/
+            branches:
+              ignore: /.*/
+      # Exige la centinela guardada por `gate-ok` en `main-gate`; si el gate no
+      # pasó para este SHA, falla cerrado y `publish-release` no corre.
+      - verify-gate:
           filters:
             tags:
               only: /^v.*/
@@ -2443,15 +2473,13 @@ workflows:
               only: /^v.*/
             branches:
               ignore: /.*/
-          # Única puerta de la publicación: exige los 8 gates de prueba y
-          # validación, los 4 builds y las 4 verificaciones de portabilidad. Los
-          # builds no esperan a los gates, así que un test fallido no impide
-          # compilar, pero sí publicar.
+          # Única puerta de la publicación: exige la centinela, el modo
+          # `cargo test`, los instaladores, las licencias, los 4 builds y las 4
+          # verificaciones de portabilidad. Los builds no esperan a los gates,
+          # así que un test fallido no impide compilar, pero sí publicar.
           requires:
-            - test-linux
-            - test-windows
-            - test-macos
-            - coverage
+            - verify-gate
+            - test-shared-process
             - test-bootstrap-linux
             - test-bootstrap-windows
             - test-bootstrap-macos
@@ -2476,22 +2504,16 @@ workflows:
           requires:
             - publish-release
 
-  # ── Gate de rama: subconjunto en cada push a `main` ──
+  # ── Gate de rama: matriz de SO en cada push a `main` ──
   # `build-all` estrena la matriz completa en el tag; este workflow adelanta en
   # `main` los fallos que dependen del SO sobre el mismo commit que luego se
   # taggea. `test-linux` cubre las rutas POSIX; `test-windows` cubre la
-  # elevación del runner y las rutas de Windows. Se dispara solo en push a
-  # `main` y no en pull requests: el flujo es trunk-based y puede no haber PRs,
-  # así que la rama que se valida es la que se publica.
-  # `test-macos` queda fuera por coste: cubre código `cfg(target_os =
-  # "macos")` que ningún otro job ejecuta, pero es el executor más caro y ese
-  # código cambia poco; el tag lo conserva.
-  # `coverage` queda fuera por coste: instrumenta toda la suite y su señal no
-  # depende del SO; el tag la conserva.
-  # `validate-licenses` queda fuera porque descarga ORT, FFmpeg y el motor en
-  # cada corrida, y porque `source-offer --check` y `changelog --check` exigen
-  # la versión vigente y su sección, que entre releases fallarían
-  # legítimamente. El tag conserva esa puerta.
+  # elevación del runner y las rutas de Windows; `test-macos` cubre CoreAudio y
+  # la cuarentena de Gatekeeper. `gate-ok` guarda la centinela del SHA solo si
+  # los tres pasan; `build-all` la exige con `verify-gate` antes de publicar.
+  # Se dispara solo en push a `main` y no en pull requests: el flujo es
+  # trunk-based y puede no haber PRs, así que la rama que se valida es la que se
+  # publica.
   # Los filtros son por invocación: cada workflow declara los suyos, así que
   # estos jobs no heredan el `tags: only /^v.*/` de `build-all` ni al revés.
   main-gate:
@@ -2508,4 +2530,20 @@ workflows:
               only: /^main$/
             tags:
               ignore: /.*/
+      - test-macos:
+          filters:
+            branches:
+              only: /^main$/
+            tags:
+              ignore: /.*/
+      - gate-ok:
+          filters:
+            branches:
+              only: /^main$/
+            tags:
+              ignore: /.*/
+          requires:
+            - test-linux
+            - test-windows
+            - test-macos
 

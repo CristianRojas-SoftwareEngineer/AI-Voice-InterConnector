@@ -143,6 +143,12 @@ y el proyecto adhiere a [Versionado Semántico](https://semver.org/lang/es/).
 - [0.1.1 — 2026-07-07](#011--2026-07-07)
 - [0.1.0 — 2026-07-03](#010--2026-07-03)
 
+## [No publicado]
+
+### Cambiado
+
+- La verificación de CI se reestructura en dos workflows sin solapamiento: `main-gate` corre `test-linux`, `test-windows` y `test-macos` en cada push a `main` y guarda una centinela del SHA; `build-all` no repite esos tests y exige la centinela con `verify-gate` antes de publicar. El job `coverage` pasa a llamarse `test-shared-process` (modo `cargo test` con instrumentación LLVM y lcov), su variante de caché es `shared` y su artifact `lcov`; `validate-licenses` reutiliza la caché del engine. El corte empuja `main`, espera el gate y luego empuja el tag; la skill de release y la documentación describen el flujo.
+
 ## [0.48.0] — 2026-11-30
 
 Cada comando mostraba su propio bloque plano de líneas: no decía en qué paso iba ni dónde se iba el tiempo, `--json` cambiaba lo que se veía por stderr, el JSON sabía menos que el texto, la síntesis se daba por terminada con el primer audio aunque siguiera sintetizando y Ctrl+C detenía el daemon del usuario. Ahora todos los comandos muestran su recorrido por fases con una duración por etapa, el texto y el JSON salen de un mismo registro de ejecución, `--json` solo cambia stdout y Ctrl+C deja la salida honesta sin tocar un daemon ajeno. El contrato, las guías de comando y los documentos de uso y de diseño describen esta salida con muestras reales.

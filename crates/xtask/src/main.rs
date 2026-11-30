@@ -1979,7 +1979,7 @@ mod tests {
     #[test]
     fn test_workflow_builds_run_in_parallel_and_gate_publish_release() {
         let cfg = read_ci_config();
-        let entries = workflow_entries(&cfg);
+        let entries = workflow_entries(&cfg, "build-all");
         let builds = [
             "build-windows-x64",
             "build-linux-x64",
@@ -2004,7 +2004,8 @@ mod tests {
             .collect();
         assert!(
             expected.iter().any(|n| n.starts_with("test-"))
-                && expected.contains(&"coverage")
+                && expected.contains(&"test-shared-process")
+                && expected.contains(&"verify-gate")
                 && expected.contains(&"validate-licenses")
                 && expected
                     .iter()
@@ -2024,6 +2025,65 @@ mod tests {
         );
     }
 
+    /// `main-gate` ejecuta la matriz de SO y `gate-ok`, y `build-all` no repite
+    /// esos tests: el gate adelanta la señal y el tag exige la centinela.
+    #[test]
+    fn test_main_gate_runs_the_three_suites_and_gate_ok() {
+        let cfg = read_ci_config();
+        let entries = workflow_entries(&cfg, "main-gate");
+        let names: Vec<&str> = entries.iter().map(|(name, _)| name.as_str()).collect();
+        assert_eq!(
+            names,
+            vec!["test-linux", "test-windows", "test-macos", "gate-ok"],
+            "main-gate debe tener exactamente los tres tests y gate-ok: {names:?}"
+        );
+        let (_, gate) = entries
+            .iter()
+            .find(|(name, _)| name == "gate-ok")
+            .expect("main-gate debe incluir gate-ok");
+        let gate_names: Vec<&str> = gate.iter().map(String::as_str).collect();
+        assert_eq!(
+            gate_names,
+            vec!["test-linux", "test-windows", "test-macos"],
+            "gate-ok debe requerir los tres tests de SO: {gate_names:?}"
+        );
+        let build = workflow_entries(&cfg, "build-all");
+        for name in ["test-linux", "test-windows", "test-macos"] {
+            assert!(
+                build.iter().all(|(entry, _)| entry != name),
+                "build-all no debe repetir {name}: lo corre main-gate"
+            );
+        }
+        let (_, publish) = build
+            .iter()
+            .find(|(name, _)| name == "publish-release")
+            .expect("build-all debe incluir publish-release");
+        assert!(
+            publish.iter().any(|r| r == "verify-gate"),
+            "publish-release debe requerir verify-gate: {publish:?}"
+        );
+        assert!(
+            publish.iter().any(|r| r == "test-shared-process"),
+            "publish-release debe requerir test-shared-process: {publish:?}"
+        );
+        let gate_section = build_section(&cfg, "gate-ok");
+        assert!(
+            gate_section.contains(
+                "key: gate-passed-v1-{{ checksum \".cache-root\" }}-<< pipeline.git.revision >>"
+            ),
+            "gate-ok debe guardar la centinela con la clave del SHA"
+        );
+        assert!(
+            gate_section.contains("when: on_success"),
+            "gate-ok debe guardar la centinela solo si el job tiene éxito"
+        );
+        let verify_section = build_section(&cfg, "verify-gate");
+        assert!(
+            verify_section.contains("test -f .gate-passed"),
+            "verify-gate debe exigir el archivo de la centinela"
+        );
+    }
+
     /// `ffmpeg-bundle/` se restaura antes de su primer uso en los ocho jobs que
     /// aseguran FFmpeg, y la clave solo depende del triple y de
     /// `packaging/pins.json`: la caché es segura porque `xtask` reutiliza el
@@ -2037,7 +2097,7 @@ mod tests {
         let builds = &["name: Compilar y empaquetar bundle con xtask package"][..];
         let jobs = [
             ("test-linux", tests),
-            ("coverage", tests),
+            ("test-shared-process", tests),
             ("test-macos", tests),
             ("test-windows", tests),
             ("build-windows-x64", builds),
@@ -2263,14 +2323,15 @@ mod tests {
     /// Entradas del workflow `build-all` como pares (nombre efectivo, `requires:`).
     /// El nombre efectivo es el `name:` de la entrada cuando lo declara (las
     /// instancias de un job parametrizado) y, si no, el del job.
-    fn workflow_entries(cfg: &str) -> Vec<(String, Vec<String>)> {
+    fn workflow_entries(cfg: &str, workflow: &str) -> Vec<(String, Vec<String>)> {
+        let header = format!("\n  {workflow}:");
         let body = cfg
-            .split("\n  build-all:\n")
+            .split(header.as_str())
             .nth(1)
-            .expect("debe existir el workflow build-all")
+            .unwrap_or_else(|| panic!("debe existir el workflow {workflow}"))
             .split("\n    jobs:\n")
             .nth(1)
-            .expect("build-all debe declarar jobs:");
+            .unwrap_or_else(|| panic!("{workflow} debe declarar jobs:"));
         let mut entries: Vec<(String, Vec<String>)> = Vec::new();
         let mut in_requires = false;
         for line in body.lines() {
@@ -2421,7 +2482,7 @@ mod tests {
     #[test]
     fn test_pipeline_heterogeneous_and_weekly_sccache() {
         let cfg = read_ci_config();
-        // Modelo vigente: test-linux, test-windows, test-macos, coverage y build-* usan
+        // Modelo vigente: test-linux, test-windows, test-macos, test-shared-process y build-* usan
         // cargo_restore_caches (registry + caché de target/) y sccache autoconsistente por
         // variante (cada job pesado restaura y guarda su propio blob). Los jobs pequeños
         // (validate-licenses, publish-release y publish-metadata) usan la variante xtask de la
@@ -2538,27 +2599,27 @@ mod tests {
             windows_section.contains("sccache_save_cache"),
             "test-windows debe guardar sccache (sccache_save_cache)"
         );
-        // coverage debe usar cargo_restore_caches con os: linux y variant: cov y guardar la caché de target/
-        let coverage_section = build_section(&cfg, "coverage");
+        // test-shared-process debe usar cargo_restore_caches con os: linux y variant: shared y guardar la caché de target/
+        let shared_section = build_section(&cfg, "test-shared-process");
         assert!(
-            coverage_section.contains("cargo_restore_caches"),
-            "coverage debe usar cargo_restore_caches"
+            shared_section.contains("cargo_restore_caches"),
+            "test-shared-process debe usar cargo_restore_caches"
         );
         assert!(
-            coverage_section.contains("os: linux"),
-            "coverage debe usar os: linux"
+            shared_section.contains("os: linux"),
+            "test-shared-process debe usar os: linux"
         );
         assert!(
-            coverage_section.contains("variant: cov"),
-            "coverage debe usar variant: cov"
+            shared_section.contains("variant: shared"),
+            "test-shared-process debe usar variant: shared"
         );
         assert!(
-            coverage_section.contains("cargo_save_target"),
-            "coverage debe guardar la caché de target/ (cargo_save_target)"
+            shared_section.contains("cargo_save_target"),
+            "test-shared-process debe guardar la caché de target/ (cargo_save_target)"
         );
         assert!(
-            coverage_section.contains("sccache_save_cache"),
-            "coverage debe guardar sccache (sccache_save_cache)"
+            shared_section.contains("sccache_save_cache"),
+            "test-shared-process debe guardar sccache (sccache_save_cache)"
         );
         // test-macos usa cargo_restore_caches (registry + caché de target/) y sccache autoconsistente (variant: test), igual que test-linux
         let macos_section = build_section(&cfg, "test-macos");
@@ -2954,7 +3015,7 @@ mod tests {
                 "{job} debe ejecutar cache_root antes de su primera caché"
             );
         }
-        assert_eq!(jobs_with_cache, 12, "se esperaban los 12 jobs con caché");
+        assert_eq!(jobs_with_cache, 14, "se esperaban los 14 jobs con caché");
         assert!(
             cfg.contains("printf '%s\\n%s\\n' \"$HOME\" \"$(pwd)\" > .cache-root"),
             ".cache-root debe registrar HOME y el directorio de trabajo"

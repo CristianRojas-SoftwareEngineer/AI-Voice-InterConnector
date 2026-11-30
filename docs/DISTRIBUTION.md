@@ -175,7 +175,7 @@ fricción de SmartScreen/Gatekeeper.
 
 ## Flujo de publicación (CI)
 
-En cada tag `v*`, en paralelo con las puertas (tests, `coverage`, bootstrap y
+En cada tag `v*`, en paralelo con las puertas (`test-shared-process`, bootstrap y
 licencias), los cuatro `build-*` compilan el binario, lo empaquetan con los
 documentos de licencia en el archivo comprimido de su target y lo persisten al
 workspace. Luego, cuando han pasado todas las puertas, los builds y las
