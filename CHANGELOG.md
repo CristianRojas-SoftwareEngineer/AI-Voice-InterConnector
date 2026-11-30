@@ -7,8 +7,8 @@ y el proyecto adhiere a [Versionado Semántico](https://semver.org/lang/es/).
 
 ## Tabla de contenidos
 
-- [No publicado](#no-publicado)
-- [0.48.0 - 2026-11-30](#0480--2026-11-30)
+- [0.49.0 — 2026-11-30](#0490--2026-11-30)
+- [0.48.0 — 2026-11-30](#0480--2026-11-30)
 - [0.47.0 — 2026-11-26](#0470--2026-11-26)
 - [0.46.1 — 2026-11-25](#0461--2026-11-25)
 - [0.46.0 — 2026-11-24](#0460--2026-11-24)
@@ -144,7 +144,7 @@ y el proyecto adhiere a [Versionado Semántico](https://semver.org/lang/es/).
 - [0.1.1 — 2026-07-07](#011--2026-07-07)
 - [0.1.0 — 2026-07-03](#010--2026-07-03)
 
-## [No publicado]
+## [0.49.0] — 2026-11-30
 
 El pipeline duplicaba tests entre `main-gate` y `build-all`, `main` no se validaba antes del tag, CI no ejecutaba `fmt` ni `clippy`, los jobs bootstrap descargaban sus herramientas en cada corrida y los bundles se guardaban al final del job. Ahora las puertas se distribuyen por fase, `main-gate` incluye `lint` y la centinela del SHA bloquea la publicación sin gate, y cada caché es canónica y reutilizable entre corridas.
 
@@ -4327,3 +4327,4 @@ estado con el que nace el producto.
 [0.46.1]: https://github.com/CristianRojas-SoftwareEngineer/AI-Voice-InterConnector/compare/v0.46.0...v0.46.1
 [0.47.0]: https://github.com/CristianRojas-SoftwareEngineer/AI-Voice-InterConnector/compare/v0.46.1...v0.47.0
 [0.48.0]: https://github.com/CristianRojas-SoftwareEngineer/AI-Voice-InterConnector/compare/v0.47.0...v0.48.0
+[0.49.0]: https://github.com/CristianRojas-SoftwareEngineer/AI-Voice-InterConnector/compare/v0.48.0...v0.49.0
