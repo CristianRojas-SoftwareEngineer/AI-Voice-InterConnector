@@ -917,11 +917,16 @@ jobs:
             got="$("$HOME/.cargo/bin/cargo-nextest" --version | head -1 | awk '{print $2}')"
             if [ "$got" != "$pin" ]; then echo "nextest: $got != $pin" >&2; exit 1; fi
             echo "[STEP] Instalar cargo-nextest (pineado << pipeline.parameters.nextest_pin >>) - FIN"
+      # `--no-fail-fast`: una corrida roja reporta todos los fallos de todos los
+      # binarios, no solo el primero. Terminar la suite cuesta el executor de
+      # una corrida que ya está fallando (aquí no bloquea publicación; en el
+      # tag sí) y evita otra pipeline completa para descubrir el siguiente
+      # fallo.
       - run:
           name: Ejecutar suite con nextest (cargo nextest run --all)
           command: |
             echo "[STEP] Ejecutar suite con nextest - INICIO"
-            cargo nextest run --all
+            cargo nextest run --all --no-fail-fast
             echo "[STEP] Ejecutar suite con nextest - FIN"
       - run:
           # `nextest` no compila el binario (solo targets de test): se compila
@@ -1053,8 +1058,9 @@ jobs:
             $env:RUSTC_WRAPPER = "sccache"
             $env:SCCACHE_DIR = "$env:USERPROFILE\.cache\sccache"
             # La corrida es la MISMA que la de producción: `cargo nextest run
-            # --all`, sin filtros ni flags que cambien la seleccion o la
-            # concurrencia. Lo unico que cambia es que las pruebas
+            # --all`, sin filtros ni flags que cambien la selección, la
+            # concurrencia o el entorno. `--no-fail-fast` solo cambia qué se
+            # reporta tras un fallo. Lo único que cambia es que las pruebas
             # instrumentadas escriben su traza en el directorio del job, que
             # sobrevive al sandbox de cada prueba.
             # La traza cae FUERA del sandbox: así se puede recuperar aunque el
@@ -1079,7 +1085,12 @@ jobs:
             if (-not (Test-Path -PathType Container $env:AVI_DIAG_TRACE_DIR)) {
               throw "no se pudo crear el directorio de traza $($env:AVI_DIAG_TRACE_DIR)"
             }
-            cargo nextest run --all
+            # `--no-fail-fast`: una corrida roja reporta todos los fallos de
+            # todos los binarios, no solo el primero. Terminar la suite cuesta
+            # el executor de una corrida que ya está fallando (aquí no bloquea
+            # publicación; en el tag sí) y evita otra pipeline completa para
+            # descubrir el siguiente fallo.
+            cargo nextest run --all --no-fail-fast
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
             Write-Host "[STEP] Ejecutar suite con nextest - FIN"
       - run:
@@ -1193,12 +1204,17 @@ jobs:
             got="$("$HOME/.cargo/bin/cargo-nextest" --version | head -1 | awk '{print $2}')"
             if [ "$got" != "$pin" ]; then echo "nextest: $got != $pin" >&2; exit 1; fi
             echo "[STEP] Instalar cargo-nextest (pineado << pipeline.parameters.nextest_pin >>) - FIN"
+      # `--no-fail-fast`: una corrida roja reporta todos los fallos de todos los
+      # binarios, no solo el primero. Terminar la suite cuesta el executor de
+      # una corrida que ya está fallando (aquí no bloquea publicación; en el
+      # tag sí) y evita otra pipeline completa para descubrir el siguiente
+      # fallo.
       - run:
           name: Ejecutar suite con nextest (cargo nextest run --all)
           command: |
             echo "[STEP] Ejecutar suite con nextest - INICIO"
             export PATH="$HOME/.cargo/bin:$PATH"
-            cargo nextest run --all
+            cargo nextest run --all --no-fail-fast
             echo "[STEP] Ejecutar suite con nextest - FIN"
       - run:
           name: Estadísticas de sccache (hit-rate)
@@ -1226,10 +1242,11 @@ jobs:
     environment:
       # Sin estado incremental: sccache no lo cachea y no debe viajar en la caché de target/.
       CARGO_INCREMENTAL: "0"
-      # Bajo `cargo llvm-cov` los tests heredan un flujo que `avi-term` ve como
-      # terminal y emiten ANSI; nextest captura cada prueba y no. `NO_COLOR`
-      # fija la misma salida sin color en ambos arneses (`style::color_allowed`).
-      NO_COLOR: "1"
+      # Sin `NO_COLOR`: bajo `cargo llvm-cov` la salida no se captura, así que
+      # el flujo se ve como terminal; el color lo fija `style::set_color_override`
+      # vía `report::test_guard`, que toda prueba que lea texto emitido toma.
+      # Una variable de entorno aquí taparía la regresión de ese invariante en
+      # vez de exponerla.
     steps:
       # Sin paquetes de sistema: con native-stt y native-translation apagados por
       # defecto, coverage compila la workspace sin los stacks C++, `aws-lc-sys` se

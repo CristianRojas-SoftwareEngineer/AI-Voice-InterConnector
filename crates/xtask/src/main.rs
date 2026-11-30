@@ -3048,9 +3048,10 @@ mod tests {
             "CIRCLE_WORKING_DIRECTORY solo se usa si existe de verdad"
         );
         // La corrida de la suite no puede cambiar: el defecto depende de la
-        // condición de la corrida completa.
+        // condición de la corrida completa. `--no-fail-fast` solo cambia qué se
+        // reporta tras un fallo, no qué se selecciona ni cómo se ejecuta.
         assert!(
-            windows.contains("cargo nextest run --all\n"),
+            windows.contains("cargo nextest run --all --no-fail-fast\n"),
             "la corrida de la suite debe ser la de producción, sin filtros:\n{windows}"
         );
     }

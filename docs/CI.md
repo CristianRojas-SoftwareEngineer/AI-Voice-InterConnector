@@ -49,7 +49,7 @@ Son ejes ortogonales (SO × target). El runner de `test-linux` es x86_64 porque 
 
 La misma suite corre en dos modos, y cada uno destapa fallos distintos:
 
-- La triple puerta (`test-linux`, `test-windows`, `test-macos`) usa `cargo nextest run --all`: **un proceso por prueba**, así que ninguna prueba comparte estado de proceso con otra.
+- La triple puerta (`test-linux`, `test-windows`, `test-macos`) usa `cargo nextest run --all --no-fail-fast`: **un proceso por prueba**, así que ninguna prueba comparte estado de proceso con otra, y una corrida roja reporta todos los fallos en vez de abortar en el primero.
 - `coverage` usa `cargo llvm-cov --workspace`, con el arnés de `cargo test`: **todas las pruebas de un binario son hilos del mismo proceso**. Es el modo de `cargo test` en local y de la puerta de pruebas con recursos de `cargo xtask release`, y es la única ejecución del CI que lo cubre. Destapa lo que el aislamiento por proceso oculta, como un descriptor que un hijo lanzado por otra prueba hereda hasta su `exec`. Por eso `coverage` no se pasa a nextest.
 
 ### Hueco de cobertura de ARM64
