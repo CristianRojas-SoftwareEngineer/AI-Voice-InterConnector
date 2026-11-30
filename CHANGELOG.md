@@ -7,7 +7,7 @@ y el proyecto adhiere a [Versionado Semántico](https://semver.org/lang/es/).
 
 ## Tabla de contenidos
 
-- [No publicado](#no-publicado)
+- [0.50.0 — 2026-11-30](#0500--2026-11-30)
 - [0.49.0 — 2026-11-30](#0490--2026-11-30)
 - [0.48.0 — 2026-11-30](#0480--2026-11-30)
 - [0.47.0 — 2026-11-26](#0470--2026-11-26)
@@ -145,7 +145,7 @@ y el proyecto adhiere a [Versionado Semántico](https://semver.org/lang/es/).
 - [0.1.1 — 2026-07-07](#011--2026-07-07)
 - [0.1.0 — 2026-07-03](#010--2026-07-03)
 
-## [No publicado]
+## [0.50.0] — 2026-11-30
 
 El sistema de validación se colapsa en un orquestador local y los builds dejan de ejecutar `cargo xtask bootstrap`; el release local pasa a ser proporcional al riesgo y `build-all` queda como único pipeline de tags.
 
@@ -4338,3 +4338,4 @@ estado con el que nace el producto.
 [0.47.0]: https://github.com/CristianRojas-SoftwareEngineer/AI-Voice-InterConnector/compare/v0.46.1...v0.47.0
 [0.48.0]: https://github.com/CristianRojas-SoftwareEngineer/AI-Voice-InterConnector/compare/v0.47.0...v0.48.0
 [0.49.0]: https://github.com/CristianRojas-SoftwareEngineer/AI-Voice-InterConnector/compare/v0.48.0...v0.49.0
+[0.50.0]: https://github.com/CristianRojas-SoftwareEngineer/AI-Voice-InterConnector/compare/v0.49.0...v0.50.0

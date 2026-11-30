@@ -31,7 +31,7 @@ use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-const VERSION: &str = "0.49.0";
+const VERSION: &str = "0.50.0";
 const APP_NAME: &str = "ai-voice-interconnector";
 
 /// Resuelve la dirección de escucha del daemon. Delega en la fuente única del
