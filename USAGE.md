@@ -1564,7 +1564,7 @@ ai-voice-interconnector daemon serve --auto-restart --max-retries 3
 ```
 
 **Qué esperar:** `daemon start` verifica que los modelos estén provisionados, lanza el servidor en segundo plano
-y espera hasta `10s` el resultado de su arranque: listo (el daemon publica su dirección real, que se confirma por `/health`), un fallo con su causa (puerto ocupado, voz inexistente) o la muerte del proceso. Si arranca, escribe el PID file `data_dir()/daemon.pid` (con `resident_pid` y la dirección real) y lo cuenta en dos etapas bajo la cabecera `Daemon · <dirección>`: `Iniciando el daemon…` (`Daemon iniciado`; dura lo que dura el arranque real) y `Calentando el motor…` (`Motor listo`; empieza después, con hasta 10 s de espera):
+y espera hasta `30s` el resultado de su arranque: listo (el daemon publica su dirección real, que se confirma por `/health`), un fallo con su causa (puerto ocupado, voz inexistente) o la muerte del proceso. Si arranca, escribe el PID file `data_dir()/daemon.pid` (con `resident_pid` y la dirección real) y lo cuenta en dos etapas bajo la cabecera `Daemon · <dirección>`: `Iniciando el daemon…` (`Daemon iniciado`; dura lo que dura el arranque real) y `Calentando el motor…` (`Motor listo`; empieza después, con hasta 30 s de espera):
 
 ```
 Daemon · 127.0.0.1:8765

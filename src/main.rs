@@ -54,15 +54,16 @@ fn resolve_daemon_addr() -> SocketAddr {
 // daemon (`lifecycle::daemon_stop::default_addr`).
 /// Techo de la espera de la publicación del resultado de arranque en
 /// `daemon start/restart`: el registro de éxito, el de fallo o la muerte del
-/// hijo. Cubre spawn + validación + bind + carga del estado (~1-2 s sanos); la
-/// confirmación por `/health` posterior tiene su propio presupuesto
+/// hijo. Cubre spawn + validación + bind + carga del estado (~1-2 s sanos); el
+/// margen cubre máquinas lentas o saturadas, donde la publicación puede pasar
+/// de 10 s sin que exista un fallo. La confirmación por `/health` posterior tiene su propio presupuesto
 /// (`DAEMON_HEALTH_DEADLINE`) y la espera a que el motor termine de calentar
 /// dispone de otro plazo de la misma duración que este.
 /// Vencer la publicación con el hijo vivo es un diagnóstico
 /// (`daemon_unreachable`), no un flake a reintentar; vencer la espera del
 /// calentamiento no es un error, porque el daemon ya sirve: el cierre del
 /// comando dice que el motor sigue calentándose.
-const DAEMON_READY_DEADLINE: std::time::Duration = std::time::Duration::from_secs(10);
+const DAEMON_READY_DEADLINE: std::time::Duration = std::time::Duration::from_secs(30);
 /// Presupuesto de la confirmación por `/health` una vez publicada la dirección,
 /// independiente de lo que la publicación haya consumido de
 /// `DAEMON_READY_DEADLINE`. El daemon ya está enlazado y sirviendo, así que

@@ -87,7 +87,7 @@ fn bin_command() -> Command {
 // ya existentes (`wait_for_daemon_state`).
 // Techos: 180 s (resto) y 360 s (dub). Parten de los techos del producto: el
 // stream NDJSON tolera 1500 ms de inactividad entre latidos y un failsafe
-// total de 240 s (`REQUEST_FAILSAFE`), el arranque espera hasta 10 s y la
+// total de 240 s (`REQUEST_FAILSAFE`), el arranque espera hasta 30 s y la
 // parada está acotada por `STOP_DEADLINE_GLOBAL`. Se suma el
 // warmup TTS en segundo plano: una operación típica (síntesis de texto corto,
 // muy por debajo del failsafe) + arranque/parada (~15-25 s) + margen → 180 s;

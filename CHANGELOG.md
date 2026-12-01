@@ -148,11 +148,12 @@ y el proyecto adhiere a [Versionado Semántico](https://semver.org/lang/es/).
 
 ## [No publicado]
 
-La caché de CI dejaba de reflejar un cambio de versión de `cargo-llvm-cov` y repetía descargas en frío; la clave de la caché y el registry de `validate-licenses` pasan a cubrir ambos casos.
+La caché de CI dejaba de reflejar un cambio de versión de `cargo-llvm-cov` y repetía descargas en frío; la clave de la caché y el registry de `validate-licenses` pasan a cubrir ambos casos. En un runner de 4 vCPU la publicación de la dirección del daemon superó el plazo de arranque y produjo un fallo falso; el plazo de espera del arranque se amplía para que una máquina lenta o saturada no falle.
 
 ### Corregido
 
 - La caché `toolchain` incluye el pin de `cargo-llvm-cov` y `validate-licenses` restaura, descarga y guarda registry, lo que evita reutilizar un binario viejo y duplicar descargas en frío.
+- El arranque del daemon espera hasta 30 s a que publique su dirección (si vence, declara `daemon_unreachable`) y hasta 30 s al calentamiento del motor, por lo que una máquina lenta o saturada no produce un fallo falso de arranque.
 
 ## [0.50.0] — 2026-11-30
 
