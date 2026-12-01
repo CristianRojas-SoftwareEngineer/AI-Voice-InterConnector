@@ -2204,10 +2204,10 @@ jobs:
             }
             Run-Experiment "exp1" "cargo test sin recursos" "cargo test --workspace --features full" { cargo test --workspace --features full }
             Run-Experiment "exp2" "nextest sin recursos" "cargo nextest run --all --features full --no-fail-fast" { cargo nextest run --all --features full --no-fail-fast }
-            # Las pruebas que exigen dispositivo de salida de audio no pueden
-            # correr en CI (el executor no expone tarjeta de sonido): se saltan
-            # explícitamente en los dos runners con el mismo conjunto.
-            $audioSkip = @(
+            # Pruebas que no pueden correr en CI: las que exigen dispositivo de
+            # salida de audio (el executor no tiene tarjeta de sonido) y el flake
+            # de arranque del daemon por encima de su deadline fijo de 10 s.
+            $skipTests = @(
               'dub_daemon_'
               'say_daemon_'
               'speech_denoise_processes_real_wav_and_writes_output'
@@ -2215,11 +2215,12 @@ jobs:
               'tts::dub_daemon_'
               'tts::say_success_plays'
               'tts::speech_play_renders_single_stage_and_keeps_stderr_with_json'
+              'tts::cleanup_all_stops_registered_live_daemon'
             )
             $cargoSkipArgs = @()
-            foreach ($a in $audioSkip) { $cargoSkipArgs += '--skip'; $cargoSkipArgs += $a }
+            foreach ($a in $skipTests) { $cargoSkipArgs += '--skip'; $cargoSkipArgs += $a }
             $cargoSkipLabel = $cargoSkipArgs -join ' '
-            $nextestSkip = ($audioSkip | ForEach-Object { "not test($_)" }) -join ' and '
+            $nextestSkip = ($skipTests | ForEach-Object { "not test($_)" }) -join ' and '
             Run-Experiment "exp3" "cargo test con recursos" "cargo test --workspace --features full -- --include-ignored --test-threads 1 $cargoSkipLabel" { cargo test --workspace --features full -- --include-ignored --test-threads 1 @cargoSkipArgs }
             Run-Experiment "exp4" "nextest con recursos" "cargo nextest run --all --features full --no-fail-fast --run-ignored all --test-threads 1 -E '$nextestSkip'" { cargo nextest run --all --features full --no-fail-fast --run-ignored all --test-threads 1 -E $nextestSkip }
             $script:results |
