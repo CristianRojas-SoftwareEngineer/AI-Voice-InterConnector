@@ -2009,6 +2009,11 @@ jobs:
       # Sin estado incremental: sccache no lo cachea y no debe viajar en la caché de target/.
       CARGO_INCREMENTAL: "0"
       SCCACHE_CACHE_SIZE: << pipeline.parameters.sccache_cache_size >>
+      # Sin info de depuración: los binarios de test con /DEBUG agotan el límite
+      # de PDB (LNK1140) y el disco del executor (LNK1180). No cambia qué se
+      # mide: la suite ejecuta los mismos binarios.
+      CARGO_PROFILE_TEST_DEBUG: "0"
+      CARGO_PROFILE_DEV_DEBUG: "0"
     steps:
       - checkout
       - cache_root
@@ -2071,6 +2076,15 @@ jobs:
             $got = & "$env:USERPROFILE\.cargo\bin\cargo-nextest.exe" --version | Select-Object -First 1
             if ($got -notmatch [regex]::Escape($pin)) { throw "nextest: $got != $pin" }
             Write-Host "[STEP] Instalar cargo-nextest - FIN"
+      - run:
+          # El target restaurado puede llenar el disco del executor (LNK1180 al
+          # enlazar). Se retira: compilar en frío con sccache sale más barato
+          # que quedarse sin disco a mitad del enlace.
+          name: Retirar el target restaurado para liberar disco
+          command: |
+            Write-Host "[STEP] Retirar target restaurado - INICIO"
+            if (Test-Path target) { Remove-Item -Recurse -Force target }
+            Write-Host "[STEP] Retirar target restaurado - FIN"
       - run:
           # Compilación de calentamiento, fuera de toda medición: los cuatro
           # experimentos miden solo la ejecución de la suite, no el enlazado.
