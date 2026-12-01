@@ -2965,7 +2965,7 @@ mod tests {
                 "{job} debe ejecutar cache_root antes de su primera caché"
             );
         }
-        assert_eq!(jobs_with_cache, 11, "se esperaban los 11 jobs con caché");
+        assert_eq!(jobs_with_cache, 12, "se esperaban los 12 jobs con caché");
         assert!(
             cfg.contains("printf '%s\\n%s\\n' \"$HOME\" \"$(pwd)\" > .cache-root"),
             ".cache-root debe registrar HOME y el directorio de trabajo"

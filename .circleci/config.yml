@@ -1991,6 +1991,203 @@ jobs:
 #   ellos: si un test falla, los builds ya se habrán ejecutado, pero nada se
 #   publica.
 # ══════════════════════════════════════════════════════════════════════
+  # ──────────────────────────────────────────────────────────────
+  # Medición dedicada de la suite en Windows large.
+  # Corre los cuatro experimentos en secuencia (cargo test y nextest,
+  # sin y con recursos) y guarda los tiempos. No forma parte de
+  # build-all: vive en su propio workflow `bench-tests`.
+  # ──────────────────────────────────────────────────────────────
+  bench-windows-large:
+    # Un único job, sin gates ajenos a la medición: ni licencias, ni
+    # builds, ni portabilidad. `large` porque el cuello de botella que
+    # se mide es Windows y `medium` no alcanza para la suite con recursos.
+    executor:
+      name: win/server-2022
+      version: << pipeline.parameters.windows_image_pin >>
+      size: large
+    environment:
+      # Sin estado incremental: sccache no lo cachea y no debe viajar en la caché de target/.
+      CARGO_INCREMENTAL: "0"
+      SCCACHE_CACHE_SIZE: << pipeline.parameters.sccache_cache_size >>
+    steps:
+      - checkout
+      - cache_root
+      - toolchain_restore_cache:
+          os: windows
+      - install_rust_windows
+      - toolchain_save_cache:
+          os: windows
+      - cargo_restore_caches:
+          os: windows
+          variant: full
+      - cargo_fetch
+      - cargo_save_registry
+      - sccache_restore_cache:
+          os: windows
+          variant: full
+      - sccache_setup_windows
+      - native_sccache_setup_windows
+      - validate_pins
+      - validate_features
+      # `ort-bundle/` lo arma y verifica `xtask package`; la caché solo evita
+      # repetir la descarga de ONNX Runtime.
+      - restore_cache:
+          keys:
+            - ort-v5-{{ checksum ".cache-root" }}-win-x64-<< pipeline.parameters.ort_pin >>
+      - ffmpeg_restore_cache:
+          triple: x86_64-pc-windows-msvc
+      - engine_restore_cache:
+          triple: x86_64-pc-windows-msvc
+      - run:
+          # Los experimentos con recursos exigen modelos reales: `bootstrap`
+          # provisiona ONNX Runtime, FFmpeg, el motor y los seis modelos.
+          name: Aprovisionar recursos fijados y modelos (cargo xtask bootstrap)
+          no_output_timeout: 40m
+          command: |
+            Write-Host "[STEP] Aprovisionar recursos y modelos - INICIO"
+            $ErrorActionPreference = "Stop"
+            $env:PATH = "$env:USERPROFILE\.cargo\bin;$env:PATH"
+            cargo --quiet xtask bootstrap --models --yes
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            Write-Host "[STEP] Aprovisionar recursos y modelos - FIN"
+      - save_cache:
+          key: ort-v5-{{ checksum ".cache-root" }}-win-x64-<< pipeline.parameters.ort_pin >>
+          paths:
+            - ort-bundle
+          when: on_success
+      - ffmpeg_save_cache:
+          triple: x86_64-pc-windows-msvc
+      - engine_save_cache:
+          triple: x86_64-pc-windows-msvc
+      - run:
+          name: Instalar cargo-nextest (pineado << pipeline.parameters.nextest_pin >>)
+          command: |
+            Write-Host "[STEP] Instalar cargo-nextest - INICIO"
+            $ErrorActionPreference = "Stop"
+            $pin = "<< pipeline.parameters.nextest_pin >>"
+            $zip = Join-Path $env:TEMP "cargo-nextest-$pin-x86_64-pc-windows-msvc.zip"
+            Invoke-WebRequest -Uri "https://github.com/nextest-rs/nextest/releases/download/cargo-nextest-$pin/cargo-nextest-$pin-x86_64-pc-windows-msvc.zip" -OutFile $zip
+            Expand-Archive -Path $zip -DestinationPath "$env:USERPROFILE\.cargo\bin" -Force
+            $got = & "$env:USERPROFILE\.cargo\bin\cargo-nextest.exe" --version | Select-Object -First 1
+            if ($got -notmatch [regex]::Escape($pin)) { throw "nextest: $got != $pin" }
+            Write-Host "[STEP] Instalar cargo-nextest - FIN"
+      - run:
+          # Compilación de calentamiento, fuera de toda medición: los cuatro
+          # experimentos miden solo la ejecución de la suite, no el enlazado.
+          name: Calentar la compilación de la suite
+          no_output_timeout: 40m
+          command: |
+            Write-Host "[STEP] Calentar compilación - INICIO"
+            $env:PATH = "$env:USERPROFILE\.cargo\bin;$env:PATH"
+            $env:RUSTC_WRAPPER = "sccache"
+            $env:SCCACHE_DIR = "$env:USERPROFILE\.cache\sccache"
+            cargo test --workspace --features full --no-run
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            Write-Host "[STEP] Calentar compilación - FIN"
+      - run:
+          # Los cuatro experimentos, en un solo paso y en orden: CircleCI
+          # ejecuta los pasos en secuencia, así que ninguno solapa a otro.
+          name: Ejecutar los cuatro experimentos y medir
+          no_output_timeout: 120m
+          command: |
+            Write-Host "[STEP] Cuatro experimentos - INICIO"
+            $root = (Get-Location).Path
+            $env:PATH = "$root\ffmpeg-bundle;$env:USERPROFILE\.cargo\bin;$env:PATH"
+            Write-Host "commit: $(git rev-parse --short HEAD)"
+            rustc --version
+            cargo --version
+            cargo nextest --version
+            # Ruta absoluta: el cwd de cada crate no es la raíz del repo, y una
+            # ORT_DYLIB_PATH relativa hace fallar la carga por entorno.
+            $env:ORT_DYLIB_PATH = "$root\ort-bundle\onnxruntime.dll"
+            $env:QWEN3_TTS_BIN = "$root\engine-bundle\qwen_tts.exe"
+            $env:RUSTC_WRAPPER = "sccache"
+            $env:SCCACHE_DIR = "$env:USERPROFILE\.cache\sccache"
+            $script:results = @()
+            $logDir = Join-Path $root "bench-logs"
+            New-Item -ItemType Directory -Force -Path $logDir | Out-Null
+            function Run-Experiment {
+              param([string]$Id, [string]$Label, [string]$CmdText, [scriptblock]$Action)
+              $log = Join-Path $logDir "bench-$Id.log"
+              Write-Host ""
+              Write-Host "=== $Id : $Label ==="
+              Write-Host "comando: $CmdText"
+              Write-Host "log: $log"
+              $sw = [System.Diagnostics.Stopwatch]::StartNew()
+              & $Action *>&1 | Tee-Object -FilePath $log | Out-Null
+              $code = $LASTEXITCODE
+              $sw.Stop()
+              $secs = [math]::Round($sw.Elapsed.TotalSeconds, 1)
+              $status = if ($code -eq 0) { "OK" } else { "FAIL" }
+              Write-Host "--- $Id $status en ${secs}s (exit=$code) ---"
+              Get-Content $log |
+                Select-String -Pattern 'test result:|^\s*Summary|FAILED' |
+                Select-Object -First 20 |
+                ForEach-Object { Write-Host "  $($_.Line.Trim())" }
+              if ($code -ne 0) {
+                Write-Host "--- últimas 30 líneas de $log ---"
+                Get-Content $log -Tail 30 | ForEach-Object { Write-Host "  $_" }
+              }
+              $script:results += [pscustomobject]@{
+                Id = $Id; Label = $Label; Seconds = $secs; Exit = $code; Status = $status
+              }
+            }
+            Run-Experiment "exp1" "cargo test sin recursos" "cargo test --workspace --features full" { cargo test --workspace --features full }
+            Run-Experiment "exp2" "nextest sin recursos" "cargo nextest run --all --features full --no-fail-fast" { cargo nextest run --all --features full --no-fail-fast }
+            Run-Experiment "exp3" "cargo test con recursos" "cargo test --workspace --features full -- --include-ignored" { cargo test --workspace --features full -- --include-ignored }
+            Run-Experiment "exp4" "nextest con recursos" "cargo nextest run --all --features full --no-fail-fast --run-ignored all" { cargo nextest run --all --features full --no-fail-fast --run-ignored all }
+            $script:results |
+              ForEach-Object { "{0}|{1}|{2}|{3}|{4}" -f $_.Id, $_.Label, $_.Seconds, $_.Exit, $_.Status } |
+              Out-File -FilePath bench-results.txt -Encoding utf8
+            Write-Host ""
+            Write-Host "=== Resumen ==="
+            $script:results | Format-Table Id, Label, Seconds, Exit, Status -AutoSize
+            $total = [math]::Round(($script:results | Measure-Object Seconds -Sum).Sum, 1)
+            Write-Host "TOTAL (suma de los cuatro experimentos): ${total}s"
+            Write-Host "[STEP] Cuatro experimentos - FIN"
+      - store_artifacts:
+          path: bench-results.txt
+          destination: bench-results
+      - store_artifacts:
+          path: bench-logs
+          destination: bench-logs
+      - run:
+          name: Estadísticas de sccache (hit-rate)
+          command: |
+            $env:PATH = "$env:USERPROFILE\.cargo\bin;$env:PATH"
+            sccache --show-stats
+      - sccache_save_cache:
+          os: windows
+          variant: full
+      - cargo_save_target:
+          os: windows
+          variant: full
+      - run:
+          # Último paso: si algún experimento salió con exit != 0, el job queda
+          # rojo. Va al final para que las cachés se guarden igual.
+          name: Resumen final y fallo si algún experimento falló
+          command: |
+            Write-Host "[STEP] Resumen final - INICIO"
+            if (-not (Test-Path bench-results.txt)) { throw "falta bench-results.txt" }
+            $rows = Get-Content bench-results.txt | ForEach-Object {
+              $p = $_ -split '\|'
+              [pscustomobject]@{
+                Id = $p[0]; Label = $p[1]; Seconds = [double]$p[2]; Exit = [int]$p[3]; Status = $p[4]
+              }
+            }
+            $rows | Format-Table -AutoSize
+            if ($rows.Count -ne 4) {
+              Write-Host "FALLO: se esperaban 4 experimentos, hay $($rows.Count)"
+              exit 1
+            }
+            $failed = $rows | Where-Object { $_.Exit -ne 0 }
+            if ($failed) {
+              $failed | ForEach-Object { Write-Host "FALLO: $($_.Id) $($_.Label) exit=$($_.Exit) $($_.Seconds)s" }
+              exit 1
+            }
+            Write-Host "Los cuatro experimentos terminaron con exit 0"
+            Write-Host "[STEP] Resumen final - FIN"
+
 workflows:
   # Ningún job declara versión, URL ni hash de FFmpeg: los cuatro jobs de prueba
   # lo aprovisionan con `cargo xtask ffmpeg` desde packaging/pins.json, y los
@@ -2153,4 +2350,16 @@ workflows:
               ignore: /.*/
           requires:
             - publish-release
+
+  # Pipeline dedicado a las mediciones de la suite en Windows large.
+  # Corre solo en ramas `bench/**`: build-all ignora ramas y este workflow
+  # ignora tags, así que no se solapan. Un único job, sin gates ajenos.
+  bench-tests:
+    jobs:
+      - bench-windows-large:
+          filters:
+            tags:
+              ignore: /.*/
+            branches:
+              only: /^bench\/.*/
 
