@@ -7,6 +7,7 @@ y el proyecto adhiere a [Versionado Semántico](https://semver.org/lang/es/).
 
 ## Tabla de contenidos
 
+- [No publicado](#no-publicado)
 - [0.50.0 — 2026-11-30](#0500--2026-11-30)
 - [0.49.0 — 2026-11-30](#0490--2026-11-30)
 - [0.48.0 — 2026-11-30](#0480--2026-11-30)
@@ -145,6 +146,14 @@ y el proyecto adhiere a [Versionado Semántico](https://semver.org/lang/es/).
 - [0.1.1 — 2026-07-07](#011--2026-07-07)
 - [0.1.0 — 2026-07-03](#010--2026-07-03)
 
+## [No publicado]
+
+La caché de CI dejaba de reflejar un cambio de versión de `cargo-llvm-cov` y repetía descargas en frío; la clave de la caché y el registry de `validate-licenses` pasan a cubrir ambos casos.
+
+### Corregido
+
+- La caché `toolchain` incluye el pin de `cargo-llvm-cov` y `validate-licenses` restaura, descarga y guarda registry, lo que evita reutilizar un binario viejo y duplicar descargas en frío.
+
 ## [0.50.0] — 2026-11-30
 
 El sistema de validación se colapsa en un orquestador local y los builds dejan de ejecutar `cargo xtask bootstrap`; el release local pasa a ser proporcional al riesgo y `build-all` queda como único pipeline de tags.
@@ -153,7 +162,6 @@ El sistema de validación se colapsa en un orquestador local y los builds dejan 
 
 - Los cuatro builds dejan de ejecutar `cargo xtask bootstrap` antes de compilar; los `save_cache` de ort, ffmpeg y engine vuelven al final del job con `when: on_success`, lo que quita el `doctor` y los chequeos de sistema de cada build sin cambiar la caché de bundles.
 - El sistema de validación se colapsa en un orquestador local: la skill `release` hace preflight automático y validación proporcional al riesgo (recursos > código > docs/config); se eliminan el pre-push, `main-gate`, `gate-ok`, `verify-gate`, la centinela, el job `lint` y la variante `test`; `build-all` queda como único pipeline de tags.
-- La caché `toolchain` incluye el pin de `cargo-llvm-cov` y `validate-licenses` restaura, descarga y guarda registry, lo que evita reutilizar un binario viejo y duplicar descargas en frío.
 
 ## [0.49.0] — 2026-11-30
 
