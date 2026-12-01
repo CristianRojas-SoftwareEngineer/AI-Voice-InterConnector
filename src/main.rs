@@ -62,7 +62,17 @@ fn resolve_daemon_addr() -> SocketAddr {
 /// (`daemon_unreachable`), no un flake a reintentar; vencer la espera del
 /// calentamiento no es un error, porque el daemon ya sirve: el cierre del
 /// comando dice que el motor sigue calentándose.
-const DAEMON_READY_DEADLINE: std::time::Duration = std::time::Duration::from_secs(10);
+///
+/// El plazo por defecto es de 10 s, calibrado para una máquina normal.
+/// `AVI_DAEMON_READY_DEADLINE` lo sobrescribe en segundos para entornos
+/// lentos (CI): el arranque en frío de un runner puede superar los 10 s sin
+/// que exista un fallo real.
+fn daemon_ready_deadline() -> std::time::Duration {
+    std::env::var_os("AVI_DAEMON_READY_DEADLINE")
+        .and_then(|value| value.to_str().and_then(|s| s.parse::<u64>().ok()))
+        .map(std::time::Duration::from_secs)
+        .unwrap_or(std::time::Duration::from_secs(10))
+}
 /// Presupuesto de la confirmación por `/health` una vez publicada la dirección,
 /// independiente de lo que la publicación haya consumido de
 /// `DAEMON_READY_DEADLINE`. El daemon ya está enlazado y sirviendo, así que
@@ -4927,7 +4937,7 @@ async fn handle_daemon(
                 auto_restart,
                 max_retries,
                 &warm_voice,
-                DAEMON_READY_DEADLINE,
+                daemon_ready_deadline(),
                 Some(&progress),
             )
             .await;
@@ -5080,9 +5090,9 @@ async fn handle_daemon(
                 .checked_sub(elapsed)
                 .unwrap_or(std::time::Duration::from_millis(800));
             // Espera de la publicación del arranque acotada al restante del
-            // presupuesto global, nunca por encima de `DAEMON_READY_DEADLINE`; la
+            // presupuesto global, nunca por encima de `daemon_ready_deadline()`; la
             // confirmación por `/health` tiene su propio presupuesto.
-            let ready_deadline = std::cmp::min(remaining, DAEMON_READY_DEADLINE);
+            let ready_deadline = std::cmp::min(remaining, daemon_ready_deadline());
             // Mismo lanzamiento que `Start`, con sus mismos resultados y
             // códigos de fallo.
             let launched =
@@ -6654,8 +6664,13 @@ async fn launch_daemon(
     // El arranque no termina hasta que `/health` informa el motor como
     // `warm`, la misma condición con la que `daemon status` dice «motor
     // listo»: que el daemon responda solo significa que sirve.
-    let warm = match await_engine_warm(&addr, DAEMON_READY_DEADLINE, DAEMON_POLL_INTERVAL, progress)
-        .await
+    let warm = match await_engine_warm(
+        &addr,
+        daemon_ready_deadline(),
+        DAEMON_POLL_INTERVAL,
+        progress,
+    )
+    .await
     {
         Ok(true) => EngineWarm::Ready,
         // El calentamiento fallido no derriba el daemon (la primera petición

@@ -2014,6 +2014,10 @@ jobs:
       # mide: la suite ejecuta los mismos binarios.
       CARGO_PROFILE_TEST_DEBUG: "0"
       CARGO_PROFILE_DEV_DEBUG: "0"
+      # El arranque en frío del daemon supera los 10 s por defecto en el runner:
+      # se amplía el plazo de publicación sin cambiar el comportamiento de
+      # producto (10 s por defecto).
+      AVI_DAEMON_READY_DEADLINE: "30"
     steps:
       - checkout
       - cache_root
