@@ -2078,9 +2078,26 @@ jobs:
           no_output_timeout: 40m
           command: |
             Write-Host "[STEP] Calentar compilación - INICIO"
-            $env:PATH = "$env:USERPROFILE\.cargo\bin;$env:PATH"
+            # Entorno MSVC (vcvars64) importado ANTES de anteponer .cargo/bin y
+            # Ninja: lo exige Ninja y lo usan los build scripts de `cc`/`cmake`
+            # (onednn-src elige el generador "Visual Studio 18 2026", que el
+            # executor no trae; con CMAKE_GENERATOR=Ninja usa Ninja).
+            $VsWhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+            $VsPath = & $VsWhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+            if (-not $VsPath) { throw "vswhere no encontró una instalación con MSVC x64" }
+            $VcVars = "$VsPath\VC\Auxiliary\Build\vcvars64.bat"
+            cmd /c "call `"$VcVars`" >nul 2>&1 && set" | ForEach-Object {
+              if ($_ -match '^([^=]+)=(.*)$') { Set-Item -Path "env:$($Matches[1])" -Value $Matches[2] }
+            }
+            $Cl = (Get-Command cl.exe -ErrorAction Stop).Source
+            $env:CC = $Cl
+            $env:CXX = $Cl
+            $env:PATH = "$env:TEMP\ninja;$env:USERPROFILE\.cargo\bin;$env:PATH"
             $env:RUSTC_WRAPPER = "sccache"
             $env:SCCACHE_DIR = "$env:USERPROFILE\.cache\sccache"
+            $env:CMAKE_GENERATOR = "Ninja"
+            $env:CMAKE_C_COMPILER_LAUNCHER = "sccache"
+            $env:CMAKE_CXX_COMPILER_LAUNCHER = "sccache"
             cargo test --workspace --features full --no-run
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
             Write-Host "[STEP] Calentar compilación - FIN"
@@ -2092,7 +2109,24 @@ jobs:
           command: |
             Write-Host "[STEP] Cuatro experimentos - INICIO"
             $root = (Get-Location).Path
-            $env:PATH = "$root\ffmpeg-bundle;$env:USERPROFILE\.cargo\bin;$env:PATH"
+            # Mismo entorno MSVC/Ninja que el calentamiento: nextest puede
+            # compilar targets que `cargo test --no-run` no dejó, y onednn-src
+            # necesita Ninja (el generador Visual Studio por defecto no existe
+            # en el executor).
+            $VsWhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+            $VsPath = & $VsWhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+            if (-not $VsPath) { throw "vswhere no encontró una instalación con MSVC x64" }
+            $VcVars = "$VsPath\VC\Auxiliary\Build\vcvars64.bat"
+            cmd /c "call `"$VcVars`" >nul 2>&1 && set" | ForEach-Object {
+              if ($_ -match '^([^=]+)=(.*)$') { Set-Item -Path "env:$($Matches[1])" -Value $Matches[2] }
+            }
+            $Cl = (Get-Command cl.exe -ErrorAction Stop).Source
+            $env:CC = $Cl
+            $env:CXX = $Cl
+            $env:PATH = "$root\ffmpeg-bundle;$env:TEMP\ninja;$env:USERPROFILE\.cargo\bin;$env:PATH"
+            $env:CMAKE_GENERATOR = "Ninja"
+            $env:CMAKE_C_COMPILER_LAUNCHER = "sccache"
+            $env:CMAKE_CXX_COMPILER_LAUNCHER = "sccache"
             Write-Host "commit: $(git rev-parse --short HEAD)"
             rustc --version
             cargo --version
