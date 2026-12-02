@@ -17,10 +17,12 @@ mod alsa_symbols;
 mod bootstrap;
 mod clean;
 mod comments;
+mod cut;
 mod deps;
 mod doctor;
 mod features;
 mod first_party;
+mod gates;
 mod headers;
 mod install;
 mod language;
@@ -366,8 +368,8 @@ enum Commands {
         #[arg(long, value_name = "FILE")]
         binary: PathBuf,
     },
-    /// Corta una release: valida (licencias, fmt, clippy, árbol limpio, commits nuevos y pruebas con recursos) y luego hace el bump de versión + promoción de la sección [No publicado] del CHANGELOG
-    Release {
+    /// Prepara una versión en los seis archivos portadores sin tocar git: valida en memoria (versión, árbol, commits, curación y portadores), ejecuta las puertas del corte y escribe con registro recuperable
+    Cut {
         #[arg(value_name = "X.Y.Z")]
         version: String,
     },
@@ -563,7 +565,7 @@ fn main() -> Result<()> {
         }
         Commands::Licenses { check } => {
             if check {
-                check_licenses_gate()?;
+                gates::check_licenses_gate()?;
                 println!(
                     "THIRD-PARTY-LICENSES.md está en sincronía con las dependencias distribuidas"
                 );
@@ -574,80 +576,8 @@ fn main() -> Result<()> {
                 );
             }
         }
-        Commands::Release { version } => {
-            let version = version.trim();
-            if !Regex::new(r"^\d+\.\d+\.\d+$").unwrap().is_match(version) {
-                anyhow::bail!(
-                    "versión inválida '{}': debe ser X.Y.Z (ej. 0.14.0)",
-                    version
-                );
-            }
-            // Pre-validación atómica: abortar antes de mutar si las licencias están
-            // desincronizadas, si el código no pasa `cargo fmt` o clippy, si el árbol
-            // está sucio, si no hay commits nuevos desde el último tag o si fallan las
-            // pruebas con recursos.
-            {
-                check_licenses_gate()?;
-                check_code_quality_gate()?;
-                let last = last_tag()?;
-                let diff_status = doctor::probe_command("git")
-                    .args(["diff", "--quiet"])
-                    .status()?;
-                let diff_cached_status = doctor::probe_command("git")
-                    .args(["diff", "--cached", "--quiet"])
-                    .status()?;
-                if !diff_status.success() || !diff_cached_status.success() {
-                    anyhow::bail!(
-                        "working tree con cambios pendientes: commitea o stashea antes de release (git status debe estar limpio)"
-                    );
-                }
-                let log_out = doctor::probe_command("git")
-                    .args(["log", &format!("v{}..HEAD", last), "--oneline"])
-                    .output()?;
-                if !log_out.status.success() {
-                    anyhow::bail!("no se pudo verificar el rango v{}..HEAD", last);
-                }
-                let log_text = String::from_utf8(log_out.stdout)?;
-                if log_text.trim().is_empty() {
-                    anyhow::bail!(
-                        "no se encontraron commits desde el tag v{} — el rango está vacío; commitea cambios antes de release",
-                        last
-                    );
-                }
-                // Última puerta de solo lectura (la más lenta): pruebas con recursos.
-                check_resource_tests_gate()?;
-            }
-            bump_version(version)?;
-            promote_changelog(version)?;
-
-            // Post-comprobaciones: las mismas puertas que CI ejecuta sobre el tag,
-            // corridas antes de crearlo. Los archivos ya están mutados (sin rollback).
-            let post_check = |e: anyhow::Error| {
-                anyhow!(
-                    "los archivos del release ya fueron modificados, pero la verificación \
-                     falló: corrige a mano o revierte con `git checkout .` — {}",
-                    e
-                )
-            };
-            check_licenses_gate().map_err(post_check)?;
-            check_source_offer(version).map_err(post_check)?;
-            let changelog_text = std::fs::read_to_string("CHANGELOG.md")?;
-            validate_changelog_text(&changelog_text, version).map_err(post_check)?;
-
-            println!("Release {} preparado y verificado:", version);
-            println!("  - src/main.rs (VERSION)");
-            println!("  - Cargo.toml (package.version)");
-            println!("  - Cargo.lock (ai-voice-interconnector)");
-            println!("  - tests/golden/cli_version.json");
-            println!("  - SOURCE-OFFER.md (aviso MPL-2.0 §3.2 versionado)");
-            println!("  - CHANGELOG.md (sección promovida desde [No publicado] + ToC + enlace)");
-            println!(
-                "Comprobaciones: formato (cargo fmt), clippy sin avisos, pruebas con recursos (--include-ignored); licencias, SOURCE-OFFER.md y CHANGELOG.md en sincronía"
-            );
-            println!(
-                "Revisa el diff, commitea con conventional-commits y crea el tag v{}",
-                version
-            );
+        Commands::Cut { version } => {
+            cut::run(version.trim())?;
         }
         Commands::Changelog { check } => {
             if check {
@@ -694,7 +624,7 @@ fn main() -> Result<()> {
         Commands::Ffmpeg { dest, sources } => {
             package::run_ffmpeg(dest.as_deref(), sources.as_deref())?
         }
-        Commands::ResourceGate => check_resource_tests_gate()?,
+        Commands::ResourceGate => gates::check_resource_tests_gate()?,
     }
     Ok(())
 }
@@ -840,8 +770,14 @@ fn render_release_notes_footer(tag: &str, pins: &Pins) -> String {
 
 /// Pines y crates MPL-2.0 de terceros con los que se renderiza la oferta.
 fn source_offer_inputs() -> Result<(Pins, Vec<(String, String)>)> {
-    let pins = doctor::load_pins(Path::new("."))?;
-    let mpl_crates = mpl_third_party_crates(&load_distributed_packages()?)?;
+    source_offer_inputs_at(Path::new("."))
+}
+
+/// Igual que `source_offer_inputs`, con la raíz del repositorio como entrada para
+/// que el plan del corte calcule la oferta sin depender del cwd.
+fn source_offer_inputs_at(root: &Path) -> Result<(Pins, Vec<(String, String)>)> {
+    let pins = doctor::load_pins(root)?;
+    let mpl_crates = mpl_third_party_crates(&load_distributed_packages_at(root)?)?;
     Ok((pins, mpl_crates))
 }
 
@@ -880,56 +816,6 @@ fn check_source_offer(version: &str) -> Result<()> {
 }
 
 /// Reemplaza la versión en un archivo usando el regex con dos grupos de captura.
-fn bump_in_file(path: &Path, pattern: &str, version: &str) -> Result<()> {
-    let text = std::fs::read_to_string(path)?;
-    let re = Regex::new(pattern)?;
-    if !re.is_match(&text) {
-        anyhow::bail!("no se encontró la versión en {}", path.display());
-    }
-    let result = re.replace_all(&text, |caps: &regex::Captures| {
-        format!("{}{}{}", &caps[1], version, &caps[3])
-    });
-    std::fs::write(path, result.as_ref())?;
-    Ok(())
-}
-
-fn bump_version(version: &str) -> Result<()> {
-    // src/main.rs: const VERSION: &str = "0.13.0";
-    bump_in_file(
-        Path::new("src/main.rs"),
-        r#"(const VERSION:\s*&str\s*=\s*")([^"]+)(")"#,
-        version,
-    )?;
-
-    // Cargo.toml: version = "0.13.0" dentro de [package] con name
-    bump_in_file(
-        Path::new("Cargo.toml"),
-        r#"(name\s*=\s*"ai-voice-interconnector"\s*\n[^\[]*?version\s*=\s*")([^"]+)(")"#,
-        version,
-    )?;
-
-    // Cargo.lock: name = "ai-voice-interconnector"\nversion = "0.13.0"
-    bump_in_file(
-        Path::new("Cargo.lock"),
-        r#"(name\s*=\s*"ai-voice-interconnector"\s*\nversion\s*=\s*")([^"]+)(")"#,
-        version,
-    )?;
-
-    // tests/golden/cli_version.json: "version": "0.13.0"
-    bump_in_file(
-        Path::new("tests/golden/cli_version.json"),
-        r#"("version":\s*")([^"]+)(")"#,
-        version,
-    )?;
-
-    // SOURCE-OFFER.md: aviso MPL-2.0 §3.2 versionado
-    let (pins, mpl_crates) = source_offer_inputs()?;
-    let offer = render_source_offer(version, &pins, &mpl_crates)?;
-    std::fs::write(Path::new("SOURCE-OFFER.md"), offer)?;
-
-    Ok(())
-}
-
 /// Resuelve el último tag anotado en el repositorio.
 fn last_tag() -> Result<String> {
     let output = doctor::probe_command("git")
@@ -940,19 +826,6 @@ fn last_tag() -> Result<String> {
     }
     let tag = String::from_utf8(output.stdout)?;
     Ok(tag.trim().trim_start_matches('v').to_string())
-}
-
-/// Promueve la sección curada `## [No publicado]` del CHANGELOG a `## [version]`.
-/// Envoltura de E/S: lee el archivo, resuelve el tag previo y la fecha, delega la
-/// transformación en `promote_changelog_text` y reescribe el archivo.
-fn promote_changelog(version: &str) -> Result<()> {
-    let changelog_path = Path::new("CHANGELOG.md");
-    let text = std::fs::read_to_string(changelog_path)?;
-    let last = last_tag()?;
-    let date = today_iso()?;
-    let promoted = promote_changelog_text(&text, version, &last, &date)?;
-    std::fs::write(changelog_path, promoted)?;
-    Ok(())
 }
 
 /// Transformación pura: renombra `## [No publicado]` → `## [version] — date`,
@@ -1568,13 +1441,22 @@ fn diff_licenses_doc(current: &str, inventory: &str, notices: &str) -> Result<()
 /// Paquetes distribuidos del repositorio: el grafo de `cargo metadata --features full`
 /// de cada triple del manifiesto del paquete, recorrido por [`distributed_packages`].
 fn load_distributed_packages() -> Result<Vec<DistPackage>> {
-    let manifest_text = std::fs::read_to_string(package::MANIFEST_REL)
-        .map_err(|e| anyhow!("no se pudo leer {}: {}", package::MANIFEST_REL, e))?;
+    load_distributed_packages_at(Path::new("."))
+}
+
+/// Igual que `load_distributed_packages`, pero resolviendo el manifiesto y el
+/// grafo desde la raíz indicada, para que el cálculo del corte sea reproducible
+/// desde cualquier directorio de trabajo.
+fn load_distributed_packages_at(root: &Path) -> Result<Vec<DistPackage>> {
+    let manifest_path = root.join(package::MANIFEST_REL);
+    let manifest_text = std::fs::read_to_string(&manifest_path)
+        .map_err(|e| anyhow!("no se pudo leer {}: {}", manifest_path.display(), e))?;
     let targets = avi_shared::manifest::parse_manifest_text(&manifest_text)
         .map_err(|e| anyhow!("{}: {}", package::MANIFEST_REL, e))?;
     let mut metadata = Vec::new();
     for triple in targets.keys() {
         let out = std::process::Command::new("cargo")
+            .current_dir(root)
             .args([
                 "metadata",
                 "--format-version",
@@ -1599,27 +1481,6 @@ fn load_distributed_packages() -> Result<Vec<DistPackage>> {
     distributed_packages(&metadata)
 }
 
-/// Carpeta de compilación que informa `cargo metadata` (`target_directory`).
-/// Así respeta `CARGO_TARGET_DIR` y `build.target-dir` sin replicar la lógica
-/// de resolución de cargo.
-fn cargo_target_dir() -> Result<PathBuf> {
-    let out = std::process::Command::new("cargo")
-        .args(["metadata", "--format-version", "1", "--no-deps"])
-        .output()
-        .map_err(|e| anyhow!("no se pudo invocar cargo metadata: {}", e))?;
-    if !out.status.success() {
-        anyhow::bail!(
-            "cargo metadata falló: {}",
-            String::from_utf8_lossy(&out.stderr)
-        );
-    }
-    let json: serde_json::Value = serde_json::from_slice(&out.stdout)?;
-    json["target_directory"]
-        .as_str()
-        .map(PathBuf::from)
-        .ok_or_else(|| anyhow!("cargo metadata no devolvió `target_directory`"))
-}
-
 /// Regiones del inventario y de los avisos, generadas desde el mismo grafo de
 /// dependencias distribuidas.
 fn render_licenses_regions() -> Result<(String, String)> {
@@ -1639,95 +1500,6 @@ fn write_licenses_regions() -> Result<()> {
         LICENSES_DOC,
         replace_licenses_regions(&doc, &inventory, &notices)?,
     )?;
-    Ok(())
-}
-
-/// Gate de licencias: falla con el diff si las regiones de inventario o de avisos de
-/// `THIRD-PARTY-LICENSES.md` difieren de las generadas (paquetes, versiones,
-/// licencias, familias, totales o textos). Envoltura de E/S sobre `diff_licenses_doc`.
-fn check_licenses_gate() -> Result<()> {
-    let (inventory, notices) = render_licenses_regions()?;
-    let current = std::fs::read_to_string(LICENSES_DOC)?;
-    diff_licenses_doc(&current, &inventory, &notices).map_err(|msg| anyhow!(msg))
-}
-
-/// Gate de calidad de código: `cargo fmt --all --check` y
-/// `cargo clippy --all-targets -- -D warnings`, con la salida heredada para que
-/// el diff o los avisos queden visibles.
-fn check_code_quality_gate() -> Result<()> {
-    let fmt_status = std::process::Command::new("cargo")
-        .args(["fmt", "--all", "--check"])
-        .status()?;
-    if !fmt_status.success() {
-        anyhow::bail!(
-            "código sin formatear: ejecuta `cargo fmt --all` y commitea el resultado antes de release"
-        );
-    }
-    let clippy_status = std::process::Command::new("cargo")
-        .args(["clippy", "--all-targets", "--", "-D", "warnings"])
-        .status()?;
-    if !clippy_status.success() {
-        anyhow::bail!(
-            "clippy reporta avisos: corrígelos y commitea antes de release (`cargo clippy --all-targets -- -D warnings`)"
-        );
-    }
-    Ok(())
-}
-
-/// Gate de pruebas con recursos: ejecuta toda la suite del workspace, incluidas
-/// las pruebas marcadas como `#[ignore]` (modelos, daemon, instalación real),
-/// con el entorno y la salida heredados. No tiene modo de omisión.
-///
-/// La gate asegura los recursos fijados (ONNX Runtime en `ort-bundle/`, FFmpeg
-/// en `ffmpeg-bundle/` y el motor TTS en `engine-bundle/`) con
-/// `ensure_pinned_bundles`, la misma función que usa
-/// `bootstrap`; por eso, tras un `bootstrap`, ese aseguramiento no descarga
-/// nada. Las pruebas cargan ONNX Runtime desde `ORT_DYLIB_PATH`: la gate
-/// exporta la ruta del fichero de la librería, que prevalece sobre el valor por
-/// defecto de la configuración de cargo, de modo que valida el mismo runtime
-/// que se distribuye.
-///
-/// Además apunta `QWEN3_TTS_BIN` al motor fijado en `engine-bundle/`, para que
-/// las pruebas y los hijos CLI que lanzan lo resuelvan sin exigir un programa
-/// instalado. Sin esa variable, un entorno limpio falla las pruebas del motor
-/// aunque el bundle esté aprovisionado, porque el cwd de cada crate no es la
-/// raíz del repositorio.
-///
-/// La CLI solo busca FFmpeg junto a su propio ejecutable, así que la gate lo copia a la
-/// carpeta de binarios de prueba (`<target_directory>/debug`); y como las
-/// pruebas del crate `denoise` lo resuelven por `PATH`, antepone la carpeta
-/// del bundle al `PATH` del proceso de pruebas, igual que la CI. Ni una ni otra
-/// vía depende del FFmpeg del sistema. `xtask release` y `xtask resource-gate`
-/// comparten esta función, de modo que el ensayo reproduce la gate exacta.
-fn check_resource_tests_gate() -> Result<()> {
-    let root = std::env::current_dir()?;
-    let pins = doctor::load_pins(&root)?;
-    let triple = package::host_triple()?;
-    let bundles = package::ensure_pinned_bundles(&root, triple, &pins)?;
-    let ort_dylib = package::ort_dylib_path(&bundles.ort, triple)?;
-    let engine_bin = bundles.engine.join(package::engine_binary_name(triple)?);
-    package::stage_ffmpeg_beside(&bundles.ffmpeg, &cargo_target_dir()?.join("debug"), triple)?;
-    let status = std::process::Command::new("cargo")
-        .env("ORT_DYLIB_PATH", &ort_dylib)
-        .env("QWEN3_TTS_BIN", &engine_bin)
-        .env(
-            "PATH",
-            package::path_with_prepended(&bundles.ffmpeg, std::env::var_os("PATH").as_deref())?,
-        )
-        .args([
-            "test",
-            "--workspace",
-            "--features",
-            "full",
-            "--",
-            "--include-ignored",
-        ])
-        .status()?;
-    if !status.success() {
-        anyhow::bail!(
-            "las pruebas con recursos fallaron y no se ha modificado nada: corrígelas antes de release (reprodúcelo con `cargo xtask resource-gate`)"
-        );
-    }
     Ok(())
 }
 
@@ -3723,7 +3495,7 @@ mod tests {
             vec!["xtask", "cask"],
             vec!["xtask", "source-offer"],
             vec!["xtask", "licenses"],
-            vec!["xtask", "release"],
+            vec!["xtask", "cut"],
             vec!["xtask", "changelog"],
             vec!["xtask", "language"],
             vec!["xtask", "comments"],
