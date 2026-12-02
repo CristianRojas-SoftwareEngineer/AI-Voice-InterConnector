@@ -23,7 +23,7 @@
 //!   contacte 127.0.0.1:8765 o barra procesos `qwen_tts` de la máquina.
 //! - **Recursos** (`#[ignore = "requiere …"]`): necesitan modelos o motores
 //!   reales y se ejecutan con `cargo xtask resource-gate`, que corre
-//!   `cargo test --workspace --features full -- --include-ignored` con ONNX
+//!   `cargo nextest run --workspace --features full --run-ignored all` con ONNX
 //!   Runtime y FFmpeg fijados (FFmpeg copiado junto al binario de prueba). Si
 //!   falta un recurso fallan con un mensaje que nombra el comando que lo
 //!   aprovisiona: `ai-voice-interconnector setup`, `cargo xtask bootstrap`
