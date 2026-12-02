@@ -266,7 +266,7 @@ commands:
     # `variant` debe coincidir con el pasado a cargo_restore_caches en el mismo job.
     # `os` debe coincidir también: target/ es OS-específico.
     # Usado por test-windows/test-linux/test-macos/test-shared-process (variant test/test/test/shared),
-    # validate-licenses (variant xtask) y build-* (variant full). build-* combina sccache (Rust por contenido) + target
+    # validate-policy (variant xtask) y build-* (variant full). build-* combina sccache (Rust por contenido) + target
     # (C++ OUT_DIR de ct2rs/oneDNN): el bump de VERSION en el crate raíz ya
     # invalida su propio fingerprint de cargo (mtime del checkout + `-C metadata`
     # derivado de la versión del paquete) sin necesidad de limpiarlo a mano, y
@@ -880,18 +880,17 @@ commands:
 
 jobs:
   # ──────────────────────────────────────────────────────────────
-  # Gate Rust — triple puerta simétrica (cargo nextest run --all, un proceso por prueba)
+  # Gate Rust de cobertura — arnés de proceso compartido (cargo test)
   # ──────────────────────────────────────────────────────────────
   test-shared-process:
-    # Job del modo `cargo test` (arnés de proceso compartido).
+    # Job del modo `cargo test` (arnés de proceso compartido): todas las pruebas
+    # de un binario como hilos del mismo proceso.
     # Corre solo en Linux x86_64: no depende del SO, duplicarlo triplicaría coste
     # sin señal nueva. Genera lcov.info y resumen por líneas. Sin gate de % por diseño — solo valida
     # que la instrumentación no rompa la suite.
     # Es, a propósito, la única ejecución del CI con el arnés de `cargo test`
-    # (todas las pruebas de un binario como hilos del mismo proceso): el modo de
-    # `cargo test` en local y de la puerta de pruebas con recursos de
-    # `cargo xtask release`. Por eso no se pasa a nextest, que ejecuta cada
-    # prueba en su propio proceso como la triple puerta.
+    # frente a la puerta local de pruebas, que usa `nextest` y fija los recursos.
+    # Por eso no se pasa a nextest.
     docker:
       - image: cimg/rust:1.96.0@sha256:4ad3037ddf8d339118f7d5911d14395786b9da38b97553990306e34d7b137463 # digest del índice multi-arch de 1.96.0 (ver parameters.rust_pin)
     resource_class: medium
@@ -972,16 +971,18 @@ jobs:
           extra: "-llvm-cov-<< pipeline.parameters.llvm_cov_pin >>"
 
   # ──────────────────────────────────────────────────────────────
-  # Validación MPL-2.0 — SOURCE-OFFER.md y THIRD-PARTY-LICENSES.md vivos
   # ──────────────────────────────────────────────────────────────
-  validate-licenses:
-    # Gate de licencias MPL-2.0: verifica que SOURCE-OFFER.md esté regenerado para
-    # la versión vigente (cargo xtask source-offer --check), que THIRD-PARTY-
-    # LICENSES.md esté en sincronía con las dependencias distribuidas (cargo xtask
-    # licenses --check) y que todo archivo propio lleve la cabecera MPL-2.0 (cargo
-    # xtask headers --check), además de las demás puertas de política y de que
-    # CHANGELOG.md tenga la sección ## [X.Y.Z] de la versión bumpeada (cargo
-    # xtask changelog --check), que publish-release necesita para las notas.
+  # Política sobre el tag — comments, headers y CHANGELOG
+  # ──────────────────────────────────────────────────────────────
+  validate-policy:
+    # Gate de política: comprueba que los comentarios del commit etiquetado
+    # siguen cumpliendo (cargo xtask comments --check), que todo archivo propio
+    # lleva la cabecera MPL-2.0 (headers --check) y que CHANGELOG.md tiene la
+    # sección ## [X.Y.Z] de la versión (changelog --check), que publish-release
+    # necesita para las notas. Las licencias de origen y la oferta de fuente ya
+    # las verifica `cargo xtask cut` con el árbol completo antes del tag; este
+    # job solo confirma que el tag no se movió respecto de lo validado, por eso
+    # no aprovisiona el motor ni descarga recursos.
     # Corre solo en tags v* como requisito de publish-release (ver workflow
     # build-all).
     # Caché: registry + target/ propio de `xtask` (variant: xtask), que este job
@@ -1000,34 +1001,8 @@ jobs:
           variant: xtask
       - cargo_fetch
       - cargo_save_registry
-      - validate_pins
-      - validate_features
-      - engine_restore_cache:
-          triple: x86_64-unknown-linux-gnu
       - run:
-          # Los avisos reproducen los documentos del paquete del motor fijado, que
-          # `bootstrap` descarga y verifica en engine-bundle/.
-          name: Aprovisionar los recursos fijados (cargo xtask bootstrap)
-          command: |
-            echo "[STEP] Aprovisionar los recursos fijados - INICIO"
-            cargo --quiet xtask bootstrap
-            echo "[STEP] Aprovisionar los recursos fijados - FIN"
-      - engine_save_cache:
-          triple: x86_64-unknown-linux-gnu
-      - run:
-          name: Verificar SOURCE-OFFER.md
-          command: |
-            echo "[STEP] Verificar SOURCE-OFFER.md - INICIO"
-            cargo --quiet xtask source-offer --check
-            echo "[STEP] Verificar SOURCE-OFFER.md - FIN"
-      - run:
-          name: Verificar THIRD-PARTY-LICENSES.md
-          command: |
-            echo "[STEP] Verificar THIRD-PARTY-LICENSES.md - INICIO"
-            cargo --quiet xtask licenses --check
-            echo "[STEP] Verificar THIRD-PARTY-LICENSES.md - FIN"
-      - run:
-          name: Verificar comentarios (puerta de política en CI)
+          name: Verificar comentarios
           command: |
             echo "[STEP] Verificar comentarios - INICIO"
             cargo --quiet xtask comments --check
@@ -1787,7 +1762,7 @@ jobs:
     # salen de `cargo xtask`. Solo en tags v*.
     # Requiere context `github-release` con GH_TOKEN (contents:write).
     docker:
-      # Mismo pin por digest que publish-metadata y validate-licenses.
+      # Mismo pin por digest que publish-metadata y validate-policy.
       - image: cimg/rust:1.96.0@sha256:4ad3037ddf8d339118f7d5911d14395786b9da38b97553990306e34d7b137463
     environment:
       # Sin estado incremental: sccache no lo cachea y no debe viajar en la caché de target/.
@@ -1798,7 +1773,7 @@ jobs:
       - attach_workspace:
           at: artifacts
       # Caché: registry + target/ de la variante xtask, que guarda
-      # validate-licenses; `xtask` solo recompila los crates propios, sin sccache.
+      # validate-policy; `xtask` solo recompila los crates propios, sin sccache.
       - cargo_restore_caches:
           os: linux
           variant: xtask
@@ -1879,24 +1854,6 @@ jobs:
               --title "$CIRCLE_TAG" \
               --notes-file notes.md
             echo "[STEP] Publicar GitHub Release - FIN"
-          # Única puerta de la publicación: exige el modo `cargo test`, los
-          # instaladores, las licencias, los 4 builds y las 4 verificaciones de
-          # portabilidad. Los builds no esperan a los gates, así que un test
-          # fallido no impide compilar, pero sí publicar.
-          requires:
-            - test-shared-process
-            - test-bootstrap-linux
-            - test-bootstrap-windows
-            - test-bootstrap-macos
-            - validate-licenses
-            - build-windows-x64
-            - build-linux-x64
-            - build-linux-arm64
-            - build-darwin-arm64
-            - verify-portability-x64-alma8
-            - verify-portability-x64-debian
-            - verify-portability-arm64-alma8
-            - verify-portability-arm64-debian
 
   publish-metadata:
     # Actualiza el Cask de Homebrew tras cada Release (solo macOS). Requiere
@@ -1913,7 +1870,7 @@ jobs:
       - checkout
       - cache_root
       # Caché: registry + target/ de la variante xtask, que guarda
-      # validate-licenses; `xtask` solo recompila los crates propios, sin sccache.
+      # validate-policy; `xtask` solo recompila los crates propios, sin sccache.
       - cargo_restore_caches:
           os: linux
           variant: xtask
@@ -2008,7 +1965,7 @@ workflows:
     jobs:
       # ── Modo cargo test + instaladores + licencias ──
       # publish-release requiere estos gates verdes en la misma pipeline.
-      - validate-licenses:
+      - validate-policy:
           filters:
             tags:
               only: /^v.*/
@@ -2133,7 +2090,7 @@ workflows:
             - test-bootstrap-linux
             - test-bootstrap-windows
             - test-bootstrap-macos
-            - validate-licenses
+            - validate-policy
             - build-windows-x64
             - build-linux-x64
             - build-linux-arm64

@@ -1780,7 +1780,7 @@ mod tests {
         assert!(
             expected.iter().any(|n| n.starts_with("test-"))
                 && expected.contains(&"test-shared-process")
-                && expected.contains(&"validate-licenses")
+                && expected.contains(&"validate-policy")
                 && expected
                     .iter()
                     .any(|n| n.starts_with("verify-portability-")),
@@ -1860,23 +1860,54 @@ mod tests {
         );
     }
 
-    /// `validate-licenses` debe restaurar, descargar y guardar registry.
+    /// `validate-policy` solo ejecuta las tres puertas de política, en orden, y
+    /// no aprovisiona el motor ni descarga recursos: eso lo verifica el corte
+    /// con el árbol completo antes del tag.
     #[test]
-    fn test_validate_licenses_fetches_and_saves_registry() {
+    fn test_validate_policy_runs_checks_and_saves_xtask() {
         let cfg = read_ci_config();
-        let section = build_section(&cfg, "validate-licenses");
+        let section = build_section(&cfg, "validate-policy");
         let restore = section
             .find("- cargo_restore_caches")
-            .expect("validate-licenses debe restaurar cachés");
+            .expect("validate-policy debe restaurar cachés");
         let fetch = section
             .find("- cargo_fetch")
-            .expect("validate-licenses debe hacer cargo_fetch");
-        let save = section
+            .expect("validate-policy debe hacer cargo_fetch");
+        let save_registry = section
             .find("- cargo_save_registry")
-            .expect("validate-licenses debe guardar registry");
+            .expect("validate-policy debe guardar registry");
         assert!(
-            restore < fetch && fetch < save,
-            "orden esperado restore → fetch → save: {section}"
+            restore < fetch && fetch < save_registry,
+            "orden esperado restore → fetch → save_registry: {section}"
+        );
+        let comments = section
+            .find("cargo --quiet xtask comments --check")
+            .expect("validate-policy debe comprobar comentarios");
+        let headers = section
+            .find("cargo --quiet xtask headers --check")
+            .expect("validate-policy debe comprobar cabeceras");
+        let changelog = section
+            .find("cargo --quiet xtask changelog --check")
+            .expect("validate-policy debe comprobar el CHANGELOG");
+        assert!(
+            save_registry < comments && comments < headers && headers < changelog,
+            "orden esperado comments → headers → changelog: {section}"
+        );
+        assert!(
+            !section.contains("cargo xtask bootstrap")
+                && !section.contains("engine_restore_cache")
+                && !section.contains("source-offer --check")
+                && !section.contains("licenses --check"),
+            "validate-policy no debe aprovisionar recursos ni comprobar licencias: {section}"
+        );
+        assert!(
+            section.contains(
+                "- cargo_save_target:
+          os: linux
+          variant: xtask
+"
+            ),
+            "validate-policy debe guardar la variante xtask de la caché de target/"
         );
     }
 
@@ -2214,10 +2245,16 @@ mod tests {
                     "{job}: `{l}` compila antes de restaurar las cachés de cargo"
                 );
             }
-            let pins = lines
-                .iter()
-                .position(|l| *l == "- validate_pins")
-                .unwrap_or_else(|| panic!("{job} debe ejecutar validate_pins"));
+            let Some(pins) = lines.iter().position(|l| *l == "- validate_pins") else {
+                // `validate-policy` no compila el árbol: solo confirma la política
+                // del tag y los pines ya los verifican los jobs que construyen.
+                assert_eq!(job, "validate-policy", "{job} debe ejecutar validate_pins");
+                assert!(
+                    lines.iter().any(|l| l.contains("xtask comments --check")),
+                    "validate-policy debe compilar las puertas de política"
+                );
+                continue;
+            };
             assert_eq!(
                 lines.get(pins + 1),
                 Some(&"- validate_features"),
@@ -2278,10 +2315,10 @@ mod tests {
         // Modelo vigente: test-linux, test-windows, test-macos, test-shared-process y build-* usan
         // cargo_restore_caches (registry + caché de target/) y sccache autoconsistente por
         // variante (cada job pesado restaura y guarda su propio blob). Los jobs pequeños
-        // (validate-licenses, publish-release y publish-metadata) usan la variante xtask de la
-        // caché de target/, que guarda validate-licenses, y no restauran sccache: `xtask` solo
+        // (validate-policy, publish-release y publish-metadata) usan la variante xtask de la
+        // caché de target/, que guarda validate-policy, y no restauran sccache: `xtask` solo
         // recompila los crates propios.
-        for job in ["validate-licenses", "publish-release", "publish-metadata"] {
+        for job in ["validate-policy", "publish-release", "publish-metadata"] {
             let section = build_section(&cfg, job);
             assert!(
                 section.contains(
@@ -2296,9 +2333,9 @@ mod tests {
             );
         }
         assert!(
-            build_section(&cfg, "validate-licenses")
+            build_section(&cfg, "validate-policy")
                 .contains("- cargo_save_target:\n          os: linux\n          variant: xtask\n"),
-            "validate-licenses debe guardar la variante xtask de la caché de target/"
+            "validate-policy debe guardar la variante xtask de la caché de target/"
         );
         // El guardado de sccache no depende de la tasa de aciertos: no existe comando condicional.
         assert!(
