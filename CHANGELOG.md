@@ -7,7 +7,7 @@ y el proyecto adhiere a [Versionado Semántico](https://semver.org/lang/es/).
 
 ## Tabla de contenidos
 
-- [No publicado](#no-publicado)
+- [0.51.0 — 2026-12-02](#0510--2026-12-02)
 - [0.50.0 — 2026-11-30](#0500--2026-11-30)
 - [0.49.0 — 2026-11-30](#0490--2026-11-30)
 - [0.48.0 — 2026-11-30](#0480--2026-11-30)
@@ -146,7 +146,7 @@ y el proyecto adhiere a [Versionado Semántico](https://semver.org/lang/es/).
 - [0.1.1 — 2026-07-07](#011--2026-07-07)
 - [0.1.0 — 2026-07-03](#010--2026-07-03)
 
-## [No publicado]
+## [0.51.0] — 2026-12-02
 
 El corte de una versión validaba después de escribir: un error de versión, de curación del CHANGELOG o de coherencia de los portadores dejaba el árbol a medias sin forma de deshacerlo, y las mismas puertas se ejecutaban hasta tres veces en la ruta local. La preparación pasa a ser un comando propio con frontera dura respecto de la publicación, que sigue siendo manual.
 
@@ -4360,3 +4360,4 @@ estado con el que nace el producto.
 [0.48.0]: https://github.com/CristianRojas-SoftwareEngineer/AI-Voice-InterConnector/compare/v0.47.0...v0.48.0
 [0.49.0]: https://github.com/CristianRojas-SoftwareEngineer/AI-Voice-InterConnector/compare/v0.48.0...v0.49.0
 [0.50.0]: https://github.com/CristianRojas-SoftwareEngineer/AI-Voice-InterConnector/compare/v0.49.0...v0.50.0
+[0.51.0]: https://github.com/CristianRojas-SoftwareEngineer/AI-Voice-InterConnector/compare/v0.50.0...v0.51.0
