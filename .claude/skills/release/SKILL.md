@@ -183,7 +183,7 @@ cargo xtask verify-resources --json
 ```
 
 La gate de recursos debe terminar con exit 0 y emitir un único objeto con
-`ok: true`, los seis modelos íntegros, FFmpeg/ONNX Runtime correctos, sin
+`ok: true`, todos los modelos de `MODEL_REVISIONS` íntegros, FFmpeg y ONNX Runtime correctos, sin
 `*.incomplete`, ni residuos pendientes. No uses `doctor` como checker de este
 bootstrap: es integral y en `unmanaged` debe fallar por ausencia de receipt/PATH.
 `doctor` con exit 0 se exige en la E2E del artefacto publicado, instalado y
