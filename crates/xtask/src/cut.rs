@@ -576,6 +576,19 @@ mod tests {
         Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
     }
 
+    /// Versión de ensayo derivada del portador `src/main.rs`: la siguiente
+    /// minor. Las pruebas leen portadores reales, así que no pueden fijar la
+    /// versión: en CI el árbol está en el tag recién cortado y un valor fijo
+    /// dejaría de cambiar el portador.
+    fn probe_version(root: &Path) -> String {
+        let text = std::fs::read_to_string(root.join("src/main.rs")).unwrap();
+        let re = Regex::new(r#"const VERSION:\s*&str\s*=\s*"(\d+)\.(\d+)\.\d+""#).unwrap();
+        let caps = re.captures(&text).expect("VERSION legible en src/main.rs");
+        let major: u32 = caps[1].parse().unwrap();
+        let minor: u32 = caps[2].parse().unwrap();
+        format!("{}.{}.0", major, minor + 1)
+    }
+
     /// CHANGELOG curado con una sección pendiente y una ya publicada.
     fn curated_changelog() -> String {
         [
@@ -708,16 +721,22 @@ mod tests {
 
         let mut dirty = state("0.50.0", curated_changelog());
         dirty.porcelain = " M src/main.rs\n".to_string();
-        assert!(up_to_gates(&repo_root(), "0.51.0", &dirty, &gates).is_err());
+        assert!(up_to_gates(&repo_root(), &probe_version(&repo_root()), &dirty, &gates).is_err());
 
         let mut no_commits = state("0.50.0", curated_changelog());
         no_commits.commits_since_tag = 0;
-        assert!(up_to_gates(&repo_root(), "0.51.0", &no_commits, &gates).is_err());
+        assert!(up_to_gates(
+            &repo_root(),
+            &probe_version(&repo_root()),
+            &no_commits,
+            &gates
+        )
+        .is_err());
 
         let uncurated = "# Changelog\n\n## [No publicado]\n\n<!-- TODO: curar -->\n";
         assert!(up_to_gates(
             &repo_root(),
-            "0.51.0",
+            &probe_version(&repo_root()),
             &state("0.50.0", uncurated.to_string()),
             &gates
         )
@@ -738,7 +757,8 @@ mod tests {
             .map(|p| std::fs::read_to_string(root.join(p)).unwrap_or_default())
             .collect();
 
-        let plan = plan_cut(&root, "0.51.0", &state("0.50.0", curated_changelog())).unwrap();
+        let probe = probe_version(&root);
+        let plan = plan_cut(&root, &probe, &state("0.50.0", curated_changelog())).unwrap();
         validate_plan(&plan).unwrap();
 
         assert_eq!(plan.files.len(), 6);
@@ -755,7 +775,7 @@ mod tests {
         for f in &plan.files {
             assert_ne!(f.original, f.expected, "{} no cambiaria", f.path.display());
             assert!(
-                f.expected.contains("0.51.0"),
+                f.expected.contains(&probe),
                 "{} sin versión nueva",
                 f.path.display()
             );
@@ -777,7 +797,12 @@ mod tests {
             .map(|p| std::fs::read_to_string(root.join(p)).unwrap_or_default())
             .collect();
 
-        let mut plan = plan_cut(&root, "0.51.0", &state("0.50.0", curated_changelog())).unwrap();
+        let mut plan = plan_cut(
+            &root,
+            &probe_version(&root),
+            &state("0.50.0", curated_changelog()),
+        )
+        .unwrap();
         plan.files[0].expected = plan.files[0].original.clone();
         assert!(validate_plan(&plan).is_err());
 
@@ -802,7 +827,7 @@ mod tests {
         };
         let plan = up_to_gates(
             &repo_root(),
-            "0.51.0",
+            &probe_version(&repo_root()),
             &state("0.50.0", curated_changelog()),
             &gates,
         )
@@ -823,7 +848,7 @@ mod tests {
 
         let plan = up_to_gates(
             &repo_root(),
-            "0.51.0",
+            &probe_version(&repo_root()),
             &state("0.50.0", curated_changelog()),
             &|| Ok(()),
         )
