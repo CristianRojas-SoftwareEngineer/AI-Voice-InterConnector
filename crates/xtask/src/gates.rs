@@ -108,27 +108,126 @@ pub(crate) fn check_resource_tests_gate() -> Result<()> {
     let bundles = package::ensure_pinned_bundles(&root, triple, &pins)?;
     let ort_dylib = package::ort_dylib_path(&bundles.ort, triple)?;
     let engine_bin = bundles.engine.join(package::engine_binary_name(triple)?);
-    package::stage_ffmpeg_beside(&bundles.ffmpeg, &cargo_target_dir()?.join("debug"), triple)?;
-    let status = std::process::Command::new("cargo")
-        .env("ORT_DYLIB_PATH", &ort_dylib)
-        .env("QWEN3_TTS_BIN", &engine_bin)
-        .env(
-            "PATH",
-            package::path_with_prepended(&bundles.ffmpeg, std::env::var_os("PATH").as_deref())?,
-        )
-        .args([
-            "test",
-            "--workspace",
-            "--features",
-            "full",
-            "--",
-            "--include-ignored",
-        ])
-        .status()?;
+    package::stage_ffmpeg_beside(&bundles.ffmpeg, &staged_binaries_dir()?, triple)?;
+    let status = resource_gate_command(&ort_dylib, &engine_bin, &bundles.ffmpeg)?.status()?;
     if !status.success() {
         anyhow::bail!(
             "las pruebas con recursos fallaron y no se ha modificado nada: corrígelas antes de cortar (reprodúcelo con `cargo xtask resource-gate`)"
         );
     }
     Ok(())
+}
+
+/// Programa y argumentos del arnés con el que la puerta ejecuta la suite: una
+/// sola llamada `cargo nextest run` que corre las pruebas ordinarias y las
+/// ignoradas, con las mismas features que la puerta anterior. `-j 1` mantiene un
+/// binario de pruebas a la vez, como hacía `cargo test`: con varios en paralelo
+/// las síntesis compiten por la CPU y agotan su presupuesto.
+pub(crate) fn resource_harness_args() -> [&'static str; 9] {
+    [
+        "nextest",
+        "run",
+        "--workspace",
+        "--features",
+        "full",
+        "--run-ignored",
+        "all",
+        "-j",
+        "1",
+    ]
+}
+
+/// Directorio donde las pruebas del producto buscan FFmpeg junto a su ejecutable.
+pub(crate) fn staged_binaries_dir() -> Result<PathBuf> {
+    Ok(cargo_target_dir()?.join("debug"))
+}
+
+/// Construye el proceso hijo de la puerta con el entorno que las pruebas del
+/// producto resuelven: ORT, binario del motor y FFmpeg al inicio de `PATH`. El
+/// directorio de compilación no se fija aquí: se hereda `CARGO_TARGET_DIR`.
+pub(crate) fn resource_gate_command(
+    ort_dylib: &std::path::Path,
+    engine_bin: &std::path::Path,
+    ffmpeg_dir: &std::path::Path,
+) -> Result<std::process::Command> {
+    let mut command = std::process::Command::new("cargo");
+    command
+        .env("ORT_DYLIB_PATH", ort_dylib)
+        .env("QWEN3_TTS_BIN", engine_bin)
+        .env(
+            "PATH",
+            package::path_with_prepended(ffmpeg_dir, std::env::var_os("PATH").as_deref())?,
+        )
+        .args(resource_harness_args());
+    Ok(command)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// La puerta ejecuta el arnés una sola vez, con las features completas y las
+    /// pruebas ignoradas incluidas: `cargo nextest run --run-ignored all`.
+    #[test]
+    fn resource_gate_uses_one_nextest_invocation_with_full_features() {
+        assert_eq!(
+            resource_harness_args().to_vec(),
+            vec![
+                "nextest",
+                "run",
+                "--workspace",
+                "--features",
+                "full",
+                "--run-ignored",
+                "all",
+                "-j",
+                "1"
+            ]
+        );
+    }
+
+    /// El proceso hijo conserva las tres variables que las pruebas del producto
+    /// resuelven, no fija el directorio de compilación y deja los binarios de
+    /// prueba en `<target>/debug`, junto al FFmpeg que copia la puerta.
+    #[test]
+    fn resource_gate_preserves_ort_ffmpeg_and_target_env() {
+        let command = resource_gate_command(
+            std::path::Path::new("/ort/libonnxruntime.so"),
+            std::path::Path::new("/engine/qwen_tts"),
+            std::path::Path::new("/bundles/ffmpeg"),
+        )
+        .expect("el comando debe construirse");
+        let envs: Vec<(String, String)> = command
+            .get_envs()
+            .map(|(key, value)| {
+                (
+                    key.to_string_lossy().into_owned(),
+                    value.unwrap_or_default().to_string_lossy().into_owned(),
+                )
+            })
+            .collect();
+        let get = |name: &str| {
+            envs.iter()
+                .find(|(key, _)| key == name)
+                .map(|(_, v)| v.clone())
+        };
+        assert_eq!(
+            get("ORT_DYLIB_PATH").as_deref(),
+            Some("/ort/libonnxruntime.so")
+        );
+        assert_eq!(get("QWEN3_TTS_BIN").as_deref(), Some("/engine/qwen_tts"));
+        let path = get("PATH").expect("PATH debe estar presente");
+        assert!(path.starts_with("/bundles/ffmpeg"), "PATH = {path}");
+        assert!(
+            get("CARGO_TARGET_DIR").is_none(),
+            "el directorio de compilación se hereda, no se fija"
+        );
+        assert_eq!(
+            staged_binaries_dir()
+                .expect("debe resolverse")
+                .file_name()
+                .expect("debe tener nombre"),
+            std::ffi::OsStr::new("debug")
+        );
+    }
 }

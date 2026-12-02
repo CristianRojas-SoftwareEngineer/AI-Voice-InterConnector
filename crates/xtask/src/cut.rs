@@ -528,16 +528,23 @@ pub(crate) fn up_to_gates(
 
 /// Punto de entrada de `cargo xtask cut X.Y.Z`.
 pub(crate) fn run(version: &str) -> Result<()> {
-    run_with_gates(Path::new("."), version, &crate::gates::run_gate_set)
+    run_with_deps(
+        Path::new("."),
+        version,
+        &crate::pins::ensure_nextest,
+        &crate::gates::run_gate_set,
+    )
 }
 
-/// Punto de entrada con el conjunto de puertas inyectable, para probar el orden
-/// sin ejecutar la suite completa.
-pub(crate) fn run_with_gates(
+/// Punto de entrada con las dependencias externas inyectables: la comprobación
+/// del arnés corre primero, y solo después la recuperación y las puertas.
+pub(crate) fn run_with_deps(
     root: &Path,
     version: &str,
+    preconditions: &dyn Fn() -> Result<()>,
     gates: &dyn Fn() -> Result<()>,
 ) -> Result<()> {
+    preconditions()?;
     match recover_at(&registry_dir()?)? {
         ResumeOutcome::AlreadyApplied => {
             println!("el corte de esta versión ya estaba aplicado; registro retirado");
@@ -659,6 +666,27 @@ mod tests {
         ] {
             assert_eq!(parse_version(invalid), None, "{}", invalid);
         }
+    }
+
+    /// La comprobación del arnés corre antes que las puertas: si falla, ninguna
+    /// puerta se ejecuta y no se escribe nada.
+    #[test]
+    fn nextest_pin_check_runs_before_gates() {
+        let order = std::cell::RefCell::new(Vec::new());
+        let preconditions = || {
+            order.borrow_mut().push("pin");
+            Err(anyhow::anyhow!(
+                "cargo nextest 0.9.152 no coincide con el pin 0.9.148"
+            ))
+        };
+        let gates = || {
+            order.borrow_mut().push("puertas");
+            Ok(())
+        };
+        let err = run_with_deps(&repo_root(), "0.51.0", &preconditions, &gates)
+            .expect_err("el pin distinto debe abortar el corte");
+        assert!(err.to_string().contains("0.9.148"), "{err}");
+        assert_eq!(order.borrow().as_slice(), ["pin"]);
     }
 
     #[test]
