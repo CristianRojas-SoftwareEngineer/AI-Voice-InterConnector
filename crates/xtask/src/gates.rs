@@ -79,9 +79,11 @@ fn cargo_target_dir() -> Result<PathBuf> {
         .ok_or_else(|| anyhow!("cargo metadata no devolvió `target_directory`"))
 }
 
-/// Gate de pruebas con recursos: ejecuta toda la suite del workspace, incluidas
-/// las pruebas marcadas como `#[ignore]` (modelos, daemon, instalación real),
-/// con el entorno y la salida heredados. No tiene modo de omisión.
+/// Gate de pruebas: ejecuta la suite del workspace en dos fases, primero lo que
+/// no necesita recursos y después las pruebas marcadas como `#[ignore]`
+/// (modelos, daemon, instalación real), con el entorno y la salida heredados. No
+/// tiene modo de omisión y ninguna prueba se ejecuta dos veces: la primera fase
+/// excluye las ignoradas, la segunda ejecuta solo las ignoradas.
 ///
 /// La gate asegura los recursos fijados (ONNX Runtime en `ort-bundle/`, FFmpeg
 /// en `ffmpeg-bundle/` y el motor TTS en `engine-bundle/`) con
@@ -102,6 +104,12 @@ fn cargo_target_dir() -> Result<PathBuf> {
 /// del bundle al `PATH` del proceso de pruebas, igual que la CI. Ni una ni otra
 /// vía depende del FFmpeg del sistema.
 pub(crate) fn check_resource_tests_gate() -> Result<()> {
+    let ordinary = ordinary_gate_command()?.status()?;
+    if !ordinary.success() {
+        anyhow::bail!(
+            "las pruebas ordinarias fallaron y no se ha modificado nada: corrígelas antes de cortar (reprodúcelo con `cargo xtask resource-gate`)"
+        );
+    }
     let root = std::env::current_dir()?;
     let pins = doctor::load_pins(&root)?;
     let triple = package::host_triple()?;
@@ -118,23 +126,42 @@ pub(crate) fn check_resource_tests_gate() -> Result<()> {
     Ok(())
 }
 
-/// Programa y argumentos del arnés con el que la puerta ejecuta la suite: una
-/// sola llamada `cargo nextest run` que corre las pruebas ordinarias y las
-/// ignoradas, con las mismas features que la puerta anterior. `-j 1` mantiene un
-/// binario de pruebas a la vez, como hacía `cargo test`: con varios en paralelo
-/// las síntesis compiten por la CPU y agotan su presupuesto.
-pub(crate) fn resource_harness_args() -> [&'static str; 9] {
+/// Programa y argumentos de la primera fase: las pruebas ordinarias, que no
+/// necesitan modelos, motor ni FFmpeg. `nextest` las ejecuta en paralelo, y esa
+/// concurrencia no agota ningún presupuesto de síntesis porque ninguna prueba de
+/// esta fase sintetiza voz.
+pub(crate) fn ordinary_harness_args() -> [&'static str; 5] {
+    ["nextest", "run", "--workspace", "--features", "full"]
+}
+
+/// Programa y argumentos de la segunda fase: solo las pruebas ignoradas, con
+/// `libtest` serial. `--test-threads 1` es obligatorio aquí y no en la fase
+/// ordinaria: estas pruebas comparten el motor y, en paralelo, agotan el
+/// presupuesto de síntesis. `nextest` lanza un proceso por prueba y cada uno
+/// vuelve a arrancar el motor, así que en esta fase cuesta un 8 % más.
+pub(crate) fn resource_harness_args() -> [&'static str; 8] {
     [
-        "nextest",
-        "run",
+        "test",
         "--workspace",
         "--features",
         "full",
-        "--run-ignored",
-        "all",
-        "-j",
+        "--",
+        "--ignored",
+        "--test-threads",
         "1",
     ]
+}
+
+/// Construye el proceso hijo de la fase ordinaria retirando las variables de
+/// recursos: si alguna quedara en el entorno heredado, una prueba que las
+/// resolviera por accidente pasaría por la razón equivocada.
+pub(crate) fn ordinary_gate_command() -> Result<std::process::Command> {
+    let mut command = std::process::Command::new("cargo");
+    command
+        .env_remove("ORT_DYLIB_PATH")
+        .env_remove("QWEN3_TTS_BIN")
+        .args(ordinary_harness_args());
+    Ok(command)
 }
 
 /// Directorio donde las pruebas del producto buscan FFmpeg junto a su ejecutable.
@@ -166,24 +193,77 @@ pub(crate) fn resource_gate_command(
 mod tests {
     use super::*;
 
-    /// La puerta ejecuta el arnés una sola vez, con las features completas y las
-    /// pruebas ignoradas incluidas: `cargo nextest run --run-ignored all`.
+    /// La fase ordinaria corre con `nextest` en paralelo y con las features
+    /// completas; no pide las pruebas ignoradas, que pertenecen a la otra fase.
     #[test]
-    fn resource_gate_uses_one_nextest_invocation_with_full_features() {
+    fn resource_gate_ordinary_phase_uses_nextest_with_full_features() {
+        assert_eq!(
+            ordinary_harness_args().to_vec(),
+            vec!["nextest", "run", "--workspace", "--features", "full"]
+        );
+        assert!(
+            !resource_harness_args().contains(&"--run-ignored"),
+            "la fase de recursos no usa nextest"
+        );
+    }
+
+    /// La fase de recursos corre solo las ignoradas con `libtest` serial: es el
+    /// único arnés donde el paralelismo no paga porque cada prueba comparte el
+    /// motor.
+    #[test]
+    fn resource_gate_resource_phase_runs_libtest_serially() {
         assert_eq!(
             resource_harness_args().to_vec(),
             vec![
-                "nextest",
-                "run",
+                "test",
                 "--workspace",
                 "--features",
                 "full",
-                "--run-ignored",
-                "all",
-                "-j",
+                "--",
+                "--ignored",
+                "--test-threads",
                 "1"
             ]
         );
+    }
+
+    /// Las dos fases particionan la suite: la ordinaria no puede seleccionar
+    /// ignoradas y la de recursos solo puede seleccionar ignoradas, de modo que
+    /// ninguna prueba se ejecuta dos veces ni queda sin ejecutarse.
+    #[test]
+    fn resource_gate_partitions_suite_without_repetition() {
+        let ordinary = ordinary_harness_args();
+        let resources = resource_harness_args();
+        assert!(!ordinary.contains(&"--ignored"), "{ordinary:?}");
+        assert!(!ordinary.contains(&"--include-ignored"), "{ordinary:?}");
+        assert!(resources.contains(&"--ignored"), "{resources:?}");
+        let ignored_position = resources
+            .iter()
+            .position(|arg| *arg == "--ignored")
+            .expect("la fase de recursos declara --ignored");
+        assert!(
+            resources[..ignored_position].contains(&"--"),
+            "el filtro de libtest debe ir tras `--`: {resources:?}"
+        );
+    }
+
+    /// La fase ordinaria no hereda las variables de recursos: si quedaran, una
+    /// prueba que las resolviera por accidente pasaría por la razón equivocada.
+    #[test]
+    fn resource_gate_ordinary_phase_strips_resource_env() {
+        let command = ordinary_gate_command().expect("el comando debe construirse");
+        let envs: Vec<(String, bool)> = command
+            .get_envs()
+            .map(|(key, value)| (key.to_string_lossy().into_owned(), value.is_none()))
+            .collect();
+        let removed = |name: &str| envs.iter().any(|(key, unset)| key == name && *unset);
+        assert!(removed("ORT_DYLIB_PATH"), "{envs:?}");
+        assert!(removed("QWEN3_TTS_BIN"), "{envs:?}");
+        let args: Vec<String> = command
+            .get_args()
+            .map(|arg| arg.to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(args, ordinary_harness_args().to_vec());
     }
 
     /// El proceso hijo conserva las tres variables que las pruebas del producto

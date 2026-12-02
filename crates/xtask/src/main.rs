@@ -624,7 +624,10 @@ fn main() -> Result<()> {
         Commands::Ffmpeg { dest, sources } => {
             package::run_ffmpeg(dest.as_deref(), sources.as_deref())?
         }
-        Commands::ResourceGate => gates::check_resource_tests_gate()?,
+        Commands::ResourceGate => {
+            pins::ensure_nextest()?;
+            gates::check_resource_tests_gate()?
+        }
     }
     Ok(())
 }
