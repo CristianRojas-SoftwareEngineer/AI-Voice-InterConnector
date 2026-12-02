@@ -341,6 +341,42 @@ fn has_shell_literal(cfg: &str, prefix: &str) -> bool {
     false
 }
 
+/// Instrucción única de instalación para el arnés fijado.
+fn nextest_install_instruction(pinned: &str) -> anyhow::Error {
+    anyhow!(
+        "falta cargo-nextest o su versión no coincide con el pin {pinned}; \
+         instálalo con `cargo install cargo-nextest --version {pinned} --locked`"
+    )
+}
+
+/// Comprueba que el `cargo nextest` instalado es exactamente el del pin. Corre
+/// antes de las puertas caras: un arnés distinto no falla, simplemente deja de
+/// medir lo mismo.
+pub(crate) fn ensure_nextest() -> Result<()> {
+    let pinned = crate::doctor::load_pins(&std::env::current_dir()?)?.nextest;
+    let output = std::process::Command::new("cargo")
+        .args(["nextest", "--version"])
+        .output();
+    let output = match output {
+        Ok(output) if output.status.success() => output,
+        _ => return Err(nextest_install_instruction(&pinned)),
+    };
+    check_nextest_version(&String::from_utf8_lossy(&output.stdout), &pinned)
+}
+
+/// Extrae la versión de la salida de `cargo nextest --version` y la compara con
+/// el pin: una salida ilegible es un fallo, nunca una coincidencia.
+pub(crate) fn check_nextest_version(observed: &str, pinned: &str) -> Result<()> {
+    let version = observed
+        .split_whitespace()
+        .find(|token| token.chars().next().is_some_and(|c| c.is_ascii_digit()))
+        .ok_or_else(|| nextest_install_instruction(pinned))?;
+    if version != pinned {
+        return Err(nextest_install_instruction(pinned));
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -686,6 +722,24 @@ mod tests {
                 .iter()
                 .any(|e| e.contains("llvm_cov no fija ninguna versión")),
             "{errors:?}"
+        );
+    }
+
+    /// La salida de `cargo nextest --version` coincide con el pin o la puerta
+    /// falla con la instrucción de instalación exacta.
+    #[test]
+    fn nextest_pin_check_rejects_foreign_version() {
+        check_nextest_version("cargo-nextest 0.9.148", "0.9.148").expect("debe coincidir");
+        let error = check_nextest_version("cargo-nextest 0.9.152 (a1b2c3d 2026-11-20)", "0.9.148")
+            .expect_err("una versión distinta debe fallar");
+        let message = error.to_string();
+        assert!(
+            message.contains("cargo install cargo-nextest --version 0.9.148 --locked"),
+            "{message}"
+        );
+        assert!(
+            check_nextest_version("salida ilegible", "0.9.148").is_err(),
+            "una salida sin versión no puede pasar por válida"
         );
     }
 }
