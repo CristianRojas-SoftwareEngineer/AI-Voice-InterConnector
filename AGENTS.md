@@ -155,7 +155,7 @@ The test: Every changed line should trace directly to the user's request.
 **Make every commit self-explanatory and descriptive.**
 
 - The `conventional-commits` skill is the authority on commit message format and structure. Follow it.
-- For releases (`bump`/`tag`/`publish`), the `release` skill (`.claude/skills/release/SKILL.md`, `cargo xtask release X.Y.Z`) is the source of truth: it bumps the 5 version carriers, verifies that the `THIRD-PARTY-LICENSES.md` inventory and notices (generated with `cargo xtask licenses`) are in sync and **promotes** the hand-curated `## [No publicado]` CHANGELOG section to `## [X.Y.Z]` (it does not generate notes from `git log`; curate `[No publicado]` continuously during development). See `docs/RELEASING.md`.
+- For releases (`bump`/`tag`/`publish`), `.claude/skills/release/SKILL.md` and `docs/RELEASING.md` are the source of truth. `cargo xtask cut X.Y.Z` is local and reversible: it validates in memory, runs the gates once, and writes the 5 version carriers plus the **promoted** hand-curated `## [No publicado]` CHANGELOG section as `## [X.Y.Z]` (it does not generate notes from `git log`; curate `[No publicado]` continuously during development). Publishing is manual and requires `main`: commit the cut, create the annotated tag, push `main` and then the tag, follow the `build-all` pipeline of that tag and verify the 13 Release assets by name. See `docs/RELEASING.md`.
 <!-- </version_control> -->
 
 ---

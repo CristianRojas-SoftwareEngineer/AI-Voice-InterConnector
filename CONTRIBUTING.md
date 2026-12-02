@@ -111,7 +111,7 @@ La validación local del release es proporcional al riesgo: `fmt` + política pa
 - La suite se ejecuta en CI en **Linux**, **Windows** y **macOS** nativos (`test-linux`/`test-windows`/`test-macos`); evita supuestos de un SO.
 - Verificación rápida de sintaxis Rust: `cargo check --all`.
 - Las pruebas pesadas de inferencia TTS se serializan con el file-lock `lock_tts()` de `tests/cli_golden.rs`: cada residente ocupa varios GB de RAM, y quitar o debilitar el lock para paralelizar arriesga un OOM del runner. Que un test de esa serie parezca detenido más de 60 s es espera en cola y no un cuelgue: no se le añaden reintentos ni timeouts. El razonamiento completo está en los comentarios de `lock_tts()` en ese archivo.
-- Las pruebas con recursos (`#[ignore = "requiere …"]`) no se omiten ni aprovisionan por su cuenta: con `--include-ignored` fallan con un mensaje que nombra el comando que aprovisiona lo que falta. La prueba de Denoise CLI requiere DPDFNet y FFmpeg incluido junto al binario; la de doblaje local con `--denoise` requiere además Parakeet y los recursos TTS. No descargan modelos, porque el runner de CI no tiene el motor ni los pesos locales y la descarga costaría gigabytes en cada corrida sin aportar cobertura. `cargo xtask release` las ejecuta antes del bump, y `cargo xtask resource-gate` las ejecuta igual sin cortar versión: ambos aseguran ONNX Runtime y FFmpeg fijados, colocan FFmpeg junto al binario de prueba y lo anteponen al `PATH`, de modo que solo exigen los modelos y el motor aprovisionados.
+- Las pruebas con recursos (`#[ignore = "requiere …"]`) no se omiten ni aprovisionan por su cuenta: con `--ignored` fallan con un mensaje que nombra el comando que aprovisiona lo que falta. La prueba de Denoise CLI requiere DPDFNet y FFmpeg incluido junto al binario; la de doblaje local con `--denoise` requiere además Parakeet y los recursos TTS. No descargan modelos, porque el runner de CI no tiene el motor ni los pesos locales y la descarga costaría gigabytes en cada corrida sin aportar cobertura. `cargo xtask cut` las ejecuta antes de escribir ningún archivo, y `cargo xtask resource-gate` las ejecuta igual sin cortar versión: ambos aseguran ONNX Runtime y FFmpeg fijados, colocan FFmpeg junto al binario de prueba y lo anteponen al `PATH`, de modo que solo exigen los modelos y el motor aprovisionados.
 
 ### Cobertura
 
@@ -159,7 +159,7 @@ cargo test --all      # verifica
 
 Revisa el diff de `Cargo.lock` antes de commitear. `THIRD-PARTY-LICENSES.md` tiene dos regiones generadas con `cargo xtask licenses` a partir del grafo de dependencias que se distribuye (las dependencias normales del paquete raíz con `--features full`, para los targets de `packaging/bundle-manifest.json`): el inventario y los avisos con el texto de cada licencia. Regénéralas y revisa el diff cuando cambien las dependencias distribuidas o `packaging/notices/`; un crate sin texto de licencia necesita su copia en `packaging/notices/crates/`, y un archivo nuevo del paquete necesita su entrada en la tabla de componentes de `crates/xtask/src/notices.rs`.
 
-`THIRD-PARTY-LICENSES.md` y `SOURCE-OFFER.md` viajan dentro de los `tar.gz`/`.zip`; el gate `validate-licenses` falla si divergen.
+`THIRD-PARTY-LICENSES.md` y `SOURCE-OFFER.md` viajan dentro de los `tar.gz`/`.zip`; el gate de `cargo xtask cut` falla si divergen.
 
 **Cabeceras de licencia.** Todo archivo propio de código o de script (`.rs`, `.sh`, `.bash`, `.bats`, `.ps1` y los scripts sin extensión con shebang) lleva la cabecera de cinco líneas del Exhibit A de la MPL-2.0, con el prefijo de comentario del lenguaje (`//` en Rust, `#` en los demás) y justo después del shebang si lo hay. Los `.ps1` son ASCII puro, así que escriben el titular sin tilde. `cargo xtask headers --check` lo comprueba, y quedan fuera los crates cuyo `Cargo.toml` declara otra licencia (`crates/denoise`, MIT).
 
@@ -182,7 +182,7 @@ El empaquetado de distribución lo hace `cargo xtask package` en los jobs de bui
 
 - **Idioma**: identificadores de código en inglés; comentarios, documentación, mensajes de commit y textos de usuario en **español**, con ortografía correcta.
 - **Comentarios**: explican el *porqué*, no el *qué*; sigue la densidad del código circundante.
-- **Formato/clippy**: `cargo fmt --all` y `cargo clippy --all-targets` deben pasar sin diff ni warnings nuevos. `cargo xtask release` lo verifica (`cargo fmt --all --check` y `cargo clippy --all-targets -- -D warnings`) y aborta el corte si no se cumple.
+- **Formato/clippy**: `cargo fmt --all` y `cargo clippy --all-targets` deben pasar sin diff ni warnings nuevos. `cargo xtask cut` lo verifica (`cargo fmt --all --check` y `cargo clippy --all-targets -- -D warnings`) y aborta el corte si no se cumple.
 - **Commits**: mensajes descriptivos en español, prefijo de tipo cuando aplique (`feat:`, `fix:`, `docs:`, `refactor:`, `test:`, `build:`), en imperativo.
 
 ## Flujo de Pull Request

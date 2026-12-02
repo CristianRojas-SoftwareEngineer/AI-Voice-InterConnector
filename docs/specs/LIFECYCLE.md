@@ -41,7 +41,7 @@ Es la fuente de verdad funcional del ciclo de vida: la guía de usuario, el cont
 - Actualización automática en segundo plano o comprobación periódica de versiones: la actualización es siempre una acción explícita del usuario.
 - Instalación para todos los usuarios del sistema (per-machine) y convivencia de varias versiones instaladas a la vez.
 - Canales nuevos de gestores de paquetes (winget, Scoop, apt, AUR). El Cask de Homebrew existente se conserva como canal gestionado externamente ([§7.2](#72-canales)).
-- El corte de releases (`xtask release`, `xtask cask`), salvo el empaquetado, que comparte con el entorno de desarrollo.
+- El corte de releases (`xtask cut`, `xtask cask`), salvo el empaquetado, que comparte con el entorno de desarrollo.
 
 ## 2. Glosario
 
@@ -784,7 +784,7 @@ Las interrupciones se simulan con un punto de inyección de fallos que solo exis
 | `docs/DESIGN.md` | Arquitectura, motor TTS, estructura del proyecto, comandos y UX de audio interactivo; su árbol describe las piezas vigentes |
 | `docs/GOAL.md` | Especificación ideal del producto y clasificación de specs, con la firma de código en el goal a largo plazo |
 | `docs/MANUAL-VALIDATION.md` | Procedimiento operativo de la validación end-to-end manual: la matriz de la CLI que CI no puede ejercitar, con la caché de modelos y la integración de `PATH` vigentes |
-| `docs/RELEASING.md` | El corte de release: bump de las cinco versiones, promoción de `[No publicado]` por `cargo xtask release` y aborted list del gate de publicación |
+| `docs/RELEASING.md` | El corte y la publicación: bump de las cinco versiones, promoción de `[No publicado]` y registro de recuperación por `cargo xtask cut`, publicación manual por tag y los gates del tag |
 | `docs/CLI/commands/DAEMON.md` | Documento del grupo `daemon`: ciclo de vida del servidor nativo que mantiene los modelos residentes en memoria y sus subcomandos |
 | `docs/CLI/commands/SPEECH.md` | Documento de `speech`: síntesis, transcripción y doblaje voz→voz, y el CRUD de los audios sintetizados persistidos |
 | `docs/CLI/commands/VOICE.md` | Documento de `voice`: registro de voces (fábrica y clonadas), con `clone` delegable al daemon y `list`/`remove` siempre locales |
@@ -794,7 +794,7 @@ Las interrupciones se simulan con un punto de inyección de fallos que solo exis
 | `THIRD-PARTY-LICENSES.md` | Inventario y avisos de licencias de terceros: dos regiones generadas por `cargo xtask licenses` desde las dependencias distribuidas (el inventario y los textos de licencia con sus titulares, más la tabla de componentes que no vienen de Cargo) y las secciones curadas; gobierna el aviso de atribución de los pesos de modelo |
 | `SECURITY.md` | Política y runbook: Mark-of-the-Web, los dos bootstrap como única ejecución previa al binario, y el aviso de binarios sin firmar diferido al goal a largo plazo |
 | `AGENTS.md` | Directrices de trabajo en este repositorio: idioma, surgicalidad, disciplina de versionado y prohibiciones; gobierna a quien modifica el proyecto, no al usuario final |
-| `CHANGELOG.md` | Historial de cambios por versión; la sección `[No publicado]` se cura durante el desarrollo y `cargo xtask release` la promueve |
+| `CHANGELOG.md` | Historial de cambios por versión; la sección `[No publicado]` se cura durante el desarrollo y `cargo xtask cut` la promueve |
 | `SOURCE-OFFER.md` | Aviso de disponibilidad de la fuente (MPL-2.0 §3.2), generado con `cargo xtask source-offer` desde la versión, los pines y los crates MPL-2.0 de terceros (FFmpeg, sus fuentes y su configuración de build incluidos) y actualizado en el corte de release |
 | `docs/dev/CONTEXT-OPTIMIZATION.md` | Guía de desarrollo sobre la optimización de contexto de los agentes de código con Engram y Codebase Memory MCP |
 | `docs/issues/README.md` | Índice y convenciones del registro de defectos: estructura común de cada informe transitorio en investigación |

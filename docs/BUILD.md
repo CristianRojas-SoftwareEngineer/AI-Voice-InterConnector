@@ -307,7 +307,7 @@ seis codificadores de la matriz de egresión; para un `cargo test` manual basta
 con anteponer ese directorio al `PATH`. La CI usa `cargo xtask ffmpeg --dest
 <directorio>`, que hace la misma operación en el directorio indicado e imprime
 la ruta del ejecutable resultante. Ambos caminos y `cargo xtask package` usan el
-mismo descargador, así que local y CI no pueden ejercitar artefactos distintos. La gate de `cargo xtask release` y `cargo xtask resource-gate`, que la
+mismo descargador, así que local y CI no pueden ejercitar artefactos distintos. La gate de `cargo xtask cut` y `cargo xtask resource-gate`, que la
 ejecuta sin cortar versión, hacen esto por sí mismas: aseguran el FFmpeg fijado,
 lo copian junto al binario de prueba de `target/debug` (la CLI solo lo busca
 junto a su ejecutable) y anteponen su carpeta al `PATH`. El paso manual solo
@@ -315,9 +315,11 @@ hace falta para un `cargo test` lanzado a mano, y no basta para la prueba de
 `speech denoise` de la CLI, que exige FFmpeg junto al binario de prueba: esa
 prueba se ejecuta con `cargo xtask resource-gate`.
 
-La batería completa con `--include-ignored` se ejecuta con `-j2` y
-`--test-threads=2` y sin otra carga en la máquina, por ejemplo
-`cargo test --workspace --features full -j2 -- --include-ignored --test-threads=2`.
+La batería completa la ejecuta la puerta de `cargo xtask cut` en dos fases: las
+pruebas ordinarias con `cargo nextest run --workspace --features full`, en
+paralelo, y las que requieren recursos con `cargo test --workspace --features
+full -- --ignored --test-threads 1`, en serie. Se lanza sobre una máquina sin
+otra carga.
 Las pruebas que arrancan un daemon real esperan su arranque con el mismo plazo
 que el producto (30 s para publicar su dirección), y una CPU saturada por más
 binarios de prueba en paralelo o por otra carga puede superarlo y producir

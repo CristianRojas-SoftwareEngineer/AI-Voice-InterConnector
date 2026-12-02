@@ -265,8 +265,8 @@ commands:
     description: Guarda target/ — la clave es inmutable, solo se escribe si aún no existe
     # `variant` debe coincidir con el pasado a cargo_restore_caches en el mismo job.
     # `os` debe coincidir también: target/ es OS-específico.
-    # Usado por test-windows/test-linux/test-macos/test-shared-process (variant test/test/test/shared),
-    # validate-policy (variant xtask) y build-* (variant full). build-* combina sccache (Rust por contenido) + target
+    # Usado por test-shared-process (variant shared), validate-policy (variant xtask)
+    # y build-* (variant full). build-* combina sccache (Rust por contenido) + target
     # (C++ OUT_DIR de ct2rs/oneDNN): el bump de VERSION en el crate raíz ya
     # invalida su propio fingerprint de cargo (mtime del checkout + `-C metadata`
     # derivado de la versión del paquete) sin necesidad de limpiarlo a mano, y
@@ -590,7 +590,7 @@ commands:
             echo "[STEP] Instalar Rust - FIN"
 
   # Instalación de Rust vía rustup en Windows, idempotente por caché de
-  # toolchain. Extraído de test-windows y build-windows-x64 (bloques idénticos).
+  # toolchain. Compartido por test-bootstrap-windows y build-windows-x64 (bloques idénticos).
   install_rust_windows:
     description: Instala Rust << pipeline.parameters.rust_pin >> vía rustup en Windows (idempotente por caché)
     steps:
@@ -628,7 +628,7 @@ commands:
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
             Write-Host "[STEP] Instalar Rust << pipeline.parameters.rust_pin >> vía rustup - FIN"
   # Instalación de Rust vía rustup en macOS, idempotente por caché de toolchain.
-  # Extraído de test-macos y build-darwin-arm64 (idénticos salvo el
+  # Compartido por test-bootstrap-macos y build-darwin-arm64 (idénticos salvo el
   # `no_output_timeout: 10m` explícito del build, igual al default de CircleCI,
   # que se omite aquí).
   install_rust_macos:
@@ -654,7 +654,7 @@ commands:
             rustc --version
             echo "[STEP] Instalar Rust << pipeline.parameters.rust_pin >> vía rustup - FIN"
   # Aprovisionamiento del FFmpeg fijado, compartido por los jobs de prueba Unix
-  # (test-linux, test-shared-process y test-macos). `cargo xtask ffmpeg` lee versión, URL y
+  # (test-bootstrap-linux, test-shared-process y test-bootstrap-macos). `cargo xtask ffmpeg` lee versión, URL y
   # SHA-256 de packaging/pins.json —fuente única—, verifica el hash, extrae el
   # ejecutable y le pasa el humo de versión y de los seis codificadores de la
   # matriz de egresión. El pipeline no declara nada propio de FFmpeg: no puede
@@ -1453,7 +1453,7 @@ jobs:
   build-linux-arm64:
     # Linux ARM64 nativo (no cross-compile): Docker arm.medium ejecuta
     # aarch64 real, evitando toolchain de cross-compilación y sysroot.
-    # Sin test-linux-arm64 (suite mockeada arch-independiente), el humo del
+    # Sin suite de CI para aarch64 (la suite es mockeada, independiente de arquitectura), el humo del
     # binario que corre `xtask package` en este build y las dos
     # verify-portability-arm64 son las únicas validaciones del binario aarch64
     # nativo.
@@ -1492,7 +1492,7 @@ jobs:
           triple: aarch64-unknown-linux-gnu
       - engine_restore_cache:
           triple: aarch64-unknown-linux-gnu
-      # No hay test-linux-arm64 (suite mockeada): el humo del binario que corre
+      # No hay suite de CI para aarch64 (la suite es mockeada): el humo del binario que corre
       # `xtask package` es, junto con las dos verify-portability-arm64, la única
       # validación del stack aarch64.
       - run:
@@ -1934,16 +1934,20 @@ jobs:
 # ══════════════════════════════════════════════════════════════════════
 # UN pipeline de release (`build-all`), disparado SOLO en tags `v*`:
 #
-#   La triple puerta de tests por plataforma (test-linux/windows/macos) corre
-#   como gate mecánico de publish-release DENTRO de esta misma pipeline. Así la
-#   publicación (publish-release, irreversible) queda condicionada al resultado
-#   completo de la suite sobre el commit taggeado, sin depender de disciplina
-#   humana ni de una pipeline de rama que corra en paralelo: CircleCI no puede
-#   encadenar pipelines distintas, de modo que la única garantía mecánica es
-#   tener los tests en el grafo de dependencias del release.
+#   `test-shared-process` corre como gate mecánico de publish-release DENTRO de
+#   esta misma pipeline. Así la publicación (publish-release, irreversible)
+#   queda condicionada al resultado de la suite sobre el commit taggeado, sin
+#   depender de disciplina humana ni de una pipeline de rama que corra en
+#   paralelo: CircleCI no puede encadenar pipelines distintas, de modo que la
+#   única garantía mecánica es tener los tests en el grafo de dependencias del
+#   release. La matriz completa con recursos la ejecuta el corte local, que es
+#   el único entorno con motor y modelos provisionados.
 #
-#   `test-shared-process`, instaladores y licencias/changelog completan los gates de
-#   publish-release. Los 4 builds nativos, que compilan las 4 plataformas en
+#   `test-shared-process`, los instaladores y `validate-policy` completan los
+#   gates de publish-release. `validate-policy` ejecuta solo los controles que
+#   necesitan el commit etiquetado (cabeceras, comentarios y CHANGELOG): las
+#   licencias y la oferta de fuentes las valida el corte local, que dispone de
+#   motor y recursos. Los 4 builds nativos, que compilan las 4 plataformas en
 #   modo release, no consumen nada de los gates y arrancan en paralelo con
 #   ellos: si un test falla, los builds ya se habrán ejecutado, pero nada se
 #   publica.
@@ -1963,7 +1967,7 @@ workflows:
     # Todos los jobs declaran además `branches: ignore /.*/`: esta pipeline corre
     # SOLO en tags `v*`, nunca en pushes de rama.
     jobs:
-      # ── Modo cargo test + instaladores + licencias ──
+      # ── Política del commit etiquetado + suite compartida + instaladores ──
       # publish-release requiere estos gates verdes en la misma pipeline.
       - validate-policy:
           filters:

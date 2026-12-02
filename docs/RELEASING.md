@@ -19,7 +19,9 @@ la integridad se verifica cotejando los checksums SHA-256.
   - [Configuración única](#configuración-única)
   - [Antes de cada corte](#antes-de-cada-corte)
   - [Aprovisionamiento de los recursos antes de cortar](#aprovisionamiento-de-los-recursos-antes-de-cortar)
-- [1. Corte: crear y publicar el tag](#1-corte-crear-y-publicar-el-tag)
+- [1. Corte y publicación](#1-corte-y-publicación)
+  - [Corte local: `cargo xtask cut X.Y.Z`](#corte-local-cargo-xtask-cut-xyz)
+  - [Publicación manual](#publicación-manual)
 - [2. Automático: lo que hace el CI](#2-automático-lo-que-hace-el-ci)
 - [3. Verificación post-publicación](#3-verificación-post-publicación)
 - [4. Verificación del usuario final](#4-verificación-del-usuario-final)
@@ -47,7 +49,7 @@ la integridad se verifica cotejando los checksums SHA-256.
   versión que se publica.
 - **Árbol de trabajo limpio y al menos un commit desde el último tag.** Los
   cambios previos al bump —incluida la curación del CHANGELOG— deben estar
-  commiteados antes de invocar `xtask release`; el comando aborta si no se cumple.
+  commiteados antes de invocar `cargo xtask cut`; el comando aborta si no se cumple.
 - **`THIRD-PARTY-LICENSES.md` en sincronía con las dependencias distribuidas.**
   Cada vez que cambian las dependencias que se distribuyen o
   `packaging/notices/`, hay que regenerar el inventario y los avisos con
@@ -197,14 +199,80 @@ para descartar todo el estado de modelos y empezar de nuevo.
 `--system`, es una recomendación informativa. La condición de éxito es código 0
 y que las verificaciones independientes confirmen todos los recursos.
 
-## 1. Corte: crear y publicar el tag
+## 1. Corte y publicación
 
-El repo es **trunk-based sobre `main`**. Los cambios previos al bump se
-commitean primero; `cargo xtask release` exige árbol limpio y commits desde el
-último tag, luego modifica los portadores. El commit del bump es posterior.
+El repo es **trunk-based sobre `main`**. Cortar y publicar son dos operaciones con
+riesgos distintos y frontera dura: `cut` es local y reversible con git; publicar
+crea el tag que CircleCI convertirá en un Release público.
+
+### Corte local: `cargo xtask cut X.Y.Z`
 
 ```bash
-cargo xtask release X.Y.Z   # puertas + bump de portadores; todavía no crea commit/tag
+cargo xtask cut X.Y.Z   # valida, ejecuta las puertas y escribe los seis archivos
+```
+
+El comando deja el árbol con seis archivos modificados y nada más: revisa el
+diff, en especial el CHANGELOG, antes de publicar.
+
+`cut` **no** crea commits, tags ni pushes. Valida en memoria los seis archivos
+antes de tocar el disco: la versión canónica `X.Y.Z`, mayor que el último tag
+alcanzable; el árbol y el índice limpios, archivos no rastreados incluidos;
+commits en `vLAST..HEAD`; la curación del CHANGELOG (`## [No publicado]` una sola
+vez y ningún `<!-- TODO: curar -->`); y la coherencia de los cinco portadores de
+versión. Solo si todo es válido ejecuta las puertas, una vez cada una y en este
+orden:
+
+1. `cargo xtask licenses --check` (inventario y avisos de
+   `THIRD-PARTY-LICENSES.md` en sincronía con las dependencias distribuidas).
+2. `cargo fmt --all --check` y `cargo clippy --all-targets -- -D warnings`.
+3. La puerta más lenta, en dos fases. Primero las pruebas ordinarias con
+   `cargo nextest run --workspace --features full`, en paralelo y sin variables
+   de recursos. Después solo las que requieren recursos, con
+   `cargo test --workspace --features full -- --ignored --test-threads 1`: en
+   serie, porque comparten el motor y en paralelo agotan el presupuesto de
+   síntesis. La fase de recursos prepara su propio entorno: asegura
+   `ort-bundle/` en la versión fijada y lo impone con `ORT_DYLIB_PATH`; asegura
+   el FFmpeg fijado en `ffmpeg-bundle/`, lo copia junto al binario de prueba y
+   antepone su carpeta al `PATH`; y asegura el motor en `engine-bundle/` con
+   `QWEN3_TTS_BIN`. El corte comprueba antes que el `cargo-nextest` instalado
+   coincide con el pin de `packaging/pins.json`. Solo exige los modelos aprovisionados
+   con `cargo xtask bootstrap --models --yes`. Antes de ejecutarla, `cut`
+   comprueba que el `cargo-nextest` instalado coincide con el pin de
+   `packaging/pins.json` y aborta con la orden de instalación exacta si no.
+
+Un fallo de validación no escribe ni un byte: `git status` queda vacío y
+`git diff --cached`, también. Un fallo de escritura o una interrupción deja un
+registro en la ruta Git del worktree; el siguiente `cut` clasifica cada archivo
+como «original reconocido», «resultado esperado» o «bytes ajenos» y completa, o
+deshace, solo lo que reconoce como propio. Con bytes ajenos se detiene sin
+sobrescribir y conserva el registro.
+
+`cut` no exige la rama `main`: esa precondición pertenece a la publicación.
+
+Los seis archivos escritos son `src/main.rs` (`VERSION`), `Cargo.toml`
+(`package.version`), `Cargo.lock` (registro de `ai-voice-interconnector`),
+`tests/golden/cli_version.json`, `SOURCE-OFFER.md` (cláusula de versión del aviso
+MPL-2.0 §3.2) y `CHANGELOG.md` (sección promovida desde `## [No publicado]`, más
+su entrada en el índice y su enlace de comparación). `git diff --name-only` debe
+devolver exactamente esos seis y `git diff --cached` debe estar vacío.
+
+Antes del commit, revisa el diff, en especial el CHANGELOG: la fecha debe
+aparecer en `## [X.Y.Z] — AAAA-MM-DD`, el índice debe apuntar al ancla de GitHub
+y debe existir el enlace de comparación con el tag anterior. No vuelvas a
+ejecutar `fmt`, `clippy`, la suite ni `cargo xtask changelog --check` después del
+corte: las tres primeras ya corrieron dentro del comando, y la última exige que
+`[No publicado]` haya desaparecido, condición que solo se cumple en el tag.
+
+Para reproducir un fallo de la puerta sin cortar versión, ejecuta
+`cargo xtask resource-gate`, que corre la misma función con el mismo entorno.
+
+### Publicación manual
+
+Publicar es commitear el corte, crear el tag anotado y empujar rama y tag. No
+hay comando que lo haga por ti: la skill `release` encadena estos pasos con la
+confirmación explícita del usuario y ninguno se ejecuta de forma autónoma.
+
+```bash
 git add -A
 git commit -m "release: vX.Y.Z"      # conventional-commits
 git tag -a vX.Y.Z -m "vX.Y.Z"
@@ -213,53 +281,38 @@ git push origin vX.Y.Z
 ```
 
 No uses `git push --tags`: empujaría rama y tag a la vez. Empuja primero `main` y
-luego el tag.
+luego el tag; el workflow `build-all` de ese tag es el que publica.
 
-Antes del commit/tag, revisa el diff, en especial el CHANGELOG. La fecha debe
-aparecer en `## [X.Y.Z] — AAAA-MM-DD`; el índice debe apuntar al ancla de GitHub
-y debe existir el enlace de comparación con el tag anterior. Después de
-`cargo test --all`, no repitas `cargo xtask changelog --check` en los fuentes
-locales: esa comprobación exige que `[No publicado]` haya desaparecido y se
-reserva para el tag. El gate local `cargo xtask release` ya validó el CHANGELOG
-promovido.
+Después del push, localiza el pipeline del tag exacto —nunca `.items[0]`— y
+sigue el workflow `build-all` de ese pipeline:
 
-`cargo xtask release X.Y.Z` ejecuta estas puertas antes de mutar archivos:
+```bash
+curl -s -H "Circle-Token: $CIRCLE_TOKEN"   https://circleci.com/api/v2/project/gh/CristianRojas-SoftwareEngineer/AI-Voice-InterConnector/pipeline   | jq '[.items[] | select(.vcs.tag == "vX.Y.Z") | {id, vcs}]'
 
-1. La versión tiene formato `X.Y.Z`.
-2. `THIRD-PARTY-LICENSES.md` está en sincronía con las dependencias distribuidas
-   (inventario y avisos).
-3. `cargo fmt --all --check` y `cargo clippy --all-targets -- -D warnings` pasan.
-4. El árbol está limpio y hay commits desde el último tag.
-5. Pasa `cargo test --workspace --features full -- --include-ignored`, la
-   puerta más lenta: incluye pruebas con modelos, motor e instalación real.
-   La gate prepara su propio entorno: asegura `ort-bundle/` en la versión
-   fijada y lo impone con `ORT_DYLIB_PATH`, para que STT use el runtime
-   incluido; asegura el FFmpeg fijado en `ffmpeg-bundle/`, lo copia junto al
-   binario de prueba (la CLI solo lo busca ahí) y antepone su carpeta al
-   `PATH` para las pruebas que lo resuelven así, sin depender del FFmpeg del
-   sistema; y asegura el motor en `engine-bundle/` y exporta su ruta en
-   `QWEN3_TTS_BIN`. Solo exige los modelos aprovisionados con
-   `cargo xtask bootstrap --models --yes`. Las pruebas de recursos de
-   `avi-daemon/tests/golden.rs` consultan esa caché heredada en solo lectura;
-   el caso HTTP que exige DPDFNet ausente corre en un target de integración con
-   una caché temporal privada. Un fallo aborta antes del bump.
+curl -s -H "Circle-Token: $CIRCLE_TOKEN"   https://circleci.com/api/v2/pipeline/{pipeline-id}/workflow | jq '.items[] | {name, status}'
 
-En el commit local del bump, `cargo test --all` usa el fixture de versión que el
-propio `cargo xtask release` actualizó. La comprobación estricta
-`cargo xtask changelog --check` corre en CI contra el commit del tag, cuya versión
-`Cargo.toml` ya es la nueva y cuyo CHANGELOG promovido debe haber eliminado
-`[No publicado]`.
+gh release view vX.Y.Z --json tagName,assets
+```
 
-Para reproducir un fallo de la puerta tras un corte abortado, sin cortar
-versión, ejecuta `cargo xtask resource-gate`, que corre la misma función con el
-mismo entorno. No es un paso previo al corte.
+Selecciona por `vcs.tag` exacto y por la revisión etiquetada: el primer pipeline
+puede ser el intento de otro tag o uno de `main`. El Release debe contener
+exactamente los trece assets esperados por nombre; uno de más o de menos es un
+fallo, no un éxito parcial.
 
-El bump versiona `src/main.rs`, `Cargo.toml`, `Cargo.lock`,
-`tests/golden/cli_version.json` y `SOURCE-OFFER.md`, y promueve
-`## [No publicado]` a la sección de versión fechada. Las post-comprobaciones
-verifican licencias, `SOURCE-OFFER.md` y CHANGELOG. Si una post-comprobación falla, los archivos ya se modificaron:
-corrígelos de forma explícita o revierte únicamente esos cambios y vuelve a
-validar. No avances al tag hasta que todas las comprobaciones pasen.
+Recuperación:
+
+- **Falla una puerta o un build sin publicar:** borra el Release si llegó a
+  existir, borra el tag local y remoto, corrige en commits nuevos y repite el
+  push.
+  ```bash
+  gh release delete vX.Y.Z --yes   # solo si CircleCI llegó a publicarlo
+  git tag -d vX.Y.Z && git push origin :refs/tags/vX.Y.Z
+  ```
+- **El Release publicado tiene un defecto:** solo se corrige en commits nuevos
+  con un tag nuevo; no se reetiqueta la misma revisión. Un tag empujado no se
+  puede deshacer sin consecuencias visibles: es la razón de la frontera dura
+  entre corte y publicación.
+
 
 ## 2. Automático: lo que hace el CI
 
@@ -275,7 +328,7 @@ en `.circleci/config.yml`. Con el tag publicado, ejecuta sin intervención:
    |---|---|
    | `test-shared-process` | Modo `cargo test` con instrumentación LLVM y lcov; todas las pruebas de un binario en un mismo proceso |
    | `test-bootstrap-linux`, `test-bootstrap-windows`, `test-bootstrap-macos` | Suites de `tests/bootstrap/`: bats contra `openssl s_server` y Pester contra `Serve.ps1` |
-   | `validate-licenses` | `SOURCE-OFFER.md` coincide con su render desde los pines, el inventario y los avisos de `THIRD-PARTY-LICENSES.md` con las dependencias distribuidas, todo archivo propio lleva la cabecera MPL-2.0 (`headers --check`) y los comentarios cumplen su política (`comments --check`); y, con `changelog --check`, que `CHANGELOG.md` tenga la sección `[X.Y.Z]`, su entrada del índice/ancla y su enlace de comparación, sin `TODO: curar` ni `[No publicado]` |
+   | `validate-policy` | El commit etiquetado sigue cumpliendo lo que el corte validó: todo archivo propio lleva la cabecera MPL-2.0 (`headers --check`), los comentarios cumplen su política (`comments --check`) y `CHANGELOG.md` tiene la sección `[X.Y.Z]`, su entrada del índice/ancla y su enlace de comparación, sin `TODO: curar` ni `[No publicado]` (`changelog --check`). No aprovisiona el motor ni descarga recursos |
 
 2. **Builds.** `build-windows-x64`, `build-linux-x64`, `build-linux-arm64` y
    `build-darwin-arm64`:

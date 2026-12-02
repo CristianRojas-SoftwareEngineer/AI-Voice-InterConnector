@@ -148,11 +148,22 @@ y el proyecto adhiere a [Versionado Semántico](https://semver.org/lang/es/).
 
 ## [No publicado]
 
-La caché de CI dejaba de reflejar un cambio de versión de `cargo-llvm-cov` y repetía descargas en frío; la clave de la caché y el registry de `validate-licenses` pasan a cubrir ambos casos. En un runner de 4 vCPU la publicación de la dirección del daemon superó el plazo de arranque y produjo un fallo falso; el plazo de espera del arranque se amplía para que una máquina lenta o saturada no falle.
+El corte de una versión validaba después de escribir: un error de versión, de curación del CHANGELOG o de coherencia de los portadores dejaba el árbol a medias sin forma de deshacerlo, y las mismas puertas se ejecutaban hasta tres veces en la ruta local. La preparación pasa a ser un comando propio con frontera dura respecto de la publicación, que sigue siendo manual.
+
+### Añadido
+
+- `cargo xtask cut X.Y.Z` valida en memoria los cinco portadores de versión y la curación del CHANGELOG antes de escribir un byte, ejecuta cada puerta una sola vez y deja un registro que recupera un corte interrumpido sin sobrescribir cambios ajenos. No crea commits, tags ni pushes y no exige la rama `main`.
+- La publicación sigue siendo manual y se documenta como tal: commit del corte, tag anotado, push de `main` y del tag, seguimiento del pipeline del tag por su identidad exacta —nunca el último pipeline del proyecto— y verificación de los trece assets del Release por nombre.
+- El job de CI `validate-policy` sustituye a `validate-licenses`: ejecuta solo cabeceras, comentarios y CHANGELOG sobre el commit etiquetado, sin aprovisionar el motor ni descargar recursos, porque las licencias y la oferta de fuentes las valida el corte local.
+
+### Cambiado
+
+- La puerta local se ejecuta en dos fases: las pruebas ordinarias con `cargo nextest run --workspace --features full`, en paralelo, y solo las que requieren recursos con `cargo test --workspace --features full -- --ignored --test-threads 1`, en serie. Antes comprueba que el `cargo-nextest` instalado coincide con el pin de `packaging/pins.json`.
+- La skill `release` deja de describir el clasificador de riesgo por diff y el smoke de fixtures: las puertas corren dentro de `cut` y la skill solo confirma, ejecuta y limpia tras el éxito.
 
 ### Corregido
 
-- La caché `toolchain` incluye el pin de `cargo-llvm-cov` y `validate-licenses` restaura, descarga y guarda registry, lo que evita reutilizar un binario viejo y duplicar descargas en frío.
+- La caché `toolchain` incluye el pin de `cargo-llvm-cov`, lo que evita reutilizar un binario viejo.
 - El arranque del daemon espera hasta 30 s a que publique su dirección (si vence, declara `daemon_unreachable`) y hasta 30 s al calentamiento del motor, por lo que una máquina lenta o saturada no produce un fallo falso de arranque.
 
 ## [0.50.0] — 2026-11-30

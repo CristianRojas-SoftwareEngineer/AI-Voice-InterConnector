@@ -1,27 +1,34 @@
 ---
 name: release
-description: Corte y publicación de release con nuevo tag v* (xtask + CHANGELOG + SOURCE-OFFER + preflight + build-all). Activar ante bump/release/publish, crear tag v*, cortar changelog/source-offer, publicar versión minor/patch, pipeline de tag fallido o tag sin pipeline. Requiere confirmación explícita del usuario; no iniciar de forma autónoma. Palabras clave: release, bump, publish, tag, changelog, source-offer, build-all, vX.Y.Z.
+description: Corte y publicación manual de release con nuevo tag v* (cargo xtask cut + commit/tag/push + CHANGELOG + SOURCE-OFFER + build-all). Activar ante bump/release/publish, crear tag v*, cortar changelog/source-offer, publicar versión minor/patch, pipeline de tag fallido o tag sin pipeline. Requiere confirmación explícita del usuario; no iniciar de forma autónoma. Palabras clave: release, bump, publish, tag, changelog, source-offer, build-all, vX.Y.Z.
 ---
 
-# Release — Corte atómico de versión
+# Release — Corte y publicación de versión
 
 <!-- <overview> -->
-Skill para el corte de release de `AI-Voice-InterConnector`. El corte lo hace el
-subcomando `release` de `xtask`: `cargo xtask release X.Y.Z`.
+Skill para el corte y la publicación de release de `AI-Voice-InterConnector`.
+Son dos operaciones con riesgos distintos y las ejecutan comandos distintos:
 
-El subcomando:
-- pre-valida el estado del repositorio;
-- escribe la versión en 5 archivos (el inventario y los avisos de
+- `cargo xtask cut X.Y.Z` **corta**: valida en memoria, ejecuta las puertas y
+  escribe la versión en seis archivos. No crea commits, tags ni pushes.
+- La **publicación** es manual y la dirige esta skill: commit, tag anotado,
+  push de `main`, push del tag y seguimiento de `build-all` hasta el Release.
+
+El corte:
+- pre-valida el estado del repositorio antes de ejecutar ninguna puerta;
+- calcula los seis contenidos en memoria y aborta sin escribir si algo no cuadra;
+- escribe la versión en 5 portadores (el inventario y los avisos de
   `THIRD-PARTY-LICENSES.md` no dependen de la versión del propio crate: ya
   vienen verificados como puerta previa);
 - **promueve** la sección curada `## [No publicado]` del CHANGELOG a
   `## [X.Y.Z] — fecha`, sin generar contenido desde `git log`;
-- verifica el resultado con las mismas comprobaciones que las puertas de CI.
+- deja un registro en el directorio git que permite reanudar o deshacer un corte
+  interrumpido, distinguiendo sus propios bytes de los ajenos.
 
-Esta skill orquesta el proceso completo: confirmar con el usuario, ejecutar el
-preflight, validar según el riesgo del diff, preparar y comprobar el entorno,
-ejecutar el corte, crear el commit y tag, empujar `main` y el tag, y seguir
-`build-all` hasta el Release publicado.
+Esta skill orquesta el proceso completo: confirmar con el usuario, comprobar el
+entorno, ejecutar el corte, crear el commit y el tag, empujar `main` y el tag, y
+seguir `build-all` hasta el Release publicado. La limpieza de `target/` ocurre
+solo tras verificar el Release.
 La referencia canónica de comandos, alcance y criterios es `docs/RELEASING.md`;
 ambos documentos deben mantenerse coherentes. Si el usuario exige comprobar el
 proceso desde cero, el paso de limpieza y aprovisionamiento es obligatorio antes
@@ -29,7 +36,7 @@ del corte, aunque ya haya ocurrido una provisión en esta sesión.
 
 **Modelo de ramas:** trunk-based sobre `main`. El corte ocurre en `main`;
 `build-all` corre solo en tags `v*`. No hay gate remoto previo: la validación
-local del orquestador es la puerta.
+local del corte es la puerta.
 <!-- </overview> -->
 
 <!-- <user_communication> -->
@@ -50,7 +57,7 @@ Preguntar, confirmar y responder al usuario en español.
 ### 0. Confirmación explícita (gate obligatorio)
 
 Pedir confirmación explícita con la versión `X.Y.Z` y la autorización del push
-de `main` y del push del tag. No ejecutar `release`, `commit`, `tag` ni `push`
+de `main` y del push del tag. No ejecutar el corte, `commit`, `tag` ni `push`
 sin un `sí` explícito.
 
 Si el usuario solo menciona un tag fallido, pide investigar o pregunta por el
@@ -74,34 +81,41 @@ Abrir `CHANGELOG.md` y confirmar que `## [No publicado]`:
 - no conserva marcadores `<!-- TODO: curar -->`.
 
 Si falta curación, completarla y **commitearla** antes del corte. El propio
-`cargo xtask release` también requiere árbol limpio y al menos un commit desde
+`cargo xtask cut` también requiere árbol limpio y al menos un commit desde
 el último tag; los cambios previos al bump deben estar commiteados antes de
 invocarlo.
 
-**Lo que comprueba el comando del paso 4.** `cargo xtask release` aborta, sin
+**Lo que comprueba el comando del paso 4.** `cargo xtask cut` aborta, sin
 tocar archivos, en cualquiera de estos casos. Los comprueba él, y cada uno
 recibe el entorno que necesita; **no los repitas a mano**.
-- el árbol tiene cambios sin commitear;
+- el árbol tiene cambios sin commitear, incluidos los no rastreados;
 - no hay commits desde el último tag;
+- la versión no es mayor que el último tag o no es `X.Y.Z` canónico;
+- la sección `## [No publicado]` falta, se repite o conserva `<!-- TODO: curar -->`;
 - el inventario o los avisos de `THIRD-PARTY-LICENSES.md` no están en
   sincronía con las dependencias distribuidas (se regeneran con
   `cargo xtask licenses`);
 - el código no pasa `cargo fmt --all --check`;
 - `cargo clippy --all-targets -- -D warnings` reporta avisos;
+- `cargo nextest` falta o su versión no coincide con el pin de `packaging/pins.json`;
 - falla la puerta de pruebas con recursos: la última y la más lenta, la que
   ejecuta también las pruebas marcadas `#[ignore]` (modelos, motor,
-  instalación real). Requiere los modelos aprovisionados con
+  instalación real) con `nextest`. Requiere los modelos aprovisionados con
   `cargo xtask bootstrap --models --yes`; la puerta vuelve a asegurar
   ONNX Runtime y FFmpeg con la misma función que `bootstrap`, así que tras él
-  no descarga nada. Aborta antes del bump sin modificar nada.
+  no descarga nada.
 
-**Solo para reproducir un fallo de esa puerta tras un corte abortado**,
-ejecuta `cargo xtask resource-gate`: corre la misma función que `release`, con
-el mismo entorno, sin comprobar árbol ni tag y sin cortar versión. Nunca la
-ejecutes como paso previo al corte: el corte ya ejecuta la puerta y repetirla
-duplica la suite más lenta. No la reconstruyas con un `cargo test` y variables
-a mano: un entorno incompleto hace fallar la puerta por motivos de entorno, no
-de producto.
+Las prevalidaciones y la validación del plan corren antes de cualquier puerta:
+un error de versión, de curación o de portadores aparece en segundos y no
+ejecuta la suite. Si el corte se interrumpe a mitad de escritura, la siguiente
+invocación reconoce el estado y lo completa o lo deshace; no lo deshagas a mano.
+
+**Solo para reproducir un fallo de la puerta de recursos**, ejecuta
+`cargo xtask resource-gate`: corre la misma puerta, con el mismo entorno, sin
+prevalidar el árbol ni cortar versión. Nunca la ejecutes como paso previo al
+corte: el corte ya ejecuta la puerta y repetirla duplica la suite más lenta. No
+la reconstruyas con un `cargo test` y variables a mano: un entorno incompleto
+hace fallar la puerta por motivos de entorno, no de producto.
 
 ### 3. Preflight y recursos
 
@@ -182,60 +196,43 @@ y detén el corte; no lo rodees con otros comandos (`resource-gate`,
 ### 4. Ejecutar el corte
 
 ```bash
-cargo xtask release X.Y.Z
+cargo xtask cut X.Y.Z
 ```
 
 El comando exige árbol limpio y commits desde el último tag, que es lo que acaba
-de verificarse en el paso 2. Después del bump, revisa el diff; el commit del
-release viene en el paso 6, no antes de ejecutar este comando.
+de verificarse en el paso 2. Prevalida la versión, la curación y los seis
+portadores antes de ejecutar una sola puerta, y solo escribe si todo es válido;
+las puertas son licencias, formato y clippy, y la suite completa con los
+recursos fijados. Revisa el diff al terminar; el commit del release viene en el
+paso 5, no antes de ejecutar este comando.
 
 Salida esperada:
 ```
-Release X.Y.Z preparado y verificado:
-  - src/main.rs (VERSION)
-  - Cargo.toml (package.version)
-  - Cargo.lock (ai-voice-interconnector)
-  - tests/golden/cli_version.json
-  - SOURCE-OFFER.md (aviso MPL-2.0 §3.2 versionado)
-  - CHANGELOG.md (sección promovida desde [No publicado] + ToC + enlace)
-Comprobaciones: formato (cargo fmt), clippy sin avisos, pruebas con recursos (--include-ignored); licencias, SOURCE-OFFER.md y CHANGELOG.md en sincronía
+corte X.Y.Z aplicado en 6 archivos; revisa el diff, commitea y crea el tag en la publicación
 ```
 
-Si falla una comprobación posterior al bump, los archivos ya quedaron
-modificados: corregirlos a mano o revertir con `git checkout .` y reintentar.
+Los seis archivos son `src/main.rs` (`VERSION`), `Cargo.toml`
+(`package.version`), `Cargo.lock` (registro de `ai-voice-interconnector`),
+`tests/golden/cli_version.json`, `SOURCE-OFFER.md` (aviso MPL-2.0 §3.2
+versionado) y `CHANGELOG.md` (sección promovida desde `[No publicado]` + índice
++ enlace de comparación). `git diff --name-only` debe devolver exactamente esos
+seis y `git diff --cached` debe estar vacío.
+
+Si el corte se interrumpe, vuelve a ejecutar el mismo comando: reconoce el
+registro, completa lo que falta o lo deshace entero. No reviertas a mano salvo
+que el propio comando te lo indique porque detectó bytes ajenos.
 
 Revisar el diff del CHANGELOG. Debe cumplir tres cosas:
 - la cabecera quedó como `## [X.Y.Z] — fecha`;
 - la entrada del índice apunta al ancla de GitHub, `#XYZ--AAAA-MM-DD`;
 - existe la definición del enlace de comparación.
 
-### 5. Validar en local según el riesgo
+No vuelvas a ejecutar `fmt`, `clippy`, la suite ni `cargo xtask changelog --check`
+después del corte: las tres primeras ya corrieron dentro del comando, y el
+CHANGELOG promovido deja de cumplir la condición de `[No publicado]` que exige
+`changelog --check` hasta que exista el tag.
 
-Clasifica el diff contra el último tag y ejecuta solo lo que corresponde:
-
-```bash
-CHANGED=$(git diff --name-only <último-tag>..HEAD)
-
-# Recursos/empaquetado: TTS, STT, daemon, traducción, denoise, packaging, cli_golden
-echo "$CHANGED" | grep -qE '^(crates/(avi-tts|avi-stt|avi-daemon|avi-translation|denoise)/|packaging/|tests/cli_golden\.rs)' \
-  && cargo xtask resource-gate
-
-# Código: .rs, Cargo.toml/lock, toolchain, .cargo
-echo "$CHANGED" | grep -qE '(\.rs$|^Cargo\.(toml|lock)$|^rust-toolchain|\.cargo/)' \
-  && cargo fmt --all --check && cargo clippy --all-targets -- -D warnings && cargo test --all
-
-# Resto (docs/config): formato y política
-cargo fmt --all --check
-cargo xtask comments --check
-cargo xtask language --check
-cargo xtask headers --check
-cargo xtask pins --check
-cargo xtask features --check
-```
-
-La precedencia es recursos > código > docs/config. `cargo xtask release` ya validó licencias, `SOURCE-OFFER.md` y CHANGELOG tras el bump. No ejecutes `cargo xtask changelog --check` en esta etapa: tras el bump exige que `[No publicado]` ya no exista; esa condición solo se cumple en la puerta del tag.
-
-### 6. Commit, tag y push
+### 5. Commit, tag y push
 
 ```bash
 git add -A
@@ -247,34 +244,40 @@ git push origin vX.Y.Z
 
 **Crítico:** no uses `--tags`. Empujaría rama y tag a la vez; empuja primero `main` y luego el tag.
 
-### 7. Verificar pipeline y release
+### 6. Verificar pipeline y release
 
 ```bash
-# El pipeline del tag debe existir con vcs.tag = vX.Y.Z
+# Localizar el pipeline del tag exacto, no el último del proyecto
 curl -s -H "Circle-Token: $CIRCLE_TOKEN" \
   https://circleci.com/api/v2/project/gh/CristianRojas-SoftwareEngineer/AI-Voice-InterConnector/pipeline \
-  | jq '.items[0].vcs'
+  | jq '[.items[] | select(.vcs.tag == "vX.Y.Z") | {id, vcs}]'
 
-# El workflow build-all debe terminar en success
+# El workflow build-all de ese pipeline debe terminar en success
 curl -s -H "Circle-Token: $CIRCLE_TOKEN" \
-  https://circleci.com/api/v2/pipeline/{pipeline-id}/workflow | jq
+  https://circleci.com/api/v2/pipeline/{pipeline-id}/workflow | jq '.items[] | {name, status}'
 
 # Release publicado con 13 assets (4 bundles + install.sh + install.ps1 + SHA256SUMS.txt
 # + 2 fuentes de FFmpeg + 4 configuraciones de build de FFmpeg)
 gh release view vX.Y.Z --json tagName,assets
 ```
 
+Selecciona por `vcs.tag` exacto y por la revisión etiquetada; `.items[0]` puede
+ser el intento de un tag distinto o un pipeline de `main`. El Release debe
+contener exactamente los 13 assets esperados por nombre: un asset de más o de
+menos es un fallo, no un éxito parcial.
+
 Recuperación ante fallas:
 
-- **Falla una puerta o un build** (no se publicó nada): borrar el tag, corregir
-  y repetir desde el paso 2.
+- **Falla una puerta o un build** (no se publicó nada): borrar el tag y el
+  Release si existe, corregir en commits nuevos y repetir desde el paso 2.
   ```bash
+  gh release delete vX.Y.Z --yes   # solo si CircleCI llegó a publicarlo
   git tag -d vX.Y.Z && git push origin :refs/tags/vX.Y.Z
   ```
-- **El Release publicado tiene un defecto:** además ejecutar
-  `gh release delete vX.Y.Z --yes` antes de volver a crear el tag.
+- **El Release publicado tiene un defecto:** solo se corrige en commits nuevos
+  con un tag nuevo; no se reetiqueta la misma revisión.
 
-### 8. Limpiar `target/`
+### 7. Limpiar `target/`
 
 Solo después de verificar el Release publicado, cierra daemon, `rust-analyzer` y
 otros procesos que mantengan archivos abiertos. Revisa y ejecuta la capa de repo
@@ -305,7 +308,8 @@ Va al final para no ralentizar la validación ni los reintentos desde el paso 2.
   `SOURCE-OFFER.md` y `CHANGELOG.md`?
 - ¿`CHANGELOG.md` tiene `## [X.Y.Z] — AAAA-MM-DD` sin `TODO: curar`, con su
   entrada en el índice que apunta al ancla de GitHub y con el enlace `compare`?
-- ¿`cargo test --all` pasa en local?
+- ¿`cargo xtask cut` terminó con código 0 y `git diff --name-only` devolvió
+  exactamente los seis archivos?
 - ¿Se empujó `main`, se empujó el tag, `build-all` terminó en success y el Release muestra los 13 assets?
 - ¿Se retiró `target/` mediante `cargo xtask clean --repo --yes` tras verificar el Release y se comprobó que no queda `target.removal-failed.log`?
 <!-- </verification> -->
