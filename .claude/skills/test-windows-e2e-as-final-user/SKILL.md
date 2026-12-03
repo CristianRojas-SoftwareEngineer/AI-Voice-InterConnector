@@ -7,7 +7,7 @@ disable-model-invocation: true
 # Test E2E Windows as Final User
 
 <!-- <user_communication> -->
-Ask, confirm, and respond to the user in Spanish. Keep this skill's instructions in English. Canonical language policy: `<language_policy>` in [artifact-structuring](../artifact-structuring/SKILL.md); user-facing rules: [AGENTS.md](../../../AGENTS.md) §0.
+Ask, confirm, and respond to the user in Spanish. Keep this skill's instructions in English. User-facing rules: [AGENTS.md](../../../AGENTS.md) §0.
 <!-- </user_communication> -->
 
 <!-- <overview> -->
