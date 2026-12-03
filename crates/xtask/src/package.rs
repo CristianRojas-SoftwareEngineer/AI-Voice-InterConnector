@@ -159,7 +159,7 @@ fn release_os(triple: &str) -> Result<(&'static str, &'static str)> {
 
 /// Nombre convencional del archivo de release, el que fija la tabla de targets:
 /// `ai-voice-interconnector-<ver>-<arch>-<os>.<ext>`, sin la `v` del tag.
-fn release_asset_name(triple: &str, version: &str) -> Result<String> {
+pub(crate) fn release_asset_name(triple: &str, version: &str) -> Result<String> {
     let arch = release_arch(triple)?;
     let (os, ext) = release_os(triple)?;
     Ok(format!(

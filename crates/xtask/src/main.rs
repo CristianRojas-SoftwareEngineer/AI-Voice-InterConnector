@@ -1747,6 +1747,64 @@ mod tests {
         }
     }
 
+    /// El Release publica exactamente trece assets: cuatro bundles, los dos
+    /// bootstrap, `SHA256SUMS.txt`, las dos fuentes de FFmpeg y una configuración
+    /// de build por triple. La lista se deriva de los pines y de las funciones
+    /// que empaquetan, no de una copia en la prueba.
+    #[test]
+    fn release_ships_exactly_thirteen_assets() {
+        let pins = repo_pins();
+        let version = "9.9.9";
+        let mut assets: Vec<String> = pins
+            .ffmpeg_sha256
+            .keys()
+            .flat_map(|triple| {
+                [
+                    package::release_asset_name(triple, version).unwrap(),
+                    package::ffmpeg_buildconf_name(&pins.ffmpeg, triple),
+                ]
+            })
+            .collect();
+        assets.extend(ffmpeg_release_assets(&pins).0);
+        assets.extend(["install.sh", "install.ps1", "SHA256SUMS.txt"].map(str::to_string));
+        assets.sort();
+
+        let mut unique = assets.clone();
+        unique.dedup();
+        assert_eq!(unique, assets, "hay nombres de asset repetidos: {assets:?}");
+        assert_eq!(
+            assets.len(),
+            13,
+            "el Release debe publicar trece assets: {assets:?}"
+        );
+
+        let mut expected: Vec<String> = [
+            "x86_64-windows.zip",
+            "x86_64-linux.tar.gz",
+            "arm64-linux.tar.gz",
+            "arm64-macos.tar.gz",
+        ]
+        .map(|suffix| format!("ai-voice-interconnector-{version}-{suffix}"))
+        .to_vec();
+        expected.extend(
+            package::ffmpeg_sources(&pins.ffmpeg)
+                .into_iter()
+                .map(|(name, _)| name),
+        );
+        expected.extend(
+            [
+                "x86_64-pc-windows-msvc",
+                "x86_64-unknown-linux-gnu",
+                "aarch64-unknown-linux-gnu",
+                "aarch64-apple-darwin",
+            ]
+            .map(|triple| package::ffmpeg_buildconf_name(&pins.ffmpeg, triple)),
+        );
+        expected.extend(["install.sh", "install.ps1", "SHA256SUMS.txt"].map(str::to_string));
+        expected.sort();
+        assert_eq!(assets, expected, "el conjunto de assets del Release cambió");
+    }
+
     /// Los builds no esperan a los gates y `publish-release` es la única puerta de
     /// la publicación: exige todo job de prueba y validación del workflow, los
     /// builds y las verificaciones de portabilidad. Un gate nuevo que no entre en
