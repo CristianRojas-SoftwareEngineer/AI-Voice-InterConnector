@@ -240,6 +240,8 @@ orden:
    comprueba que el `cargo-nextest` instalado coincide con el pin de
    `packaging/pins.json` y aborta con la orden de instalación exacta si no.
 
+La asignación de cada combinación de ejecución a su entorno está en la tabla de [Modos de ejecución de la suite](CI.md#modos-de-ejecución-de-la-suite).
+
 Un fallo de validación no escribe ni un byte: `git status` queda vacío y
 `git diff --cached`, también. Un fallo de escritura o una interrupción deja un
 registro en la ruta Git del worktree; el siguiente `cut` clasifica cada archivo

@@ -54,6 +54,26 @@ La misma suite corre en dos modos, y cada uno destapa fallos distintos:
 
 La puerta local que ejecuta `cargo xtask cut` corre en dos fases sobre la matriz completa. La primera lanza las pruebas ordinarias con `cargo nextest run --workspace --features full`, que aísla una prueba por proceso, y sin variables de recursos. La segunda lanza solo las que requieren recursos —`--ignored`— con el arnés de `cargo test` y `--test-threads 1`: comparten el motor y en paralelo agotan el presupuesto de síntesis, y `nextest` arrancaría el motor una vez por prueba. Antes de la primera fase, el corte comprueba que el `cargo-nextest` instalado coincide con el pin de `packaging/pins.json` y aborta con la orden de instalación exacta si no coincide.
 
+La tabla siguiente asigna cada combinación de ejecución a un único entorno. Es la referencia de qué corre dónde; los jobs pertenecen al workflow `build-all` y los comandos locales viven en `crates/xtask/src`.
+
+| Combinación | Entorno | Comando / job |
+|---|---|---|
+| Suite completa Windows `--features full`, pruebas ordinarias | Local, `cargo xtask cut` | `cargo nextest run --workspace --features full` |
+| Suite completa Windows `--features full`, pruebas `#[ignore]` | Local, `cargo xtask cut` | `cargo test --workspace --features full -- --ignored --test-threads 1` |
+| Workspace Linux sin features, proceso compartido y cobertura | CI, `build-all` | `test-shared-process` (`cargo llvm-cov --workspace --lcov`) |
+| Instaladores Linux | CI, `build-all` | `test-bootstrap-linux` (bats) |
+| Instaladores Windows | CI, `build-all` | `test-bootstrap-windows` (Pester) |
+| Instaladores macOS | CI, `build-all` | `test-bootstrap-macos` (bats) |
+| Portabilidad de bundles Linux x64 | CI, `build-all` | `verify-portability-x64-alma8`, `verify-portability-x64-debian` |
+| Portabilidad de bundles Linux arm64 | CI, `build-all` | `verify-portability-arm64-alma8`, `verify-portability-arm64-debian` |
+| `fmt` y `clippy` | Local, `cargo xtask cut` | `cargo fmt --all --check`; `cargo clippy --all-targets -- -D warnings` |
+| Licencias y `SOURCE-OFFER.md` | Local, `cargo xtask cut` antes de escribir | `check_licenses_gate`; `check_source_offer` |
+| `language`, `comments`, `headers`, `pins`, `features` | Local, hook `pre-commit`; CI repite `pins` y `features` en las suites y los builds, y `comments` y `headers` en `validate-policy` | hook; `validate_pins`, `validate_features`, `validate-policy` |
+| `CHANGELOG` de la versión | Local, `cut`, y CI | `validate_changelog_text`; `cargo xtask changelog --check` |
+| Builds, empaquetado y publicación | CI, `build-all` | `build-*`, `publish-release`, `publish-metadata` |
+
+La puerta local no se reduce a `--ignored`: las 9 pruebas de binarios exclusivos de Windows y los bloques `cfg(windows)` y `cfg(feature)` no están ignorados y CI no los compila. Reducir la puerta a las ignoradas los dejaría sin entorno.
+
 ### Hueco de cobertura de ARM64
 
 Es una divergencia aceptada: la publicación del artefacto arm64 queda condicionada por tests en x86_64, y en ARM solo corren las dos `verify-portability-arm64-*` y el smoke test de [Verificación post-build](BUILD.md#verificación-post-build): arrancar el binario (lo que exige resolver sus librerías dinámicas), `voice list`, el `--self-test` de los kernels del motor y el humo de `self install`. Ni la traducción (CTranslate2) ni la transcripción (ONNX Runtime) se ejecutan en ARM dentro del pipeline.
