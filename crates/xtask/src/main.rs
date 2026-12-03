@@ -521,6 +521,15 @@ enum Commands {
         #[arg(long, value_name = "DIR", conflicts_with = "dest")]
         sources: Option<PathBuf>,
     },
+    /// Verifica que el Release de una versión publique exactamente los trece assets del contrato, contrastando el JSON descargado aparte con `gh release view --json assets` (sin red ni autenticación en el código)
+    ReleaseAssets {
+        /// Ruta del JSON de assets descargado con `gh release view --json assets`
+        #[arg(long, value_name = "FILE")]
+        check: PathBuf,
+        /// Versión del Release
+        #[arg(long, value_name = "X.Y.Z")]
+        version: String,
+    },
     /// Ejecuta la puerta de pruebas con recursos del release (ONNX Runtime y FFmpeg fijados, modelos aprovisionados) sin cortar versión
     ResourceGate,
 }
@@ -624,6 +633,9 @@ fn main() -> Result<()> {
         Commands::Ffmpeg { dest, sources } => {
             package::run_ffmpeg(dest.as_deref(), sources.as_deref())?
         }
+        Commands::ReleaseAssets { check, version } => {
+            run_release_assets(&check, version.trim())?
+        }
         Commands::ResourceGate => {
             pins::ensure_nextest()?;
             gates::check_resource_tests_gate()?
@@ -671,6 +683,118 @@ fn ffmpeg_release_assets(pins: &Pins) -> (Vec<String>, Vec<String>) {
         .map(|triple| package::ffmpeg_buildconf_name(&pins.ffmpeg, triple))
         .collect();
     (sources, buildconfs)
+}
+
+/// Nombres de los trece assets que publica el Release de `version`, derivados de
+/// los pines y de las funciones que empaquetan. Es la fuente única que consumen
+/// el subcomando `release-assets` y la prueba del contrato, para que no existan
+/// dos listas que puedan derivar por separado.
+fn expected_release_assets(pins: &Pins, version: &str) -> Vec<String> {
+    let mut assets: Vec<String> = pins
+        .ffmpeg_sha256
+        .keys()
+        .flat_map(|triple| {
+            [
+                package::release_asset_name(triple, version).unwrap(),
+                package::ffmpeg_buildconf_name(&pins.ffmpeg, triple),
+            ]
+        })
+        .collect();
+    assets.extend(ffmpeg_release_assets(pins).0);
+    assets.extend(["install.sh", "install.ps1", "SHA256SUMS.txt"].map(str::to_string));
+    assets.sort();
+    assets
+}
+
+/// Contrasta el conjunto de assets publicados (`actual`, tal como vienen del JSON
+/// de `gh`) contra el contrato `expected` y falla con un diagnóstico que nombra
+/// cada diferencia: faltantes, inesperados y repetidos. Acepta solo el conjunto
+/// exacto.
+fn compare_release_assets(expected: &[String], actual: &[String]) -> Result<()> {
+    use std::collections::BTreeSet;
+
+    let expected_set: BTreeSet<&str> = expected.iter().map(String::as_str).collect();
+    let actual_set: BTreeSet<&str> = actual.iter().map(String::as_str).collect();
+
+    let mut counts: BTreeMap<&str, usize> = BTreeMap::new();
+    for name in actual {
+        *counts.entry(name.as_str()).or_default() += 1;
+    }
+    let duplicates: Vec<&str> = counts
+        .iter()
+        .filter(|(_, &count)| count > 1)
+        .map(|(&name, _)| name)
+        .collect();
+
+    let missing: Vec<&str> = expected_set.difference(&actual_set).copied().collect();
+    let unexpected: Vec<&str> = actual_set.difference(&expected_set).copied().collect();
+
+    if missing.is_empty() && unexpected.is_empty() && duplicates.is_empty() {
+        println!(
+            "el Release publica exactamente los {} assets del contrato",
+            expected.len()
+        );
+        return Ok(());
+    }
+
+    let mut problems = Vec::new();
+    if !missing.is_empty() {
+        problems.push(format!(
+            "faltan {} assets: {}",
+            missing.len(),
+            missing.join(", ")
+        ));
+    }
+    if !unexpected.is_empty() {
+        problems.push(format!(
+            "hay {} assets inesperados: {}",
+            unexpected.len(),
+            unexpected.join(", ")
+        ));
+    }
+    if !duplicates.is_empty() {
+        problems.push(format!(
+            "hay {} nombres repetidos: {}",
+            duplicates.len(),
+            duplicates.join(", ")
+        ));
+    }
+    anyhow::bail!(
+        "el Release no coincide con el contrato:\n  {}",
+        problems.join("\n  ")
+    )
+}
+
+/// Carga el JSON de assets (inyectado para probar el cableado sin red ni disco),
+/// extrae `assets[].name` y los contrasta contra el contrato `expected`.
+fn run_release_assets_with(
+    expected: &[String],
+    read_json: &dyn Fn() -> Result<String>,
+) -> Result<()> {
+    let json = read_json()?;
+    let value: serde_json::Value = serde_json::from_str(&json)
+        .map_err(|e| anyhow!("el JSON de assets no es válido: {e}"))?;
+    let actual: Vec<String> = value
+        .get("assets")
+        .and_then(|assets| assets.as_array())
+        .ok_or_else(|| anyhow!("el JSON no trae un arreglo `assets`"))?
+        .iter()
+        .filter_map(|asset| asset.get("name"))
+        .filter_map(|name| name.as_str())
+        .map(str::to_string)
+        .collect();
+    compare_release_assets(expected, &actual)
+}
+
+/// Punto de entrada del subcomando `release-assets`: deriva el contrato de los
+/// pines y lee del disco el JSON descargado con `gh`.
+fn run_release_assets(check: &Path, version: &str) -> Result<()> {
+    let pins = doctor::load_pins(Path::new("."))?;
+    let expected = expected_release_assets(&pins, version);
+    run_release_assets_with(&expected, &|| {
+        std::fs::read_to_string(check)
+            .map_err(|e| anyhow!("no se pudo leer {}: {e}", check.display()))
+    })
 }
 
 /// Lista Markdown de enlaces a los assets del release de `version`.
@@ -1755,19 +1879,7 @@ mod tests {
     fn release_ships_exactly_thirteen_assets() {
         let pins = repo_pins();
         let version = "9.9.9";
-        let mut assets: Vec<String> = pins
-            .ffmpeg_sha256
-            .keys()
-            .flat_map(|triple| {
-                [
-                    package::release_asset_name(triple, version).unwrap(),
-                    package::ffmpeg_buildconf_name(&pins.ffmpeg, triple),
-                ]
-            })
-            .collect();
-        assets.extend(ffmpeg_release_assets(&pins).0);
-        assets.extend(["install.sh", "install.ps1", "SHA256SUMS.txt"].map(str::to_string));
-        assets.sort();
+        let assets = expected_release_assets(&pins, version);
 
         let mut unique = assets.clone();
         unique.dedup();
@@ -1803,6 +1915,59 @@ mod tests {
         expected.extend(["install.sh", "install.ps1", "SHA256SUMS.txt"].map(str::to_string));
         expected.sort();
         assert_eq!(assets, expected, "el conjunto de assets del Release cambió");
+    }
+
+    /// El cableado inyectado contrasta un JSON de trece assets y acepta el
+    /// contrato sin tocar red ni disco.
+    #[test]
+    fn release_assets_wiring_accepts_thirteen_assets_from_injected_json() {
+        let pins = repo_pins();
+        let expected = expected_release_assets(&pins, "9.9.9");
+        let names: Vec<String> = expected
+            .iter()
+            .map(|name| format!("{{\"name\":\"{name}\"}}"))
+            .collect();
+        let json = format!("{{\"assets\":[{}]}}", names.join(","));
+        let read = || -> Result<String> { Ok(json.clone()) };
+        run_release_assets_with(&expected, &read).unwrap();
+    }
+
+    /// La comparación nombra cada asset esperado que falta.
+    #[test]
+    fn release_assets_comparison_reports_missing() {
+        let pins = repo_pins();
+        let expected = expected_release_assets(&pins, "9.9.9");
+        let actual: Vec<String> = expected.iter().skip(1).cloned().collect();
+        let err = compare_release_assets(&expected, &actual).unwrap_err();
+        let msg = format!("{err}");
+        assert!(msg.contains("faltan"), "{msg}");
+        assert!(msg.contains(&expected[0]), "{msg}");
+    }
+
+    /// La comparación nombra cada asset publicado que no está en el contrato.
+    #[test]
+    fn release_assets_comparison_reports_unexpected() {
+        let pins = repo_pins();
+        let expected = expected_release_assets(&pins, "9.9.9");
+        let mut actual = expected.clone();
+        actual.push("unexpected-asset.zip".to_string());
+        let err = compare_release_assets(&expected, &actual).unwrap_err();
+        let msg = format!("{err}");
+        assert!(msg.contains("inesperados"), "{msg}");
+        assert!(msg.contains("unexpected-asset.zip"), "{msg}");
+    }
+
+    /// La comparación nombra cada nombre de asset repetido.
+    #[test]
+    fn release_assets_comparison_reports_duplicate() {
+        let pins = repo_pins();
+        let expected = expected_release_assets(&pins, "9.9.9");
+        let mut actual = expected.clone();
+        actual.push(expected[0].clone());
+        let err = compare_release_assets(&expected, &actual).unwrap_err();
+        let msg = format!("{err}");
+        assert!(msg.contains("repetidos"), "{msg}");
+        assert!(msg.contains(&expected[0]), "{msg}");
     }
 
     /// Los builds no esperan a los gates y `publish-release` es la única puerta de

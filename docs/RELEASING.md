@@ -293,13 +293,14 @@ curl -s -H "Circle-Token: $CIRCLE_TOKEN"   https://circleci.com/api/v2/project/g
 
 curl -s -H "Circle-Token: $CIRCLE_TOKEN"   https://circleci.com/api/v2/pipeline/{pipeline-id}/workflow | jq '.items[] | {name, status}'
 
-gh release view vX.Y.Z --json tagName,assets
+gh release view vX.Y.Z --json tagName,assets > actual.json
+cargo xtask release-assets --check actual.json --version X.Y.Z
 ```
 
 Selecciona por `vcs.tag` exacto y por la revisión etiquetada: el primer pipeline
-puede ser el intento de otro tag o uno de `main`. El Release debe contener
-exactamente los trece assets esperados por nombre; uno de más o de menos es un
-fallo, no un éxito parcial.
+puede ser el intento de otro tag o uno de `main`. El subcomando acepta el Release
+solo si publica exactamente el conjunto de assets del contrato que `crates/xtask`
+deriva de los pines; un asset de más o de menos es un fallo, no un éxito parcial.
 
 Recuperación:
 
@@ -363,15 +364,18 @@ en `.circleci/config.yml`. Con el tag publicado, ejecuta sin intervención:
 ## 3. Verificación post-publicación
 
 ```bash
-gh release view vX.Y.Z --json tagName,assets
+gh release view vX.Y.Z --json tagName,assets > actual.json
+cargo xtask release-assets --check actual.json --version X.Y.Z
 ```
 
-Verifica que el Release `vX.Y.Z` esté publicado y marcado como *latest*:
+El subcomando contrasta el conjunto de assets publicados contra el contrato de
+los trece assets que `crates/xtask` deriva de los pines y de las funciones que
+empaquetan: falla con código distinto de cero y nombra cada asset esperado que
+falte, cada asset publicado que sobre y cada nombre repetido. La red y la
+autenticación quedan en `gh`; el código no las incorpora.
 
-- Tiene los **13 assets**: cuatro artefactos, dos bootstrap, `SHA256SUMS.txt`,
-  las dos fuentes de FFmpeg (`ffmpeg-<versión>.tar.xz` y
-  `ffmpeg-builds-<tag de BtbN>.tar.gz`) y las cuatro configuraciones de build de
-  FFmpeg (`ffmpeg-<versión>-buildconf-<triple>.txt`).
+Verifica además que el Release `vX.Y.Z` esté publicado y marcado como *latest*:
+
 - Las notas coinciden con la sección `[X.Y.Z]` del CHANGELOG e incluyen el
   enlace al tarball fuente `archive/refs/tags/vX.Y.Z.tar.gz`.
 - Opcionalmente, compara los hashes con los emitidos por los builds.

@@ -256,15 +256,17 @@ curl -s -H "Circle-Token: $CIRCLE_TOKEN" \
 curl -s -H "Circle-Token: $CIRCLE_TOKEN" \
   https://circleci.com/api/v2/pipeline/{pipeline-id}/workflow | jq '.items[] | {name, status}'
 
-# Release publicado con 13 assets (4 bundles + install.sh + install.ps1 + SHA256SUMS.txt
-# + 2 fuentes de FFmpeg + 4 configuraciones de build de FFmpeg)
-gh release view vX.Y.Z --json tagName,assets
+# Release publicado: contrastar el JSON de assets contra el contrato determinista
+gh release view vX.Y.Z --json tagName,assets > actual.json
+cargo xtask release-assets --check actual.json --version X.Y.Z
 ```
 
 Selecciona por `vcs.tag` exacto y por la revisión etiquetada; `.items[0]` puede
-ser el intento de un tag distinto o un pipeline de `main`. El Release debe
-contener exactamente los 13 assets esperados por nombre: un asset de más o de
-menos es un fallo, no un éxito parcial.
+ser el intento de un tag distinto o un pipeline de `main`. El subcomando
+contrasta el conjunto publicado contra el contrato de los trece assets que
+`crates/xtask` deriva de los pines y falla con código distinto de cero nombrando
+cada faltante, sobrante o repetido: un asset de más o de menos es un fallo, no un
+éxito parcial.
 
 Recuperación ante fallas:
 
@@ -310,6 +312,6 @@ Va al final para no ralentizar la validación ni los reintentos desde el paso 2.
   entrada en el índice que apunta al ancla de GitHub y con el enlace `compare`?
 - ¿`cargo xtask cut` terminó con código 0 y `git diff --name-only` devolvió
   exactamente los seis archivos?
-- ¿Se empujó `main`, se empujó el tag, `build-all` terminó en success y el Release muestra los 13 assets?
+- ¿Se empujó `main`, se empujó el tag, `build-all` terminó en success y `cargo xtask release-assets --check` aceptó el conjunto de assets del Release?
 - ¿Se retiró `target/` mediante `cargo xtask clean --repo --yes` tras verificar el Release y se comprobó que no queda `target.removal-failed.log`?
 <!-- </verification> -->
