@@ -47,6 +47,11 @@ const MIN_SEGMENT: usize = 3;
 /// `total_cmp`, `STREAM_TOTAL_DEADLINE`, `t_total` y un `total` acumulador).
 /// Igual que `variable`, es inglés bien puesto y por eso no es deuda.
 ///
+/// `principal` tampoco entra, por la misma regla: es inglés válido y el árbol lo
+/// usa como tal (`$principal` y el tipo `Security.Principal.WindowsPrincipal` en
+/// `packaging/bootstrap/install.ps1`). Meterlo daba falsos positivos al escanear
+/// scripts PowerShell.
+///
 /// La lista no tiene duplicados, lo que una prueba fija.
 const ES_WORDS: &[&str] = &[
     "ancestro",
@@ -196,7 +201,6 @@ const ES_WORDS: &[&str] = &[
     "listo",
     "activo",
     "inactivo",
-    "principal",
     "secundario",
     "exito",
     "borrar",
@@ -219,9 +223,10 @@ const ES_WORDS: &[&str] = &[
     "mezcla",
     "muestras",
     "voz",
-    // Seis palabras —`fin`, `uno`, `dos`, `eso`, `si` y `no`— no están en la lista
-    // porque también son inglés válido: el umbral ya no las filtra, así que su
-    // ausencia es la que impide los falsos positivos.
+    // `fin`, `dos`, `si` y `no` no están en la lista —también son inglés válido o
+    // quedan por debajo del umbral de tres letras—, así que su ausencia es la que
+    // impide los falsos positivos. `uno` y `eso` sí figuran más abajo, porque no
+    // son inglés válido.
     "ventana",
     "arbol",
     "casilla",
@@ -512,10 +517,10 @@ pub(crate) fn run(check: bool, root: Option<&Path>) -> Result<()> {
         return Ok(());
     }
     let base = root.map_or_else(|| PathBuf::from("."), Path::to_path_buf);
-    let files = collect_rust_files(&base)?;
+    let files = collect_source_files(&base)?;
     if files.is_empty() {
         return Err(anyhow!(
-            "no se encontró ningún fichero .rs de primera parte bajo {}",
+            "no se encontró ningún fichero de primera parte bajo {}",
             base.display()
         ));
     }
@@ -524,7 +529,7 @@ pub(crate) fn run(check: bool, root: Option<&Path>) -> Result<()> {
         let text = std::fs::read_to_string(file)
             .map_err(|e| anyhow!("no se pudo leer {}: {}", file.display(), e))?;
         let relative = first_party::relative(&base, file);
-        for hit in spanish_identifiers(&strip_code(&text)) {
+        for hit in spanish_identifiers(&strip_for(file, &text)) {
             rows.push((relative.clone(), hit));
         }
     }
@@ -549,9 +554,21 @@ pub(crate) fn run(check: bool, root: Option<&Path>) -> Result<()> {
     std::process::exit(1);
 }
 
-/// Archivos `.rs` propios, ordenados.
-fn collect_rust_files(base: &Path) -> Result<Vec<PathBuf>> {
-    first_party::collect(base, &["rs"])
+/// Archivos de código propios que el escáner lee, ordenados: Rust y los lenguajes
+/// de script de primera parte (`.sh`, `.bash`, `.ps1`, `.bats` y scripts con
+/// shebang). Los scripts se apagan con un lexer distinto del de Rust.
+fn collect_source_files(base: &Path) -> Result<Vec<PathBuf>> {
+    first_party::collect(
+        base,
+        &[
+            "rs",
+            "sh",
+            "bash",
+            "ps1",
+            "bats",
+            first_party::SHEBANG_SCRIPTS,
+        ],
+    )
 }
 
 /// Devuelve el código con comentarios y literales apagados: cada `//` (que
@@ -639,6 +656,97 @@ fn strip_code(text: &str) -> String {
             }
             out.push(c);
             i += 1;
+            continue;
+        }
+        out.push(c);
+        i += 1;
+    }
+    out
+}
+
+/// El apagado que corresponde a cada fichero: Rust conserva su lexer propio
+/// (comentarios `//` y `/* */`, raw strings y lifetimes); cualquier otro lenguaje
+/// de primera parte se apaga como script (comentarios `#` y literales entre
+/// comillas), porque un `#` en Rust es un atributo y no un comentario. El carácter
+/// de escape de las comillas dobles depende del lenguaje: backtick en PowerShell,
+/// barra invertida en los shells POSIX.
+fn strip_for(path: &Path, text: &str) -> String {
+    match path.extension().and_then(|e| e.to_str()) {
+        Some("rs") => strip_code(text),
+        Some("ps1") => strip_shell_code(text, '`'),
+        _ => strip_shell_code(text, '\\'),
+    }
+}
+
+/// Apaga comentarios y literales de los lenguajes de script (`.sh`, `.bash`,
+/// `.ps1`, `.bats` y scripts con shebang): cada `#` apaga hasta el final de línea,
+/// el bloque `<# ... #>` de PowerShell se apaga entero, las cadenas entre comillas
+/// simples se apagan sin escapes y las de comillas dobles se apagan con el carácter
+/// de escape que se pasa (`escape`). Los saltos de línea se conservan para no
+/// alterar la numeración. Un `#` dentro de una cadena no abre comentario, porque la
+/// cadena se consume antes.
+fn strip_shell_code(text: &str, escape: char) -> String {
+    let src: Vec<char> = text.chars().collect();
+    let n = src.len();
+    let mut out = String::with_capacity(text.len());
+    let mut i = 0;
+    while i < n {
+        let c = src[i];
+        if c == '<' && i + 1 < n && src[i + 1] == '#' {
+            // Comentario de bloque de PowerShell `<# ... #>`: se apaga entero,
+            // conservando los saltos de línea para no alterar la numeración.
+            i += 2;
+            while i < n {
+                if src[i] == '#' && i + 1 < n && src[i + 1] == '>' {
+                    i += 2;
+                    break;
+                }
+                if src[i] == '\n' {
+                    out.push('\n');
+                }
+                i += 1;
+            }
+            out.push(' ');
+            continue;
+        }
+        if c == '#' {
+            while i < n && src[i] != '\n' {
+                i += 1;
+            }
+            continue;
+        }
+        if c == '\'' {
+            i += 1;
+            while i < n {
+                if src[i] == '\'' {
+                    i += 1;
+                    break;
+                }
+                if src[i] == '\n' {
+                    out.push('\n');
+                }
+                i += 1;
+            }
+            out.push(' ');
+            continue;
+        }
+        if c == '"' {
+            i += 1;
+            while i < n {
+                if src[i] == escape {
+                    i += 2;
+                    continue;
+                }
+                if src[i] == '"' {
+                    i += 1;
+                    break;
+                }
+                if src[i] == '\n' {
+                    out.push('\n');
+                }
+                i += 1;
+            }
+            out.push(' ');
             continue;
         }
         out.push(c);
@@ -949,5 +1057,70 @@ mod tests {
             .tempdir()
             .unwrap();
         assert!(run(true, Some(guard.path())).is_err());
+    }
+
+    /// Un identificador en español dentro de un script `.bash` se marca: es el caso
+    /// que el gate no veía cuando solo escaneaba `.rs`.
+    #[test]
+    fn test_spanish_identifier_in_bash_is_detected() {
+        let ids: Vec<String> = spanish_identifiers(&strip_shell_code("tiene_yes=0\n", '\\'))
+            .into_iter()
+            .map(|hit| hit.id)
+            .collect();
+        assert_eq!(ids, vec!["tiene_yes".to_string()]);
+    }
+
+    /// Un término español en un comentario `#` o en una cadena no dispara: el lexer
+    /// de scripts los apaga antes de tokenizar.
+    #[test]
+    fn test_spanish_in_shell_comment_and_string_is_silenced() {
+        let source = "# resultado ruta destino\nfile=\"linea tamano\"\n";
+        assert!(spanish_identifiers(&strip_shell_code(source, '\\')).is_empty());
+    }
+
+    /// Un `#` dentro de una cadena no abre comentario, y el salto de línea se
+    /// conserva: lo que viene después de la cadena sí se tokeniza.
+    #[test]
+    fn test_shell_hash_inside_string_is_not_a_comment() {
+        let source = "echo \"# no es comentario\"\nlinea=1\n";
+        let ids: Vec<String> = spanish_identifiers(&strip_shell_code(source, '\\'))
+            .into_iter()
+            .map(|hit| hit.id)
+            .collect();
+        assert_eq!(ids, vec!["linea".to_string()]);
+    }
+
+    /// El despacho por extensión usa el lexer Rust para `.rs` y el de scripts para
+    /// el resto: un atributo `#[...]` de Rust no se apaga como comentario.
+    #[test]
+    fn test_strip_for_dispatches_by_extension() {
+        let rs = std::path::Path::new("x.rs");
+        let sh = std::path::Path::new("x.bash");
+        assert_eq!(strip_for(rs, "#[derive(Debug)]\n"), "#[derive(Debug)]\n");
+        assert_eq!(strip_for(sh, "# comentario\n"), "\n");
+    }
+
+    /// Un comentario de bloque `<# ... #>` de PowerShell se apaga entero, con sus
+    /// saltos de línea conservados, y lo que viene después sí se tokeniza.
+    #[test]
+    fn test_powershell_block_comment_is_silenced() {
+        let source = "<#\n.SYNOPSIS\nBootstrap de primera instalacion\n#>\nlinea=1\n";
+        let ids: Vec<String> = spanish_identifiers(&strip_shell_code(source, '`'))
+            .into_iter()
+            .map(|hit| hit.id)
+            .collect();
+        assert_eq!(ids, vec!["linea".to_string()]);
+    }
+
+    /// En PowerShell el escape de las comillas dobles es el backtick, no la barra
+    /// invertida: una cadena con `\"` se cierra en la comilla, no la atraviesa.
+    #[test]
+    fn test_powershell_backslash_is_not_an_escape() {
+        let source = "$p = \"Software\\Test\\\" + [guid]::NewGuid().ToString(\"N\")\nlinea=1\n";
+        let ids: Vec<String> = spanish_identifiers(&strip_shell_code(source, '`'))
+            .into_iter()
+            .map(|hit| hit.id)
+            .collect();
+        assert_eq!(ids, vec!["linea".to_string()]);
     }
 }

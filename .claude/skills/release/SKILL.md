@@ -1,42 +1,42 @@
 ---
 name: release
-description: Corte y publicación manual de release con nuevo tag v* (cargo xtask cut + commit/tag/push + CHANGELOG + SOURCE-OFFER + build-all). Activar ante bump/release/publish, crear tag v*, cortar changelog/source-offer, publicar versión minor/patch, pipeline de tag fallido o tag sin pipeline. Requiere confirmación explícita del usuario; no iniciar de forma autónoma. Palabras clave: release, bump, publish, tag, changelog, source-offer, build-all, vX.Y.Z.
+description: Manual release cut and publication with a new v* tag (cargo xtask cut + commit/tag/push + CHANGELOG + SOURCE-OFFER + build-all). Activate on bump/release/publish, creating a v* tag, cutting changelog/source-offer, publishing a minor/patch version, a failed tag pipeline or a tag with no pipeline. Requires explicit user confirmation; do not start autonomously. Keywords: release, bump, publish, tag, changelog, source-offer, build-all, vX.Y.Z.
 ---
 
-# Release — Corte y publicación de versión
+# Release — Version cut and publication
 
 <!-- <overview> -->
-Skill para el corte y la publicación de release de `AI-Voice-InterConnector`.
-Son dos operaciones con riesgos distintos y las ejecutan comandos distintos:
+Skill for the release cut and publication of `AI-Voice-InterConnector`.
+They are two operations with different risks and are run by different commands:
 
-- `cargo xtask cut X.Y.Z` **corta**: valida en memoria, ejecuta las puertas y
-  escribe la versión en seis archivos. No crea commits, tags ni pushes.
-- La **publicación** es manual y la dirige esta skill: commit, tag anotado,
-  push de `main`, push del tag y seguimiento de `build-all` hasta el Release.
+- `cargo xtask cut X.Y.Z` **cuts**: validates in memory, runs the gates and
+  writes the version into six files. It creates no commits, tags or pushes.
+- **Publication** is manual and is driven by this skill: commit, annotated tag,
+  push of `main`, push of the tag and following `build-all` through to the Release.
 
-El corte:
-- pre-valida el estado del repositorio antes de ejecutar ninguna puerta;
-- calcula los seis contenidos en memoria y aborta sin escribir si algo no cuadra;
-- escribe la versión en 5 portadores (el inventario y los avisos de
-  `THIRD-PARTY-LICENSES.md` no dependen de la versión del propio crate: ya
-  vienen verificados como puerta previa);
-- **promueve** la sección curada `## [No publicado]` del CHANGELOG a
-  `## [X.Y.Z] — fecha`, sin generar contenido desde `git log`;
-- deja un registro en el directorio git que permite reanudar o deshacer un corte
-  interrumpido, distinguiendo sus propios bytes de los ajenos.
+The cut:
+- pre-validates the repository state before running any gate;
+- computes the six contents in memory and aborts without writing if anything does not add up;
+- writes the version into 5 carriers (the inventory and the notices of
+  `THIRD-PARTY-LICENSES.md` do not depend on the crate's own version: they
+  already come verified as a prior gate);
+- **promotes** the curated `## [No publicado]` section of the CHANGELOG to
+  `## [X.Y.Z] — date`, without generating content from `git log`;
+- leaves a record in the git directory that allows resuming or undoing an
+  interrupted cut, distinguishing its own bytes from those of others.
 
-Esta skill orquesta el proceso completo: confirmar con el usuario, comprobar el
-entorno, ejecutar el corte, crear el commit y el tag, empujar `main` y el tag, y
-seguir `build-all` hasta el Release publicado. La limpieza de `target/` ocurre
-solo tras verificar el Release.
-La referencia canónica de comandos, alcance y criterios es `docs/RELEASING.md`;
-ambos documentos deben mantenerse coherentes. Si el usuario exige comprobar el
-proceso desde cero, el paso de limpieza y aprovisionamiento es obligatorio antes
-del corte, aunque ya haya ocurrido una provisión en esta sesión.
+This skill orchestrates the whole process: confirm with the user, check the
+environment, run the cut, create the commit and the tag, push `main` and the tag, and
+follow `build-all` through to the published Release. The cleanup of `target/` happens
+only after verifying the Release.
+The canonical reference of commands, scope and criteria is `docs/RELEASING.md`;
+both documents must stay coherent. If the user demands checking the
+process from scratch, the cleanup and provisioning step is mandatory before
+the cut, even if a provisioning already happened in this session.
 
-**Modelo de ramas:** trunk-based sobre `main`. El corte ocurre en `main`;
-`build-all` corre solo en tags `v*`. No hay gate remoto previo: la validación
-local del corte es la puerta.
+**Branch model:** trunk-based on `main`. The cut happens on `main`;
+`build-all` runs only on `v*` tags. There is no prior remote gate: the local
+validation of the cut is the gate.
 <!-- </overview> -->
 
 <!-- <user_communication> -->
@@ -46,272 +46,272 @@ Preguntar, confirmar y responder al usuario en español.
 <!-- <activation> -->
 ## When to activate
 
-- El usuario pide `bump`, `release`, `cortar changelog`, `crear tag v*`,
-  `publicar versión`, o menciona una versión `X.Y.Z`.
-- El usuario quiere publicar un minor o un patch.
+- The user asks for `bump`, `release`, `cut the changelog`, `create a v* tag`,
+  `publish a version`, or mentions an `X.Y.Z` version.
+- The user wants to publish a minor or a patch.
 <!-- </activation> -->
 
 <!-- <workflow> -->
 ## Workflow
 
-### 0. Confirmación explícita (gate obligatorio)
+### 0. Explicit confirmation (mandatory gate)
 
-Pedir confirmación explícita con la versión `X.Y.Z` y la autorización del push
-de `main` y del push del tag. No ejecutar el corte, `commit`, `tag` ni `push`
-sin un `sí` explícito.
+Ask for explicit confirmation with the `X.Y.Z` version and the authorization of the push
+of `main` and the push of the tag. Do not run the cut, `commit`, `tag` or `push`
+without an explicit `yes`.
 
-Si el usuario solo menciona un tag fallido, pide investigar o pregunta por el
-release, no iniciar el corte: ofrecer la skill solo cuando confirme que quiere un
-nuevo tag.
+If the user only mentions a failed tag, asks to investigate or asks about the
+release, do not start the cut: offer the skill only when they confirm they want a
+new tag.
 
-### 1. Validar versión
+### 1. Validate the version
 
-- Verificar el formato `X.Y.Z`. Si no se indicó versión, preguntar con opciones:
-  patch, minor o major.
-- Obtener el último tag con `git describe --tags --abbrev=0`. Sirve para
-  anticipar el enlace de comparación de la promoción.
+- Check the `X.Y.Z` format. If no version was given, ask with options:
+  patch, minor or major.
+- Get the latest tag with `git describe --tags --abbrev=0`. It helps to
+  anticipate the comparison link of the promotion.
 
-### 2. Verificar la curación y el estado del árbol
+### 2. Verify the curation and the tree state
 
-Abrir `CHANGELOG.md` y confirmar que `## [No publicado]`:
-- existe y refleja todos los cambios notables desde el último tag;
-- tiene un párrafo introductorio (necesidad observada → propuesta y valor) y
-  bullets agrupados: `feat→Añadido`, `fix→Corregido`,
+Open `CHANGELOG.md` and confirm that `## [No publicado]`:
+- exists and reflects all notable changes since the last tag;
+- has an introductory paragraph (observed need → proposal and value) and
+  grouped bullets: `feat→Añadido`, `fix→Corregido`,
   `refactor/perf/build/docs→Cambiado`, `!→Notas de release`;
-- no conserva marcadores `<!-- TODO: curar -->`.
+- keeps no `<!-- TODO: curar -->` markers.
 
-Si falta curación, completarla y **commitearla** antes del corte. El propio
-`cargo xtask cut` también requiere árbol limpio y al menos un commit desde
-el último tag; los cambios previos al bump deben estar commiteados antes de
-invocarlo.
+If curation is missing, complete it and **commit it** before the cut. The own
+`cargo xtask cut` also requires a clean tree and at least one commit since
+the last tag; the changes prior to the bump must be committed before
+invoking it.
 
-**Lo que comprueba el comando del paso 4.** `cargo xtask cut` aborta, sin
-tocar archivos, en cualquiera de estos casos. Los comprueba él, y cada uno
-recibe el entorno que necesita; **no los repitas a mano**.
-- el árbol tiene cambios sin commitear, incluidos los no rastreados;
-- no hay commits desde el último tag;
-- la versión no es mayor que el último tag o no es `X.Y.Z` canónico;
-- la sección `## [No publicado]` falta, se repite o conserva `<!-- TODO: curar -->`;
-- el inventario o los avisos de `THIRD-PARTY-LICENSES.md` no están en
-  sincronía con las dependencias distribuidas (se regeneran con
+**What the step 4 command checks.** `cargo xtask cut` aborts, without
+touching files, in any of these cases. It checks them itself, and each one
+receives the environment it needs; **do not repeat them by hand**.
+- the tree has uncommitted changes, including untracked ones;
+- there are no commits since the last tag;
+- the version is not greater than the last tag or is not canonical `X.Y.Z`;
+- the `## [No publicado]` section is missing, repeated or keeps `<!-- TODO: curar -->`;
+- the inventory or the notices of `THIRD-PARTY-LICENSES.md` are not in
+  sync with the distributed dependencies (they are regenerated with
   `cargo xtask licenses`);
-- el código no pasa `cargo fmt --all --check`;
-- `cargo clippy --all-targets -- -D warnings` reporta avisos;
-- `cargo nextest` falta o su versión no coincide con el pin de `packaging/pins.json`;
-- falla la puerta de pruebas con recursos: la última y la más lenta, la que
-  ejecuta también las pruebas marcadas `#[ignore]` (modelos, motor,
-  instalación real) con `nextest`. Requiere los modelos aprovisionados con
-  `cargo xtask bootstrap --models --yes`; la puerta vuelve a asegurar
-  ONNX Runtime y FFmpeg con la misma función que `bootstrap`, así que tras él
-  no descarga nada.
+- the code does not pass `cargo fmt --all --check`;
+- `cargo clippy --all-targets -- -D warnings` reports warnings;
+- `cargo nextest` is missing or its version does not match the pin in `packaging/pins.json`;
+- the resource test gate fails: the last and slowest one, which
+  also runs the tests marked `#[ignore]` (models, engine,
+  real installation) with `nextest`. It requires the models provisioned with
+  `cargo xtask bootstrap --models --yes`; the gate re-ensures
+  ONNX Runtime and FFmpeg with the same function as `bootstrap`, so after it
+  it downloads nothing.
 
-Las prevalidaciones y la validación del plan corren antes de cualquier puerta:
-un error de versión, de curación o de portadores aparece en segundos y no
-ejecuta la suite. Si el corte se interrumpe a mitad de escritura, la siguiente
-invocación reconoce el estado y lo completa o lo deshace; no lo deshagas a mano.
+The prevalidations and the plan validation run before any gate:
+a version, curation or carrier error appears in seconds and does
+not run the suite. If the cut is interrupted mid-write, the next
+invocation recognizes the state and completes or undoes it; do not undo it by hand.
 
-**Solo para reproducir un fallo de la puerta de recursos**, ejecuta
-`cargo xtask resource-gate`: corre la misma puerta, con el mismo entorno, sin
-prevalidar el árbol ni cortar versión. Nunca la ejecutes como paso previo al
-corte: el corte ya ejecuta la puerta y repetirla duplica la suite más lenta. No
-la reconstruyas con un `cargo test` y variables a mano: un entorno incompleto
-hace fallar la puerta por motivos de entorno, no de producto.
+**Only to reproduce a resource gate failure**, run
+`cargo xtask resource-gate`: it runs the same gate, with the same environment, without
+prevalidating the tree or cutting a version. Never run it as a step before
+the cut: the cut already runs the gate and repeating it duplicates the slowest suite. Do not
+rebuild it with a `cargo test` and variables by hand: an incomplete environment
+makes the gate fail for environment reasons, not product ones.
 
-### 3. Preflight y recursos
+### 3. Preflight and resources
 
-Antes de cualquier puerta pesada, verifica y corrige:
+Before any heavy gate, verify and fix:
 
-- árbol limpio, último tag y formato `X.Y.Z`;
-- CHANGELOG curado: `[No publicado]`, ToC con `—`, enlace de comparación;
-- bundles `ort-bundle/`, `ffmpeg-bundle/`, `engine-bundle/` con su `LICENSE`;
-- modelos provisionados;
-- toolchain y espacio en disco.
+- clean tree, last tag and `X.Y.Z` format;
+- curated CHANGELOG: `[No publicado]`, ToC with `—`, comparison link;
+- `ort-bundle/`, `ffmpeg-bundle/`, `engine-bundle/` bundles with their `LICENSE`;
+- provisioned models;
+- toolchain and disk space.
 
-Si falta algo, provisiona con `cargo xtask bootstrap --models --yes` y reintenta; no lances la suite.
+If something is missing, provision with `cargo xtask bootstrap --models --yes` and retry; do not launch the suite.
 
-Si el usuario exige comprobar el bootstrap desde cero, no afirmes que
-`clean --all` arranca sin un binario del producto: su capa app delega en
-`self uninstall` y necesita ese binario. Usa esta secuencia para probar la
-limpieza de app y luego el aprovisionamiento verdaderamente en frío. Si el primer
-`clean --repo` cierra con «Limpieza programada» en Windows, espera a que el proceso salga,
-comprueba que `target/` y `target.removal-failed.log` desaparecieron y solo
-entonces continúa:
+If the user demands checking the bootstrap from scratch, do not claim that
+`clean --all` starts without a product binary: its app layer delegates to
+`self uninstall` and needs that binary. Use this sequence to test the
+app cleanup and then the truly cold provisioning. If the first
+`clean --repo` closes with «Limpieza programada» on Windows, wait for the process to exit,
+check that `target/` and `target.removal-failed.log` disappeared and only
+then continue:
 
 ```bash
 cargo xtask clean --repo --dry-run
 cargo xtask clean --repo --yes
-cargo build --package ai-voice-interconnector  # binario semilla para self uninstall
+cargo build --package ai-voice-interconnector  # seed binary for self uninstall
 cargo xtask clean --app --dry-run
 cargo xtask clean --app --yes
 cargo xtask clean --repo --dry-run
-cargo xtask clean --repo --yes                 # retira la semilla antes del bootstrap frío
+cargo xtask clean --repo --yes                 # remove the seed before the cold bootstrap
 ```
 
-Cierra `rust-analyzer` y procesos de producto/xtask antes de cada limpieza de
-repo. No continúes en Windows hasta comprobar que `target/` y
-`target.removal-failed.log` desaparecieron. La limpieza de repo puede compilar y
-eliminar el `xtask` que está ejecutando; la semilla posterior es solo para que
-`--app` invoque `self uninstall`. `xtask` deberá recompilarse al ejecutar cada
-orden Cargo posterior. Las dos capas `--repo` no tocan cachés globales
-de Cargo, `rustup`, MSYS2 ni `CARGO_HOME/bin`.
+Close `rust-analyzer` and product/xtask processes before each repo
+cleanup. Do not continue on Windows until checking that `target/` and
+`target.removal-failed.log` disappeared. The repo cleanup can compile and
+delete the `xtask` that is running; the later seed is only so that
+`--app` invokes `self uninstall`. `xtask` must be recompiled when running each
+subsequent Cargo command. The two `--repo` layers do not touch global caches
+of Cargo, `rustup`, MSYS2 nor `CARGO_HOME/bin`.
 
-Si no se pide un ensayo desde cero, conserva los recursos ya verificados. En ambos
-casos, aprovisiona con el comando oficial, que asegura ONNX Runtime, FFmpeg,
-el motor y los modelos:
+If a rehearsal from scratch is not requested, keep the already verified resources. In both
+cases, provision with the official command, which ensures ONNX Runtime, FFmpeg,
+the engine and the models:
 
 ```bash
 cargo xtask bootstrap --models --yes
 ```
 
-`bootstrap` puede listar `sccache` como recomendación ausente; sin `--system` no
-bloquea el proceso. Exige que el comando termine con código 0. La compilación en
-frío del paso de modelos compila solo `ai-voice-interconnector`, no el workspace:
-así no intenta reenlazar `xtask.exe` mientras se ejecuta. El watchdog observa los
-latidos del `TransferObserver` solo cuando avanzan los bytes por archivo o grupo
-xet; no usa el tamaño del árbol, porque hf-hub puede preextender blobs. Un error
-al leer stderr del hijo intenta terminarlo y recogerlo, e informa la causa y
-cualquier fallo de limpieza. Si falla cualquier
-comando durante un ensayo desde cero, detente, corrige la causa y reinicia desde
-la limpieza; no repitas parcialmente ni pases al corte. En una preparación normal,
-conserva recursos ya verificados y corrige/reintenta el paso fallido antes de
-continuar.
+`bootstrap` may list `sccache` as a missing recommendation; without `--system` it does not
+block the process. It requires the command to finish with code 0. The cold
+compilation of the models step compiles only `ai-voice-interconnector`, not the workspace:
+this way it does not try to relink `xtask.exe` while it is running. The watchdog observes the
+heartbeats of the `TransferObserver` only when bytes advance per file or
+xet group; it does not use the tree size, because hf-hub can pre-extend blobs. An error
+reading the child's stderr tries to terminate and collect it, and reports the cause and
+any cleanup failure. If any
+command fails during a rehearsal from scratch, stop, fix the cause and restart from
+the cleanup; do not repeat partially nor move on to the cut. In a normal preparation,
+keep already verified resources and fix/retry the failed step before
+continuing.
 
-Verifica por separado los recursos del bootstrap y el diagnóstico instalado:
+Verify separately the bootstrap resources and the installed diagnosis:
 
 ```bash
 cargo xtask verify-resources --json
 ```
 
-La gate de recursos debe terminar con exit 0 y emitir un único objeto con
-`ok: true`, todos los modelos de `MODEL_REVISIONS` íntegros, FFmpeg y ONNX Runtime correctos, sin
-`*.incomplete`, ni residuos pendientes. No uses `doctor` como checker de este
-bootstrap: es integral y en `unmanaged` debe fallar por ausencia de receipt/PATH.
-`doctor` con exit 0 se exige en la E2E del artefacto publicado, instalado y
-lanzado desde una terminal nueva. Si una gate no se cumple, no ejecutes el corte.
-Si `verify-resources` da `ok: false` justo después de un `bootstrap` terminado
-con código 0, es un defecto de las herramientas de `xtask`: repórtalo al usuario
-y detén el corte; no lo rodees con otros comandos (`resource-gate`,
-`cargo xtask ffmpeg` u otros).
+The resource gate must finish with exit 0 and emit a single object with
+`ok: true`, all models of `MODEL_REVISIONS` intact, FFmpeg and ONNX Runtime correct, without
+`*.incomplete`, nor pending residues. Do not use `doctor` as a checker of this
+bootstrap: it is integral and in `unmanaged` it must fail due to absence of receipt/PATH.
+`doctor` with exit 0 is required in the E2E of the published artifact, installed and
+launched from a new terminal. If a gate is not met, do not run the cut.
+If `verify-resources` gives `ok: false` right after a `bootstrap` finished
+with code 0, it is a defect of the `xtask` tools: report it to the user
+and stop the cut; do not go around it with other commands (`resource-gate`,
+`cargo xtask ffmpeg` or others).
 
-### 4. Ejecutar el corte
+### 4. Run the cut
 
 ```bash
 cargo xtask cut X.Y.Z
 ```
 
-El comando exige árbol limpio y commits desde el último tag, que es lo que acaba
-de verificarse en el paso 2. Prevalida la versión, la curación y los seis
-portadores antes de ejecutar una sola puerta, y solo escribe si todo es válido;
-las puertas son licencias, formato y clippy, y la suite completa con los
-recursos fijados. Revisa el diff al terminar; el commit del release viene en el
-paso 5, no antes de ejecutar este comando.
+The command requires a clean tree and commits since the last tag, which is what
+was just verified in step 2. It prevalidates the version, the curation and the six
+carriers before running a single gate, and only writes if everything is valid;
+the gates are licenses, format and clippy, and the full suite with the
+pinned resources. Review the diff when finished; the release commit comes in
+step 5, not before running this command.
 
-Salida esperada:
+Expected output:
 ```
-corte X.Y.Z aplicado en 6 archivos; revisa el diff, commitea y crea el tag en la publicación
+cut X.Y.Z applied in 6 files; review the diff, commit and create the tag in the publication
 ```
 
-Los seis archivos son `src/main.rs` (`VERSION`), `Cargo.toml`
-(`package.version`), `Cargo.lock` (registro de `ai-voice-interconnector`),
-`tests/golden/cli_version.json`, `SOURCE-OFFER.md` (aviso MPL-2.0 §3.2
-versionado) y `CHANGELOG.md` (sección promovida desde `[No publicado]` + índice
-+ enlace de comparación). `git diff --name-only` debe devolver exactamente esos
-seis y `git diff --cached` debe estar vacío.
+The six files are `src/main.rs` (`VERSION`), `Cargo.toml`
+(`package.version`), `Cargo.lock` (record of `ai-voice-interconnector`),
+`tests/golden/cli_version.json`, `SOURCE-OFFER.md` (versioned MPL-2.0 §3.2
+notice) and `CHANGELOG.md` (section promoted from `[No publicado]` + index
++ comparison link). `git diff --name-only` must return exactly those
+six and `git diff --cached` must be empty.
 
-Si el corte se interrumpe, vuelve a ejecutar el mismo comando: reconoce el
-registro, completa lo que falta o lo deshace entero. No reviertas a mano salvo
-que el propio comando te lo indique porque detectó bytes ajenos.
+If the cut is interrupted, run the same command again: it recognizes the
+record, completes what is missing or undoes it entirely. Do not revert by hand unless
+the command itself tells you to because it detected foreign bytes.
 
-Revisar el diff del CHANGELOG. Debe cumplir tres cosas:
-- la cabecera quedó como `## [X.Y.Z] — fecha`;
-- la entrada del índice apunta al ancla de GitHub, `#XYZ--AAAA-MM-DD`;
-- existe la definición del enlace de comparación.
+Review the CHANGELOG diff. It must meet three things:
+- the header became `## [X.Y.Z] — date`;
+- the index entry points to the GitHub anchor, `#XYZ--AAAA-MM-DD`;
+- the comparison link definition exists.
 
-No vuelvas a ejecutar `fmt`, `clippy`, la suite ni `cargo xtask changelog --check`
-después del corte: las tres primeras ya corrieron dentro del comando, y el
-CHANGELOG promovido deja de cumplir la condición de `[No publicado]` que exige
-`changelog --check` hasta que exista el tag.
+Do not run `fmt`, `clippy`, the suite nor `cargo xtask changelog --check`
+again after the cut: the first three already ran inside the command, and the
+promoted CHANGELOG stops meeting the `[No publicado]` condition that
+`changelog --check` requires until the tag exists.
 
-### 5. Commit, tag y push
+### 5. Commit, tag and push
 
 ```bash
 git add -A
-git commit -m "release: vX.Y.Z"  # vía skill conventional-commits
+git commit -m "release: vX.Y.Z"  # via the conventional-commits skill
 git tag -a vX.Y.Z -m "vX.Y.Z"
 git push origin main
 git push origin vX.Y.Z
 ```
 
-**Crítico:** no uses `--tags`. Empujaría rama y tag a la vez; empuja primero `main` y luego el tag.
+**Critical:** do not use `--tags`. It would push branch and tag at once; push `main` first and then the tag.
 
-### 6. Verificar pipeline y release
+### 6. Verify pipeline and release
 
 ```bash
-# Localizar el pipeline del tag exacto, no el último del proyecto
+# Locate the pipeline of the exact tag, not the project's latest
 curl -s -H "Circle-Token: $CIRCLE_TOKEN" \
   https://circleci.com/api/v2/project/gh/CristianRojas-SoftwareEngineer/AI-Voice-InterConnector/pipeline \
   | jq '[.items[] | select(.vcs.tag == "vX.Y.Z") | {id, vcs}]'
 
-# El workflow build-all de ese pipeline debe terminar en success
+# The build-all workflow of that pipeline must finish in success
 curl -s -H "Circle-Token: $CIRCLE_TOKEN" \
   https://circleci.com/api/v2/pipeline/{pipeline-id}/workflow | jq '.items[] | {name, status}'
 
-# Release publicado: contrastar el JSON de assets contra el contrato determinista
+# Published Release: contrast the assets JSON against the deterministic contract
 gh release view vX.Y.Z --json tagName,assets > actual.json
 cargo xtask release-assets --check actual.json --version X.Y.Z
 ```
 
-Selecciona por `vcs.tag` exacto y por la revisión etiquetada; `.items[0]` puede
-ser el intento de un tag distinto o un pipeline de `main`. El subcomando
-contrasta el conjunto publicado contra el contrato de los trece assets que
-`crates/xtask` deriva de los pines y falla con código distinto de cero nombrando
-cada faltante, sobrante o repetido: un asset de más o de menos es un fallo, no un
-éxito parcial.
+Select by exact `vcs.tag` and by the tagged revision; `.items[0]` may
+be the attempt of a different tag or a `main` pipeline. The subcommand
+contrasts the published set against the contract of the thirteen assets that
+`crates/xtask` derives from the pins and fails with a non-zero code naming
+each missing, extra or repeated one: one asset more or less is a failure, not a
+partial success.
 
-Recuperación ante fallas:
+Failure recovery:
 
-- **Falla una puerta o un build** (no se publicó nada): borrar el tag y el
-  Release si existe, corregir en commits nuevos y repetir desde el paso 2.
+- **A gate or a build fails** (nothing was published): delete the tag and the
+  Release if it exists, fix with new commits and repeat from step 2.
   ```bash
-  gh release delete vX.Y.Z --yes   # solo si CircleCI llegó a publicarlo
+  gh release delete vX.Y.Z --yes   # only if CircleCI got to publish it
   git tag -d vX.Y.Z && git push origin :refs/tags/vX.Y.Z
   ```
-- **El Release publicado tiene un defecto:** solo se corrige en commits nuevos
-  con un tag nuevo; no se reetiqueta la misma revisión.
+- **The published Release has a defect:** it is only fixed with new commits
+  and a new tag; the same revision is not re-tagged.
 
-### 7. Limpiar `target/`
+### 7. Clean `target/`
 
-Solo después de verificar el Release publicado, cierra daemon, `rust-analyzer` y
-otros procesos que mantengan archivos abiertos. Revisa y ejecuta la capa de repo
-del limpiador oficial:
+Only after verifying the published Release, close the daemon, `rust-analyzer` and
+other processes that keep files open. Review and run the repo layer
+of the official cleaner:
 
 ```bash
 cargo xtask clean --repo --dry-run
 cargo xtask clean --repo --yes
 ```
 
-Si el cierre es «Limpieza programada», no cierres el proceso hasta verificar
-que `target/` desapareció y no queda `target.removal-failed.log`.
+If the closure is «Limpieza programada», do not close the process until verifying
+that `target/` disappeared and no `target.removal-failed.log` remains.
 
-El release cierra un ciclo de trabajo ya validado, así que vaciar `target/`
-aquí elimina todo lo acumulado desde el release anterior. Ningún otro
-mecanismo cubre este punto: el corte es un commit directo en `main`, no un
-merge, así que no dispara `post-merge`, y `cargo xtask clean --prune` conserva
-a propósito los artefactos de hashes obsoletos, donde se acumulan las copias.
-Va al final para no ralentizar la validación ni los reintentos desde el paso 2.
+The release closes an already validated work cycle, so emptying `target/`
+here removes everything accumulated since the previous release. No other
+mechanism covers this point: the cut is a direct commit on `main`, not a
+merge, so it does not trigger `post-merge`, and `cargo xtask clean --prune` deliberately keeps
+the artifacts of obsolete hashes, where the copies accumulate.
+It goes at the end so as not to slow down the validation nor the retries from step 2.
 
 <!-- </workflow> -->
 
 <!-- <verification> -->
 ## Verification checklist
 
-- ¿Tienen la misma versión `X.Y.Z` estos archivos: `src/main.rs`
+- Do these files have the same `X.Y.Z` version: `src/main.rs`
   (`const VERSION`), `Cargo.toml`, `Cargo.lock`, `tests/golden/cli_version.json`,
-  `SOURCE-OFFER.md` y `CHANGELOG.md`?
-- ¿`CHANGELOG.md` tiene `## [X.Y.Z] — AAAA-MM-DD` sin `TODO: curar`, con su
-  entrada en el índice que apunta al ancla de GitHub y con el enlace `compare`?
-- ¿`cargo xtask cut` terminó con código 0 y `git diff --name-only` devolvió
-  exactamente los seis archivos?
-- ¿Se empujó `main`, se empujó el tag, `build-all` terminó en success y `cargo xtask release-assets --check` aceptó el conjunto de assets del Release?
-- ¿Se retiró `target/` mediante `cargo xtask clean --repo --yes` tras verificar el Release y se comprobó que no queda `target.removal-failed.log`?
+  `SOURCE-OFFER.md` and `CHANGELOG.md`?
+- Does `CHANGELOG.md` have `## [X.Y.Z] — AAAA-MM-DD` without `TODO: curar`, with its
+  index entry pointing to the GitHub anchor and with the `compare` link?
+- Did `cargo xtask cut` finish with code 0 and did `git diff --name-only` return
+  exactly the six files?
+- Was `main` pushed, was the tag pushed, did `build-all` finish in success and did `cargo xtask release-assets --check` accept the Release's asset set?
+- Was `target/` removed via `cargo xtask clean --repo --yes` after verifying the Release and was it checked that no `target.removal-failed.log` remains?
 <!-- </verification> -->

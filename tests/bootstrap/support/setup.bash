@@ -45,9 +45,9 @@ if [ -e "$(dirname "$AVI_INSTALL_DIR")" ]; then
 else
     printf 'PARENT_ABSENT\n' > "${AVI_FAKE_SIBLINGS_LOG:-/dev/null}"
 fi
-tiene_yes=0
-for a in "$@"; do if [ "$a" = "--yes" ]; then tiene_yes=1; fi; done
-if [ "$tiene_yes" = "1" ]; then exit 0; fi
+has_yes=0
+for a in "$@"; do if [ "$a" = "--yes" ]; then has_yes=1; fi; done
+if [ "$has_yes" = "1" ]; then exit 0; fi
 if [ -t 0 ]; then exit 0; fi
 echo "se necesita confirmación interactiva o --yes" >&2
 exit 42
