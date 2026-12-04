@@ -163,6 +163,7 @@ pub const REASON_CODES: &[(&str, ExitCode)] = &[
     ("cleanup_incomplete", ExitCode::CleanupIncomplete),
     ("uninstall_incomplete", ExitCode::UninstallIncomplete),
     ("io_error", ExitCode::Error),
+    ("download_failed", ExitCode::Error),
     ("model_unavailable", ExitCode::Error),
     ("release_unavailable", ExitCode::Error),
     ("voice_clone_failed", ExitCode::Error),
@@ -351,6 +352,7 @@ pub const REASON_SOLUTIONS: &[(&str, Option<&str>)] = &[
         Some("Cierra los programas que usan esas rutas y repite `{cmd}`."),
     ),
     ("io_error", None),
+    ("download_failed", None),
     (
         "model_unavailable",
         Some("Actualiza el programa con `ai-voice-interconnector self update`."),
@@ -514,6 +516,7 @@ mod tests {
         ("cleanup_incomplete", 23),
         ("uninstall_incomplete", 24),
         ("io_error", 1),
+        ("download_failed", 1),
         ("model_unavailable", 1),
         ("release_unavailable", 1),
         ("voice_clone_failed", 1),

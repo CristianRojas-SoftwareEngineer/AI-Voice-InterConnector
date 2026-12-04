@@ -96,12 +96,12 @@ El espacio en disco coincide con la descarga: `hf-hub` publica cada archivo de `
 | `status` | `installed` — el programa **queda instalado** |
 | `reason` | `setup_failed` |
 | Código de salida | **11** (`ExitCode::SetupFailed`) |
-| Causa del fallo de provisión | Anidada en `models_cause.reason`: `network_error` (fallo de transporte o del servidor) o `model_unavailable` (Hugging Face rechaza el modelo fijado) |
-| Qué hacer | Con `network_error`, reintentar con `setup`; con `model_unavailable`, reintentar no lo resuelve y hace falta una versión que vuelva a fijar el modelo |
+| Causa del fallo de provisión | Anidada en `models_cause.reason`: `model_unavailable` (Hugging Face rechaza el modelo fijado), `checksum_mismatch` (el hash no coincide), `io_error` (fallo del disco local), `network_error` (fallo de transporte o del servidor) o `download_failed` (residuo sin tipo) |
+| Qué hacer | Con `network_error`, reintentar con `setup`; con `model_unavailable` o `checksum_mismatch`, reintentar no lo resuelve y hace falta una versión que vuelva a fijar el modelo o revisar la caché |
 
 Es un **éxito parcial**, y por eso el envelope de `self install` sale por veredicto y no con el objeto `error` detrás. El detalle está en [`SELF.md`](SELF.md) y en el [contrato de `setup`](../CONTRACT.md#setup).
 
-Cuando `setup` se invoca **directamente**, en cambio, sí es un error: un fallo de transporte sale con `network_error` y **20**, y un rechazo del modelo fijado con `model_unavailable` y **1**.
+Cuando `setup` se invoca **directamente**, en cambio, sí es un error: un fallo de transporte sale con `network_error` y **20**, un rechazo del modelo fijado con `model_unavailable` y **1**, un hash que no coincide con `checksum_mismatch` y **21**, y un fallo del disco local con `io_error` y **1**.
 
 ---
 
@@ -140,7 +140,9 @@ No hay clave `language`. La cabecera, las etapas, la purga, los avisos y el cier
 | No se pudo inicializar el registro de voces | `voice_store_init_failed` | 1 |
 | Fallo de transporte al descargar un snapshot: sin red, 5xx o límite de peticiones tras los reintentos (invocación directa; reintentar puede resolverlo) | `network_error` | 20 |
 | Hugging Face rechaza el modelo fijado con 401, 403 o 404: el repositorio, la revisión o el archivo no existe o dejó de ser público (invocación directa; reintentar no lo resuelve) | `model_unavailable` | 1 |
-| Fallo de descarga, invocado desde `self install` | `setup_failed` (11) con la causa en `models_cause` (`network_error` o `model_unavailable`) | 11 |
+| Fallo de descarga, invocado desde `self install` | `setup_failed` (11) con la causa en `models_cause` (`model_unavailable`, `checksum_mismatch`, `io_error`, `network_error` o `download_failed`) | 11 |
+| El archivo descargado no coincide con su hash fijado (invocación directa; reintentar no lo resuelve) | `checksum_mismatch` | 21 |
+| Fallo del disco local al descargar (invocación directa; no es un fallo de red) | `io_error` | 1 |
 | Hay una operación de ciclo de vida en curso (invocación directa; no llega a ejecutarse) | `lifecycle_locked` | 17 |
 
 ---

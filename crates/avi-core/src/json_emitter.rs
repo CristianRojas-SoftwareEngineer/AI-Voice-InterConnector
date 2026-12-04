@@ -6,7 +6,6 @@
 
 use avi_term::report::{self, ContextValue, Snapshot, StageOutcome};
 use serde_json::{json, Map, Value};
-use std::io::Write;
 use std::sync::atomic::Ordering;
 
 /// Versión del envelope `--json` de la **CLI**; el valor vigente es `"7"`.
@@ -172,8 +171,8 @@ fn claim_envelope() -> bool {
 /// y las claves comunes del registro de ejecución. Equivale a
 /// [`emit_raw_json_with`] con una copia del registro tomada ahora.
 ///
-/// Un fallo al escribir o vaciar stdout no tiene recuperación posible y aborta
-/// con un mensaje explícito, igual que `println!`.
+/// Un fallo al escribir o vaciar stdout pasa por la política de fallo
+/// registrada en [`avi_term::line::set_stdout_failure_handler`].
 pub fn emit_raw_json(val: Value) {
     emit_raw_json_with(val, &report::snapshot());
 }
@@ -187,10 +186,7 @@ pub fn emit_raw_json_with(val: Value, snapshot: &Snapshot) {
         return;
     }
     let rendered = render_envelope(merge_report(val, snapshot), CLI_SCHEMA_VERSION);
-    let mut out = std::io::stdout().lock();
-    writeln!(out, "{rendered}")
-        .and_then(|()| out.flush())
-        .expect("no se pudo escribir el envelope JSON en stdout");
+    avi_term::line::write_out_line(&rendered);
 }
 
 #[cfg(test)]

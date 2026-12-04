@@ -23,6 +23,7 @@
 //! su siguiente repintado.
 
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::OnceLock;
 use std::time::Duration;
 
 use crate::fmt::{duration, sentence};
@@ -105,9 +106,35 @@ pub(crate) fn write_err(text: &str) {
     }
 }
 
-/// Línea que se escribe en stdout. En las pruebas se acumula en un búfer
-/// global.
-pub(crate) fn write_out_line(text: &str) {
+/// Política de fallo de la escritura a stdout. La instala el binario al
+/// arrancar, porque este crate no puede terminar el proceso.
+type StdoutFailureHandler = fn(&std::io::Error) -> !;
+
+static STDOUT_FAILURE_HANDLER: OnceLock<StdoutFailureHandler> = OnceLock::new();
+
+/// Instala la política de fallo que [`write_out_line`] invoca cuando no puede
+/// escribir o vaciar stdout. Es la única vía por la que el binario decide el
+/// código de salida; una segunda instalación no cambia la política.
+pub fn set_stdout_failure_handler(handler: StdoutFailureHandler) {
+    #[expect(
+        clippy::let_underscore_must_use,
+        reason = "la primera instalación es la que vale; una segunda no cambia la política"
+    )]
+    let _ = STDOUT_FAILURE_HANDLER.set(handler);
+}
+
+/// Escribe `text` y un salto de línea en `writer`, y lo vacía.
+fn write_line_to<W: std::io::Write>(writer: &mut W, text: &str) -> std::io::Result<()> {
+    writer.write_all(text.as_bytes())?;
+    writer.write_all(b"\n")?;
+    writer.flush()
+}
+
+/// Único punto de escritura de texto y envelopes a stdout. En las pruebas se
+/// acumula en un búfer global. En producción, un fallo de escritura o de
+/// vaciado invoca la política registrada con [`set_stdout_failure_handler`];
+/// sin ella es un error de programación.
+pub fn write_out_line(text: &str) {
     #[cfg(test)]
     {
         let mut out = test_capture::OUT.lock().unwrap_or_else(|e| e.into_inner());
@@ -115,7 +142,17 @@ pub(crate) fn write_out_line(text: &str) {
         out.push('\n');
     }
     #[cfg(not(test))]
-    println!("{text}");
+    {
+        let mut out = std::io::stdout().lock();
+        if let Err(err) = write_line_to(&mut out, text) {
+            match STDOUT_FAILURE_HANDLER.get() {
+                Some(handler) => handler(&err),
+                None => {
+                    panic!("falló la escritura a stdout sin política de fallo registrada: {err}")
+                }
+            }
+        }
+    }
 }
 
 /// Ancho en columnas de la terminal a la que va `stream`; 80 si no se puede
@@ -685,6 +722,23 @@ mod tests {
     /// Superficie que hay publicada en el registro.
     fn published() -> OpenSurface {
         report::lock().surface()
+    }
+
+    /// Un fallo de escritura del sumidero se devuelve como error, sin pánico: es
+    /// lo que permite que la política decida el código de salida.
+    #[test]
+    fn write_line_to_reports_a_broken_pipe() {
+        struct BrokenPipe;
+        impl std::io::Write for BrokenPipe {
+            fn write(&mut self, _buf: &[u8]) -> std::io::Result<usize> {
+                Err(std::io::Error::from(std::io::ErrorKind::BrokenPipe))
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+        let err = write_line_to(&mut BrokenPipe, "hola").unwrap_err();
+        assert_eq!(err.kind(), std::io::ErrorKind::BrokenPipe);
     }
 
     /// Un ancho de cero columnas se sustituye por el ancho por defecto.

@@ -243,7 +243,13 @@ const SETUP_POLL_INTERVAL: std::time::Duration = std::time::Duration::from_secs(
 /// `xtask.exe` mientras está en uso. En Windows eso falla con «Acceso denegado».
 fn run_setup_with_watchdog(root: &std::path::Path) -> Result<()> {
     let build = std::process::Command::new("cargo")
-        .args(["build", "--quiet", "--package", "ai-voice-interconnector"])
+        .args([
+            "build",
+            "--quiet",
+            "--package",
+            "ai-voice-interconnector",
+            "--locked",
+        ])
         .current_dir(root)
         .stderr(std::process::Stdio::null())
         .status()?;

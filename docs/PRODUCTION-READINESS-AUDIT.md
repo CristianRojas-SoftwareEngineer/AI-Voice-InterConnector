@@ -18,9 +18,9 @@ Alcance y límites: la investigación fue de solo lectura, sin ejecutar `cargo`,
 | S2-01 | La suite Rust solo corre en Linux x86_64 y solo al empujar un tag | S2 — Medio | P1 | CI, Windows/macOS | Sí | Pendiente |
 | S2-02 | Las pruebas no activan las features `full` que se distribuyen | S2 — Medio | P1 | CI | Sí | Pendiente |
 | S2-03 | El contrato de 13 assets del Release no se verifica en CI | S2 — Medio | P1 | Publicación | Sí | Pendiente |
-| S2-04 | Salidas con código 101 y errores de `clap` fuera del contrato | S2 — Medio | P1 | CLI, todas | No | Pendiente |
-| S2-05 | `self update` descarga el bundle con un plazo total de 30 s | S2 — Medio | P1 | Actualización | No | Pendiente |
-| S2-06a | Los fallos de descarga se clasifican por descarte y salen como `network_error` | S2 — Medio | P1 | `setup`, `self` | No | Pendiente |
+| S2-04 | Salidas con código 101 y errores de `clap` fuera del contrato | S2 — Medio | P1 | CLI, todas | No | Resuelto |
+| S2-05 | `self update` descarga el bundle con un plazo total de 30 s | S2 — Medio | P1 | Actualización | No | Resuelto |
+| S2-06a | Los fallos de descarga se clasifican por descarte y salen como `network_error` | S2 — Medio | P1 | `setup`, `self` | No | En progreso |
 | S2-06b | No se comprueba el espacio libre antes de descargar | S2 — Medio | P2 | `setup`, `self` | Sí | Pendiente |
 | S2-06c | El contrato no distingue «sin espacio» de «sin permisos» | S2 — Medio | P2 | `setup`, `self` | Sí | Pendiente |
 | S2-07 | La integridad de los modelos se reduce a «tamaño mayor que 0» | S2 — Medio | P2 | Modelos | Sí | Pendiente |
@@ -29,23 +29,23 @@ Alcance y límites: la investigación fue de solo lectura, sin ejecutar `cargo`,
 | S2-10 | Herramientas de CI descargadas sin hash | S2 — Medio | P2 | Cadena de suministro | Sí | Pendiente |
 | S2-11 | Artefactos sin firmar ni notarizar | S2 — Medio | P2 | Distribución | Sí | Pendiente |
 | S1-01 | SIGTERM no se maneja en la CLI | S1 — Bajo | P3 | CLI, Unix | Sí | Pendiente |
-| S1-02 | `CHANGELOG.md` sin sección `## [No publicado]` | S1 — Bajo | P2 | Gobernanza | No | Pendiente |
+| S1-02 | `CHANGELOG.md` sin sección `## [No publicado]` | S1 — Bajo | P2 | Gobernanza | No | Resuelto |
 | S1-03 | `setup --force-update` toma el lock compartido con el daemon activo | S1 — Bajo | P3 | `setup` | No | Pendiente |
-| S1-04a | La sonda del daemon acepta cualquier respuesta 2xx | S1 — Bajo | P3 | Daemon | No | Pendiente |
+| S1-04a | La sonda del daemon acepta cualquier respuesta 2xx | S1 — Bajo | P3 | Daemon | No | Resuelto |
 | S1-04b | Un pidfile ilegible aborta el arranque del daemon | S1 — Bajo | P3 | Daemon | Sí | Pendiente |
 | S1-04c | El daemon no recicla los modelos cargados | S1 — Bajo | P3 | Daemon | Sí | Pendiente |
 | S1-04d | La espera de síntesis del daemon no tiene tope | S1 — Bajo | P3 | Daemon | Sí | Pendiente |
-| S1-05 | `speech`: el guardado de una locución no es atómico | S1 — Bajo | P3 | `speech` | No | Pendiente |
+| S1-05 | `speech`: el guardado de una locución no es atómico | S1 — Bajo | P3 | `speech` | No | Resuelto |
 | S1-06 | La descarga de modelos no se reanuda (función no implementada) | S1 — Bajo | P3 | `setup` | Sí | Pendiente |
-| S1-07 | `install.sh` culpa a glibc cuando `/tmp` está montado `noexec` | S1 — Bajo | P3 | Instalación, Linux | No | Pendiente |
+| S1-07 | `install.sh` culpa a glibc cuando `/tmp` está montado `noexec` | S1 — Bajo | P3 | Instalación, Linux | No | Resuelto |
 | S1-08 | El mínimo de Windows 10 1903 nunca se ejecuta en CI | S1 — Bajo | P3 | CI, Windows | Sí | Pendiente |
-| S1-09 | El empaquetado compila sin `--locked` | S1 — Bajo | P3 | Build | No | Pendiente |
+| S1-09 | El empaquetado compila sin `--locked` | S1 — Bajo | P3 | Build | No | Resuelto |
 | S1-10 | El FFmpeg de macOS viene de una URL de tercero no inmutable | S1 — Bajo | P3 | Cadena de suministro | Sí | Pendiente |
 | S1-11 | `licenses --check` y `source-offer --check` no corren en CI | S1 — Bajo | P3 | Cumplimiento | Sí | Pendiente |
 | S1-12 | La oferta de fuentes GPL de FFmpeg en Windows y macOS es débil | S1 — Bajo | P2 | Licencias | Sí | Pendiente |
 | S1-13 | `Voice Sampler.wav` sin procedencia ni licencia documentadas | S1 — Bajo | P3 | Licencias | Sí | Pendiente |
 | S1-14 | El aviso de uso responsable de la clonación solo está en el README | S1 — Bajo | P3 | Documentación | Sí | Pendiente |
-| S1-15 | El README no declara que Linux y macOS no están validados de extremo a extremo | S1 — Bajo | P3 | Documentación | No | Pendiente |
+| S1-15 | El README no declara que Linux y macOS no están validados de extremo a extremo | S1 — Bajo | P3 | Documentación | No | Resuelto |
 | S1-16 | Cuatro lecturas del directorio de usuario y `AVI_INSTALL_DIR` sin recordar | S1 — Bajo | P3 | Instalación | Sí | Pendiente |
 | S0-01 | Sin canal de soporte distinto de los issues | S0 — Informativo | P3 | Gobernanza | Sí | Pendiente |
 | S0-02 | `init_console` y `enable_vt` cambian el estado de la consola de Windows sin restaurarlo | S0 — Informativo | P3 | Windows | Sí | Pendiente |
@@ -54,11 +54,11 @@ Alcance y límites: la investigación fue de solo lectura, sin ejecutar `cargo`,
 
 **1. Robustez de la CLI y manejo de errores.** [LISTO] en lo esencial:
 - La tabla `reason` a código de salida tiene un oráculo literal con pruebas (`crates/avi-core/src/exit_codes.rs:120-191`, `:471-553`, `:544-575`), y un `reason` desconocido degrada a 1 (`:103-108`).
-- Toda salida del proceso con código explícito pasa por `terminate` (`crates/avi-process/src/scratch.rs:166`, único `process::exit` del producto, impuesto por `clippy.toml:1-2`); `exit_with_error` (`src/main.rs:1687`) es uno de sus llamantes. Quedan fuera la vuelta normal de `main` y los pánicos (101, S2-04).
-- Los errores de `clap` de los tipos mapeados (`src/main.rs:789-801`) se traducen a español y, con `--json`, salen como envelope `usage_error` (`:766-926`); los no mapeados conservan el texto de `clap` (S2-04).
+- Toda salida del proceso con código explícito pasa por `terminate` (único `process::exit` del producto, impuesto por `clippy.toml`); `exit_with_error` es uno de sus llamantes, y también `stdout_write_failed`, la política de fallo del sumidero de stdout. Quedan fuera la vuelta normal de `main` y los pánicos.
+- Todo rechazo de `clap` se traduce a español: la función pura `clap_rejection` decide el `reason` y el texto de cada `ErrorKind` (`usage_error` para los de uso, `io_error` para `Io`, y la rama final obligada por `#[non_exhaustive]`), y con `--json` sale como envelope por stdout.
 - Ctrl+C sale con 130 (`src/main.rs:1374-1400`, `tests/cli_golden.rs:11144-11145`); con `--json` emite además el envelope `interrupted`. Un lote `denoise` cancela primero de forma cooperativa y sale en la segunda pulsación; SIGTERM no se maneja (S1-01).
-- Las fichas y los audios de `speech`, y la publicación de voces, se escriben con temporal y `rename` (`crates/avi-store/src/lib.rs:785-828`, `:347-348`, `:514-524`); no hay `fsync`. El orden de la ficha y el WAV es S1-05.
-- Abiertos: S2-04, S2-06a, S2-07, S1-01, S1-05, S1-06.
+- Las fichas y los audios de `speech`, y la publicación de voces, se preparan en temporales y se publican con `rename`; no hay `fsync`. El orden es WAV y después ficha, de modo que el peor estado intermedio es un WAV sin ficha.
+- Abiertos: S2-06a, S2-07, S1-01, S1-06.
 
 **2. Contrato programático.** [LISTO]:
 - Hay un único envelope por proceso de la CLI (`crates/avi-core/src/json_emitter.rs:165-169`, `:185-188`); el daemon emite NDJSON, que es otro protocolo.
@@ -66,7 +66,7 @@ Alcance y límites: la investigación fue de solo lectura, sin ejecutar `cargo`,
 - `CLI_SCHEMA_VERSION = "7"` y `DAEMON_SCHEMA_VERSION = "8"` son constantes independientes (`json_emitter.rs:23`, `:34`), cuyos valores fija una prueba (`crates/avi-core/src/lib.rs:164-165`).
 - Las respuestas de `/transcribe`, `/translate`, `/synthesize`, `/voices/clone` y `/dub` se validan con `x-schema-version` (`src/main.rs:7458-7475`; llamadas en `:7064`, `:7108`, `:7200`, `:7879` y `:8096`); `/health` y `/shutdown` no se validan.
 - Las pruebas de conformidad comprueban que los `reason` emitidos están en la tabla, que los de la tabla se emiten y que el contrato los nombra (`tests/contract_conformance.rs:487-544`); cubren la presencia del literal, no que cada sitio use el código de la tabla.
-- Abiertos: S2-04, S0-02.
+- Abiertos: S0-02.
 
 **3. Daemon.** [LISTO]:
 - Escucha solo en loopback: `DEFAULT_ADDR` fija `127.0.0.1:8765` y `addr_for_port_env` solo cambia el puerto (`crates/avi-lifecycle/src/daemon_stop.rs:59`, `:150-155`; `src/main.rs:43-46`). El `bind` (`crates/avi-daemon/src/lib.rs:2882`) enlaza el `addr` que recibe, de modo que la garantía viene del llamante.
@@ -75,7 +75,7 @@ Alcance y límites: la investigación fue de solo lectura, sin ejecutar `cargo`,
 - Dos barreras impiden dos daemons a la vez: el `bind` del puerto (`lib.rs:2882`), que solo actúa con el mismo puerto, y `register_daemon` → `ensure_no_live_peer`, que rechaza el arranque si `daemon.pid` registra a otro daemon vivo (`lib.rs:2947-2953`; `crates/avi-daemon/src/registry.rs:56-109`). El bloqueo de ciclo de vida es compartido entre comandos de uso y no excluye a un segundo daemon: protege frente a `install`, `update`, `uninstall` y `cleanup`.
 - La síntesis se serializa con `synthesis_lock` (`lib.rs:80`, `:524`) y se cancela de forma cooperativa al desconectarse el cliente (`CancelOnDrop`, `:415-421`, `:559`); el hilo de trabajo termina por su cuenta (`:474-476`).
 - Los comandos de uso toman el lock compartido y `cleanup`, `uninstall`, `install`, `self update` y `doctor --repair` el exclusivo (`src/main.rs:1536-1548`, `:1703-1713`, `crates/avi-lifecycle/src/cleanup.rs:767`). No toman lock `daemon status`, `daemon stop`, `doctor` sin `--repair`, `version`, `devices` ni los `--dry-run`.
-- Abiertos: S2-09, S1-03, S1-04a, S1-04b, S1-04c, S1-04d.
+- Abiertos: S2-09, S1-03, S1-04b, S1-04c, S1-04d.
 
 **4. Modelos y estado en disco.** [LISTO]:
 - Los cinco modelos se fijan por revisión de 40 caracteres hexadecimales (`crates/avi-shared/src/paths.rs:240-293`); el código propio no valida su longitud, la valida el `hf-hub` vendorizado (`vendor/hf-hub-1.0.0/src/cache/storage.rs:114`).
@@ -93,14 +93,14 @@ Alcance y límites: la investigación fue de solo lectura, sin ejecutar `cargo`,
 - Se respeta `XDG_CACHE_HOME` para la caché (`crates/avi-shared/src/paths.rs:68-75`, `:479-490`) y `XDG_DATA_HOME` para los datos en Linux, a través de `directories` (`:113-129`). El directorio de programa y el del enlace quedan fijos en `~/.local/opt` y `~/.local/bin` (`:155`, `:192`).
 - El mínimo real de glibc es **2.28, no 2.35**: se compila en `manylinux_2_28` (`.circleci/config.yml:1357-1362`, `:1460-1463`) y `cargo xtask package` audita todos los ELF contra los techos `GLIBC_2.28` y `GLIBCXX_3.4.21` (`crates/xtask/src/deps.rs:255-317`, `crates/xtask/src/package.rs:1661`, `packaging/bundle-manifest.json:49`, `:69`); las familias `CXXABI_` y `GCC_` no tienen techo. `docs/audit/production-readiness.md:48` todavía dice «glibc ≥ 2.35».
 - Apple Silicon se detecta con `sysctl -n hw.optional.arm64` y Intel se rechaza (`packaging/bootstrap/install.sh:140-146`); si `sysctl` falla, cae al mensaje de «Mac Intel no soportado» (`:141`), un diagnóstico erróneo.
-- Abiertos: S3-01, S1-07, S1-08, S1-16.
+- Abiertos: S3-01, S1-08, S1-16.
 
 **6. UX de instalación y desinstalación de extremo a extremo.** [LISTO] parcial:
 - El instalador comprueba el checksum por nombre exacto (`install.sh:185-198`, `install.ps1:259-265`); es integridad, no autenticidad, porque `SHA256SUMS.txt` viene del mismo Release (`install.sh:182`).
 - Ejecuta `--version` antes de instalar (`install.sh:211-220`, `install.ps1:284-290`).
 - `self update` reemplaza el directorio de programa por transacción con diario y rollback (`crates/avi-lifecycle/src/transaction.rs:7-34`, `:138-171`). No toca las voces de usuario ni los modelos vigentes, que viven fuera de ese directorio (`docs/CLI/commands/SELF.md:135-136`). Después ejecuta `setup`, salvo con `--no-setup`: provisiona lo que el pin nuevo exija y `prune_obsolete` retira los modelos que ya no se fijan (`setup.rs:195-204`, `:556-559`).
 - La desinstalación opera sobre el recibo (`uninstall.rs:22-26`) y solo quita el bloque de perfil si el final del archivo coincide exactamente con lo que se añadió (`path_unix.rs:162-189`). Si el usuario editó dentro o después del bloque, no lo toca; un perfil creado por el instalador queda vacío, no borrado.
-- Abiertos: S3-01, S2-05, S2-06a, S2-06b, S1-07, S1-16.
+- Abiertos: S3-01, S2-06a, S2-06b, S1-16.
 
 **7. Calidad y cobertura de pruebas.** [LISTO] en disciplina, no en alcance:
 - `tests/test_classes.rs` prohíbe tres patrones concretos de omisión silenciosa en las fuentes Rust: el aviso `skip:` por stderr, `#[ignore]` sin «requiere» y `return` injustificado en puertas `require_*` (`:14-20`, `:306-336`); no detecta otras formas de omitir una prueba.
@@ -113,7 +113,7 @@ Alcance y límites: la investigación fue de solo lectura, sin ejecutar `cargo`,
 - Los flags de `self` coinciden con `clap` (`docs/CLI/commands/SELF.md:17-19`, `src/main.rs:1043-1090`); de `cleanup` (`docs/CLI/commands/CLEANUP.md:18-21`) solo se compararon `--all` y `--dry-run` (`src/main.rs:1009-1021`).
 - `docs/GOAL.md` declara sus criterios pendientes con honestidad.
 - Existen plantillas de issue, `SECURITY.md` y `CONTRIBUTING.md`.
-- Abiertos: S1-02, S1-14, S1-15, S0-01. Contraste exhaustivo con `clap` pendiente.
+- Abiertos: S1-14, S0-01. Contraste exhaustivo con `clap` pendiente.
 
 **9. Licencias y cumplimiento.** [LISTO] con reservas:
 - `LICENSE` (MPL-2.0) y `NOTICE` son coherentes.
@@ -130,7 +130,7 @@ Alcance y límites: la investigación fue de solo lectura, sin ejecutar `cargo`,
 - SHA-256 verificado para ONNX Runtime, FFmpeg, qwen-tts-engine y las fuentes de FFmpeg (`package.rs:448-458`, `:834`, `:1086`, `:1132`, `:348`); un bundle en caché con marcador igual al pin se reutiliza sin volver a hashearse (`:501`, `:859`, `:878`).
 - Humo post-build por plataforma (`config.yml:850-879`, `:1309-1338`) y portabilidad en glibc 2.28 solo en Linux (`:1680-1754`); los humos de sandbox usan `--no-setup --no-modify-path`, así que no ejercitan modelos ni síntesis.
 - `publish-release` exige los 13 jobs previos (`config.yml:2092-2105`).
-- Abiertos: S2-03, S2-10, S2-11, S1-09, S1-10, S1-11.
+- Abiertos: S2-03, S2-10, S2-11, S1-10, S1-11.
 
 ## Hallazgos por severidad
 
@@ -210,16 +210,16 @@ Alcance y límites: la investigación fue de solo lectura, sin ejecutar `cargo`,
 #### S2-04 — Salidas con código 101 y errores de `clap` fuera del contrato
 - **Categoría**: Fiabilidad
 - **Área/plataforma**: CLI; todas (argumentos no UTF-8, variables de entorno no UTF-8 y errores de `clap`) y Windows (stdout cerrado)
-- **Evidencia**: `src/main.rs:1487-1489` (`std::env::args()` antes de que `clap` vea los argumentos), `src/main.rs:1431` (`restore_sigpipe_default`, `cfg(unix)`) y `tests/cli_golden.rs:10007-10009` (su prueba, también solo Unix; el comentario de regresión está en `:9990-10005`), `crates/avi-core/src/json_emitter.rs:191-193` y `crates/avi-term/src/line.rs:118` (`println!`), residuales `src/main.rs:804`, `:1399`, `:6917` (`daemon_client`) y `crates/avi-core/src/json_emitter.rs:54`. Errores de `clap`: `src/main.rs:789-806` (el conjunto `mapped` excluye `TooFewValues`, `InvalidUtf8`, `Io` y `Format`) y `:875` (`unreachable!`).
+- **Evidencia**: el pre-análisis de `--json` se hacía con `std::env::args()`, que hace pánico al iterar si un argumento no es Unicode válido; el sumidero de stdout era `println!` directo, con un `expect` en el emisor de envelopes y una restauración de `SIGPIPE` solo en Unix; quedaban un `expect` al instalar el handler de Ctrl+C y otro al construir el cliente HTTP del daemon. El conjunto de `ErrorKind` mapeados excluía `TooFewValues`, `InvalidUtf8`, `Io` y `Format`, y el resto caía en un `unreachable!`.
 - **Confianza**: Alta para `env::args()` y para los errores de `clap` sin mapear; Media para el pánico con stdout cerrado en Windows (hecho en el código, no ejecutado).
-- **Causa**: no hay un punto único de lectura de argumentos ni de escritura a stdout, y cada sitio asume por su cuenta que la entrada es UTF-8 y que stdout acepta escrituras. `env::args()` hace pánico al iterar si cualquier argumento no es Unicode válido, y el resto del programa sí usa `args_os` (`src/main.rs:1604`, `:1639`). En Windows los `println!` y `emit_raw_json_with` hacen pánico ante un EPIPE, porque `restore_sigpipe_default` es `cfg(unix)`. Corregir solo `json_hint` no basta: el argumento no UTF-8 llegaría entonces a `clap`, que lo rechaza con `ErrorKind::InvalidUtf8`, un tipo fuera de `mapped`, y la salida sería texto de `clap` en inglés y sin envelope (inferencia por la semántica de `clap`, no ejecutada). Hoy ningún argumento declara `num_args(2..)` (sin coincidencias en `src/main.rs`), así que `TooFewValues` sigue latente.
+- **Causa**: no hay un punto único de lectura de argumentos ni de escritura a stdout, y cada sitio asume por su cuenta que la entrada es UTF-8 y que stdout acepta escrituras. Corregir solo el pre-análisis no basta: el argumento no UTF-8 llegaría a `clap`, que lo rechaza con `ErrorKind::InvalidUtf8`, un tipo fuera del conjunto mapeado, y la salida sería texto de `clap` sin envelope.
 - **Impacto**: el caso de uso central son integradores por subproceso. `speech transcribe --audio "caf\xe9.wav" --json` en Linux, o `voice list | Select-Object -First 1` en PowerShell, salen con 101, sin envelope y con mensaje de pánico en inglés. 101 no figura en `crates/avi-core/src/exit_codes.rs`.
 - **Corrección(es) propuesta(s)**: una única corrección estructural.
   1. Calcular `json_hint` con `args_os()` (un argumento no UTF-8 no puede ser `--json`).
-  2. Crear un único sumidero de stdout fallible en `avi-term` y enrutar por él todos los `println!` de `src/main.rs` (26 en total), `line.rs:118`, `json_emitter.rs:191-193` y `err.print()` (`:804`). Ante cualquier error de escritura (también `ERROR_NO_DATA` en Windows, no solo `BrokenPipe`) termina por `scratch::terminate` con `io_error` (código 1, ya existente y sin reason ni código nuevos) y un aviso por stderr; no hay envelope posible porque stdout está muerto. Ignorar los errores de escritura de los `eprintln!`, siguiendo el patrón de `avi_term::line::write_err`.
+  2. Crear un único sumidero de stdout fallible en `avi-term` y enrutar por él todos los `println!` de producción (17 en `src/main.rs`, más los de `avi-daemon` y `denoise`) y el emisor de envelopes. Ante cualquier error de escritura (también `ERROR_NO_DATA` en Windows, no solo `BrokenPipe`) termina por `scratch::terminate` con `io_error` (código 1, ya existente y sin reason ni código nuevos) y un aviso por stderr; no hay envelope posible porque stdout está muerto. Ignorar los errores de escritura de los `eprintln!`, siguiendo el patrón de `avi_term::line::write_err`.
   3. Hacer fallible `daemon_client` y devolver un error tipado en `ctrlc::set_handler`, en lugar de `expect`.
-  4. Devolver error ante `NotUnicode` en `relocated_dir` (`crates/avi-shared/src/paths.rs:25-30`), con el precedente de `crates/avi-audio/src/lib.rs:28`, `src/main.rs:2343` y `:5458`.
-  5. En `render_clap_error`, mensajes en español para `InvalidUtf8` y `TooFewValues` y una rama por defecto, acotada a tipos de error, que sustituya al `unreachable!` de `:875` sin capturar `DisplayHelp` ni `DisplayVersion`.
+  4. Devolver error ante un valor no Unicode en las variables de entorno de ruta, dirección o URL, validadas una sola vez al arrancar.
+  5. En `render_clap_error`, una función pura que dé `reason` y texto en español para cada `ErrorKind`, con `io_error` para `Io` y una rama final obligada por `#[non_exhaustive]`, que sustituya al `unreachable!` sin capturar `DisplayHelp` ni `DisplayVersion`.
   - Sin alternativas viables: salir en silencio ante stdout cerrado degradaría en silencio.
 - **Comprobaciones**: instancias hermanas confirmadas por lectura. Escrituras a stderr con `eprintln!` en `src/main.rs:924` y `crates/avi-lifecycle/src/setup.rs:561`. Variables de entorno no UTF-8 convertidas en ausentes con `.ok()` o `unwrap_or_default` en `crates/avi-lifecycle/src/doctor.rs:80`, `install.rs:174-176`, `daemon_stop.rs:137` y `:161`, y `update_resolve.rs:117`. Decisión oculta: ninguna, porque `usage_error` (código 2) e `io_error` (código 1) ya existen en el contrato.
 - **Decisión requerida**: No
@@ -244,12 +244,12 @@ Alcance y límites: la investigación fue de solo lectura, sin ejecutar `cargo`,
 #### S2-06a — Los fallos de descarga se clasifican por descarte y salen como `network_error`
 - **Categoría**: Fiabilidad
 - **Área/plataforma**: `setup`, `self install`, `self update`
-- **Evidencia**: `crates/avi-lifecycle/src/setup.rs:315-322` (`map_download_failure` solo distingue el rechazo del Hub de todo lo demás), `:326-331` (`retry_advice` repite el descarte en su brazo `_ =>`), `crates/avi-store/src/lib.rs:1087-1104` (`is_download_rejected`), `:1420` (`bail!` de snapshot incompleto), `:1429-1439` y `:1513` (hash que no coincide), `crates/avi-core/src/exit_codes.rs:28-29` (`network_error` es solo fallo de transporte o del servidor), `docs/CLI/CONTRACT.md:547` (`checksum_mismatch` tiene variante propia) y `:736`, `:739` y `:808` (documentan `io_error` para `setup`, `self install` y `self update`).
+- **Evidencia**: `map_download_failure` solo distinguía el rechazo del Hub de todo lo demás, y `retry_advice` repetía el descarte en su brazo por defecto; el clasificador de `avi-store` era un `is_download_rejected` binario, el snapshot incompleto y el hash distinto salían por `bail!` sin tipo, y el contrato ya reservaba `network_error` al transporte y documentaba `io_error` y `checksum_mismatch` para estos casos.
 - **Confianza**: Alta, salvo el brazo de xet (Media).
 - **Causa**: clasificación por descarte. Todo error que no sea un rechazo del Hub sale como `network_error` con el consejo «reintentar puede resolverlo», aunque el contrato ya reserva ese `reason` al transporte y documenta `io_error` y `checksum_mismatch` para estos casos. El código incumple el contrato existente.
 - **Impacto**: un disco lleno, un permiso denegado o un hash distinto durante `setup` produce «comprueba tu conexión» (código 20), y un integrador que hace backoff por ese código reintenta algo que los reintentos no arreglan.
-- **Corrección(es) propuesta(s)**: errores tipados en `avi-store`, con el patrón de `avi_tts::ModelMissing` (se recupera con `downcast_ref`), y mapeo positivo en `map_download_failure` y en `retry_advice`: un hash distinto sale como `checksum_mismatch` (21), un fallo de E/S como `io_error` (1) y `network_error` queda solo para el transporte. Precondición: comprobar si el error de disco dentro de xet es accesible recorriendo `source()`, porque `vendor/hf-hub-1.0.0/src/error.rs:309-317` lo envuelve en un `Box<dyn Error>` (hipótesis, no verificada). Si no lo es, ese brazo queda fuera de esta corrección y se difiere a una decisión. Si S2-06c elige un reason distinto de `io_error`, esta parte lo adopta. Pruebas: E/S y permiso denegado → `io_error`; transporte → `network_error`; hash → `checksum_mismatch`; E/S en la extracción de `self update` → `io_error`.
-- **Comprobaciones**: instancias hermanas: errores de E/S de la extracción de `self update` informados como `bundle_invalid` (`crates/avi-lifecycle/src/update_fetch.rs:219-221`, `:546-548`, `:602-604`); fallo al resolver la raíz de modelos informado como `setup_failed` (`crates/avi-lifecycle/src/install.rs:1105-1109`); `direct_tts_engine` convierte cualquier error en `model_missing` (`src/main.rs:124-127`); el brazo final `synthesis_failed` de `synthesis_cli_error` (`src/main.rs:107-117`). Decisión oculta: ninguna en esta parte, porque `io_error` ya está documentado.
+- **Corrección(es) propuesta(s)**: errores tipados en `avi-store`, con el patrón de `avi_tts::ModelMissing` (se recupera con `downcast_ref`), y mapeo positivo en `map_download_failure` y en `retry_advice`: un hash distinto sale como `checksum_mismatch` (21), un fallo de E/S como `io_error` (1) y `network_error` queda solo para el transporte. Precondición: comprobar si el error de disco dentro de xet es accesible recorriendo `source()`, porque `hf-hub` lo envuelve en un `Box<dyn Error>` (hipótesis, no verificada). Si no lo es, ese brazo queda fuera de esta corrección y se difiere a una decisión. Pruebas: E/S y permiso denegado → `io_error`; transporte → `network_error`; hash → `checksum_mismatch`; E/S en la extracción de `self update` → `io_error`.
+- **Comprobaciones**: instancias hermanas: errores de E/S de la extracción de `self update` informados como `bundle_invalid`; fallo al resolver la raíz de modelos informado como `setup_failed`; `direct_tts_engine` convierte cualquier error en `model_missing`; el brazo final `synthesis_failed` de `synthesis_cli_error` (otro contrato, no la clasificación de descargas). Decisión oculta: ninguna en esta parte, porque `io_error` ya está documentado.
 - **Decisión requerida**: No
 - **Prioridad**: P1
 
@@ -406,12 +406,12 @@ Alcance y límites: la investigación fue de solo lectura, sin ejecutar `cargo`,
 #### S1-04a — La sonda del daemon acepta cualquier respuesta 2xx
 - **Categoría**: Fiabilidad
 - **Área/plataforma**: daemon
-- **Evidencia**: `crates/avi-lifecycle/src/daemon_stop.rs:671-679` (`probe`), `:739-740` (una sola lectura de 1024 bytes), `:746-752` (`status_is_success` acepta cualquier 2xx), `:301-309` (`stop` envía `POST /shutdown` si la sonda responde) y `crates/avi-daemon/src/lib.rs:2562-2565` (`stamp_schema_version` estampa `x-schema-version` en toda respuesta).
+- **Evidencia**: `probe` aceptaba cualquier 2xx a partir de una única lectura de 1024 bytes, `stop` enviaba `POST /shutdown` en cuanto la sonda respondía, y el daemon ya estampaba `x-schema-version` en toda respuesta.
 - **Confianza**: Media. Son hechos del código; el escenario es hipotético.
 - **Causa**: la sonda lee la línea de estado de una única lectura y no comprueba la identidad del servicio.
 - **Impacto**: otro servicio local en el puerto 8765 que responda 200 en `/health` bloquea `daemon start`, `cleanup` y `uninstall` con `daemon_stop_failed` y recibe un `POST /shutdown`.
 - **Corrección(es) propuesta(s)**: exigir la presencia de `x-schema-version` y leer hasta el final de las cabeceras con un tope de tamaño, en lugar de una única lectura. No exigir igualdad con `DAEMON_SCHEMA_VERSION`: `stop`, `cleanup` y `update` deben detectar también un daemon de una versión anterior. Pruebas: 200 sin la cabecera → falso; con ella → verdadero; cabecera repartida entre segmentos TCP → verdadero; `stop` no envía `POST /shutdown` a un servicio sin la cabecera.
-- **Comprobaciones**: instancias hermanas: `daemon status` (`src/main.rs:5121-5127`) y `fetch_warm_label` (`:6793-6808`) tampoco validan la cabecera, y la sonda del motor residente de `avi-tts` acepta 2xx (`crates/avi-tts/src/lib.rs:1593`; es un hijo propio). Decisión oculta: ninguna.
+- **Comprobaciones**: instancias hermanas: `daemon status` y `fetch_warm_label` tampoco validaban la cabecera (ambos van precedidos de la sonda, que ahora la exige), y la sonda del motor residente de `avi-tts` acepta 2xx (es un hijo propio). Decisión oculta: ninguna.
 - **Decisión requerida**: No
 - **Prioridad**: P3
 
@@ -659,14 +659,14 @@ Alcance y límites: la investigación fue de solo lectura, sin ejecutar `cargo`,
 
 - **Fase 1: puerta de release (P0).** S3-01. Es el único hallazgo que impide recomendar la publicación, y exige decisiones (archivos por shell, sintaxis de fish y tratamiento de un fallo parcial).
 - **Fase 2: robustez del contrato y de la publicación (P1).**
-  - Sin decisión, de corrección mecánica: S2-04 (salidas 101 y errores de `clap`), S2-05 (plazo de descarga de `self update`) y S2-06a (clasificación positiva de los fallos de descarga).
+  - Sin decisión, de corrección mecánica: S2-06a (clasificación positiva de los fallos de descarga), pendiente solo del brazo de xet.
   - Con decisión: S2-03 (orden de la verificación de los 13 assets), y S2-01 y S2-02 (ampliar la CI). Estas dos son decisiones de coste y conviene tomarlas antes del siguiente tag.
 - **Fase 3: modelos, seguridad y cumplimiento (P2).**
   - S2-08 primero: su decisión condiciona S1-03, S1-06, el umbral de S2-06b y la vía de reparación de S2-07. Después S2-07, S2-06b y S2-06c.
   - Seguridad y cadena de suministro: S2-09, S2-10 y S2-11.
-  - Cumplimiento y gobernanza: S1-02 (mecánico) y S1-12.
+  - Cumplimiento y gobernanza: S1-12.
 - **Fase 4: deuda residual (P3).**
-  - Mecánicos de bajo esfuerzo: S1-04a, S1-05, S1-07, S1-09 y S1-15, y S1-03 una vez decidida S2-08.
+  - Mecánicos de bajo esfuerzo: S1-03 una vez decidida S2-08.
   - Con decisión: S1-01, S1-04b, S1-04c, S1-04d, S1-06, S1-08, S1-10, S1-11, S1-13, S1-14, S1-16, S0-01 y S0-02.
 
 ## Puerta de release
@@ -687,9 +687,8 @@ Hallazgos ya probados por lectura de código cuyo efecto en ejecución se confir
 
 - **S2-01 y S2-02**: la primera ejecución de la suite Rust en macOS y en Windows, y con `--features full`, confirmará si hay ramas rotas que hoy solo el corte local ve (en Windows) o que ningún entorno ve (en macOS).
 - **S2-03**: una comprobación `release-assets` sobre el Release publicado confirmará el conjunto exacto de 13 assets.
-- **S2-05**: una descarga de `self update` sobre una red limitada confirmará el efecto del plazo total.
 - **S3-01**: un humo en macOS que ejecute el instalador y abra una shell zsh nueva confirmará que el comando queda en el `PATH`.
-- **S2-06a**: una prueba con un error de disco dentro de la descarga por xet confirmará si su causa es accesible recorriendo `source()`.
+- **S2-06a**: una prueba con un error de disco dentro de la descarga por xet confirmará si su causa es accesible recorriendo `source()`; el brazo de xet es lo único que queda abierto.
 
 Hipótesis sin comprobar que no se promueven a hallazgo:
 

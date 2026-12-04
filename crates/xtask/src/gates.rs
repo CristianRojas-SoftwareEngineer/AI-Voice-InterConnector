@@ -48,7 +48,7 @@ pub(crate) fn check_code_quality_gate() -> Result<()> {
         );
     }
     let clippy_status = std::process::Command::new("cargo")
-        .args(["clippy", "--all-targets", "--", "-D", "warnings"])
+        .args(["clippy", "--all-targets", "--locked", "--", "-D", "warnings"])
         .status()?;
     if !clippy_status.success() {
         anyhow::bail!(
@@ -63,7 +63,7 @@ pub(crate) fn check_code_quality_gate() -> Result<()> {
 /// de resolución de cargo.
 fn cargo_target_dir() -> Result<PathBuf> {
     let out = std::process::Command::new("cargo")
-        .args(["metadata", "--format-version", "1", "--no-deps"])
+        .args(["metadata", "--format-version", "1", "--no-deps", "--locked"])
         .output()
         .map_err(|e| anyhow!("no se pudo invocar cargo metadata: {}", e))?;
     if !out.status.success() {
@@ -130,8 +130,8 @@ pub(crate) fn check_resource_tests_gate() -> Result<()> {
 /// necesitan modelos, motor ni FFmpeg. `nextest` las ejecuta en paralelo, y esa
 /// concurrencia no agota ningún presupuesto de síntesis porque ninguna prueba de
 /// esta fase sintetiza voz.
-pub(crate) fn ordinary_harness_args() -> [&'static str; 5] {
-    ["nextest", "run", "--workspace", "--features", "full"]
+pub(crate) fn ordinary_harness_args() -> [&'static str; 6] {
+    ["nextest", "run", "--workspace", "--features", "full", "--locked"]
 }
 
 /// Programa y argumentos de la segunda fase: solo las pruebas ignoradas, con
@@ -139,12 +139,13 @@ pub(crate) fn ordinary_harness_args() -> [&'static str; 5] {
 /// ordinaria: estas pruebas comparten el motor y, en paralelo, agotan el
 /// presupuesto de síntesis. `nextest` lanza un proceso por prueba y cada uno
 /// vuelve a arrancar el motor, así que en esta fase cuesta un 8 % más.
-pub(crate) fn resource_harness_args() -> [&'static str; 8] {
+pub(crate) fn resource_harness_args() -> [&'static str; 9] {
     [
         "test",
         "--workspace",
         "--features",
         "full",
+        "--locked",
         "--",
         "--ignored",
         "--test-threads",
@@ -199,7 +200,7 @@ mod tests {
     fn resource_gate_ordinary_phase_uses_nextest_with_full_features() {
         assert_eq!(
             ordinary_harness_args().to_vec(),
-            vec!["nextest", "run", "--workspace", "--features", "full"]
+            vec!["nextest", "run", "--workspace", "--features", "full", "--locked"]
         );
         assert!(
             !resource_harness_args().contains(&"--run-ignored"),
@@ -219,6 +220,7 @@ mod tests {
                 "--workspace",
                 "--features",
                 "full",
+                "--locked",
                 "--",
                 "--ignored",
                 "--test-threads",
@@ -309,5 +311,51 @@ mod tests {
                 .expect("debe tener nombre"),
             std::ffi::OsStr::new("debug")
         );
+    }
+
+    /// Todo `cargo` de `xtask` que resuelve dependencias lleva `--locked`: ante un
+    /// `Cargo.lock` inconsistente, Cargo lo reescribiría en vez de fallar. La
+    /// prueba recorre las invocaciones y falla si una nueva omite el flag, en
+    /// lugar de añadirlo a un solo sitio.
+    #[test]
+    fn every_cargo_invocation_that_resolves_dependencies_is_locked() {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let mut checked = 0usize;
+        for entry in std::fs::read_dir(&dir).expect("se lee el directorio de xtask") {
+            let path = entry.expect("se lee la entrada").path();
+            if path.extension().and_then(|e| e.to_str()) != Some("rs") {
+                continue;
+            }
+            let text = std::fs::read_to_string(&path).expect("se lee el fuente");
+            for (index, line) in text.lines().enumerate() {
+                if !line.contains("Command::new(\"cargo\")") {
+                    continue;
+                }
+                checked += 1;
+                let window: String = text
+                    .lines()
+                    .skip(index)
+                    .take(12)
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                // `cargo nextest --version` solo consulta el arnés instalado: no
+                // resuelve dependencias y no necesita `--locked`.
+                let resolves = [
+                    "build", "clippy", "nextest\", \"run", "test\", \"--workspace", "metadata",
+                    "fetch",
+                ]
+                .iter()
+                .any(|sub| window.contains(sub));
+                if resolves {
+                    assert!(
+                        window.contains("\"--locked\""),
+                        "{}:{} invoca cargo sin --locked: {window}",
+                        path.display(),
+                        index + 1
+                    );
+                }
+            }
+        }
+        assert!(checked > 0, "debe haber invocaciones de cargo que revisar");
     }
 }

@@ -18,15 +18,59 @@ use std::path::{Path, PathBuf};
 /// enlace, nombre del bloqueo y nombre del ejecutable. Fuente única.
 pub const APP_NAME: &str = "ai-voice-interconnector";
 
+/// Nombre de la cabecera con la que el daemon estampa la versión de su protocolo
+/// en toda respuesta. Fuente única: la usa el daemon al responder y el cliente
+/// al comprobar la identidad del servicio.
+pub const DAEMON_SCHEMA_HEADER: &str = "x-schema-version";
+
 /// Valor de una variable de entorno de reubicación, ignorando el vacío.
 ///
 /// Además de permitir ubicaciones personalizadas es lo que hace posibles las
 /// pruebas aisladas: en Windows las Known Folders ignoran `LOCALAPPDATA`.
 fn relocated_dir(var: &str) -> Option<PathBuf> {
-    std::env::var(var)
-        .ok()
-        .filter(|v| !v.trim().is_empty())
+    std::env::var_os(var)
+        .filter(|v| !v.to_string_lossy().trim().is_empty())
         .map(PathBuf::from)
+}
+
+/// Variables de entorno que nombran una ruta, una dirección o una URL de
+/// destino. Un valor con bytes que no son UTF-8 no se puede interpretar, así que
+/// el arranque lo rechaza en un único punto en vez de ignorarlo en silencio.
+const UNICODE_ENV_VARS: &[&str] = &[
+    "AVI_DATA_DIR",
+    "AVI_INSTALL_DIR",
+    "AVI_BIN_DIR",
+    "AVI_CACHE_DIR",
+    "XDG_CACHE_HOME",
+    "LOCALAPPDATA",
+    "HF_HUB_CACHE",
+    "HF_HOME",
+    "HF_XET_CACHE",
+    "ZDOTDIR",
+    "AVI_DAEMON_PORT",
+    "AVI_DOWNLOAD_BASE_URL",
+];
+
+/// Rechaza un valor de entorno de ruta, dirección o URL que no sea UTF-8.
+///
+/// Se llama una vez al arrancar: devolver un error aquí evita que decenas de
+/// funciones infalibles tengan que volverse fallibles, y evita que un valor
+/// ilegible se confunda con una variable ausente (lo que haría caer
+/// `AVI_DATA_DIR` en la ruta por defecto). `PATH`, `SHELL`, `TERM`, `NO_COLOR`,
+/// `RUST_LOG` y las variables de presentación quedan fuera a propósito: no
+/// nombran un destino y su valor lo interpretan las herramientas del sistema.
+pub fn ensure_unicode_environment() -> io::Result<()> {
+    for var in UNICODE_ENV_VARS {
+        if let Some(value) = std::env::var_os(var) {
+            if value.to_str().is_none() {
+                return Err(unresolved(
+                    &format!("la variable de entorno {var}"),
+                    "defínela con un valor UTF-8 válido",
+                ));
+            }
+        }
+    }
+    Ok(())
 }
 
 /// Error de una ruta que no se puede resolver: nombra qué falta y qué
@@ -620,6 +664,12 @@ mod tests {
         "HOME",
         "XDG_DATA_HOME",
         "XDG_CACHE_HOME",
+        "AVI_INSTALL_DIR",
+        "AVI_BIN_DIR",
+        "HF_XET_CACHE",
+        "ZDOTDIR",
+        "AVI_DAEMON_PORT",
+        "AVI_DOWNLOAD_BASE_URL",
     ];
 
     /// Aísla el entorno en `base` y lo restaura al soltarse. Toma el cerrojo.
@@ -705,6 +755,38 @@ mod tests {
     const CACHE: usize = DATA + 1;
     const MODELS: usize = DATA + 2;
     const SCRATCH: usize = DATA + 3;
+
+    /// Un valor no UTF-8 en cualquiera de las variables de ruta, dirección o
+    /// URL hace fallar la validación del arranque, y el error nombra la
+    /// variable. Sin ese valor la validación pasa.
+    #[test]
+    fn unicode_environment_rejects_a_non_utf8_variable() {
+        let base = std::env::temp_dir().join("avi-paths-unicode");
+        let _env = EnvSandbox::new(&base);
+
+        #[cfg(unix)]
+        let bad = {
+            use std::os::unix::ffi::OsStringExt;
+            std::ffi::OsString::from_vec(vec![0xFF, 0xFE])
+        };
+        #[cfg(windows)]
+        let bad = {
+            use std::os::windows::ffi::OsStringExt;
+            std::ffi::OsString::from_wide(&[0xD800])
+        };
+
+        for var in UNICODE_ENV_VARS {
+            std::env::set_var(var, &bad);
+            let err = ensure_unicode_environment()
+                .expect_err("un valor no UTF-8 debe rechazarse");
+            assert!(
+                err.to_string().contains(var),
+                "el error debe nombrar {var}: {err}"
+            );
+            std::env::remove_var(var);
+        }
+        ensure_unicode_environment().expect("sin valores no UTF-8 la validación pasa");
+    }
 
     /// El árbol por defecto fija contenedor raíz (solo Windows), hoja de datos,
     /// contenedor de caché y sus hojas `models` y `tmp`; el programa no figura.

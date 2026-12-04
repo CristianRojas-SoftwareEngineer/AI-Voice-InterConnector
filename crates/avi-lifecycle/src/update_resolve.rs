@@ -11,7 +11,8 @@
 //! descargar nada. La comparación reutiliza `compare_versions` de `install` (sin
 //! crate `semver`), y la última estable se obtiene siguiendo la redirección de
 //! `releases/latest`, con la API REST solo como respaldo. El cliente HTTP es el
-//! mismo que usa la descarga (`update_fetch::http_client`).
+//! de resolución (`update_fetch::http_client`), con plazo total corto: sus
+//! respuestas son cabeceras y un JSON pequeño.
 //!
 //! Nada de este módulo escribe en disco: `--check` devuelve estos mismos datos y
 //! es `self update` quien decide no crear el staging.
@@ -114,9 +115,8 @@ pub fn resolve(request: &ResolveRequest, latest: &str) -> Result<Resolution, Lif
 /// Base de descarga de releases: `AVI_DOWNLOAD_BASE_URL` si está definida, y si
 /// no el GitHub del producto.
 pub fn download_base_url() -> String {
-    let trimmed = std::env::var(DOWNLOAD_BASE_ENV)
-        .ok()
-        .map(|base| base.trim().trim_end_matches('/').to_string())
+    let trimmed = std::env::var_os(DOWNLOAD_BASE_ENV)
+        .map(|base| base.to_string_lossy().trim().trim_end_matches('/').to_string())
         .filter(|base| !base.is_empty());
     trimmed.unwrap_or_else(|| format!("https://github.com/{GITHUB_REPO}"))
 }

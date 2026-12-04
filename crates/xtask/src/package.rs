@@ -1290,6 +1290,7 @@ fn build_args(cargo_args: &[String]) -> Vec<String> {
         "ai-voice-interconnector",
         "--features",
         "full",
+        "--locked",
     ]
     .map(String::from)
     .to_vec();
@@ -1832,7 +1833,8 @@ mod tests {
     }
 
     /// La compilación es release con todos los features, acotada al paquete del
-    /// producto, y reenvía al final los argumentos tras `--`.
+    /// producto, con `--locked` para no reescribir `Cargo.lock`, y reenvía al
+    /// final los argumentos tras `--`.
     #[test]
     fn build_args_target_product_and_forward_extras() {
         let base = [
@@ -1842,6 +1844,7 @@ mod tests {
             "ai-voice-interconnector",
             "--features",
             "full",
+            "--locked",
         ];
         assert_eq!(build_args(&[]), base);
         let extras = ["--verbose".to_string(), "--timings".to_string()];

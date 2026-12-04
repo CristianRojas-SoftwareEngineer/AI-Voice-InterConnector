@@ -7,6 +7,7 @@ y el proyecto adhiere a [Versionado Semántico](https://semver.org/lang/es/).
 
 ## Tabla de contenidos
 
+- [No publicado](#no-publicado)
 - [0.51.0 — 2026-12-02](#0510--2026-12-02)
 - [0.50.0 — 2026-11-30](#0500--2026-11-30)
 - [0.49.0 — 2026-11-30](#0490--2026-11-30)
@@ -145,6 +146,39 @@ y el proyecto adhiere a [Versionado Semántico](https://semver.org/lang/es/).
 - [0.2.0 — 2026-07-08](#020--2026-07-08)
 - [0.1.1 — 2026-07-07](#011--2026-07-07)
 - [0.1.0 — 2026-07-03](#010--2026-07-03)
+
+## [No publicado]
+
+### Cambios incompatibles
+
+- Un argumento que no es UTF-8 válido deja de terminar en pánico (exit 101) y sale con `usage_error` (2) y un único envelope; con `--json` el pre-análisis se hace con `args_os()` comparando bytes. Los tipos de `clap` `InvalidUtf8`, `TooFewValues` y `Io` entran en el contrato: el primero y el tercero con `usage_error`/`io_error` según su `ErrorKind`.
+- Un fallo de escritura a stdout sale con `io_error` (1) y un aviso por stderr en los tres sistemas operativos, en vez de terminar en pánico o morir por señal en Unix: `voice list | head -1` ya no muere en silencio.
+- Los fallos de descarga se clasifican de forma positiva: el rechazo del Hub sale como `model_unavailable`, un hash distinto como `checksum_mismatch` (21), un fallo de E/S como `io_error` (1), el transporte como `network_error` (20) y el residuo como `download_failed` (1), que es un `reason` nuevo. `network_error` queda reservado al transporte o al servidor.
+- Una variable de entorno de ruta, dirección o URL de destino con bytes no UTF-8 deja de ignorarse y sale con `usage_error` (2), nombrando la variable.
+- La extracción del bundle de `self update` informa un fallo de E/S como `io_error` (1); `bundle_invalid` (15) queda solo para un fallo de formato.
+- La sonda del daemon exige la cabecera `x-schema-version` además de un 2xx, así que un servicio ajeno en el puerto ya no bloquea `daemon start`, `cleanup` ni `uninstall`, ni recibe el `POST /shutdown`. No se exige igualdad de versión, para seguir deteniendo un daemon anterior.
+- `install.sh` aborta con `staging_not_executable` (1) antes de descargar el bundle cuando el staging no permite ejecutar ficheros, nombrando el directorio y `TMPDIR`.
+
+### Corregido
+
+- La descarga de `self update` ya no tiene un plazo total de 30 s sobre un bundle de 150-320 MB: el cliente de descarga acota la conexión y el silencio entre lecturas, y solo la resolución de la versión conserva un plazo total.
+- `save` de una locución deja siempre el par WAV y sidecar anterior o un WAV sin sidecar: todo lo fallible se prepara en temporales y se publica el WAV antes que el sidecar.
+- `xtask` y la CI llevan `--locked` en todo `cargo` que resuelve dependencias, y una prueba lo impide en invocaciones nuevas.
+
+### Cambiado
+
+- La validación E2E del README declara qué está validado y qué depende de feedback de usuarios.
+
+### Documentación
+
+- `docs/CLI/CONTRACT.md`, `USAGE.md` y las páginas por comando describen el contrato corregido.
+- El informe de preparación para release pasa a `Resuelto` en los hallazgos corregidos.
+
+### Interno
+
+- `xtask release-assets` verifica los trece assets del Release por nombre.
+- El gate de lenguaje cubre los scripts y `tiene_yes` se corrigió.
+- Las pruebas E2E toleran el envelope de `uninstall` y confirman `speech remove`.
 
 ## [0.51.0] — 2026-12-02
 

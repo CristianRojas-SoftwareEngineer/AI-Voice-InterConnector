@@ -22,6 +22,7 @@ avi-audio = { path = "../avi-audio" }
 avi-core = { path = "../avi-core" }
 avi-process = { path = "../avi-process" }
 avi-shared = { path = "../avi-shared" }
+avi-term = { path = "../avi-term" }
 avi-store = { path = "../avi-store" }
 avi-stt = { path = "../avi-stt" }
 avi-tts = { path = "../avi-tts" }

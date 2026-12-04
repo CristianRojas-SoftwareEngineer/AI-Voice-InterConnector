@@ -291,6 +291,32 @@ EOF
     [ ! -e "$AVI_INSTALL_DIR" ]
 }
 
+@test "un staging sin permiso de ejecucion aborta antes de descargar y nombra TMPDIR" {
+    mock_uname x86_64
+    # `chmod` finge conceder `+x` al fichero de prueba sin tocar sus permisos: el
+    # `chmod 700` del directorio sigue funcionando, así que el fallo es
+    # exactamente el de un staging montado `noexec` y no el de los permisos del
+    # directorio.
+    cat > "$MOCK_BIN/chmod" <<'EOF'
+#!/bin/sh
+case "$*" in
+    *ai-voice-interconnector-install.*.probe) exit 0 ;;
+    *) exec /bin/chmod "$@" ;;
+esac
+EOF
+    /bin/chmod +x "$MOCK_BIN/chmod"
+
+    run sh "$INSTALL_SH" --version 9.9.9 --no-setup --no-modify-path --yes
+
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"[staging_not_executable]"* ]]
+    [[ "$output" == *"TMPDIR"* ]]
+    # No se descargó nada ni se delegó al binario.
+    assert_no_staging_left
+    run ! grep -q "^FILE:" "$SERVER_LOG"
+    [ ! -s "$AVI_FAKE_LOG" ]
+}
+
 @test "el temporal se borra también cuando self install falla" {
     mock_uname x86_64
     if command -v setsid >/dev/null 2>&1; then

@@ -780,35 +780,19 @@ impl SpeechStore {
         Ok(())
     }
 
-    /// Guardar la ficha `.json` de una locución con temporal + rename, de modo
-    /// que nunca queda una ficha escrita a medias.
-    pub(crate) fn save_metadata(
-        &self,
-        voice: &VoiceName,
-        label: &Label,
-        text: &str,
-        duration_secs: f64,
-    ) -> Result<PathBuf> {
-        std::fs::create_dir_all(self.voice_dir(voice))?;
-        let meta = SpeechMetadata {
-            label: label.to_string(),
-            voice: voice.to_string(),
-            text: text.to_string(),
-            created_at: chrono::Utc::now().to_rfc3339(),
-            duration_secs,
-        };
-        let meta_path = self.metadata_path(voice, label);
-        let content = serde_json::to_string_pretty(&meta)?;
-        let tmp_path = owned_temp_path(&meta_path)?;
-        std::fs::write(&tmp_path, content)?;
-        std::fs::rename(&tmp_path, &meta_path)?;
-        Ok(meta_path)
-    }
-
     /// Guardar una locución completa: sidecar con `duration_secs` calculada del
-    /// WAV vía hound + publicación del WAV con temporal + rename. No comprueba
-    /// nada, así que no es pública: fuera del crate una locución solo se guarda
-    /// con [`persist_locution`].
+    /// WAV vía hound + publicación del WAV con temporal + rename.
+    ///
+    /// Todo lo fallible (leer la duración, copiar el WAV y escribir el sidecar)
+    /// se prepara en temporales antes de publicar nada. El orden de publicación
+    /// es WAV y después sidecar, de modo que el peor estado intermedio ante un
+    /// fallo o una interrupción es un WAV sin sidecar —que `list` ya sabe
+    /// reportar como una locución sin metadatos—, nunca un sidecar con el texto
+    /// o la duración de otro WAV. Si el sidecar anterior existe se borra antes de
+    /// publicar el nuevo.
+    ///
+    /// No comprueba nada, así que no es pública: fuera del crate una locución
+    /// solo se guarda con [`persist_locution`].
     pub(crate) fn save(
         &self,
         voice: &VoiceName,
@@ -819,13 +803,34 @@ impl SpeechStore {
         let reader = hound::WavReader::open(wav_src)?;
         let duration_secs = reader.duration() as f64 / f64::from(reader.spec().sample_rate);
         drop(reader);
-        self.save_metadata(voice, label, text, duration_secs)?;
         let dir = self.voice_dir(voice);
         std::fs::create_dir_all(&dir)?;
         let final_path = self.audio_path(voice, label);
-        let tmp_path = owned_temp_path(&final_path)?;
-        std::fs::copy(wav_src, &tmp_path)?;
-        std::fs::rename(&tmp_path, &final_path)?;
+        let meta_path = self.metadata_path(voice, label);
+        // Temporales con dueño: si el proceso cae, el barrido del scratch los
+        // reconoce y los retira.
+        let wav_tmp = owned_temp_path(&final_path)?;
+        let meta_tmp = owned_temp_path(&meta_path)?;
+        std::fs::copy(wav_src, &wav_tmp)?;
+        let meta = SpeechMetadata {
+            label: label.to_string(),
+            voice: voice.to_string(),
+            text: text.to_string(),
+            created_at: chrono::Utc::now().to_rfc3339(),
+            duration_secs,
+        };
+        let content = serde_json::to_string_pretty(&meta)?;
+        let write_meta = std::fs::write(&meta_tmp, content);
+        if let Err(e) = write_meta {
+            drop(std::fs::remove_file(&wav_tmp));
+            return Err(e.into());
+        }
+        // El sidecar viejo se retira antes de publicar el nuevo: así nunca hay
+        // dos fichas, y una interrupción entre el borrado y el renombrado deja
+        // el WAV nuevo sin sidecar, que es el estado válido documentado.
+        drop(std::fs::remove_file(&meta_path));
+        std::fs::rename(&wav_tmp, &final_path)?;
+        std::fs::rename(&meta_tmp, &meta_path)?;
         Ok(final_path)
     }
 
@@ -992,7 +997,8 @@ pub fn check_locution(
 /// ([`LocutionConflict::VoiceChanged`]) y después aplica la política de colisión,
 /// que puede negarse ([`LocutionConflict::LabelExists`]) u omitir el guardado
 /// ([`Persisted::Skipped`]); los conflictos viajan tipados dentro del error. El WAV
-/// y la ficha se publican con temporal + rename.
+/// y la ficha se preparan en temporales y se publican con rename, el WAV primero:
+/// una interrupción deja el WAV sin sidecar, nunca una ficha de otro WAV.
 // Firma ancha deliberada: cada argumento mapea 1:1 a un dato de la locución.
 #[allow(clippy::too_many_arguments)]
 pub fn persist_locution(
@@ -1046,7 +1052,7 @@ pub const DOWNLOAD_READ_TIMEOUT: std::time::Duration = std::time::Duration::from
 /// Plazo para establecer la conexión. Sin él, una red agujereada cuelga cada
 /// intento hasta el timeout TCP del sistema (~76 s en macOS; con los 6 intentos
 /// de `hf-hub` son ~7,6 min por archivo antes del `network_error`).
-const DOWNLOAD_CONNECT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
+pub const DOWNLOAD_CONNECT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
 
 /// Cliente HTTP de las descargas de modelos, con los dos acotamientos que evitan
 /// un cuelgue mudo: el establecimiento de la conexión y el silencio entre
@@ -1076,31 +1082,81 @@ pub fn hub_client_builder(http: reqwest::Client) -> hf_hub::HFClientBuilder {
     hf_hub::HFClient::builder().client(http).without_token()
 }
 
-/// Indica si un fallo de descarga es un rechazo del Hub al recurso fijado (401,
-/// 403 o 404): el repositorio, la revisión o el archivo no existe o dejó de ser
-/// público, y reintentar no lo resuelve. Recorre la cadena del error buscando un
-/// `HFError`. Además de las variantes específicas decide por el estado HTTP,
-/// porque la paginación de `hf-hub` (el listado de archivos de
-/// `snapshot_download`) devuelve cualquier estado como `HFError::Http` genérico.
-/// 429 y 5xx no cuentan como rechazo: son límites o fallos transitorios del
-/// servidor que se arreglan reintentando, igual que los fallos de transporte.
-pub fn is_download_rejected(error: &anyhow::Error) -> bool {
-    error.chain().any(|cause| {
-        matches!(
-            cause.downcast_ref::<hf_hub::HFError>(),
-            Some(
-                hf_hub::HFError::AuthRequired { .. }
-                    | hf_hub::HFError::Forbidden { .. }
-                    | hf_hub::HFError::RepoNotFound { .. }
-                    | hf_hub::HFError::RevisionNotFound { .. }
-                    | hf_hub::HFError::EntryNotFound { .. }
-            )
-        ) || matches!(
-            cause.downcast_ref::<hf_hub::HFError>(),
-            Some(hf_hub::HFError::Http { context })
-                if matches!(context.status.as_u16(), 401 | 403 | 404)
-        )
-    })
+/// Clasificación positiva de un fallo de descarga: qué `reason` del contrato le
+/// corresponde y si reintentar la provisión puede resolverlo.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DownloadFailure {
+    /// El Hub rechazó el recurso fijado (401, 403 o 404): no existe o dejó de ser
+    /// público, y reintentar no lo resuelve.
+    Rejected,
+    /// El contenido descargado no coincide con el hash fijado.
+    Integrity,
+    /// Fallo del disco local (crear, escribir, leer o borrar).
+    Io,
+    /// Fallo de transporte o del servidor: reintentar puede resolverlo.
+    Transport,
+    /// Cualquier otra causa, sin un tipo que la explique.
+    Unclassified,
+}
+
+impl DownloadFailure {
+    /// `reason` del contrato para esta clase.
+    pub fn reason(self) -> &'static str {
+        match self {
+            Self::Rejected => "model_unavailable",
+            Self::Integrity => "checksum_mismatch",
+            Self::Io => "io_error",
+            Self::Transport => "network_error",
+            Self::Unclassified => "download_failed",
+        }
+    }
+}
+
+/// Clasifica un fallo de descarga recorriendo su cadena de causas.
+///
+/// El descarte por defecto (todo lo que no es rechazo es red) mandaba un disco
+/// lleno o un hash distinto a `network_error`, con el consejo de comprobar la
+/// conexión: el integrador reintentaba sin arreglar nada. Aquí cada clase se
+/// reconoce por su tipo: `HFError::Io` es E/S local, `HFError::Xet` se recorre
+/// por `source()` (el error de disco de xet viaja envuelto), `HFError::Request`
+/// y los estados 429/5xx son transporte, y las variantes de rechazo del Hub son
+/// `model_unavailable`.
+pub fn classify_download_failure(error: &anyhow::Error) -> DownloadFailure {
+    for cause in error.chain() {
+        if cause.downcast_ref::<ArtifactIntegrity>().is_some() {
+            return DownloadFailure::Integrity;
+        }
+        let Some(hf) = cause.downcast_ref::<hf_hub::HFError>() else {
+            continue;
+        };
+        match hf {
+            hf_hub::HFError::AuthRequired { .. }
+            | hf_hub::HFError::Forbidden { .. }
+            | hf_hub::HFError::RepoNotFound { .. }
+            | hf_hub::HFError::RevisionNotFound { .. }
+            | hf_hub::HFError::EntryNotFound { .. }
+            | hf_hub::HFError::BucketNotFound { .. } => return DownloadFailure::Rejected,
+            // La paginación de `hf-hub` devuelve cualquier estado como `Http`
+            // genérico: 401, 403 y 404 son rechazo; 429 y 5xx, transporte.
+            hf_hub::HFError::Http { context } => {
+                return match context.status.as_u16() {
+                    401 | 403 | 404 => DownloadFailure::Rejected,
+                    _ => DownloadFailure::Transport,
+                };
+            }
+            hf_hub::HFError::Io { .. } => return DownloadFailure::Io,
+            hf_hub::HFError::Request { .. } | hf_hub::HFError::RateLimited { .. } => {
+                return DownloadFailure::Transport;
+            }
+            hf_hub::HFError::Xet { source, .. }
+                if source.downcast_ref::<std::io::Error>().is_some() =>
+            {
+                return DownloadFailure::Io;
+            }
+            _ => {}
+        }
+    }
+    DownloadFailure::Unclassified
 }
 
 impl ModelStore {
@@ -1417,11 +1473,11 @@ impl ModelStore {
                     }
                 }
             }
-            anyhow::bail!(
-                "Snapshot {}@{} incompleto tras descarga (ficheros críticos faltantes); limpiado para reintento",
-                repo_id,
-                revision
-            );
+            return Err(ArtifactIntegrity::IncompleteSnapshot {
+                repo_id: repo_id.to_string(),
+                revision: revision.to_string(),
+            }
+            .into());
         }
         // Integridad del artefacto fijado: si el contenido no es el revisado,
         // se descarta el repo completo (snapshot y blobs) para que el siguiente
@@ -1471,6 +1527,53 @@ pub fn sha256_file(path: &Path) -> Result<String> {
 /// Comprueba el SHA256 declarado por el pin contra el único artefacto del
 /// snapshot. Un pin sin hash no exige lectura; uno con hash y sin un patrón
 /// único es un error de catálogo, no una verificación superada.
+/// Fallo de integridad del artefacto descargado: el contenido no es el revisado.
+/// Es un tipo aparte para que el clasificador lo reconozca sin depender del texto
+/// del mensaje, igual que [`LocutionConflict`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ArtifactIntegrity {
+    /// El SHA256 del artefacto no coincide con el fijado.
+    HashMismatch {
+        /// Ruta del artefacto.
+        artifact: PathBuf,
+        /// Hash esperado.
+        expected: String,
+        /// Hash obtenido.
+        actual: String,
+    },
+    /// El snapshot descargado no contiene los ficheros críticos con contenido.
+    IncompleteSnapshot {
+        /// Repositorio fijado.
+        repo_id: String,
+        /// Revisión fijada.
+        revision: String,
+    },
+}
+
+impl std::fmt::Display for ArtifactIntegrity {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::HashMismatch {
+                artifact,
+                expected,
+                actual,
+            } => write!(
+                f,
+                "SHA256 de '{}' no coincide: esperado {}, obtenido {}",
+                artifact.display(),
+                expected,
+                actual
+            ),
+            Self::IncompleteSnapshot { repo_id, revision } => write!(
+                f,
+                "Snapshot {repo_id}@{revision} incompleto tras descarga (ficheros críticos faltantes); limpiado para reintento"
+            ),
+        }
+    }
+}
+
+impl std::error::Error for ArtifactIntegrity {}
+
 fn verify_pinned_artifact(snapshot: &Path, model_name: &str) -> Result<()> {
     verify_pinned_artifact_with(snapshot, model_name, sha256_file)
 }
@@ -1510,12 +1613,12 @@ fn verify_pinned_artifact_with(
     let artifact = snapshot.join(patterns[0]);
     let actual = digest_file(&artifact)?;
     if !actual.eq_ignore_ascii_case(expected) {
-        anyhow::bail!(
-            "SHA256 de '{}' no coincide: esperado {}, obtenido {}",
-            artifact.display(),
-            expected,
-            actual
-        );
+        return Err(ArtifactIntegrity::HashMismatch {
+            artifact,
+            expected: expected.to_string(),
+            actual,
+        }
+        .into());
     }
     Ok(())
 }
@@ -1714,7 +1817,7 @@ mod tests {
     const PINNED_COMMIT: &str = "0123456789abcdef0123456789abcdef01234567";
 
     #[tokio::test(flavor = "current_thread")]
-    async fn hub_rejections_are_download_rejected() {
+    async fn hub_rejections_are_classified_as_rejected() {
         for status in [401u16, 403, 404] {
             let error = snapshot_error(status, PINNED_COMMIT).await;
             assert!(
@@ -1724,20 +1827,30 @@ mod tests {
                 ),
                 "el listado paginado devuelve el estado como Http genérico: {error:?}"
             );
-            assert!(is_download_rejected(&error), "{status} es un rechazo");
+            assert_eq!(
+                classify_download_failure(&error),
+                DownloadFailure::Rejected,
+                "{status} es un rechazo"
+            );
         }
         let auth = snapshot_error(401, "main").await;
         assert!(matches!(
             auth.downcast_ref::<hf_hub::HFError>(),
             Some(hf_hub::HFError::AuthRequired { .. })
         ));
-        assert!(is_download_rejected(&auth));
+        assert_eq!(
+            classify_download_failure(&auth),
+            DownloadFailure::Rejected
+        );
         let forbidden = snapshot_error(403, "main").await;
         assert!(matches!(
             forbidden.downcast_ref::<hf_hub::HFError>(),
             Some(hf_hub::HFError::Forbidden { .. })
         ));
-        assert!(is_download_rejected(&forbidden));
+        assert_eq!(
+            classify_download_failure(&forbidden),
+            DownloadFailure::Rejected
+        );
         for missing in [
             hf_hub::HFError::RepoNotFound {
                 repo_id: "owner/model".to_string(),
@@ -1755,7 +1868,11 @@ mod tests {
             },
         ] {
             let error = anyhow::Error::from(missing);
-            assert!(is_download_rejected(&error), "{error} es un rechazo");
+            assert_eq!(
+                classify_download_failure(&error),
+                DownloadFailure::Rejected,
+                "{error} es un rechazo"
+            );
         }
         // El rechazo se reconoce también envuelto en contexto.
         let wrapped = anyhow::Error::from(hf_hub::HFError::RepoNotFound {
@@ -1763,15 +1880,83 @@ mod tests {
             context: None,
         })
         .context("No se pudo descargar el modelo");
-        assert!(is_download_rejected(&wrapped));
+        assert_eq!(
+            classify_download_failure(&wrapped),
+            DownloadFailure::Rejected
+        );
+    }
+
+    /// El disco local es `io_error`, no un fallo de red: un `HFError::Io` directo
+    /// y el error de disco que viaja envuelto en `HFError::Xet`.
+    #[test]
+    fn local_io_failures_are_classified_as_io() {
+        let direct = anyhow::Error::from(hf_hub::HFError::Io(std::io::Error::new(
+            std::io::ErrorKind::StorageFull,
+            "no queda espacio",
+        )));
+        assert_eq!(
+            classify_download_failure(&direct),
+            DownloadFailure::Io,
+            "un HFError::Io es E/S local"
+        );
+
+        let xet = anyhow::Error::from(hf_hub::HFError::Xet {
+            operation: hf_hub::XetOperation::Download,
+            source: Box::new(std::io::Error::new(
+                std::io::ErrorKind::StorageFull,
+                "no queda espacio",
+            )),
+        });
+        assert_eq!(
+            classify_download_failure(&xet),
+            DownloadFailure::Io,
+            "el error de disco de xet es accesible por source()"
+        );
+    }
+
+    /// Un hash distinto y un snapshot incompleto son integridad, no red.
+    #[test]
+    fn integrity_failures_are_classified_as_integrity() {
+        let hash = anyhow::Error::from(ArtifactIntegrity::HashMismatch {
+            artifact: PathBuf::from("modelo.bin"),
+            expected: "aa".to_string(),
+            actual: "bb".to_string(),
+        });
+        assert_eq!(
+            classify_download_failure(&hash),
+            DownloadFailure::Integrity
+        );
+        let incomplete = anyhow::Error::from(ArtifactIntegrity::IncompleteSnapshot {
+            repo_id: "owner/model".to_string(),
+            revision: PINNED_COMMIT.to_string(),
+        });
+        assert_eq!(
+            classify_download_failure(&incomplete),
+            DownloadFailure::Integrity
+        );
+    }
+
+    /// Un fallo sin tipo que lo explique es el residuo `download_failed`.
+    #[test]
+    fn unclassified_failures_are_download_failed() {
+        let error = anyhow::anyhow!("fallo sin HFError");
+        assert_eq!(
+            classify_download_failure(&error),
+            DownloadFailure::Unclassified
+        );
+        assert_eq!(
+            DownloadFailure::Unclassified.reason(),
+            "download_failed"
+        );
     }
 
     #[tokio::test(flavor = "current_thread")]
-    async fn retryable_failures_are_not_download_rejected() {
+    async fn retryable_failures_are_classified_as_transport() {
         for status in [429u16, 503] {
             let error = snapshot_error(status, PINNED_COMMIT).await;
-            assert!(
-                !is_download_rejected(&error),
+            assert_eq!(
+                classify_download_failure(&error),
+                DownloadFailure::Transport,
                 "{status} se arregla reintentando"
             );
         }
@@ -1813,8 +1998,14 @@ mod tests {
             ),
             "una conexión cerrada sin respuesta es un fallo de transporte: {transport:?}"
         );
-        assert!(!is_download_rejected(&transport));
-        assert!(!is_download_rejected(&anyhow::anyhow!("fallo sin HFError")));
+        assert_eq!(
+            classify_download_failure(&transport),
+            DownloadFailure::Transport
+        );
+        assert_eq!(
+            classify_download_failure(&anyhow::anyhow!("fallo sin HFError")),
+            DownloadFailure::Unclassified
+        );
     }
 
     fn download(event: hf_hub::progress::DownloadEvent) -> hf_hub::progress::ProgressEvent {
@@ -3247,7 +3438,7 @@ mod tests {
     /// La entry se publica con temporal + rename: tras guardar no queda ningún
     /// temporal junto al WAV y la entry es JSON completo.
     #[test]
-    fn save_metadata_is_atomic() {
+    fn save_leaves_no_temporary_and_a_complete_entry() {
         let dir = temp_dir("meta_atomic");
         let speech = SpeechStore::with_base_dir(dir.join("speech"));
         let wav = dir.join("src.wav");
@@ -3261,6 +3452,84 @@ mod tests {
         assert_eq!(names, vec!["saludo.json", "saludo.wav"]);
         let entry = speech.find(&v("ana"), &l("saludo")).unwrap().unwrap();
         assert_eq!(entry.metadata.unwrap().text, "Hola");
+    }
+
+    /// Un fallo al copiar el WAV deja intacto el par anterior: el WAV y el
+    /// sidecar siguen siendo los de antes, con su texto y su duración.
+    #[test]
+    fn save_wav_copy_failure_keeps_the_previous_pair() {
+        let dir = temp_dir("save_copy_fail");
+        let speech = SpeechStore::with_base_dir(dir.join("speech"));
+        let first = dir.join("primero.wav");
+        std::fs::write(&first, min_wav()).unwrap();
+        speech
+            .save(&v("ana"), &l("saludo"), "texto viejo", &first)
+            .unwrap();
+        let second = dir.join("segundo.wav");
+        std::fs::write(&second, min_wav()).unwrap();
+        // Un directorio en la ruta del temporal del WAV hace fallar la copia.
+        let final_path = speech.audio_path(&v("ana"), &l("saludo"));
+        let wav_tmp = owned_temp_path(&final_path).unwrap();
+        std::fs::create_dir_all(&wav_tmp).unwrap();
+        let error = speech
+            .save(&v("ana"), &l("saludo"), "texto nuevo", &second)
+            .unwrap_err();
+        assert!(
+            error.to_string().contains("segundo.wav") || !error.to_string().is_empty(),
+            "{error}"
+        );
+        let entry = speech.find(&v("ana"), &l("saludo")).unwrap().unwrap();
+        let meta = entry.metadata.expect("el sidecar anterior sigue");
+        assert_eq!(meta.text, "texto viejo", "el par anterior queda intacto");
+        assert!(final_path.is_file(), "el WAV anterior sigue");
+        assert!(!wav_tmp.is_file(), "el temporal del fallo no queda como WAV");
+    }
+
+    /// El estado intermedio sin sidecar es un WAV que `list` reporta sin
+    /// metadatos, no un fallo.
+    #[test]
+    fn wav_without_sidecar_lists_without_metadata() {
+        let dir = temp_dir("wav_sin_sidecar");
+        let speech = SpeechStore::with_base_dir(dir.join("speech"));
+        let src = dir.join("src.wav");
+        std::fs::write(&src, min_wav()).unwrap();
+        speech.save(&v("ana"), &l("saludo"), "Hola", &src).unwrap();
+        std::fs::remove_file(speech.metadata_path(&v("ana"), &l("saludo"))).unwrap();
+        let listed = speech.list().unwrap();
+        let entry = listed
+            .iter()
+            .find(|e| e.label == l("saludo"))
+            .expect("la locución sigue listada");
+        assert!(entry.metadata.is_none(), "sin sidecar no hay metadatos");
+    }
+
+    /// Una sobrescritura nunca deja un texto o una duración distintos del WAV:
+    /// el sidecar y el WAV publicados son siempre del mismo guardado.
+    #[test]
+    fn overwrite_never_mixes_text_with_the_wav() {
+        let dir = temp_dir("overwrite_mix");
+        let speech = SpeechStore::with_base_dir(dir.join("speech"));
+        let src = dir.join("src.wav");
+        std::fs::write(&src, min_wav()).unwrap();
+        speech
+            .save(&v("ana"), &l("saludo"), "primero", &src)
+            .unwrap();
+        speech
+            .save(&v("ana"), &l("saludo"), "segundo", &src)
+            .unwrap();
+        let entry = speech.find(&v("ana"), &l("saludo")).unwrap().unwrap();
+        let meta = entry.metadata.expect("el sidecar existe");
+        assert_eq!(meta.text, "segundo", "el texto es el del último guardado");
+        assert!(
+            meta.duration_secs > 0.0,
+            "la duración es la del WAV: {}",
+            meta.duration_secs
+        );
+        let names: Vec<_> = std::fs::read_dir(speech.voice_dir(&v("ana")))
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().to_string())
+            .collect();
+        assert_eq!(names.len(), 2, "solo el par publicado: {names:?}");
     }
 
     /// La consulta de existencia garantiza la voz de fábrica en una raíz

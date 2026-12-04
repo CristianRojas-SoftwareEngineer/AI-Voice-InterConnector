@@ -102,15 +102,15 @@ Si la provisión de `self install` (la misma de `setup`) falla, **la instalació
 | `reason` | `setup_failed` |
 | Código de salida | **11** (`ExitCode::SetupFailed`) |
 | Forma de salida | **Por veredicto**: el envelope se emite igual y **no** se adjunta el objeto `error`; por stderr, en los dos modos, la fila del modelo (`✗ <modelo>`) queda en `✗` con un `⚠` por causa, y tras el separador salen `Error:` y `Solución:` |
-| Qué hacer | El programa está instalado. Con causa `network_error`, reintentar con `setup`; con `model_unavailable`, reintentar no lo resuelve y hace falta una versión que vuelva a fijar el modelo |
+| Qué hacer | El programa está instalado. Con causa `network_error`, reintentar con `setup`; con `model_unavailable` o `checksum_mismatch`, reintentar no lo resuelve y hace falta una versión que vuelva a fijar el modelo o revisar la caché |
 
-El motivo del fallo de provisión **no se pierde**: viaja anidado en `models_cause`, con su propio `reason` —`network_error` para un fallo de transporte o del servidor, `model_unavailable` cuando Hugging Face rechaza el modelo fijado (401, 403 o 404)— y su mensaje. La `Solución:` del texto se elige según esa causa; no hay resumen ni consejo aparte bajo el cierre. Ese `reason` y `setup_failed` dicen cosas distintas y por eso no se funden: uno dice **qué** falló y el otro **qué dejó de completarse**.
+El motivo del fallo de provisión **no se pierde**: viaja anidado en `models_cause`, con su propio `reason` —`model_unavailable` cuando Hugging Face rechaza el modelo fijado (401, 403 o 404), `checksum_mismatch` cuando el hash no coincide, `io_error` cuando falla el disco local, `network_error` para un fallo de transporte o del servidor, y `download_failed` para el residuo sin tipo— y su mensaje. La `Solución:` del texto se elige según esa causa; no hay resumen ni consejo aparte bajo el cierre. Ese `reason` y `setup_failed` dicen cosas distintas y por eso no se funden: uno dice **qué** falló y el otro **qué dejó de completarse**.
 
 El envelope completo de este desenlace, con la salida de texto, está en las muestras al final.
 
 `models_cause` **solo existe si hubo fallo**: un envelope estable es más fácil de leer que uno con nulos. Los cuatro valores de `models` son `skipped` (`--no-setup`), `already_provisioned`, `provisioned` y `failed`. Son valores del envelope; el texto nunca los imprime.
 
-Cuando `setup` se invoca **directamente** (no desde `self install` ni desde el traspaso de `self update`), un fallo de transporte sale con `network_error` y **20**, y un rechazo del modelo fijado con `model_unavailable` y **1**. El `self update` propaga el parcial del binario nuevo: el resultado es `updated` con `reason` `setup_failed`, salida 11 y la causa real de provisión en `models_cause.reason`/`models_cause.message`; `reason` describe el resultado parcial, no sustituye la causa.
+Cuando `setup` se invoca **directamente** (no desde `self install` ni desde el traspaso de `self update`), un fallo de transporte sale con `network_error` y **20**, un rechazo del modelo fijado con `model_unavailable` y **1**, un hash que no coincide con `checksum_mismatch` y **21**, y un fallo del disco local con `io_error` y **1**. El `self update` propaga el parcial del binario nuevo: el resultado es `updated` con `reason` `setup_failed`, salida 11 y la causa real de provisión en `models_cause.reason`/`models_cause.message`; `reason` describe el resultado parcial, no sustituye la causa.
 
 ---
 
@@ -230,14 +230,15 @@ No hay reglas de firewall por aplicación ni registro de permisos de micrófono 
 | `rolled_back` | 13 | Fallo en el reemplazo; la versión anterior quedó restaurada |
 | `externally_managed` | 12 | `homebrew`: la copia la gestiona Homebrew (`self uninstall` y `self update`) |
 | `confirmation_required` | 2 | Destructiva sin terminal y sin `--yes` |
-| `setup_failed` | 11 | `self install` terminó con el programa instalado y la provisión sin completar; `self update` propaga el mismo parcial del binario nuevo. La causa (`network_error` o `model_unavailable`) viaja en `models_cause` |
+| `setup_failed` | 11 | `self install` terminó con el programa instalado y la provisión sin completar; `self update` propaga el mismo parcial del binario nuevo. La causa (`model_unavailable`, `checksum_mismatch`, `io_error`, `network_error` o `download_failed`) viaja en `models_cause` |
 | `already_up_to_date` | 0 | — (es el `status` del envelope, no un `reason`): `self update` sin descarga, ya se está en la versión objetivo (éxito) |
 | `not_installed` | 3 | `self update` sin instalación registrada, con el one-liner |
 | `unsupported_platform` | 18 | Target no soportado, antes de tocar la red |
 | `binary_incompatible` | 19 | El binario descargado no arranca o no informa la versión objetivo, con diagnóstico |
 | `network_error` | 20 | Fallo de transporte o del servidor en la descarga tras reintentos acotados (sin red, 5xx, o el 403 del límite de peticiones de GitHub); reintentar puede resolverlo |
 | `release_unavailable` | 1 | `self update`: GitHub responde 404 a la versión o al asset pedido (no está publicado para esta plataforma); reintentar no lo resuelve |
-| `io_error` | 1 | `self update`: falla el disco local al crear el staging, escribir o leer el archivo descargado; no es un fallo de red |
+| `io_error` | 1 | `self update`: falla el disco local al crear el staging, escribir, leer o extraer el archivo descargado; no es un fallo de red |
+| `download_failed` | 1 | `self update` y `setup`: el fallo de descarga no encaja en rechazo del Hub, integridad, E/S local ni transporte; es el residuo de la clasificación |
 | `checksum_mismatch` | 21 | El hash no coincide o falta en `SHA256SUMS.txt`; staging borrado y nada más modificado |
 | `program_dir_kept` | 22 | `self uninstall`: el resto se completó, pero el directorio de programa no se pudo borrar ni programar su borrado |
 | `uninstall_incomplete` | 24 | `self uninstall`: desinstaló lo que pudo y quedaron otras rutas sin borrar (listadas en `failed`); sale igual en texto y con `--json` |

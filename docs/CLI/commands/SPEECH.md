@@ -322,8 +322,11 @@ antes de escribir, antes que la colisión de etiqueta:
 
 El exit 6 es siempre un fallo: no se guardó nada.
 
-El WAV y su ficha `.json` se publican cada uno con temporal + `rename`. Entre la
-comprobación y la escritura queda una ventana de milisegundos que se acepta.
+El WAV y su ficha `.json` se preparan en temporales y se publican con `rename`, el
+WAV primero y la ficha después: una interrupción entre ambos deja el WAV nuevo sin
+ficha —que `list` reporta como una locución sin metadatos—, nunca una ficha con el
+texto de otro WAV. Entre la comprobación y la escritura queda una ventana de
+milisegundos que se acepta.
 
 La rama vía daemon pasa por la misma preparación en el cliente —nombres, voz y
 colisión, contra el almacén compartido— y resuelve la identidad de la voz antes de

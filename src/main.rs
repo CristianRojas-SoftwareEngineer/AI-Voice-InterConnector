@@ -102,7 +102,8 @@ static STT_HOLDER: EngineHolder = EngineHolder::new();
 /// sale como `model_missing` (exit 4), el vencimiento del presupuesto como
 /// `synthesis_timeout`, una voz sin `reference.qvoice` como `voice_not_found`
 /// (exit 3) y cualquier otro, incluida una entrega cortada a mitad
-/// (`SynthesisTruncated`), como `synthesis_failed`.
+/// (`SynthesisTruncated`), como `synthesis_failed`. Es otro contrato (la síntesis
+/// directa), no la clasificación de descargas de `avi-store`.
 fn synthesis_cli_error(e: anyhow::Error) -> CliError {
     if e.downcast_ref::<avi_tts::ModelMissing>().is_some() {
         return CliError::new(ExitCode::ModelMissing, "model_missing", e.to_string());
@@ -755,56 +756,24 @@ fn localize_arg(arg: clap::Arg) -> clap::Arg {
     arg
 }
 
-/// Traduce los errores comunes de parseo de clap al español conservando el
-/// exit code. Los tipos sin mapear conservan el render original de clap.
-/// Con `json_mode` el rechazo mapeado sale como envelope `usage_error` por
-/// stdout (vía el emisor existente, que aporta `schema_version`); sin él se
-/// conserva el texto español por stderr. También con `json_mode`, la ayuda
-/// sale como payload `{"help"}`, la versión como el payload de `version` y un
-/// grupo sin subcomando como `usage_error` con la ayuda del grupo; sin él,
-/// los tres conservan el render original de clap.
-fn render_clap_error(err: clap::Error, json_mode: bool) -> ! {
+/// Desenlace de contrato de un rechazo de clap: el `reason` con el que sale y el
+/// texto en español que lo describe.
+struct ClapRejection {
+    reason: &'static str,
+    message: String,
+}
+
+/// Decide el `reason` y el texto en español de un rechazo de clap. Es una
+/// función pura sobre el error: no imprime ni termina el proceso. `Io` es
+/// `io_error`; el resto, incluidos los tipos que añada clap, `usage_error`.
+fn clap_rejection(err: &clap::Error) -> ClapRejection {
     use clap::error::{ContextKind, ErrorKind};
-    let kind = err.kind();
-    if json_mode {
-        match kind {
-            ErrorKind::DisplayHelp => {
-                emit_help(true, err.to_string().trim_end());
-                avi_process::scratch::terminate(0)
-            }
-            ErrorKind::DisplayVersion => {
-                // `handle_version` no falla; el código de salida refleja su resultado.
-                avi_process::scratch::terminate(if handle_version(true).is_ok() { 0 } else { 1 })
-            }
-            ErrorKind::DisplayHelpOnMissingArgumentOrSubcommand => {
-                emit_raw_json(json!({
-                    "error": format!("Error: falta un subcomando\n\n{}", err.to_string().trim_end()),
-                    "reason": "usage_error",
-                }));
-                avi_process::scratch::terminate(err.exit_code())
-            }
-            _ => {}
-        }
-    }
-    let mapped = matches!(
-        kind,
-        ErrorKind::UnknownArgument
-            | ErrorKind::InvalidValue
-            | ErrorKind::ValueValidation
-            | ErrorKind::MissingRequiredArgument
-            | ErrorKind::InvalidSubcommand
-            | ErrorKind::MissingSubcommand
-            | ErrorKind::ArgumentConflict
-            | ErrorKind::TooManyValues
-            | ErrorKind::WrongNumberOfValues
-            | ErrorKind::NoEquals
-    );
-    if !mapped {
-        // Mismo render que `err.exit()` de clap, pero saliendo por `terminate`.
-        err.print().expect("no se pudo escribir el error de clap");
-        avi_process::scratch::terminate(err.exit_code());
-    }
     let param = |k: ContextKind| err.get(k).map(|v| v.to_string()).unwrap_or_default();
+    let kind = err.kind();
+    let reason = match kind {
+        ErrorKind::Io => "io_error",
+        _ => "usage_error",
+    };
     let message = match kind {
         ErrorKind::UnknownArgument => {
             format!("argumento inesperado '{}'", param(ContextKind::InvalidArg))
@@ -823,7 +792,7 @@ fn render_clap_error(err: clap::Error, json_mode: bool) -> ! {
             }
         }
         ErrorKind::ValueValidation => {
-            let cause = std::error::Error::source(&err)
+            let cause = std::error::Error::source(err)
                 .map(|s| s.to_string())
                 .unwrap_or_default();
             if cause.is_empty() {
@@ -860,7 +829,7 @@ fn render_clap_error(err: clap::Error, json_mode: bool) -> ! {
                 param(ContextKind::PriorArg)
             )
         }
-        ErrorKind::TooManyValues | ErrorKind::WrongNumberOfValues => {
+        ErrorKind::TooManyValues | ErrorKind::TooFewValues | ErrorKind::WrongNumberOfValues => {
             format!(
                 "cantidad de valores incorrecta para '{}'",
                 param(ContextKind::InvalidArg)
@@ -872,19 +841,76 @@ fn render_clap_error(err: clap::Error, json_mode: bool) -> ! {
                 param(ContextKind::InvalidArg)
             )
         }
-        _ => unreachable!("tipos sin mapear delegan en err.exit()"),
+        ErrorKind::InvalidUtf8 => "los argumentos no son UTF-8 válido".to_string(),
+        ErrorKind::Io => "no se pudo escribir la salida de la CLI".to_string(),
+        ErrorKind::Format => "los argumentos no tienen un formato válido".to_string(),
+        // Rama obligada por `#[non_exhaustive]`: un tipo nuevo conserva el
+        // contrato de error de uso.
+        _ => "no se pudieron interpretar los argumentos".to_string(),
     };
+    ClapRejection { reason, message }
+}
+
+/// Traduce los rechazos de clap al español conservando el contrato de salida.
+/// Con `json_mode` el rechazo sale como envelope con su `reason` por stdout (vía
+/// el emisor existente, que aporta `schema_version`); sin él se conserva el
+/// texto español por stderr. La ayuda y la versión no son rechazos: con
+/// `json_mode` la ayuda sale como payload `{"help"}`, la versión como el payload
+/// de `version` y un grupo sin subcomando como `usage_error` con la ayuda del
+/// grupo; sin él, los tres conservan el render de clap.
+fn render_clap_error(err: clap::Error, json_mode: bool) -> ! {
+    use clap::error::ErrorKind;
+    let kind = err.kind();
+    if json_mode {
+        match kind {
+            ErrorKind::DisplayHelp => {
+                emit_help(true, err.to_string().trim_end());
+                avi_process::scratch::terminate(0)
+            }
+            ErrorKind::DisplayVersion => {
+                // `handle_version` no falla; el código de salida refleja su resultado.
+                avi_process::scratch::terminate(if handle_version(true).is_ok() { 0 } else { 1 })
+            }
+            ErrorKind::DisplayHelpOnMissingArgumentOrSubcommand => {
+                emit_raw_json(json!({
+                    "error": format!("Error: falta un subcomando\n\n{}", err.to_string().trim_end()),
+                    "reason": "usage_error",
+                }));
+                avi_process::scratch::terminate(err.exit_code())
+            }
+            _ => {}
+        }
+    }
+    // La ayuda y la versión no son rechazos: conservan el render de clap, por el
+    // canal que clap eligió y con su código de salida.
+    if matches!(
+        kind,
+        ErrorKind::DisplayHelp
+            | ErrorKind::DisplayVersion
+            | ErrorKind::DisplayHelpOnMissingArgumentOrSubcommand
+    ) {
+        let rendered = err.render().to_string();
+        let rendered = rendered.trim_end();
+        if err.use_stderr() {
+            eprintln!("{rendered}");
+        } else {
+            avi_term::line::write_out_line(rendered);
+        }
+        avi_process::scratch::terminate(err.exit_code());
+    }
+    let rejection = clap_rejection(&err);
+    let message = rejection.message;
     let mut lines = vec![format!("Error: {message}")];
     for k in [
-        ContextKind::SuggestedArg,
-        ContextKind::SuggestedSubcommand,
-        ContextKind::SuggestedValue,
+        clap::error::ContextKind::SuggestedArg,
+        clap::error::ContextKind::SuggestedSubcommand,
+        clap::error::ContextKind::SuggestedValue,
     ] {
         if let Some(s) = err.get(k) {
             lines.push(format!("sugerencia: {s}"));
         }
     }
-    if let Some(usage) = err.get(ContextKind::Usage) {
+    if let Some(usage) = err.get(clap::error::ContextKind::Usage) {
         let text = usage.to_string();
         let text = text.strip_prefix("Usage: ").unwrap_or(&text);
         lines.push(format!("Uso: {text}"));
@@ -903,9 +929,9 @@ fn render_clap_error(err: clap::Error, json_mode: bool) -> ! {
     if json_mode {
         emit_raw_json(json!({
             "error": lines.join("\n"),
-            "reason": "usage_error",
+            "reason": rejection.reason,
         }));
-        avi_process::scratch::terminate(err.exit_code())
+        avi_process::scratch::terminate(ExitCode::from_reason(rejection.reason).code())
     }
     // Solo en la salida de texto el prefijo `Error:` lleva color: el sobre JSON
     // no puede contener secuencias ANSI.
@@ -922,7 +948,7 @@ fn render_clap_error(err: clap::Error, json_mode: bool) -> ! {
         .map(|line| avi_term::line::fit_line(line))
         .collect();
     eprintln!("{}", fitted.join("\n"));
-    avi_process::scratch::terminate(err.exit_code())
+    avi_process::scratch::terminate(ExitCode::from_reason(rejection.reason).code())
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1371,7 +1397,7 @@ fn report_interruption(report: &mut avi_term::report::ReportGuard) {
 /// Unix) con deadline breve: un comando cliente nunca mata el daemon ajeno.
 /// Vencido el deadline sale igualmente con 130 sin colgarse.
 /// Instalado en `main` antes del despacho: cubre todos los modos.
-fn install_sigint_handler() {
+fn install_sigint_handler() -> Result<(), ctrlc::Error> {
     ctrlc::set_handler(move || {
         // Un lote `denoise` en curso cancela de forma cooperativa: la primera
         // pulsación activa su flag y deja que limpie temporales; la segunda
@@ -1396,42 +1422,6 @@ fn install_sigint_handler() {
         // Exit code 130 = interrumpido por usuario (Ctrl+C)
         avi_process::scratch::terminate(ExitCode::Interrupted.code());
     })
-    .expect("Error al instalar el handler de Ctrl+C");
-}
-
-/// Restaura `SIGPIPE` a `SIG_DFL` en Unix para los modos CLI en primer plano.
-///
-/// Rust ignora `SIGPIPE` por defecto (`SIG_IGN`): una escritura a un pipe
-/// cerrado (p. ej. `voice list | head -n1`) devuelve `EPIPE` como error de
-/// I/O en lugar de matar el proceso por señal. `println!`/`writeln!` hacen
-/// `panic!` ante ese error ("failed printing to stdout: Broken pipe", exit
-/// 101), que es ruidoso y no es el comportamiento esperado de un CLI Unix
-/// (compárese con `cat`, `ls`: mueren en silencio por la señal). Restaurar
-/// `SIG_DFL` hace que el proceso termine por la señal, sin panic.
-///
-/// Alcance intencionalmente acotado a los modos CLI en primer plano
-/// (`main` decide no llamar a esta función para `daemon serve`): el
-/// servidor HTTP del daemon corre en el mismo binario vía re-exec
-/// (`avi-daemon::spawn_background` relanza `current_exe()` con
-/// `daemon serve`) y es un proceso longevo — no debe morir si un cliente
-/// cierra su socket a medio camino.
-///
-/// Es seguro para los sockets TCP del propio CLI (cliente HTTP hacia el
-/// daemon vía `reqwest`/`hyper`/`tokio`/`mio`): en Linux, `std::net::TcpStream`
-/// escribe con la flag `MSG_NOSIGNAL`; en macOS/BSD, `mio` replica a `libstd`
-/// y fija `SO_NOSIGPIPE` en el socket al crearlo (ver `mio::sys::unix::net`).
-/// Ambos mecanismos suprimen la señal a nivel de socket con independencia de
-/// la disposición global de `SIGPIPE`, así que las escrituras a un daemon
-/// que cerró la conexión siguen devolviendo `EPIPE` como error normal, no
-/// una señal. Los procesos hijos que lanza este binario (motor TTS/STT,
-/// limpiador de desinstalación, el propio daemon) siempre usan
-/// `Stdio::null()` para su stdin, así que no hay tubería de escritura hacia
-/// un hijo que pueda disparar la señal.
-#[cfg(unix)]
-fn restore_sigpipe_default() {
-    unsafe {
-        libc::signal(libc::SIGPIPE, libc::SIG_DFL);
-    }
 }
 
 // ─── Punto de entrada ────────────────────────────────────────────────
@@ -1479,14 +1469,37 @@ async fn main() {
     let _scratch_guard = avi_process::scratch::ReleaseGuard;
     // Bootstrap: UTF-8, SIGINT, parseo de la CLI y tracing
     avi_term::line::init_console();
-    install_sigint_handler();
+    // Pre-análisis de los args crudos antes de instalar los handlers: al fallar
+    // el parseo no existe `Cli`, así que solo decide si el rechazo se emite como
+    // JSON, no qué. Se comparan bytes: un argumento no UTF-8 también cuenta.
+    let json_hint = std::env::args_os().skip(1).any(|arg| {
+        let bytes = arg.as_encoded_bytes();
+        bytes == b"--json".as_slice() || bytes.starts_with(b"--json=")
+    });
+    // El sumidero de stdout no puede terminar el proceso: el binario instala su
+    // política antes de la primera escritura, que incluye la ayuda y los errores
+    // de parseo.
+    avi_term::line::set_stdout_failure_handler(stdout_write_failed);
+    // Una variable de ruta, dirección o URL con bytes no UTF-8 se rechaza aquí,
+    // antes de que ninguna lectura la confunda con una variable ausente.
+    if let Err(e) = avi_shared::paths::ensure_unicode_environment() {
+        exit_with_error(
+            json_hint,
+            CliError::new(ExitCode::InvalidInput, "usage_error", e.to_string()),
+        );
+    }
+    if let Err(e) = install_sigint_handler() {
+        exit_with_error(
+            json_hint,
+            CliError::new(
+                ExitCode::Error,
+                "startup_failed",
+                format!("no se pudo instalar el handler de Ctrl+C: {e}"),
+            ),
+        );
+    }
 
     let cmd = localize_command(Cli::command());
-    // Pre-análisis puro de los args crudos: al fallar el parseo no existe
-    // `Cli`, así que solo decide si el rechazo se emite como JSON, no qué.
-    let json_hint = std::env::args()
-        .skip(1)
-        .any(|arg| arg == "--json" || arg.starts_with("--json="));
     let matches = cmd
         .try_get_matches()
         .unwrap_or_else(|e| render_clap_error(e, json_hint));
@@ -1523,14 +1536,6 @@ async fn main() {
                     )),
             )
             .init();
-    }
-
-    // SIGPIPE → SIG_DFL solo en modos CLI de primer plano; `daemon serve` (el
-    // servidor longevo, mismo binario) queda excluido a propósito (ver doc de
-    // `restore_sigpipe_default`).
-    #[cfg(unix)]
-    if !daemon_serve {
-        restore_sigpipe_default();
     }
 
     // Los comandos de uso toman el bloqueo de ciclo de vida compartido antes de
@@ -1693,6 +1698,17 @@ fn exit_with_error(json_mode: bool, err: CliError) -> ! {
         }));
     }
     avi_process::scratch::terminate(err.code.code());
+}
+
+/// Política de fallo de la escritura a stdout: avisa por stderr (ignorando su
+/// propio fallo, porque no hay un tercer canal) y sale con `io_error` (1). Se
+/// registra en `main` antes de la primera escritura.
+fn stdout_write_failed(err: &std::io::Error) -> ! {
+    drop(writeln!(
+        std::io::stderr(),
+        "Aviso: no se pudo escribir en stdout ({err}); se termina con error de E/S."
+    ));
+    avi_process::scratch::terminate(ExitCode::from_reason("io_error").code());
 }
 
 /// Indica si el comando es de uso: lee o escribe datos o modelos, o lanza el
@@ -1869,7 +1885,7 @@ fn handle_version(json_mode: bool) -> Result<(), CliError> {
     if json_mode {
         emit_raw_json(json!({ "name": APP_NAME, "version": VERSION }));
     } else {
-        println!("{} {}", APP_NAME, VERSION);
+        avi_term::line::write_out_line(&format!("{} {}", APP_NAME, VERSION));
     }
     Ok(())
 }
@@ -1879,7 +1895,7 @@ fn emit_help(json_mode: bool, text: &str) {
     if json_mode {
         emit_raw_json(json!({ "help": text }));
     } else {
-        println!("{text}");
+        avi_term::line::write_out_line(text);
     }
 }
 
@@ -1970,15 +1986,15 @@ fn handle_devices(json_mode: bool) -> Result<(), CliError> {
     if json_mode {
         emit_raw_json(report);
     } else {
-        println!("Salidas de audio:");
+        avi_term::line::write_out_line("Salidas de audio:");
         let default_output = report["default_output"]["name"].as_str();
         for dev in report["devices"].as_array().into_iter().flatten() {
-            println!("{}", device_line(dev, default_output));
+            avi_term::line::write_out_line(&device_line(dev, default_output));
         }
-        println!(
-            "{}",
-            default_device_line("Entrada predeterminada", &report["default_input"])
-        );
+        avi_term::line::write_out_line(&default_device_line(
+            "Entrada predeterminada",
+            &report["default_input"],
+        ));
     }
     Ok(())
 }
@@ -2083,7 +2099,7 @@ async fn handle_translate(
         return Ok(());
     }
     // Despacho 3 modos vía daemon_client + route_to_daemon
-    let client = daemon_client();
+    let client = daemon_client()?;
     let use_daemon = route_to_daemon(daemon_mode).await?;
     // La cabecera va tras validar la invocación y antes del primer acceso a
     // recursos (modelo, daemon): un error de recurso sale con ella.
@@ -2240,10 +2256,10 @@ async fn handle_voice(json_mode: bool, action: VoiceCommands) -> Result<(), CliE
                 let names: Vec<&str> = voices.iter().map(|v| v.name.as_str()).collect();
                 emit_raw_json(json!({ "voices": names }));
             } else {
-                println!("Voces:");
+                avi_term::line::write_out_line("Voces:");
                 for v in &voices {
                     let tag = if v.is_factory { " (de fábrica)" } else { "" };
-                    println!("  {}{}", v.name, tag);
+                    avi_term::line::write_out_line(&format!("  {}{}", v.name, tag));
                 }
             }
             Ok(())
@@ -2346,7 +2362,7 @@ async fn handle_voice(json_mode: bool, action: VoiceCommands) -> Result<(), CliE
                         }
                     }
                 }
-                let client = daemon_client();
+                let client = daemon_client()?;
                 let use_daemon = route_to_daemon(routing.mode()).await?;
                 let mic_max = if mic {
                     Some(mic_max_secs(duration, avi_core::MAX_CLONE_REFERENCE_SECS)?)
@@ -3797,12 +3813,12 @@ async fn handle_speech(json_mode: bool, action: SpeechCommands) -> Result<(), Cl
                 emit_raw_json(json!({ "speech": entries }));
             } else {
                 if items.is_empty() {
-                    println!("No hay audios sintetizados guardados.");
+                    avi_term::line::write_out_line("No hay audios sintetizados guardados.");
                 } else {
-                    println!("Audios sintetizados guardados:");
+                    avi_term::line::write_out_line("Audios sintetizados guardados:");
                     for e in &items {
                         match &e.metadata {
-                            Some(m) => println!(
+                            Some(m) => avi_term::line::write_out_line(&format!(
                                 "  {}  {}  {}  «{}»",
                                 e.voice,
                                 e.label,
@@ -3811,8 +3827,11 @@ async fn handle_speech(json_mode: bool, action: SpeechCommands) -> Result<(), Cl
                                         .unwrap_or_default()
                                 ),
                                 m.text
-                            ),
-                            None => println!("  {}  {}  (sin metadatos)", e.voice, e.label),
+                            )),
+                            None => avi_term::line::write_out_line(&format!(
+                                "  {}  {}  (sin metadatos)",
+                                e.voice, e.label
+                            )),
                         }
                     }
                 }
@@ -3876,7 +3895,7 @@ async fn handle_speech(json_mode: bool, action: SpeechCommands) -> Result<(), Cl
             // vida es la sonda del daemon (`daemon_stop::probe`): sin daemon, el
             // rechazo es inmediato en todas las plataformas y el fallback
             // Auto→directo no espera.
-            let client = daemon_client();
+            let client = daemon_client()?;
             let use_daemon = route_to_daemon(routing.mode()).await?;
             let mic_max = if mic {
                 Some(mic_max_secs(duration, avi_core::MAX_TRANSCRIBE_AUDIO_SECS)?)
@@ -4057,7 +4076,7 @@ async fn handle_speech(json_mode: bool, action: SpeechCommands) -> Result<(), Cl
                 let source_eff = source_language.as_deref().unwrap_or(&target_language);
 
                 // Dispatch 3 modos (Synthesize es delegable al daemon).
-                let client = daemon_client();
+                let client = daemon_client()?;
                 let use_daemon = route_to_daemon(routing.mode()).await?;
                 avi_term::report::declare(synthesize_pipeline(source_eff, &target_language, play));
                 avi_term::line::context_with(
@@ -4272,7 +4291,7 @@ async fn handle_speech(json_mode: bool, action: SpeechCommands) -> Result<(), Cl
                 let source_eff = source_language.as_deref().unwrap_or(&target_language);
 
                 // Dispatch 3 modos (Say es delegable al daemon).
-                let client = daemon_client();
+                let client = daemon_client()?;
                 let use_daemon = route_to_daemon(routing.mode()).await?;
                 avi_term::report::declare(Pipeline::new(
                     translation_phase(source_eff, &target_language)
@@ -4437,7 +4456,7 @@ async fn handle_speech(json_mode: bool, action: SpeechCommands) -> Result<(), Cl
                 )
             };
             {
-                let client = daemon_client();
+                let client = daemon_client()?;
                 let use_daemon = route_to_daemon(routing.mode()).await?;
                 let mut text_stages = vec![&stage::TRANSCRIBING];
                 if source_language != target_language {
@@ -5114,15 +5133,14 @@ async fn handle_daemon(
             // clasifica: un daemon que muere entre la sonda y el GET cuenta como
             // «no responde». Siempre exit 0.
             let data_dir = effective_data_dir()?;
+            let client = daemon_client()?;
             let client_addr = lifecycle::daemon_stop::resolve_client_addr(&data_dir);
             let health = if !lifecycle::daemon_stop::probe(&client_addr).await {
                 None
             } else {
                 match tokio::time::timeout(
                     std::time::Duration::from_millis(500),
-                    daemon_client()
-                        .get(format!("http://{}/health", client_addr))
-                        .send(),
+                    client.get(format!("http://{}/health", client_addr)).send(),
                 )
                 .await
                 {
@@ -5155,7 +5173,11 @@ async fn handle_daemon(
             if json_mode {
                 emit_raw_json(status_body(state, health.as_ref()));
             } else {
-                println!("{}", status_line(state, health.as_ref(), &client_addr));
+                avi_term::line::write_out_line(&status_line(
+                    state,
+                    health.as_ref(),
+                    &client_addr,
+                ));
             }
             Ok(Outcome::Done)
         }
@@ -5288,7 +5310,7 @@ async fn handle_cleanup(
     if options.dry_run {
         if !json_mode {
             for line in &outcome.plan_lines {
-                println!("{line}");
+                avi_term::line::write_out_line(line);
             }
         }
         avi_term::line::ok("Simulación completada · no se ha borrado nada");
@@ -5544,8 +5566,8 @@ async fn handle_self(json_mode: bool, action: SelfSub) -> Result<Outcome, CliErr
                 });
                 // El `reason` de la operación es `setup_failed`; el del fallo de provisión
                 // viaja anidado en `models_cause`, que es donde un consumidor encuentra
-                // el `reason` real de la causa (`network_error` o `model_unavailable`)
-                // sin perderlo. Solo existe si
+                // el `reason` real de la causa (`model_unavailable`, `checksum_mismatch`,
+                // `io_error`, `network_error` o `download_failed`) sin perderlo. Solo existe si
                 // hubo fallo: un envelope estable es más fácil de leer que uno con nulos.
                 if let lifecycle::install::ModelsState::Failed { cause } = &outcome.models {
                     on["models_cause"] = json!({
@@ -5637,7 +5659,7 @@ async fn handle_self(json_mode: bool, action: SelfSub) -> Result<Outcome, CliErr
             if outcome.status == "planned" {
                 if !json_mode {
                     for line in &outcome.plan_lines {
-                        println!("{line}");
+                        avi_term::line::write_out_line(line);
                     }
                 }
                 avi_term::line::ok("Simulación completada · no se ha borrado nada");
@@ -5783,10 +5805,10 @@ async fn handle_self(json_mode: bool, action: SelfSub) -> Result<Outcome, CliErr
                 };
                 let resolution = lifecycle::update_resolve::resolve(&request, &latest)
                     .map_err(|e| lifecycle_error_to_cli(e.into()))?;
-                Ok((client, resolution))
+                Ok(resolution)
             }
             .await;
-            let (client, resolution) = match result {
+            let resolution = match result {
                 Ok(resolved) => resolved,
                 Err(e) => {
                     progress.fail();
@@ -5814,8 +5836,14 @@ async fn handle_self(json_mode: bool, action: SelfSub) -> Result<Outcome, CliErr
                         "channel": channel.as_str(),
                     }));
                 } else {
-                    println!("Versión instalada: {}", receipt.version);
-                    println!("Versión disponible: {}", resolution.target);
+                    avi_term::line::write_out_line(&format!(
+                        "Versión instalada: {}",
+                        receipt.version
+                    ));
+                    avi_term::line::write_out_line(&format!(
+                        "Versión disponible: {}",
+                        resolution.target
+                    ));
                 }
                 return Ok(Outcome::Done);
             }
@@ -5935,14 +5963,11 @@ async fn handle_self(json_mode: bool, action: SelfSub) -> Result<Outcome, CliErr
                 // mantiene viva la fase mientras el trabajo ocurre.
                 let staged = await_with_progress(
                     &progress,
-                    lifecycle::update_fetch::fetch(
-                        &client,
-                        &lifecycle::update_fetch::FetchRequest {
-                            program_dir: program_dir.clone(),
-                            target: target.to_string(),
-                            version: resolution.target.clone(),
-                        },
-                    ),
+                    lifecycle::update_fetch::fetch(&lifecycle::update_fetch::FetchRequest {
+                        program_dir: program_dir.clone(),
+                        target: target.to_string(),
+                        version: resolution.target.clone(),
+                    }),
                 )
                 .await
                 .map_err(|e| lifecycle_error_to_cli(e.into()))?;
@@ -6142,7 +6167,7 @@ fn handle_doctor(json_mode: bool, repair: bool) -> Result<Outcome, CliError> {
         emit_raw_json(value);
     } else {
         // Todas las comprobaciones salen por stdout.
-        println!("{}", doctor_checks_text(&report));
+        avi_term::line::write_out_line(&doctor_checks_text(&report));
     }
     // El veredicto sale por stderr en los dos modos. El reporte ya está en
     // stdout: el error se escribe sin segundo documento, lleva la solución de
@@ -6655,8 +6680,15 @@ async fn launch_daemon(
     // El arranque no termina hasta que `/health` informa el motor como
     // `warm`, la misma condición con la que `daemon status` dice «motor
     // listo»: que el daemon responda solo significa que sirve.
-    let warm = match await_engine_warm(&addr, DAEMON_READY_DEADLINE, DAEMON_POLL_INTERVAL, progress)
-        .await
+    let client = daemon_client()?;
+    let warm = match await_engine_warm(
+        &client,
+        &addr,
+        DAEMON_READY_DEADLINE,
+        DAEMON_POLL_INTERVAL,
+        progress,
+    )
+    .await
     {
         Ok(true) => EngineWarm::Ready,
         // El calentamiento fallido no derriba el daemon (la primera petición
@@ -6789,12 +6821,10 @@ async fn await_daemon_ready(
 /// Etiqueta `warm` que informa `GET /health`, o `None` si el daemon no
 /// responde o no la trae. Es la misma que `daemon status` traduce a «motor
 /// listo» o «motor calentándose».
-async fn fetch_warm_label(addr: &str) -> Option<String> {
+async fn fetch_warm_label(client: &reqwest::Client, addr: &str) -> Option<String> {
     let resp = tokio::time::timeout(
         std::time::Duration::from_millis(500),
-        daemon_client()
-            .get(format!("http://{}/health", addr))
-            .send(),
+        client.get(format!("http://{}/health", addr)).send(),
     )
     .await
     .ok()?
@@ -6814,6 +6844,7 @@ async fn fetch_warm_label(addr: &str) -> Option<String> {
 /// con `warm_failed`, que ya no cambiará; agotar `deadline` por reloj de pared
 /// es un error. Hace siempre al menos una consulta.
 async fn await_engine_warm(
+    client: &reqwest::Client,
     addr: &str,
     deadline: std::time::Duration,
     interval: std::time::Duration,
@@ -6821,7 +6852,7 @@ async fn await_engine_warm(
 ) -> anyhow::Result<bool> {
     let start = std::time::Instant::now();
     loop {
-        match fetch_warm_label(addr).await.as_deref() {
+        match fetch_warm_label(client, addr).await.as_deref() {
             Some("warm") => return Ok(true),
             Some("warm_failed") => return Ok(false),
             _ => {}
@@ -6909,12 +6940,18 @@ fn status_line(
 /// y al cuerpo de `daemon status`; la sonda de vida es `daemon_stop::probe`. El
 /// timeout de conexión breve acota el `daemon_unreachable` de una petición
 /// forzada al daemon (`--daemon`) cuando no está en ejecución.
-fn daemon_client() -> reqwest::Client {
+fn daemon_client() -> Result<reqwest::Client, CliError> {
     reqwest::Client::builder()
         .connect_timeout(std::time::Duration::from_millis(500))
         .timeout(avi_core::REQUEST_FAILSAFE)
         .build()
-        .expect("construir el cliente HTTP del daemon")
+        .map_err(|e| {
+            CliError::new(
+                ExitCode::Error,
+                "startup_failed",
+                format!("no se pudo construir el cliente HTTP del daemon: {e}"),
+            )
+        })
 }
 
 /// Intervalo con el que el indicador se repinta durante una espera.
@@ -7459,7 +7496,7 @@ fn check_daemon_version(resp: &reqwest::Response) -> Result<(), CliError> {
     let expected = avi_core::json_emitter::DAEMON_SCHEMA_VERSION;
     let received = resp
         .headers()
-        .get("x-schema-version")
+        .get(avi_shared::paths::DAEMON_SCHEMA_HEADER)
         .and_then(|value| value.to_str().ok());
     if received == Some(expected) {
         return Ok(());
@@ -8638,9 +8675,16 @@ mod tests {
                 }
                 request.extend_from_slice(&buf[..n]);
             }
-            sock.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
-                .await
-                .expect("responder a la sonda");
+            sock.write_all(
+                format!(
+                    "HTTP/1.1 200 OK\r\n{}: {}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                    avi_shared::paths::DAEMON_SCHEMA_HEADER,
+                    avi_core::json_emitter::DAEMON_SCHEMA_VERSION
+                )
+                .as_bytes(),
+            )
+            .await
+            .expect("responder a la sonda");
         });
 
         let res = await_daemon_ready(
@@ -8678,7 +8722,9 @@ mod tests {
                 served += 1;
                 let body = format!(r#"{{"status":"ready","warm":"{label}"}}"#);
                 let reply = format!(
-                    "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                    "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\n{}: {}\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                    avi_shared::paths::DAEMON_SCHEMA_HEADER,
+                    avi_core::json_emitter::DAEMON_SCHEMA_VERSION,
                     body.len()
                 );
                 let _ = sock.write_all(reply.as_bytes()).await;
@@ -8692,8 +8738,10 @@ mod tests {
     #[tokio::test]
     async fn await_engine_warm_waits_until_health_reports_warm() {
         let addr = serve_health_sequence(vec!["warming", "warming", "warm"]).await;
+        let client = reqwest::Client::new();
         let started = std::time::Instant::now();
         let res = await_engine_warm(
+            &client,
             &addr,
             std::time::Duration::from_secs(5),
             std::time::Duration::from_millis(50),
@@ -8768,8 +8816,10 @@ mod tests {
     /// que no termina agota el plazo con error.
     #[tokio::test]
     async fn await_engine_warm_reports_failure_and_deadline() {
+        let client = reqwest::Client::new();
         let failed = serve_health_sequence(vec!["warming", "warm_failed"]).await;
         let res = await_engine_warm(
+            &client,
             &failed,
             std::time::Duration::from_secs(5),
             std::time::Duration::from_millis(50),
@@ -8780,6 +8830,7 @@ mod tests {
 
         let stuck = serve_health_sequence(vec!["warming"]).await;
         let res = await_engine_warm(
+            &client,
             &stuck,
             std::time::Duration::from_millis(300),
             std::time::Duration::from_millis(50),
@@ -8816,6 +8867,41 @@ mod tests {
         assert_eq!(err.code, ExitCode::NotFound);
         assert_eq!(err.reason, "voice_not_found");
         assert!(err.message.contains("nadie"), "{}", err.message);
+    }
+
+    /// Cada tipo de rechazo de clap decide su `reason` y un mensaje en español;
+    /// `Io` sale como `io_error` y el resto como `usage_error`, también los
+    /// tipos que clap añada en el futuro.
+    #[test]
+    fn clap_rejection_maps_each_kind_to_spanish_text() {
+        use clap::error::ErrorKind;
+        let usage_kinds = [
+            ErrorKind::UnknownArgument,
+            ErrorKind::InvalidValue,
+            ErrorKind::ValueValidation,
+            ErrorKind::MissingRequiredArgument,
+            ErrorKind::InvalidSubcommand,
+            ErrorKind::MissingSubcommand,
+            ErrorKind::ArgumentConflict,
+            ErrorKind::TooManyValues,
+            ErrorKind::TooFewValues,
+            ErrorKind::WrongNumberOfValues,
+            ErrorKind::NoEquals,
+            ErrorKind::InvalidUtf8,
+            ErrorKind::Format,
+        ];
+        for kind in usage_kinds {
+            let mut cmd = Cli::command();
+            let err = cmd.error(kind, "mensaje de clap");
+            let rejection = clap_rejection(&err);
+            assert_eq!(rejection.reason, "usage_error", "{kind:?}");
+            assert!(!rejection.message.is_empty(), "{kind:?}");
+        }
+        let mut cmd = Cli::command();
+        let err = cmd.error(ErrorKind::Io, "fallo de escritura");
+        let rejection = clap_rejection(&err);
+        assert_eq!(rejection.reason, "io_error");
+        assert!(!rejection.message.is_empty());
     }
 
     /// Cada clase de fallo de arranque sale con su código y `reason`, y el
@@ -9005,7 +9091,11 @@ mod tests {
                     break;
                 }
             }
-            let header = "HTTP/1.1 200 OK\r\ncontent-type: application/x-ndjson\r\nconnection: close\r\n\r\n";
+            let header = format!(
+                "HTTP/1.1 200 OK\r\ncontent-type: application/x-ndjson\r\n{}: {}\r\nconnection: close\r\n\r\n",
+                avi_shared::paths::DAEMON_SCHEMA_HEADER,
+                avi_core::json_emitter::DAEMON_SCHEMA_VERSION
+            );
             if sock.write_all(header.as_bytes()).await.is_err() {
                 return;
             }
@@ -9154,7 +9244,7 @@ mod tests {
             None,
         )
         .await;
-        let client = daemon_client();
+        let client = daemon_client().expect("cliente HTTP del daemon");
         let resp = client
             .post(format!("http://{}/voices/clone", addr))
             .send()
@@ -9186,7 +9276,7 @@ mod tests {
             None,
         )
         .await;
-        let client = daemon_client();
+        let client = daemon_client().expect("cliente HTTP del daemon");
         let resp = client
             .post(format!("http://{}/dub", addr))
             .send()
@@ -9217,7 +9307,7 @@ mod tests {
             None,
         )
         .await;
-        let client = daemon_client();
+        let client = daemon_client().expect("cliente HTTP del daemon");
         let resp = client
             .post(format!("http://{}/dub", addr))
             .send()
@@ -9280,6 +9370,7 @@ mod tests {
     ) -> Result<Value, CliError> {
         let addr = serve_programmed_sequence(lines, None).await;
         let resp = daemon_client()
+            .expect("cliente HTTP del daemon")
             .post(format!("http://{addr}/synthesize"))
             .send()
             .await
@@ -9338,6 +9429,7 @@ mod tests {
         )
         .await;
         let resp = daemon_client()
+            .expect("cliente HTTP del daemon")
             .post(format!("http://{addr}/synthesize"))
             .send()
             .await
@@ -9412,6 +9504,7 @@ mod tests {
         )
         .await;
         let resp = daemon_client()
+            .expect("cliente HTTP del daemon")
             .post(format!("http://{addr}/voices/clone"))
             .send()
             .await
@@ -9705,7 +9798,7 @@ mod tests {
             None,
         )
         .await;
-        let client = daemon_client();
+        let client = daemon_client().expect("cliente HTTP del daemon");
         let resp = client
             .post(format!("http://{}/voices/clone", addr))
             .send()
@@ -9730,7 +9823,7 @@ mod tests {
     #[tokio::test]
     async fn consume_ndjson_stream_detects_stall_by_inactivity() {
         let addr = serve_programmed_sequence(vec![], Some(3)).await;
-        let client = daemon_client();
+        let client = daemon_client().expect("cliente HTTP del daemon");
         let resp = client
             .post(format!("http://{}/voices/clone", addr))
             .send()
@@ -9763,7 +9856,7 @@ mod tests {
         let addr =
             serve_programmed_sequence(vec![r#"{"event":"started","name":"v"}"#.to_string()], None)
                 .await;
-        let client = daemon_client();
+        let client = daemon_client().expect("cliente HTTP del daemon");
         let resp = client
             .post(format!("http://{}/voices/clone", addr))
             .send()
@@ -10379,6 +10472,7 @@ mod tests {
     async fn next_chunk_repainting_repaints_while_stream_is_silent() {
         let addr = serve_programmed_sequence(vec![], Some(3)).await;
         let mut resp = daemon_client()
+            .expect("cliente HTTP del daemon")
             .post(format!("http://{}/synthesize", addr))
             .send()
             .await

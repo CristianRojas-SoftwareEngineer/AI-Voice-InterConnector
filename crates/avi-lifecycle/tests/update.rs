@@ -824,10 +824,8 @@ fn update_checksum_mismatch_cleans_staging() {
     let server = FakeReleaseServer::serve("0.24.0");
     server.seed_download_base();
     server.serve_corrupt_asset();
-    let client = update_fetch::http_client().expect("hay cliente HTTPS");
     let error = runtime
         .block_on(update_fetch::fetch(
-            &client,
             &update_fetch::FetchRequest {
                 program_dir: sandbox.program_dir.clone(),
                 target: target::host_triple().to_string(),

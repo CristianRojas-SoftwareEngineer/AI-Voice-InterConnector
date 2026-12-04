@@ -64,4 +64,4 @@ GOMPLIB_aarch64_unknown_linux_gnu = "static:-bundle=gomp"
 # compila y ejecuta el binario `xtask` del workspace pasándole los argumentos
 # después del separador `--`.
 [alias]
-xtask = ["run", "-p", "xtask", "--"]
+xtask = ["run", "--locked", "-p", "xtask", "--"]

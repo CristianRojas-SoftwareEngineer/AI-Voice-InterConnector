@@ -26,10 +26,18 @@
 //!
 //! **No hay cliente HTTP.** Este crate se construye sin él, así que los dos puntos
 //! del protocolo —`POST /shutdown` y `GET /health`— viajan por
-//! `tokio::net::TcpStream` con HTTP/1.1 a pelo: cuatro líneas de petición y una de
-//! lectura de la línea de estado bastan, sin las dependencias de un cliente.
+//! `tokio::net::TcpStream` con HTTP/1.1 a pelo: cuatro líneas de petición y la
+//! lectura de la línea de estado y las cabeceras bastan, sin las dependencias de
+//! un cliente.
+//!
+//! **La sonda exige identidad.** Un 2xx no basta: la respuesta debe traer la
+//! cabecera [`DAEMON_SCHEMA_HEADER`], que el daemon estampa en toda respuesta. Así
+//! un servicio ajeno en el mismo puerto no bloquea `start`, `cleanup` ni
+//! `uninstall`, ni recibe el `POST /shutdown`. No se exige igualdad de versión,
+//! para seguir deteniendo un daemon anterior durante `self update`.
 
 use crate::LifecycleError;
+use avi_shared::paths::DAEMON_SCHEMA_HEADER;
 use avi_process::loopback::Connection;
 use avi_process::registry::{
     observe_pid_file, parse_ready_record, pid_path, PidFile, PidFileObservation, Registered,
@@ -52,6 +60,11 @@ pub const SHUTDOWN_TIMEOUT: Duration = Duration::from_millis(1500);
 /// Presupuesto del sondeo de vida y del POST: ninguno de los dos puede heredar el
 /// timeout largo del cliente de la CLI.
 pub const PROBE_TIMEOUT: Duration = Duration::from_millis(500);
+
+/// Tope de bytes leídos de la respuesta: las cabeceras del daemon son pocas y
+/// cortas, así que un tope amplio acota una respuesta que no termina sin
+/// descartar cabeceras legítimas.
+const MAX_HEADER_BYTES: usize = 16 * 1024;
 
 /// Dirección por defecto cuando no hay pidfile. También **fuente única**: es la
 /// que publica el binario, que la toma de aquí en lugar de escribir un literal
@@ -134,7 +147,13 @@ pub fn read_addr(data_dir: &Path) -> Option<String> {
 ///
 /// Es el **único** resolver con esta semántica: el lanzador no declara otro.
 pub fn resolve_client_addr(data_dir: &Path) -> String {
-    resolve_client_addr_with(data_dir, std::env::var(DAEMON_PORT_ENV).ok().as_deref())
+    resolve_client_addr_with(data_dir, port_env_value().as_deref())
+}
+
+/// Valor crudo de [`DAEMON_PORT_ENV`], leído sin descartar un valor no UTF-8:
+/// el arranque ya lo rechaza con `usage_error`, así que aquí solo se traduce.
+fn port_env_value() -> Option<String> {
+    std::env::var_os(DAEMON_PORT_ENV).map(|value| value.to_string_lossy().into_owned())
 }
 
 /// Variante de [`resolve_client_addr`] que recibe el valor crudo de
@@ -158,7 +177,7 @@ pub fn addr_for_port_env(raw: Option<&str>) -> String {
 /// [`DAEMON_PORT_ENV`] del entorno. Es el **único** resolver con esta semántica:
 /// el lanzador lo usa también para escuchar, en vez de rederivar el puerto.
 pub fn default_addr() -> String {
-    addr_for_port_env(std::env::var(DAEMON_PORT_ENV).ok().as_deref())
+    addr_for_port_env(port_env_value().as_deref())
 }
 
 /// Borra el pidfile. Solo lo hace quien ha comprobado que el daemon está
@@ -664,14 +683,18 @@ fn remove_ready_file(data_dir: &Path) -> std::io::Result<()> {
     }
 }
 
-/// Sondea `GET /health` con deadline corto. `false` en cualquier fallo, incluido
-/// el de conexión rechazada, que es el caso de "no hay daemon". El rechazo es
-/// inmediato en todas las plataformas; el plazo solo acota a un oyente que no
-/// responde.
+/// Sondea `GET /health` con deadline corto. Exige una respuesta 2xx **y** la
+/// cabecera `x-schema-version`, que el daemon estampa en toda respuesta: así un
+/// servicio ajeno en el mismo puerto no se confunde con el daemon ni recibe el
+/// `POST /shutdown`. No se exige que la versión coincida con la propia, para
+/// seguir pudiendo detener un daemon anterior durante `self update`. `false` en
+/// cualquier fallo, incluido el de conexión rechazada, que es el caso de "no hay
+/// daemon". El rechazo es inmediato en todas las plataformas; el plazo solo acota
+/// a un oyente que no responde.
 pub async fn probe(addr: &str) -> bool {
     let health = request(addr, "GET", "/health", Connection::Probe);
     match tokio::time::timeout(PROBE_TIMEOUT, health).await {
-        Ok(Ok(line)) => status_is_success(&line),
+        Ok(Ok(head)) => status_is_success(&head) && has_schema_header(&head),
         _ => false,
     }
 }
@@ -685,13 +708,13 @@ pub async fn post_shutdown(addr: &str) -> std::io::Result<()> {
         .map(|_| ())
 }
 
-/// Una petición HTTP/1.1 y la línea de estado de la respuesta.
+/// Una petición HTTP/1.1 y, por respuesta, la línea de estado y las cabeceras.
 ///
 /// No hay cliente HTTP en este crate, y el daemon expone solo cuatro rutas HTTP en
 /// `127.0.0.1` sin TLS: una cabecera, un cuerpo de longitud cero y leer hasta el
-/// primer salto bastan para ambos usos. Con `Connection: close` el servidor cierra
-/// después de responder, así que una sola lectura alcanza para tener la línea de
-/// estado sin esperar a un cuerpo que puede no llegar.
+/// fin de las cabeceras bastan para ambos usos. Con `Connection: close` el servidor
+/// cierra después de responder, así que leer hasta el fin de las cabeceras no
+/// espera a un cuerpo que puede no llegar.
 ///
 /// `connection` decide cómo se conecta: una sonda falla al instante si nadie
 /// escucha; una petición de trabajo conserva los reintentos de conexión del
@@ -720,7 +743,7 @@ async fn request(
                 connected = Some(stream);
                 break;
             }
-            Err(error) => last_error = Some(error),
+            Err(error) => last_error = error.into(),
         }
     }
     let Some(mut stream) = connected else {
@@ -736,18 +759,42 @@ async fn request(
     );
     stream.write_all(request.as_bytes()).await?;
     stream.flush().await?;
-    let mut buf = vec![0u8; 1024];
-    let bytes_read = stream.read(&mut buf).await?;
-    let text = String::from_utf8_lossy(&buf[..bytes_read]);
-    Ok(text.lines().next().unwrap_or_default().to_string())
+    // Las cabeceras pueden llegar repartidas entre segmentos: se lee hasta el
+    // fin de las cabeceras o hasta el tope, lo que ocurra antes.
+    let mut buf = Vec::new();
+    let mut chunk = [0u8; 1024];
+    loop {
+        let read = stream.read(&mut chunk).await?;
+        if read == 0 {
+            break;
+        }
+        buf.extend_from_slice(&chunk[..read]);
+        if buf.windows(4).any(|w| w == b"\r\n\r\n") || buf.len() >= MAX_HEADER_BYTES {
+            break;
+        }
+    }
+    Ok(String::from_utf8_lossy(&buf).into_owned())
 }
 
-/// `true` si la línea de estado es de la familia 2xx.
-fn status_is_success(line: &str) -> bool {
-    line.split_whitespace()
+/// `true` si la respuesta es de la familia 2xx.
+fn status_is_success(head: &str) -> bool {
+    head.lines()
+        .next()
+        .unwrap_or_default()
+        .split_whitespace()
         .nth(1)
         .and_then(|code| code.parse::<u16>().ok())
         .is_some_and(|code| (200..300).contains(&code))
+}
+
+/// `true` si la respuesta trae la cabecera de identidad del daemon, con
+/// cualquier valor: se comprueba su presencia, no su igualdad con la versión
+/// propia.
+fn has_schema_header(head: &str) -> bool {
+    head.lines().skip(1).any(|line| {
+        line.split_once(':')
+            .is_some_and(|(name, _)| name.trim().eq_ignore_ascii_case(DAEMON_SCHEMA_HEADER))
+    })
 }
 
 /// Espera a que el daemon deje de responder, con el plazo dado.
@@ -958,8 +1005,16 @@ mod tests {
         // Dos sondeos de salud y el apagado; después el servidor cierra y el
         // daemon deja de responder.
         let (base, seen, server) = serve_responses(vec![
-            FakeResponse::new(200, "ok"),
-            FakeResponse::new(200, "ok"),
+            FakeResponse::with_headers(
+                200,
+                "ok",
+                vec![(DAEMON_SCHEMA_HEADER.to_string(), "8".to_string())],
+            ),
+            FakeResponse::with_headers(
+                200,
+                "ok",
+                vec![(DAEMON_SCHEMA_HEADER.to_string(), "8".to_string())],
+            ),
             FakeResponse::new(200, ""),
         ])
         .await;
@@ -978,6 +1033,75 @@ mod tests {
         assert!(outcome.stopped, "dejó de responder tras el apagado");
         let seen = seen.lock().unwrap_or_else(|p| p.into_inner()).clone();
         assert_eq!(seen, ["/health", "/health", "/shutdown"]);
+    }
+
+    /// Una respuesta 2xx sin la cabecera de identidad no es el daemon: la sonda
+    /// la rechaza para no confundir un servicio ajeno con el daemon.
+    #[tokio::test]
+    async fn probe_rejects_a_2xx_without_the_schema_header() {
+        use crate::test_support::{serve_responses, FakeResponse};
+        let (base, _, server) = serve_responses(vec![FakeResponse::new(200, "ok")]).await;
+        let addr = addr_for_port_env(Some(base.rsplit(':').next().expect("puerto")));
+        assert!(!probe(&addr).await, "sin la cabecera no es el daemon");
+        server.await.expect("el servidor termina");
+    }
+
+    /// Con la cabecera de identidad la sonda reconoce al daemon, sea cual sea su
+    /// valor: no se exige igualdad con la versión propia.
+    #[tokio::test]
+    async fn probe_accepts_a_2xx_with_the_schema_header() {
+        use crate::test_support::{serve_responses, FakeResponse};
+        let (base, _, server) = serve_responses(vec![FakeResponse::with_headers(
+            200,
+            "ok",
+            vec![(DAEMON_SCHEMA_HEADER.to_string(), "1".to_string())],
+        )])
+        .await;
+        let addr = addr_for_port_env(Some(base.rsplit(':').next().expect("puerto")));
+        assert!(probe(&addr).await, "con la cabecera es el daemon");
+        server.await.expect("el servidor termina");
+    }
+
+    /// La cabecera partida entre segmentos TCP se reconoce igual que una entera.
+    #[tokio::test]
+    async fn probe_accepts_a_header_split_across_segments() {
+        use crate::test_support::{serve_responses_segmented, FakeResponse};
+        let (base, _, server) = serve_responses_segmented(
+            vec![FakeResponse::with_headers(
+                200,
+                "ok",
+                vec![(DAEMON_SCHEMA_HEADER.to_string(), "8".to_string())],
+            )],
+            8,
+            Duration::from_millis(2),
+        )
+        .await;
+        let addr = addr_for_port_env(Some(base.rsplit(':').next().expect("puerto")));
+        assert!(probe(&addr).await, "la cabecera llega repartida");
+        server.await.expect("el servidor termina");
+    }
+
+    /// `stop` no envía `POST /shutdown` a un servicio sin la cabecera: lo trata
+    /// como si no hubiera daemon.
+    #[tokio::test]
+    async fn stop_does_not_post_shutdown_to_a_service_without_the_header() {
+        use crate::test_support::{serve_responses, FakeResponse};
+        let data = scratch("stop-sin-cabecera");
+        let (base, seen, server) =
+            serve_responses(vec![FakeResponse::new(200, "ok"), FakeResponse::new(200, "")]).await;
+        let port = base.rsplit(':').next().expect("la URL lleva puerto");
+        let addr = addr_for_port_env(Some(port));
+
+        let control = Inert::new();
+        let outcome = stop(&data, &addr, &control).await;
+        server.await.expect("el servidor termina");
+
+        assert!(!outcome.was_running, "un 2xx sin cabecera no es el daemon");
+        let seen = seen.lock().unwrap_or_else(|p| p.into_inner()).clone();
+        assert!(
+            !seen.iter().any(|path| path == "/shutdown"),
+            "no se envía /shutdown a un ajeno: {seen:?}"
+        );
     }
 
     /// Sin pidfile, el cliente busca el daemon en el puerto de `AVI_DAEMON_PORT`;

@@ -316,9 +316,9 @@ hace falta para un `cargo test` lanzado a mano, y no basta para la prueba de
 prueba se ejecuta con `cargo xtask resource-gate`.
 
 La batería completa la ejecuta la puerta de `cargo xtask cut` en dos fases: las
-pruebas ordinarias con `cargo nextest run --workspace --features full`, en
-paralelo, y las que requieren recursos con `cargo test --workspace --features
-full -- --ignored --test-threads 1`, en serie. Se lanza sobre una máquina sin
+pruebas ordinarias con `cargo nextest run --workspace --features full
+--locked`, en paralelo, y las que requieren recursos con `cargo test
+--workspace --features full --locked -- --ignored --test-threads 1`, en serie. Se lanza sobre una máquina sin
 otra carga.
 Las pruebas que arrancan un daemon real esperan su arranque con el mismo plazo
 que el producto (30 s para publicar su dirección), y una CPU saturada por más
@@ -370,7 +370,7 @@ antes de publicar el artefacto, ejecuta en este orden:
    compila, prueba y empaqueta en un solo paso:
    - falla si la versión del `Cargo.toml` no es la del tag;
    - compila el binario con `cargo build --release --package
-     ai-voice-interconnector --features full` más lo que va tras `--`, desde el
+     ai-voice-interconnector --features full --locked` más lo que va tras `--`, desde el
      árbol del tag, así que el bundle nunca lleva un binario de otra
      compilación;
    - pasa el único humo del binario, con la raíz de datos y el contenedor de

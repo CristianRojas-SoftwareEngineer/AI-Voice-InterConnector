@@ -208,6 +208,13 @@ impl LifecycleError {
     pub fn checksum_mismatch(message: impl Into<String>) -> Self {
         Self::new("checksum_mismatch", message.into())
     }
+
+    /// Residuo de la clasificación de un fallo de descarga: la causa no encaja en
+    /// rechazo del Hub, integridad, E/S local ni transporte. Sale con el código
+    /// genérico (1) y sin consejo de reintento.
+    pub fn download_failed(message: impl Into<String>) -> Self {
+        Self::new("download_failed", message.into())
+    }
 }
 
 impl std::fmt::Display for LifecycleError {
@@ -222,6 +229,7 @@ impl std::error::Error for LifecycleError {}
 pub(crate) mod test_support {
     use std::path::Path;
     use std::sync::Mutex;
+    use std::time::Duration;
 
     /// Serializa las pruebas que tocan el entorno del proceso: el entorno es
     /// global, así que dos pruebas que lo mutan a la vez se contaminarían. Las
@@ -305,6 +313,16 @@ pub(crate) mod test_support {
         pub status: u16,
         pub body: Vec<u8>,
         pub extra_headers: Vec<(String, String)>,
+        /// El cuerpo se sirve en tramos de este tamaño, con `chunk_pause` entre
+        /// ellos: así una prueba puede alargar el total sin alargar cada lectura.
+        pub chunk_size: Option<usize>,
+        /// Pausa entre tramos.
+        pub chunk_pause: Duration,
+        /// Sirve las cabeceras con un `Content-Length` grande y luego calla sin
+        /// cerrar: el cliente ve un cuerpo que no llega.
+        pub silent_after_headers: bool,
+        /// `Content-Length` declarado, cuando no es el del cuerpo.
+        pub declared_length: Option<u64>,
     }
 
     impl FakeResponse {
@@ -314,6 +332,22 @@ pub(crate) mod test_support {
                 status,
                 body: body.into(),
                 extra_headers: Vec::new(),
+                chunk_size: None,
+                chunk_pause: Duration::from_millis(1),
+                silent_after_headers: false,
+                declared_length: None,
+            }
+        }
+
+        /// Respuesta con estado, cuerpo y cabeceras adicionales.
+        pub fn with_headers(
+            status: u16,
+            body: impl Into<Vec<u8>>,
+            extra_headers: Vec<(String, String)>,
+        ) -> Self {
+            Self {
+                extra_headers,
+                ..Self::new(status, body)
             }
         }
 
@@ -323,6 +357,30 @@ pub(crate) mod test_support {
                 status: 302,
                 body: Vec::new(),
                 extra_headers: vec![("Location".to_string(), location.to_string())],
+                chunk_size: None,
+                chunk_pause: Duration::from_millis(1),
+                silent_after_headers: false,
+                declared_length: None,
+            }
+        }
+
+        /// Sirve `body_size` bytes en tramos de `chunk_size` con `pause` entre
+        /// ellos, para probar un plazo de silencio que no es un plazo total.
+        pub fn in_chunks(chunk_size: usize, pause: Duration, body_size: usize) -> Self {
+            Self {
+                chunk_size: Some(chunk_size),
+                chunk_pause: pause,
+                ..Self::new(200, vec![b'x'; body_size])
+            }
+        }
+
+        /// Sirve las cabeceras con un `Content-Length` de `content_length` bytes
+        /// y luego calla sin cerrar: el cliente ve un cuerpo que no llega.
+        pub fn silent_after_headers(content_length: u64) -> Self {
+            Self {
+                silent_after_headers: true,
+                declared_length: Some(content_length),
+                ..Self::new(200, Vec::new())
             }
         }
     }
@@ -386,10 +444,12 @@ pub(crate) mod test_support {
                         500 => "Internal Server Error",
                         _ => "OK",
                     };
+                    let declared = canned
+                        .declared_length
+                        .unwrap_or(canned.body.len() as u64);
                     let mut head = format!(
                         "HTTP/1.1 {} {reason}\r\nContent-Length: {}\r\nConnection: close\r\n",
-                        canned.status,
-                        canned.body.len()
+                        canned.status, declared
                     );
                     for (name, value) in &canned.extra_headers {
                         head.push_str(&format!("{name}: {value}\r\n"));
@@ -397,8 +457,111 @@ pub(crate) mod test_support {
                     head.push_str("\r\n");
                     {
                         let _ = conn.write_all(head.as_bytes()).await;
-                        let _ = conn.write_all(&canned.body).await;
+                        if canned.silent_after_headers {
+                            // Se anuncia el cuerpo y no se envía nada: la prueba
+                            // espera el plazo de silencio del cliente.
+                            tokio::time::sleep(Duration::from_secs(5)).await;
+                            continue;
+                        }
+                        match canned.chunk_size {
+                            Some(size) if size > 0 && !canned.body.is_empty() => {
+                                for piece in canned.body.chunks(size) {
+                                    if conn.write_all(piece).await.is_err() {
+                                        break;
+                                    }
+                                    tokio::time::sleep(canned.chunk_pause).await;
+                                }
+                            }
+                            _ => {
+                                let _ = conn.write_all(&canned.body).await;
+                            }
+                        }
+                        let _ = conn.flush().await;
                     }
+                }
+            })
+        };
+        (format!("http://{addr}"), seen, handle)
+    }
+
+    /// Como [`serve_responses`], pero parte la respuesta de cada conexión en
+    /// segmentos TCP de `segment_size` bytes con `pause` entre ellos: así una
+    /// cabecera partida entre segmentos se lee igual que una entera.
+    pub async fn serve_responses_segmented(
+        responses: Vec<FakeResponse>,
+        segment_size: usize,
+        pause: Duration,
+    ) -> (
+        String,
+        std::sync::Arc<std::sync::Mutex<Vec<String>>>,
+        tokio::task::JoinHandle<()>,
+    ) {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("se puede enlazar el servidor local de la prueba");
+        let addr = listener
+            .local_addr()
+            .expect("el servidor local tiene dirección");
+        let seen: std::sync::Arc<std::sync::Mutex<Vec<String>>> = Default::default();
+        let handle = {
+            let seen = std::sync::Arc::clone(&seen);
+            tokio::spawn(async move {
+                use tokio::io::{AsyncReadExt, AsyncWriteExt};
+                for canned in responses {
+                    let Ok((mut conn, _)) = listener.accept().await else {
+                        return;
+                    };
+                    let mut request = Vec::new();
+                    let mut chunk = [0u8; 1024];
+                    while let Ok(read) = conn.read(&mut chunk).await {
+                        if read == 0 {
+                            break;
+                        }
+                        request.extend_from_slice(&chunk[..read]);
+                        if request.len() > 8192 || request.windows(4).any(|w| w == b"\r\n\r\n") {
+                            break;
+                        }
+                    }
+                    let path = String::from_utf8_lossy(&request)
+                        .lines()
+                        .next()
+                        .unwrap_or_default()
+                        .split_whitespace()
+                        .nth(1)
+                        .unwrap_or_default()
+                        .to_string();
+                    seen.lock()
+                        .unwrap_or_else(|poisoned| poisoned.into_inner())
+                        .push(path);
+                    let reason = match canned.status {
+                        200 => "OK",
+                        302 => "Found",
+                        404 => "Not Found",
+                        500 => "Internal Server Error",
+                        _ => "OK",
+                    };
+                    let declared = canned
+                        .declared_length
+                        .unwrap_or(canned.body.len() as u64);
+                    let mut head = format!(
+                        "HTTP/1.1 {} {reason}\r\nContent-Length: {}\r\nConnection: close\r\n",
+                        canned.status, declared
+                    );
+                    for (name, value) in &canned.extra_headers {
+                        head.push_str(&format!("{name}: {value}\r\n"));
+                    }
+                    head.push_str("\r\n");
+                    let wire: Vec<u8> = head
+                        .bytes()
+                        .chain(canned.body.iter().copied())
+                        .collect();
+                    for piece in wire.chunks(segment_size.max(1)) {
+                        if conn.write_all(piece).await.is_err() {
+                            break;
+                        }
+                        tokio::time::sleep(pause).await;
+                    }
+                    let _ = conn.flush().await;
                 }
             })
         };

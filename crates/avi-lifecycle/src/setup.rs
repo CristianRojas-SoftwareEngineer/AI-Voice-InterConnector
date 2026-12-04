@@ -302,35 +302,42 @@ fn live_snapshot_name(snapshots: &Path, revision: &str) -> Option<String> {
 }
 
 /// Traduce un fallo de descarga de un modelo al `reason` de contrato que
-/// corresponde a su causa real.
+/// corresponde a su causa real, clasificada de forma positiva por
+/// [`avi_store::classify_download_failure`].
 ///
 /// - `model_unavailable` cuando Hugging Face rechaza el modelo fijado (401, 403
 ///   o 404): el repositorio, la revisión o el archivo no existe o dejó de ser
 ///   público, y reintentar no lo resuelve.
-/// - `network_error` para el resto (transporte, límite de peticiones o fallo
-///   del servidor tras los reintentos): reintentar con `setup` puede resolverlo.
+/// - `checksum_mismatch` cuando el contenido descargado no coincide con el hash
+///   fijado.
+/// - `io_error` cuando el fallo es del disco local.
+/// - `network_error` para el transporte o el servidor: reintentar con `setup`
+///   puede resolverlo.
+/// - `download_failed` para el residuo, sin un tipo que lo explique.
 ///
 /// La traducción vive aquí para que `setup`, `self install` y `self update`
 /// publiquen la misma causa sin distinguir el origen del fallo.
 pub fn map_download_failure(model: &str, cause: &anyhow::Error) -> LifecycleError {
     let message = format!("{model}: {cause}");
-    if avi_store::is_download_rejected(cause) {
-        LifecycleError::model_unavailable(message)
-    } else {
-        LifecycleError::network_error(message)
-    }
+    let class = avi_store::classify_download_failure(cause);
+    LifecycleError::new(class.reason(), message)
 }
 
 /// Consejo para el usuario tras un éxito parcial, decidido a partir del `reason`
 /// de la causa de provisión. Con `model_unavailable` el Hub rechazó el modelo
-/// fijado y reintentar no lo resuelve; con cualquier otra causa (transporte,
-/// servidor o disco) reintentar con `setup` puede completar la provisión. Es la
-/// única fuente del consejo para los mensajes de `self install` y `self update`.
+/// fijado y con `checksum_mismatch` el contenido no es el revisado: en ambos
+/// reintentar no lo resuelve. Con cualquier otra causa (transporte, servidor o
+/// disco) reintentar con `setup` puede completar la provisión. Es la única
+/// fuente del consejo para los mensajes de `self install` y `self update`.
 pub fn retry_advice(cause_reason: &str) -> &'static str {
     match cause_reason {
         "model_unavailable" => {
             "reintentar no lo resuelve: el modelo fijado ya no está disponible en Hugging \
              Face y hace falta una versión que vuelva a fijarlo"
+        }
+        "checksum_mismatch" => {
+            "reintentar no lo resuelve: el archivo descargado no coincide con el hash fijado \
+             y hace falta revisar el pin o la caché"
         }
         _ => "puedes reintentarlo con `ai-voice-interconnector setup`",
     }
@@ -794,8 +801,18 @@ pub(crate) mod tests {
         let rejected = retry_advice("model_unavailable");
         assert!(rejected.contains("reintentar no lo resuelve"), "{rejected}");
         assert!(!rejected.contains("puedes reintentarlo"), "{rejected}");
+        let checksum = retry_advice("checksum_mismatch");
+        assert!(
+            checksum.contains("reintentar no lo resuelve"),
+            "{checksum}"
+        );
+        assert!(!checksum.contains("puedes reintentarlo"), "{checksum}");
         assert_eq!(
             retry_advice("network_error"),
+            "puedes reintentarlo con `ai-voice-interconnector setup`"
+        );
+        assert_eq!(
+            retry_advice("io_error"),
             "puedes reintentarlo con `ai-voice-interconnector setup`"
         );
     }
@@ -815,14 +832,92 @@ pub(crate) mod tests {
         assert!(error.message.starts_with("modelo: "), "{}", error.message);
     }
 
-    #[test]
-    fn transport_failure_maps_to_network_error() {
-        let cause = anyhow::anyhow!("conexión rechazada");
+    /// El transporte (`HFError::Request`, el 429 y el 5xx) es `network_error`, no
+    /// el residuo. El 429 se produce contra un servidor local que lo responde.
+    #[tokio::test]
+    async fn transport_failure_maps_to_network_error() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("se enlaza el servidor local");
+        let addr = listener.local_addr().expect("dirección local");
+        tokio::spawn(async move {
+            use tokio::io::{AsyncReadExt, AsyncWriteExt};
+            loop {
+                let Ok((mut conn, _)) = listener.accept().await else {
+                    return;
+                };
+                tokio::spawn(async move {
+                    let mut request = Vec::new();
+                    let mut chunk = [0u8; 1024];
+                    while let Ok(read) = conn.read(&mut chunk).await {
+                        if read == 0 {
+                            break;
+                        }
+                        request.extend_from_slice(&chunk[..read]);
+                        if request.windows(4).any(|w| w == b"\r\n\r\n") {
+                            break;
+                        }
+                    }
+                    let _ = conn
+                        .write_all(
+                            b"HTTP/1.1 429 Too Many Requests\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                        )
+                        .await;
+                });
+            }
+        });
+        let cache = tempfile::tempdir().expect("directorio temporal de la caché");
+        let client = avi_store::hub_client_builder(
+            avi_store::download_http_client_with(std::time::Duration::from_secs(5))
+                .expect("el cliente HTTP de descargas se construye"),
+        )
+        .endpoint(format!("http://{addr}"))
+        .cache_dir(cache.path())
+        .retry_max_attempts(0)
+        .build()
+        .expect("el cliente se construye con endpoint y caché explícitos");
+        let cause = anyhow::Error::from(
+            client
+                .model("owner", "model")
+                .snapshot_download()
+                .maybe_revision(Some("main".to_string()))
+                .send()
+                .await
+                .expect_err("el servidor responde 429"),
+        );
         let error = map_download_failure("modelo", &cause);
-        assert_eq!(error.reason, "network_error");
+        assert_eq!(error.reason, "network_error", "{cause:?}");
         assert_eq!(
             avi_core::exit_codes::ExitCode::from_reason(error.reason),
             avi_core::exit_codes::ExitCode::NetworkError
+        );
+    }
+
+    /// Un disco lleno es `io_error`, no `network_error`: el integrador no debe
+    /// reintentar una descarga que no cabe.
+    #[test]
+    fn local_io_failure_maps_to_io_error() {
+        let cause = anyhow::Error::from(hf_hub::HFError::Io(std::io::Error::new(
+            std::io::ErrorKind::StorageFull,
+            "no queda espacio",
+        )));
+        let error = map_download_failure("modelo", &cause);
+        assert_eq!(error.reason, "io_error");
+        assert_eq!(
+            avi_core::exit_codes::ExitCode::from_reason(error.reason),
+            avi_core::exit_codes::ExitCode::Error
+        );
+    }
+
+    /// El residuo de la clasificación sale como `download_failed` (código 1).
+    #[test]
+    fn unclassified_failure_maps_to_download_failed() {
+        let cause = anyhow::anyhow!("fallo sin tipo");
+        let error = map_download_failure("modelo", &cause);
+        assert_eq!(error.reason, "download_failed");
+        assert_eq!(
+            avi_core::exit_codes::ExitCode::from_reason(error.reason),
+            avi_core::exit_codes::ExitCode::Error
         );
     }
 

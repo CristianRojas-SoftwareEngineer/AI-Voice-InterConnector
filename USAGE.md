@@ -129,7 +129,8 @@ final de una instalación, el programa **queda instalado** y el comando sale con
 (`setup_failed`): es un éxito parcial. Si la causa es un fallo de red (`network_error`)
 basta reintentar con `setup`; si Hugging Face rechaza un modelo fijado
 (`model_unavailable`), reintentar no lo resuelve y hace falta una versión que vuelva a
-fijarlo. `setup` no requiere cuenta: descarga sin credenciales e ignora `HF_TOKEN`,
+fijarlo. Un disco lleno sale como `io_error` (1) y un hash que no coincide como
+`checksum_mismatch` (21): reintentar no arregla ninguno de los dos. `setup` no requiere cuenta: descarga sin credenciales e ignora `HF_TOKEN`,
 `HF_TOKEN_PATH` y el token guardado. Pide una sola confirmación antes de actuar: con `--force-update` es destructiva (anuncia que se borrarán los modelos descargados y el tamaño de la selección completa, y pregunta `¿Deseas continuar? [s/N]`; sin terminal exige `--yes`) y sin él solo informa el tamaño y pregunta `¿Deseas continuar con la descarga? [S/n]`; si la cancelas no se purga ni se descarga nada y, tras el separador, solo aparece `Cancelado.` (o `Cancelado; no se ha borrado nada.` con `--force-update`). La limpieza
 posterior corresponde a `cleanup` (datos) o `self uninstall` (además programa y PATH).
 
@@ -382,7 +383,7 @@ clave sería redundante (`context.dry_run` sí informa de ello, como parte de la
 | `install_dir` / `version` / `channel` | string | Lo que queda en el recibo de la instalación |
 | `path_integrated` | boolean | Si la integración de `PATH` está en pie (estado, no diff de esta pasada) |
 | `models` | string | `"skipped"` (`--no-setup`), `"already_provisioned"`, `"provisioned"` o `"failed"` |
-| `models_cause` | objeto | **Solo si `models` es `"failed"`**: `{reason, message}` con `network_error` (fallo de transporte; reintentar con `setup` puede resolverlo) o `model_unavailable` (Hugging Face rechaza el modelo fijado; reintentar no lo resuelve) |
+| `models_cause` | objeto | **Solo si `models` es `"failed"`**: `{reason, message}` con `model_unavailable` (Hugging Face rechaza el modelo fijado; reintentar no lo resuelve), `checksum_mismatch` (el hash no coincide), `io_error` (fallo del disco local), `network_error` (fallo de transporte; reintentar con `setup` puede resolverlo) o `download_failed` (residuo sin tipo) |
 
 **`self update --json`**
 
@@ -1490,11 +1491,12 @@ instalación rota, es que no hay nada alrededor que instalar.
 
 Si la provisión de modelos falla al final, el programa **queda instalado**, el `status` es
 `installed`, el `reason` es `setup_failed`, el código de salida es **11** y el motivo del
-fallo viaja anidado en `models_cause`: `network_error` si falló el transporte o el
-servidor, o `model_unavailable` si Hugging Face rechaza el modelo fijado. Es un
-**éxito parcial**: con `network_error` basta reintentar con `setup`; con
-`model_unavailable` reintentar no lo resuelve y hace falta una versión que vuelva a fijar
-el modelo. En el desenlace parcial la fila del último modelo queda `✗ <modelo>`, siguen el separador y el `Error:` con su línea `Solución:` (repetir la descarga con `ai-voice-interconnector setup`), y el comando sale con 11.
+fallo viaja anidado en `models_cause`: `model_unavailable` si Hugging Face rechaza el
+modelo fijado, `checksum_mismatch` si el hash no coincide, `io_error` si falló el disco
+local, `network_error` si falló el transporte o el servidor, o `download_failed` si la
+causa no encaja en ninguna. Es un **éxito parcial**: con `network_error` basta reintentar
+con `setup`; con `model_unavailable` o `checksum_mismatch` reintentar no lo resuelve y
+hace falta una versión que vuelva a fijar el modelo o revisar la caché. En el desenlace parcial la fila del último modelo queda `✗ <modelo>`, siguen el separador y el `Error:` con su línea `Solución:` (repetir la descarga con `ai-voice-interconnector setup`), y el comando sale con 11.
 
 ---
 
@@ -1525,7 +1527,7 @@ Actualización desde la versión 0.47.0
 ✓ Ya tienes la última versión (0.47.0)
 ```
 
-La actualización con reemplazo real (descarga, verificación, traspaso al binario nuevo) cierra con `✓ Actualizado de A a B en <total>`; no se muestra una muestra porque depende de que haya una versión nueva publicada. Sin reinicio automático del daemon: si estaba activo, un aviso indica cómo relanzarlo. Sin instalación → `not_installed` (3) con el one-liner; en canal `homebrew` → `externally_managed` (12) con el comando correcto. Un recibo de instalación ilegible hace fallar el comando (`self_update_failed`) con un mensaje que nombra el fichero. Si la provisión del binario nuevo falla, el programa **queda actualizado** con `reason` `setup_failed` y salida **11**: es un éxito parcial, y el consejo depende de la causa en `models_cause` (con `network_error` basta reintentar con `setup`; con `model_unavailable` no). Una versión pedida que no existe en GitHub (404) sale con `release_unavailable` (1), y un fallo del disco local durante la descarga con `io_error` (1).
+La actualización con reemplazo real (descarga, verificación, traspaso al binario nuevo) cierra con `✓ Actualizado de A a B en <total>`; no se muestra una muestra porque depende de que haya una versión nueva publicada. Sin reinicio automático del daemon: si estaba activo, un aviso indica cómo relanzarlo. Sin instalación → `not_installed` (3) con el one-liner; en canal `homebrew` → `externally_managed` (12) con el comando correcto. Un recibo de instalación ilegible hace fallar el comando (`self_update_failed`) con un mensaje que nombra el fichero. Si la provisión del binario nuevo falla, el programa **queda actualizado** con `reason` `setup_failed` y salida **11**: es un éxito parcial, y el consejo depende de la causa en `models_cause` (con `network_error` basta reintentar con `setup`; con `model_unavailable` o `checksum_mismatch` no). Una versión pedida que no existe en GitHub (404) sale con `release_unavailable` (1), y un fallo del disco local durante la descarga con `io_error` (1).
 
 - **macOS (Homebrew)**: `brew upgrade --cask ai-voice-interconnector`.
 
@@ -1723,7 +1725,7 @@ desde el binario como desde el código fuente. En concreto:
   `setup` o `self update`; y `130`, una interrupción con Ctrl+C. Los códigos del `11`
   al `24` pertenecen al ciclo de vida, y el `11` hay que leerlo con cuidado: **no es un
   error**, es un éxito parcial con el programa ya instalado y la provisión de modelos
-  reintentable con `setup` salvo que su causa sea `model_unavailable`.
+  reintentable con `setup` salvo que su causa sea `model_unavailable` o `checksum_mismatch`.
 - **La voz `default` y el modelo** son los mismos en todas las plataformas: el
   audio generado para un mismo texto y voz es equivalente en cualquier SO.
 - **El motor de audio** es nativo por SO (`cpal`: WASAPI/CoreAudio/ALSA); no
@@ -1763,7 +1765,7 @@ Estas variables ajustan el comportamiento de la CLI. Todas son opcionales.
 | `NO_COLOR` | Con cualquier valor no vacío, desactiva el color de la salida. Sin ella, el color (verde, rojo, amarillo, atenuado) solo se emite cuando el flujo es una terminal que lo admite; redirigida a un archivo o a una tubería, la salida nunca lleva color. |
 | `AVI_PUSH_TO_TALK_MAX_SECS` | Techo de seguridad de la grabación push-to-talk, en segundos (default 300). Al alcanzarlo, la grabación se detiene y se devuelve lo grabado con exit 0. |
 | `AVI_DAEMON_PORT` | Puerto en el que escucha el daemon. `0` elige un puerto efímero. |
-| `AVI_DATA_DIR` | Directorio de datos de la instancia, para aislar varios equipos en la misma máquina. |
+| `AVI_DATA_DIR` | Directorio de datos de la instancia, para aislar varios equipos en la misma máquina. Una variable de ruta, dirección o URL con bytes no UTF-8 sale con `usage_error` (2) y su nombre; no se ignora en silencio. |
 | `RUST_LOG` | Filtro de trazas (`info`, `debug`, …). Sin ella, la CLI muestra `warn` y superiores. |
 
 ## Solución de problemas

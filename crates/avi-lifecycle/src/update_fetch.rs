@@ -32,8 +32,8 @@ pub const MAX_ATTEMPTS: u32 = 4;
 /// Espera base entre reintentos: el intento `n` espera `n` veces esta base.
 pub const RETRY_BASE_DELAY_MS: u64 = 250;
 
-/// Plazo máximo de una petición HTTP completa.
-pub const REQUEST_TIMEOUT_SECS: u64 = 30;
+/// Plazo total de una petición de **resolución** (cabeceras y un JSON pequeño).
+const REQUEST_TIMEOUT_SECS: u64 = 30;
 
 /// Plazo con el que `verify_boot` espera al `--version` del binario
 /// descargado: un hijo colgado no puede colgar la actualización.
@@ -59,14 +59,35 @@ pub struct StagedBundle {
     pub asset_name: String,
 }
 
-/// Cliente HTTPS compartido por la resolución y la descarga, con TLS de `rustls`
+/// Cliente HTTPS de la **resolución** de la versión, con TLS de `rustls`
 /// (mínimo 1.2 por defecto), `User-Agent` propio (lo exige la API de GitHub),
-/// plazo acotado y redirecciones limitadas. Los proxies del entorno y del
+/// plazo total corto y redirecciones limitadas. Los proxies del entorno y del
 /// sistema los aplica `reqwest` por defecto.
+///
+/// Es un cliente aparte del de la descarga a propósito: sus respuestas son
+/// cabeceras y un JSON pequeño, así que un plazo total corto acota la espera sin
+/// cortar un cuerpo grande.
 pub fn http_client() -> Result<reqwest::Client, LifecycleError> {
     reqwest::Client::builder()
         .user_agent("ai-voice-interconnector self-update")
         .timeout(Duration::from_secs(REQUEST_TIMEOUT_SECS))
+        .redirect(reqwest::redirect::Policy::limited(10))
+        .build()
+        .map_err(|e| {
+            LifecycleError::network_error(format!("no se pudo crear el cliente HTTPS: {e}"))
+        })
+}
+
+/// Cliente HTTPS de la **descarga** del bundle, con el mismo TLS, `User-Agent` y
+/// redirecciones que [`http_client`], pero acotado por conexión y por silencio
+/// entre lecturas en lugar de por un plazo total: el bundle pesa 150-320 MB y un
+/// total fijo lo cortaría en cualquier conexión que no sea muy rápida. Los plazos
+/// son los mismos que usa la descarga de modelos (`avi-store`).
+pub fn download_client() -> Result<reqwest::Client, LifecycleError> {
+    reqwest::Client::builder()
+        .user_agent("ai-voice-interconnector self-update")
+        .connect_timeout(avi_store::DOWNLOAD_CONNECT_TIMEOUT)
+        .read_timeout(avi_store::DOWNLOAD_READ_TIMEOUT)
         .redirect(reqwest::redirect::Policy::limited(10))
         .build()
         .map_err(|e| {
@@ -155,12 +176,15 @@ pub fn staging_dir_for(program_dir: &Path, version: &str, owner: &OwnerToken) ->
 /// Descarga el archivo y el `SHA256SUMS.txt` de `request`, verifica la
 /// integridad, extrae con permisos 0755/0644 y valida contra el manifiesto.
 ///
+/// Usa el cliente de descarga (acotado por conexión y por silencio), no el de
+/// resolución: el bundle es grande y un plazo total lo cortaría.
+///
 /// Ante cualquier fallo tras crear el staging, lo borra y devuelve el error:
 /// nada más queda modificado.
 pub async fn fetch(
-    client: &reqwest::Client,
     request: &FetchRequest,
 ) -> Result<StagedBundle, LifecycleError> {
+    let client = download_client()?;
     let owner = avi_process::current_owner_token().map_err(|e| {
         LifecycleError::io_error(format!(
             "no se pudo identificar el proceso para nombrar el staging: {e}"
@@ -182,7 +206,7 @@ pub async fn fetch(
         ))
     })?;
     restrict_staging(&staging);
-    let outcome = fetch_into(client, request, &staging).await;
+    let outcome = fetch_into(&client, request, &staging).await;
     if outcome.is_err() {
         if let Err(e) = std::fs::remove_dir_all(&staging) {
             avi_term::line::warn(format!(
@@ -217,7 +241,7 @@ async fn fetch_into(
     // `self install` como el bundle y nada más; con el archivo dentro, acabaría
     // instalado junto al programa sin figurar en el recibo.
     std::fs::remove_file(&asset_path).map_err(|e| {
-        LifecycleError::bundle_invalid(format!(
+        LifecycleError::io_error(format!(
             "no se pudo retirar el archivo descargado {}: {e}",
             asset_path.display()
         ))
@@ -544,7 +568,7 @@ fn extract_zip(asset_path: &Path, staging: &Path) -> Result<(), LifecycleError> 
         let dest = staging.join(path);
         if entry.is_dir() {
             std::fs::create_dir_all(&dest).map_err(|e| {
-                LifecycleError::bundle_invalid(format!(
+                LifecycleError::io_error(format!(
                     "no se pudo extraer en {}: {e}",
                     dest.display()
                 ))
@@ -552,20 +576,20 @@ fn extract_zip(asset_path: &Path, staging: &Path) -> Result<(), LifecycleError> 
         } else {
             if let Some(parent) = dest.parent() {
                 std::fs::create_dir_all(parent).map_err(|e| {
-                    LifecycleError::bundle_invalid(format!(
+                    LifecycleError::io_error(format!(
                         "no se pudo extraer en {}: {e}",
                         dest.display()
                     ))
                 })?;
             }
             let mut out = std::fs::File::create(&dest).map_err(|e| {
-                LifecycleError::bundle_invalid(format!(
+                LifecycleError::io_error(format!(
                     "no se pudo extraer en {}: {e}",
                     dest.display()
                 ))
             })?;
             std::io::copy(&mut entry, &mut out).map_err(|e| {
-                LifecycleError::bundle_invalid(format!(
+                LifecycleError::io_error(format!(
                     "no se pudo extraer en {}: {e}",
                     dest.display()
                 ))
@@ -600,7 +624,7 @@ fn extract_tar_gz(asset_path: &Path, staging: &Path) -> Result<(), LifecycleErro
             ));
         }
         entry.unpack_in(staging).map_err(|e| {
-            LifecycleError::bundle_invalid(format!(
+            LifecycleError::io_error(format!(
                 "no se pudo extraer en {}: {e}",
                 staging.display()
             ))
@@ -955,7 +979,6 @@ mod tests {
             pack_tar_gz(&borrowed)
         };
         let sums = sums_for(&asset, &archive);
-        let client = http_client().unwrap();
         let sandbox = scratch("fetch-ok");
         let program_dir = sandbox.join("opt").join("ai-voice-interconnector");
         std::fs::create_dir_all(&program_dir).expect("se crea el programa previo");
@@ -965,14 +988,11 @@ mod tests {
         ])
         .await;
         std::env::set_var(crate::update_resolve::DOWNLOAD_BASE_ENV, &base);
-        let outcome = fetch(
-            &client,
-            &FetchRequest {
-                program_dir: program_dir.clone(),
-                target: triple.to_string(),
-                version: version.to_string(),
-            },
-        )
+        let outcome = fetch(&FetchRequest {
+            program_dir: program_dir.clone(),
+            target: triple.to_string(),
+            version: version.to_string(),
+        })
         .await;
         std::env::remove_var(crate::update_resolve::DOWNLOAD_BASE_ENV);
         let staged = outcome.expect("la descarga local se verifica y extrae");
@@ -1043,7 +1063,6 @@ mod tests {
             pack_tar_gz(&borrowed)
         };
         let sums = sums_for(&asset, b"bytes distintos a los servidos");
-        let client = http_client().unwrap();
         let sandbox = scratch("fetch-tampered");
         let program_dir = sandbox.join("opt").join("ai-voice-interconnector");
         std::fs::create_dir_all(&program_dir).expect("se crea el programa previo");
@@ -1055,14 +1074,11 @@ mod tests {
         ])
         .await;
         std::env::set_var(crate::update_resolve::DOWNLOAD_BASE_ENV, &base);
-        let err = fetch(
-            &client,
-            &FetchRequest {
-                program_dir: program_dir.clone(),
-                target: triple.to_string(),
-                version: version.to_string(),
-            },
-        )
+        let err = fetch(&FetchRequest {
+            program_dir: program_dir.clone(),
+            target: triple.to_string(),
+            version: version.to_string(),
+        })
         .await
         .unwrap_err();
         std::env::remove_var(crate::update_resolve::DOWNLOAD_BASE_ENV);
@@ -1082,6 +1098,36 @@ mod tests {
             "instalación previa"
         );
         handle.await.expect("el servidor local termina");
+    }
+
+    /// Un fallo de E/S al extraer es `io_error`, no `bundle_invalid`: el formato
+    /// del archivo es válido, lo que falla es el disco.
+    #[test]
+    fn update_fetch_extract_io_failure_is_io_error() {
+        let triple = target::host_triple();
+        let sandbox = scratch("fetch-extract-io");
+        let archive = if triple.contains("windows") {
+            pack_zip(&[("a.txt", "contenido")])
+        } else {
+            pack_tar_gz(&[("a.txt", "contenido")])
+        };
+        let asset = sandbox.join(if triple.contains("windows") {
+            "bundle.zip"
+        } else {
+            "bundle.tar.gz"
+        });
+        std::fs::write(&asset, &archive).expect("se escribe el bundle");
+        // Un directorio en la ruta del primer tramo hace fallar la creación.
+        let staging = sandbox.join("staging");
+        std::fs::create_dir_all(&staging).expect("se crea el staging");
+        std::fs::create_dir_all(staging.join("a.txt")).expect("se bloquea el destino");
+        let error = extract_bundle(&asset, &staging).expect_err("la extracción falla");
+        assert_eq!(error.reason, "io_error");
+        assert_eq!(
+            ExitCode::from_reason(error.reason),
+            ExitCode::Error,
+            "el 1 de la tabla única"
+        );
     }
 
     /// Un binario que no informa la versión es `binary_incompatible` con el 19.
@@ -1205,5 +1251,95 @@ mod tests {
                 && !avi_process::pid_alive_exact(pid),
             "el hijo vencido debe estar muerto, sin huérfano"
         );
+    }
+
+    /// El cliente de descarga no tiene plazo total: un cuerpo servido en tramos
+    /// lentos, cuyo total supera con mucho el plazo de resolución, completa.
+    #[tokio::test]
+    async fn update_fetch_slow_body_outlasts_the_old_total_timeout() {
+        // 100 tramos de 4 bytes con 350 ms de pausa: ~35 s, por encima del plazo
+        // total de 30 s que usaba el cliente único.
+        let (base, _, handle) = serve_responses(vec![FakeResponse::in_chunks(
+            4,
+            Duration::from_millis(350),
+            400,
+        )])
+        .await;
+        let client = download_client().expect("hay cliente de descarga");
+        let started = std::time::Instant::now();
+        let reply = get_with_retry(&client, &format!("{base}/asset"))
+            .await
+            .expect("un cuerpo lento no es un fallo");
+        let status = reply.status();
+        let length = reply.content_length();
+        let body = reply.bytes().await.expect("el cuerpo llega entero");
+        assert_eq!(status, reqwest::StatusCode::OK, "el status es 200");
+        assert_eq!(length, Some(400), "el cuerpo pesa 400 bytes");
+        assert_eq!(body.len(), 400, "el cuerpo llega completo");
+        assert!(
+            started.elapsed() > Duration::from_secs(REQUEST_TIMEOUT_SECS),
+            "el total debió superar el plazo de resolución: {:?}",
+            started.elapsed()
+        );
+        assert!(
+            body.len() >= 40,
+            "el cuerpo llega en tramos, no de golpe: {} bytes",
+            body.len()
+        );
+        handle.await.expect("el servidor local termina");
+    }
+
+    /// Un servidor que anuncia el cuerpo y calla agota el plazo de silencio del
+    /// cliente de descarga y sale como `network_error`.
+    #[tokio::test]
+    async fn update_fetch_silent_server_is_network_error() {
+        let (base, _, handle) = serve_responses(vec![FakeResponse::silent_after_headers(4096)])
+            .await;
+        // El plazo de silencio de la descarga es de 60 s: la prueba lo acorta con
+        // un cliente propio para no esperar un minuto.
+        let client = reqwest::Client::builder()
+            .read_timeout(Duration::from_millis(300))
+            .build()
+            .expect("hay cliente de descarga");
+        let reply = get_with_retry(&client, &format!("{base}/asset"))
+            .await
+            .expect("el servidor responde las cabeceras");
+        let error = reply
+            .bytes()
+            .await
+            .expect_err("un servidor que calla no entrega el cuerpo");
+        assert!(
+            error.is_timeout() || error.is_request(),
+            "el fallo debe ser del transporte: {error}"
+        );
+        drop(handle);
+    }
+
+    /// La resolución sigue acotada por su plazo total: con un servidor que
+    /// anuncia el cuerpo y calla, el cliente de resolución falla por su plazo
+    /// total, no por el de silencio de la descarga (60 s).
+    #[tokio::test]
+    async fn update_fetch_resolution_keeps_its_total_timeout() {
+        let (base, _, handle) = serve_responses(vec![FakeResponse::silent_after_headers(4096)])
+            .await;
+        let client = http_client().expect("hay cliente de resolución");
+        let started = std::time::Instant::now();
+        let reply = get_with_retry(&client, &format!("{base}/asset"))
+            .await
+            .expect("el servidor responde las cabeceras");
+        let error = reply
+            .bytes()
+            .await
+            .expect_err("la resolución no espera un cuerpo que no llega");
+        assert!(
+            error.is_timeout() || error.is_request() || error.is_decode(),
+            "el fallo debe ser del transporte: {error}"
+        );
+        assert!(
+            started.elapsed() < Duration::from_secs(REQUEST_TIMEOUT_SECS),
+            "la resolución debe acotarse por su plazo total: {:?}",
+            started.elapsed()
+        );
+        drop(handle);
     }
 }

@@ -695,6 +695,65 @@ fn run_capture(args: &[&str], envs: &[(&str, &str)]) -> (i32, String, String) {
     (code, stdout, stderr)
 }
 
+/// Variante de [`run_capture`] que acepta argumentos y valores de entorno que
+/// no son UTF-8 válido, construidos con [`non_utf8_os`]. Misma captura por
+/// separado de `stdout` y `stderr`.
+fn run_capture_os(
+    args: &[std::ffi::OsString],
+    envs: &[(std::ffi::OsString, std::ffi::OsString)],
+) -> (i32, String, String) {
+    let mut out_file = tempfile::tempfile().expect("crear el archivo anónimo de stdout");
+    let mut err_file = tempfile::tempfile().expect("crear el archivo anónimo de stderr");
+    let mut cmd = bin_command();
+    cmd.args(args)
+        .stdin(std::process::Stdio::null())
+        .stdout(
+            out_file
+                .try_clone()
+                .expect("duplicar el handle de stdout para el hijo"),
+        )
+        .stderr(
+            err_file
+                .try_clone()
+                .expect("duplicar el handle de stderr para el hijo"),
+        );
+    for (k, v) in envs {
+        cmd.env(k, v);
+    }
+    let mut child = cmd.spawn().expect("el binario debe ejecutarse");
+    let status = child.wait().expect("el proceso debe terminar");
+    let mut stdout = String::new();
+    out_file
+        .seek(SeekFrom::Start(0))
+        .and_then(|_| out_file.read_to_string(&mut stdout))
+        .unwrap_or_else(|e| panic!("no se pudo leer el stdout capturado: {e}"));
+    let mut stderr = String::new();
+    err_file
+        .seek(SeekFrom::Start(0))
+        .and_then(|_| err_file.read_to_string(&mut stderr))
+        .unwrap_or_else(|e| panic!("no se pudo leer el stderr capturado: {e}"));
+    let code = status
+        .code()
+        .expect("el proceso debe terminar con un código");
+    drop_administrator_warning_lines(&mut stderr);
+    (code, stdout, stderr)
+}
+
+/// Un valor con bytes que no forman UTF-8 válido, para probar la validación
+/// del entorno del SO. En Unix es una secuencia UTF-8 inválida; en Windows, un
+/// sustituto suelto, que tampoco lo es.
+#[cfg(unix)]
+fn non_utf8_os() -> std::ffi::OsString {
+    use std::os::unix::ffi::OsStringExt;
+    std::ffi::OsString::from_vec(vec![0xFF, 0xFE])
+}
+
+#[cfg(windows)]
+fn non_utf8_os() -> std::ffi::OsString {
+    use std::os::windows::ffi::OsStringExt;
+    std::ffi::OsString::from_wide(&[0xD800])
+}
+
 /// Crea un sandbox de contrato nuevo y único: datos, caché de modelos y
 /// programa propios, sin modelos y con un `daemon.pid` señuelo para que el
 /// binario no consulte 127.0.0.1:8765 ni barra los `qwen_tts` de la máquina.
@@ -2249,7 +2308,12 @@ impl FakeDaemon {
                     .lock()
                     .unwrap()
                     .as_ref()
-                    .map(|version| format!("x-schema-version: {version}\r\n"))
+                    .map(|version| {
+                        format!(
+                            "{}: {version}\r\n",
+                            avi_shared::paths::DAEMON_SCHEMA_HEADER
+                        )
+                    })
                     .unwrap_or_default();
                 if let (Some(every), true) = (heartbeat, path != "/health") {
                     // Respuesta sin longitud, delimitada por el cierre de la
@@ -7975,7 +8039,9 @@ mod tts {
             .expect("dirección del respondedor")
             .port();
         let response = format!(
-            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n{}: {}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            avi_shared::paths::DAEMON_SCHEMA_HEADER,
+            avi_core::json_emitter::DAEMON_SCHEMA_VERSION,
             body.len()
         );
         std::thread::spawn(move || {
@@ -9987,61 +10053,34 @@ fn perf_invalid_input_rejection_is_immediate() {
     );
 }
 
-// ─── Regresión SIGPIPE: stdout cerrado no debe causar panic ──
+// ─── Regresión: stdout cerrado no debe causar panic ──────────────────────────
 //
-// Rust ignora `SIGPIPE` por defecto (`SIG_IGN`): sin la restauración a
-// `SIG_DFL` hecha en `main()` (Unix, modos CLI en primer plano), una
-// escritura a un pipe cuyo extremo de lectura ya está cerrado devuelve
-// `EPIPE` como error de I/O y `println!`/`writeln!` hacen `panic!`
-// ("failed printing to stdout: Broken pipe", exit 101). Este test verifica
-// que, tras la restauración, el proceso muere en silencio por la señal (o
-// termina limpio si alcanzó a escribir todo antes del cierre) en lugar de
-// entrar en panic.
-//
-// Determinismo: se construye la tubería manualmente con `libc::pipe` y se
-// cierra el extremo de lectura con `libc::close` ANTES de lanzar el hijo
-// (no tras el `spawn`), de modo que la primera escritura del hijo a stdout
-// ya encuentra el pipe roto — sin ventana de carrera. Solo Unix: Windows no
-// tiene señales POSIX y este binario no restaura ningún manejador ahí.
+// `write_out_line` entrega el fallo de escritura a la política registrada en
+// `main` (`stdout_write_failed`): avisa por stderr y sale con `io_error` (1),
+// en lugar del `panic!` de `println!` (exit 101). El test abre stdout contra un
+// archivo en solo lectura: la primera escritura falla de forma determinista en
+// los dos sistemas, sin carrera ni señales POSIX.
 
-#[cfg(unix)]
 #[test]
-fn test_voice_list_no_panic_on_sigpipe_closed_stdout_before_spawn() {
-    use std::os::unix::io::FromRawFd;
-    use std::os::unix::process::ExitStatusExt;
+fn voice_list_reports_io_error_on_unwritable_stdout() {
     use std::process::Stdio;
 
-    let (_dir, mut envs) = sandbox_unique_state("sigpipe");
+    let (dir, mut envs) = sandbox_unique_state("stdout-roto");
     envs.push(("AVI_DAEMON_PORT".to_string(), "0".to_string()));
+    let envs: Vec<(&str, &str)> = envs.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
 
-    // (a) Tubería manual: extremo de lectura cerrado antes del spawn.
-    let mut fds: [libc::c_int; 2] = [0; 2];
-    let rc = unsafe { libc::pipe(fds.as_mut_ptr()) };
-    assert_eq!(
-        rc,
-        0,
-        "libc::pipe falló: {}",
-        std::io::Error::last_os_error()
-    );
-    let (read_fd, write_fd) = (fds[0], fds[1]);
-    let closed = unsafe { libc::close(read_fd) };
-    assert_eq!(
-        closed,
-        0,
-        "no se pudo cerrar el extremo de lectura del pipe: {}",
-        std::io::Error::last_os_error()
-    );
+    // Un archivo abierto en solo lectura no admite escritura: la primera
+    // escritura del hijo falla de forma determinista en Unix y en Windows.
+    let readonly = dir.path().join("stdout-en-solo-lectura");
+    std::fs::write(&readonly, b"").expect("crear el archivo del stdout roto");
+    let readonly = std::fs::File::open(&readonly).expect("abrir el archivo en solo lectura");
 
-    // (b) Lanzar `voice list` con stdout apuntando al extremo de escritura
-    // ya roto (write_fd sobrevive al close del otro extremo; Stdio adopta
-    // el fd y lo cierra al soltar el Child).
-    let broken_stdout = unsafe { Stdio::from_raw_fd(write_fd) };
     let mut cmd = bin_command();
     cmd.args(["voice", "list"])
-        .envs(envs.iter().map(|(k, v)| (k.as_str(), v.as_str())))
-        .stdout(broken_stdout)
+        .envs(envs)
+        .stdout(Stdio::from(readonly))
         .stderr(Stdio::piped());
-    let mut child = cmd.spawn().expect("no se pudo lanzar el binario bajo test");
+    let mut child = cmd.spawn().expect("no se pudo lanzar el binario bajo prueba");
 
     let mut stderr_buf = Vec::new();
     if let Some(mut stderr) = child.stderr.take() {
@@ -10055,23 +10094,97 @@ fn test_voice_list_no_panic_on_sigpipe_closed_stdout_before_spawn() {
 
     assert!(
         !stderr_txt.contains("panicked"),
-        "el proceso hizo panic en vez de morir por SIGPIPE en silencio; stderr: {}",
-        stderr_txt
+        "el proceso hizo panic en vez de reportar el fallo de escritura; stderr: {stderr_txt}"
     );
     assert_ne!(
         status.code(),
         Some(101),
-        "exit 101 es el código de panic de Rust; stderr: {}",
-        stderr_txt
+        "exit 101 es el código de panic de Rust; stderr: {stderr_txt}"
     );
-    let died_from_sigpipe = status.signal() == Some(libc::SIGPIPE);
-    let exited_cleanly = status.code() == Some(0);
+    assert_eq!(
+        status.code(),
+        Some(1),
+        "una escritura fallida a stdout debe salir con io_error (1); stderr: {stderr_txt}"
+    );
+}
+
+/// El contrato dice que todo rechazo con `--json` sale como un único envelope:
+/// un argumento no UTF-8 no puede romperlo ni terminar en panic.
+#[test]
+fn non_utf8_argument_with_json_is_a_usage_error_envelope() {
+    let (_sandbox, envs) = sandbox_unique_state("non-utf8-json");
+    let args = [
+        std::ffi::OsString::from("translate"),
+        std::ffi::OsString::from("--text"),
+        non_utf8_os(),
+        std::ffi::OsString::from("--json"),
+    ];
+    let envs: Vec<(std::ffi::OsString, std::ffi::OsString)> = envs
+        .into_iter()
+        .map(|(k, v)| (k.into(), v.into()))
+        .collect();
+    let (code, stdout, stderr) = run_capture_os(&args, &envs);
+    assert_eq!(code, 2, "un rechazo de uso sale 2; stderr: {stderr}");
+    assert_eq!(
+        stderr.trim(),
+        "",
+        "con --json el rechazo va por stdout y stderr queda mudo; stderr: {stderr:?}"
+    );
+    let json: Value = serde_json::from_str(stdout.trim())
+        .unwrap_or_else(|e| panic!("stdout no es un único JSON válido ({e}): {stdout:?}"));
+    assert_eq!(json["reason"], "usage_error", "{json}");
+}
+
+/// Sin `--json`, el argumento no UTF-8 sale como error en español por stderr y
+/// stdout queda mudo.
+#[test]
+fn non_utf8_argument_without_json_is_a_text_error() {
+    let (_sandbox, envs) = sandbox_unique_state("non-utf8-text");
+    let args = [
+        std::ffi::OsString::from("translate"),
+        std::ffi::OsString::from("--text"),
+        non_utf8_os(),
+    ];
+    let envs: Vec<(std::ffi::OsString, std::ffi::OsString)> = envs
+        .into_iter()
+        .map(|(k, v)| (k.into(), v.into()))
+        .collect();
+    let (code, stdout, stderr) = run_capture_os(&args, &envs);
+    assert_eq!(code, 2, "un rechazo de uso sale 2; stderr: {stderr}");
     assert!(
-        died_from_sigpipe || exited_cleanly,
-        "se esperaba muerte por SIGPIPE (señal {}) o salida limpia (0); status real: {:?}, stderr: {}",
-        libc::SIGPIPE,
-        status,
-        stderr_txt
+        stdout.trim().is_empty(),
+        "sin --json el rechazo va por stderr; stdout: {stdout:?}"
+    );
+    assert!(
+        stderr.contains("UTF-8"),
+        "stderr debe explicar el fallo en español; stderr: {stderr:?}"
+    );
+}
+
+/// Una variable de entorno de ruta con bytes no UTF-8 se rechaza al arrancar:
+/// sale 2, `usage_error` y el mensaje nombra la variable, en vez de ignorarla.
+#[test]
+fn non_utf8_data_dir_is_a_usage_error() {
+    let (_sandbox, envs) = sandbox_unique_state("non-utf8-data-dir");
+    let mut envs: Vec<(std::ffi::OsString, std::ffi::OsString)> = envs
+        .into_iter()
+        .map(|(k, v)| (k.into(), v.into()))
+        .collect();
+    envs.push((std::ffi::OsString::from("AVI_DATA_DIR"), non_utf8_os()));
+    let args = [
+        std::ffi::OsString::from("--json"),
+        std::ffi::OsString::from("voice"),
+        std::ffi::OsString::from("list"),
+    ];
+    let (code, stdout, stderr) = run_capture_os(&args, &envs);
+    assert_eq!(code, 2, "un entorno inválido es un error de uso; stderr: {stderr}");
+    let json: Value = serde_json::from_str(stdout.trim())
+        .unwrap_or_else(|e| panic!("stdout no es un único JSON válido ({e}): {stdout:?}"));
+    assert_eq!(json["reason"], "usage_error", "{json}");
+    let error = json["error"].as_str().unwrap_or_default();
+    assert!(
+        error.contains("AVI_DATA_DIR"),
+        "el mensaje debe nombrar la variable: {error}"
     );
 }
 
@@ -10305,7 +10418,12 @@ fn seed_unstoppable_daemon(dir: &std::path::Path) {
                     }
                 }
                 let _ = sock.write_all(
-                    b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                    format!(
+                        "HTTP/1.1 200 OK\r\n{}: {}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                        avi_shared::paths::DAEMON_SCHEMA_HEADER,
+                        avi_core::json_emitter::DAEMON_SCHEMA_VERSION
+                    )
+                    .as_bytes(),
                 );
             } else {
                 std::thread::sleep(std::time::Duration::from_millis(10));

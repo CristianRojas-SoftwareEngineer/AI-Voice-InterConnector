@@ -246,6 +246,7 @@ dependencies = [
  "avi-shared",
  "avi-store",
  "avi-stt",
+ "avi-term",
  "avi-translation",
  "avi-tts",
  "axum",

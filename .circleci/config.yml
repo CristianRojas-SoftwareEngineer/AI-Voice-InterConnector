@@ -952,7 +952,7 @@ jobs:
           command: |
             echo "[STEP] Ejecutar suite con cobertura - INICIO"
             # Genera lcov.info; el resumen se imprime sin re-ejecutar la suite
-            cargo llvm-cov --workspace --lcov --output-path lcov.info --verbose
+            cargo llvm-cov --workspace --locked --lcov --output-path lcov.info --verbose
             cargo llvm-cov report
             echo "[STEP] Ejecutar suite con cobertura - FIN"
       - run:

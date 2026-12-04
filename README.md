@@ -47,6 +47,8 @@ El proyecto no impone barreras técnicas, que serían fáciles de sortear en sof
 | Linux | glibc ≥ 2.28 (Debian 10+, Ubuntu 20.04+, RHEL/Rocky/Alma 8+, Fedora 29+), x64 o ARM64 | solo usa las librerías de C y C++ que trae toda distribución con glibc |
 | macOS | macOS 26 (Tahoe) o posterior, Apple Silicon (M1 en adelante) | el archivo trae todo lo necesario |
 
+**Validación de extremo a extremo.** La validación E2E (instalar, `setup`, síntesis y transcripción reales, desinstalar) está hecha en Windows 11 x64; en Linux y macOS depende de feedback de usuarios reales, y el mínimo declarado de Windows 10 1903 no se ha ejercitado en esa máquina concreta. El detalle y el alcance están en [docs/GOAL.md](docs/GOAL.md#validación-e2e).
+
 No están soportados los Mac Intel ni Windows ARM64. En Linux, la reproducción y la captura de audio usan ALSA, que traen las distribuciones de escritorio; sin ALSA (servidores o contenedores mínimos), el programa funciona, pero los comandos que reproducen o graban audio fallan con un error que lo explica.
 
 Toda la inferencia corre en CPU:

@@ -2562,7 +2562,7 @@ pub fn build_router_with_state(state: Arc<DaemonState>) -> Router {
 /// Añade a la respuesta la cabecera `x-schema-version` con la versión del protocolo.
 async fn stamp_schema_version(mut response: Response) -> Response {
     response.headers_mut().insert(
-        "x-schema-version",
+        avi_shared::paths::DAEMON_SCHEMA_HEADER,
         axum::http::HeaderValue::from_static(json_emitter::DAEMON_SCHEMA_VERSION),
     );
     response
@@ -2953,7 +2953,7 @@ pub async fn run_daemon_server(
         .map_err(anyhow::Error::new)?;
     drop(guard);
     let app = build_router_with_state(state.clone());
-    println!("Daemon nativo escuchando en http://{}", bound);
+    avi_term::line::write_out_line(&format!("Daemon nativo escuchando en http://{bound}"));
 
     // Transporte flag+fichero: si el padre designó fichero ready
     // (`--ready-file`), publicar la `addr` real tras enlazar y cargar el

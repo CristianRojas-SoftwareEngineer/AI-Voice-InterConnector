@@ -173,7 +173,7 @@ impl Env {
             home: home_dir()?,
             path_env: std::env::var("PATH").unwrap_or_default(),
             shell: path_unix::Shell::from_env(std::env::var("SHELL").ok().as_deref()),
-            zdotdir: std::env::var("ZDOTDIR").ok().map(PathBuf::from),
+            zdotdir: std::env::var_os("ZDOTDIR").map(PathBuf::from),
             registry_subkey,
             #[cfg(windows)]
             registry_path,
@@ -1102,7 +1102,7 @@ async fn provision(provisioner: &impl setup::Provisioner, progress: &PhaseProgre
         Ok(store) => store,
         Err(e) => {
             return ModelsState::Failed {
-                cause: LifecycleError::setup_failed(format!(
+                cause: LifecycleError::io_error(format!(
                     "no se pudo resolver la raíz de modelos: {e}"
                 )),
             }

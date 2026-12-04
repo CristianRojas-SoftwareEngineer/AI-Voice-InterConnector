@@ -174,6 +174,20 @@ main() {
     trap 'remove_staging' EXIT
     chmod 700 "$staging" || fail "no se pudieron restringir los permisos del directorio temporal."
 
+    # Un directorio temporal montado `noexec` (por ejemplo un `/tmp` con esa
+    # opción) hace que el binario descargado no arranque, y el fallo se
+    # atribuiría por error a glibc, musl o a la arquitectura. Se comprueba aquí,
+    # antes de descargar 150-320 MB, que el staging permite ejecutar un fichero.
+    probe="$staging/.probe"
+    # El shebang se escribe con un `printf` sin formato (sin `%`): así el texto
+    # no depende de que `printf` sea el builtin o el binario del sistema.
+    printf '%s\n' '#!/bin/sh' 'exit 0' > "$probe" || fail "[staging_not_executable] no se pudo escribir el fichero de prueba en $staging; revisa TMPDIR (actual: ${TMPDIR:-/tmp})." 1
+    chmod +x "$probe" 2>/dev/null
+    if ! "$probe" >/dev/null 2>&1; then
+        fail "[staging_not_executable] no se puede ejecutar nada desde $staging (directorio temporal sin permiso de ejecución); fija TMPDIR a un directorio ejecutable y repite." 1
+    fi
+    rm -f "$probe"
+
     base="${AVI_DOWNLOAD_BASE_URL:-https://github.com/$repo/releases/download}"
     archive="$app-$version-$asset_arch-$asset_os.tar.gz"
     log "Descargando $archive..."
