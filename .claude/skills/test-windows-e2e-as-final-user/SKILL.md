@@ -6,20 +6,24 @@ disable-model-invocation: true
 
 # Test E2E Windows as Final User
 
-<!-- <user_communication> -->
-Ask, confirm, and respond to the user in Spanish. Keep this skill's instructions in English. User-facing rules: [AGENTS.md](../../../AGENTS.md) §0.
-<!-- </user_communication> -->
-
 <!-- <overview> -->
 Reusable task command for the complete published-release Windows E2E as a final user. The PowerShell executor at `scripts/test-windows-e2e-as-final-user.ps1` is the sole implementation of the fourteen-phase workflow `01-release` → `14-final-state`, and its ordered `$script:Phases` table is the single source of phase IDs and titles; the timing summary prints each phase's title next to its ID; this skill defines its contract and its fail-fast safety invariants. Manually invoking this skill authorizes the complete cycle, and the workflow runs unattended. It validates the published bundle, persistent Windows PATH, model/runtime integration, daemon and available audio hardware. Deterministic parser, error-code and isolation contracts remain Rust-test coverage. Leave the installed application, models and generated user data provisioned after a successful run. The app-owned roots are defined in `crates/avi-shared/src/paths.rs`; cleanup, uninstall, doctor repair and `cargo xtask clean` have distinct scopes.
 <!-- </overview> -->
 
+<!-- <user_communication> -->
+Ask, confirm, and respond to the user in Spanish. Keep this skill's instructions in English. User-facing rules: [AGENTS.md](../../../AGENTS.md) §0.
+<!-- </user_communication> -->
+
+<!-- <activation> -->
 ## When it applies
 
 - The user asks for a Windows E2E, release validation as a final user, or a full install-and-use walkthrough.
 - Pre-release gate before publishing `vX.Y.Z` or after a release pipeline smoke test.
 - Regression after changes to `packaging/bootstrap/install.ps1`, lifecycle install/cleanup, stores, daemon or TTS dispatch.
 
+<!-- </activation> -->
+
+<!-- <preconditions> -->
 ## Preconditions
 
 - **Host:** Windows 10+ x64 with PowerShell 5.1+ on the development machine. The installation is per-user and does not require UAC.
@@ -27,6 +31,9 @@ Reusable task command for the complete published-release Windows E2E as a final 
 - **State:** the system under test is the installed bundle and its owned roots (`%LOCALAPPDATA%\Programs\ai-voice-interconnector`, `%LOCALAPPDATA%\ai-voice-interconnector\data`, `%LOCALAPPDATA%\ai-voice-interconnector\cache\models`, scratch and staging as resolved by `crates/avi-shared/src/paths.rs`). Every invocation inspects first. Never delete the shared Hugging Face cache except app-owned pinned repos explicitly selected by the official cleanup plan. Preserve the installed application, models and generated data after the run.
 - **Contract:** the CLI envelope schema (`CLI_SCHEMA_VERSION`) and the daemon protocol schema (`DAEMON_SCHEMA_VERSION`) are independent contracts in `crates/avi-core/src/json_emitter.rs`. The executor reads the CLI schema from `tests/golden/cli_version.json` and never writes it by hand; the receipt schema (`RECEIPT_SCHEMA_VERSION` in `crates/avi-lifecycle/src/receipt.rs`) is enforced by `doctor`. WAV output is PCM16 mono at 24 kHz. When Parakeet is provisioned, short-text TTS must meet WER ≤0.25. Code signing/SmartScreen remains deferred in `docs/GOAL.md`.
 
+<!-- </preconditions> -->
+
+<!-- <workflow> -->
 ## Roles and execution contract
 
 - **Authorization:** invoking this skill authorizes every operation in the workflow: cleanup, uninstall, downloads, installation and tests. The script reads no interactive input and accepts no authorization switches. Before each destructive operation or download it records its impact (targets, bytes, preserved entries, expected redownload) as evidence and then runs it. Every inventoried residue must be covered by an official plan or the run is `BLOCKED`.
@@ -66,6 +73,9 @@ The executor must implement this complete ordered workflow and must not delegate
 
 The CLI schema (`CLI_SCHEMA_VERSION`) and the daemon schema (`DAEMON_SCHEMA_VERSION`) are independent contracts, both in `crates/avi-core/src/json_emitter.rs`; neither value is copied into this skill. Model pins and relocatable roots are defined in `crates/avi-shared/src/paths.rs`. The WER reference implementation is in `tests/cli_golden.rs`.
 
+<!-- </workflow> -->
+
+<!-- <constraints> -->
 ## Safety and stop conditions
 
 - Only an explicit invocation of this skill runs the real E2E; validating or modifying the script never executes it. During implementation, validate parsing, gates and failures only in isolated data/environment or controlled mocks; do not download models, invoke the published bootstrap, purge user state or run the real E2E.
@@ -75,6 +85,9 @@ The CLI schema (`CLI_SCHEMA_VERSION`) and the daemon schema (`DAEMON_SCHEMA_VERS
 - Do not modify `docs/`, `Cargo` or `.circleci`. The executor runs the targeted source gate separately from the published-release E2E and reports exact command/features and pass/fail/ignored counts. During implementation, do not execute bootstrap, setup, destructive commands, model downloads or the real E2E. Do not present a historical release gate as current.
 - Report `PASS/FAIL/SKIP/BLOCKED/NOT_RUN` for every step/subcase with command, exit code, payload and evidence path. Never declare success if a required check failed or remained blocked.
 
+<!-- </constraints> -->
+
+<!-- <output_template> -->
 ## Final report
 
 After execution, report in Spanish with this opening structure:
@@ -83,3 +96,4 @@ After execution, report in Spanish with this opening structure:
 
 1. **Proceso seguido** — steps performed in the phase-table order `01-release` → `14-final-state`, exact commands, exit codes, payload evidence, and `PASS/FAIL/SKIP/BLOCKED/NOT_RUN` for every step and subcase; report the Rust source gate separately and list the application, models and user data retained.
 2. **Desviaciones respecto al plan** — every divergence and its reason, including blocked/omitted checks and cleanup/recovery not run, or explicitly state there were none.
+<!-- </output_template> -->
