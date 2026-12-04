@@ -420,6 +420,32 @@ async fn transcribe_contract_state_rejects_inference() {
     assert_eq!(body["reason"], "daemon_error");
 }
 
+/// `word_timestamps` es un booleano opcional: un valor no booleano es un error
+/// de entrada antes de abrir el stream, igual que `denoise`.
+#[tokio::test]
+async fn transcribe_non_boolean_word_timestamps_is_usage_error() {
+    let audio = base64::engine::general_purpose::STANDARD.encode([0u8, 0u8]);
+    let (status, bytes) = send(post_json(
+        "/transcribe",
+        serde_json::json!({
+            "audio_b64": audio,
+            "source_language": "es",
+            "word_timestamps": "sí"
+        }),
+    ))
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let body: Value = serde_json::from_slice(&bytes).expect("respuesta JSON");
+    assert_eq!(body["reason"], "usage_error");
+    assert!(
+        body["message"]
+            .as_str()
+            .unwrap_or("")
+            .contains("word_timestamps"),
+        "{body}"
+    );
+}
+
 #[tokio::test]
 async fn synthesize_empty_text_is_contract_error() {
     let (status, bytes) = send(post_json("/synthesize", serde_json::json!({ "text": "" }))).await;

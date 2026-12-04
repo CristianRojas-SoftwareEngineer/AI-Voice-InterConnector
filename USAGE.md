@@ -887,6 +887,7 @@ exit **0** (no es un error).
 
 ```bash
 ai-voice-interconnector speech transcribe --audio grabacion.wav --source-language es
+ai-voice-interconnector speech transcribe --audio grabacion.wav --source-language es --word-timestamps --json
 ai-voice-interconnector speech transcribe --audio recording.wav --source-language en --json
 ai-voice-interconnector speech transcribe --audio recording.wav --source-language en --daemon
 ai-voice-interconnector speech transcribe --mic --source-language es
@@ -933,6 +934,8 @@ Con stdout redirigido a un archivo, el archivo recibe `Transcripción: <texto>` 
   "warnings": []
 }
 ```
+
+Con `--word-timestamps`, el envelope incluye además `words`: una lista ordenada de `{word, startSec, endSec}` en segundos desde el inicio del audio. Los motores sin alineación devuelven `[]`. Las marcas permiten alinear texto y audio para subtítulos, resaltados, búsqueda o análisis.
 
 Las duraciones son orientativas. Con `--mic`, la etapa de captura muestra por stderr `● Grabando…  <t> · máximo m:ss · <medidor>`
 (con el `●` en rojo) y, en push-to-talk, ` · Enter para detener`; sin terminal

@@ -6,8 +6,69 @@
 
 use crate::exit_codes::{CliError, ExitCode};
 
+/// Palabra reconocida con su intervalo temporal dentro del audio transcrito.
+/// Los tiempos se expresan en segundos desde el inicio del audio.
+#[derive(Debug, Clone, PartialEq)]
+pub struct WordTimestamp {
+    pub word: String,
+    pub start_sec: f64,
+    pub end_sec: f64,
+}
+
+impl WordTimestamp {
+    /// Serializa la marca temporal de palabra al contrato JSON (`word`, `startSec`, `endSec`).
+    pub fn to_json(&self) -> serde_json::Value {
+        serde_json::json!({
+            "word": self.word,
+            "startSec": self.start_sec,
+            "endSec": self.end_sec,
+        })
+    }
+}
+
+/// Resultado de una transcripción que conserva el texto completo y, cuando el
+/// motor lo soporta, la lista ordenada de palabras con sus tiempos.
+#[derive(Debug, Clone, PartialEq)]
+pub struct TranscriptWithWords {
+    pub text: String,
+    pub words: Vec<WordTimestamp>,
+}
+
 pub trait SttEngine: Send + Sync {
     fn transcribe(&self, audio_pcm: &[i16]) -> anyhow::Result<String>;
+
+    /// Transcribe el audio devolviendo también marcas temporales por palabra.
+    /// Por defecto delega en `transcribe` con `words` vacío para motores sin
+    /// alineación; las marcas permiten alinear texto y audio en subtítulos,
+    /// resaltados, búsqueda o análisis.
+    fn transcribe_with_words(&self, audio_pcm: &[i16]) -> anyhow::Result<TranscriptWithWords> {
+        let text = self.transcribe(audio_pcm)?;
+        Ok(TranscriptWithWords {
+            text,
+            words: Vec::new(),
+        })
+    }
+}
+
+fn map_stt_result(
+    res: anyhow::Result<TranscriptWithWords>,
+) -> Result<TranscriptWithWords, CliError> {
+    let outcome = res.map_err(|e| {
+        CliError::new(
+            ExitCode::TranscriptionFailed,
+            "transcription_failed",
+            "No se pudo transcribir el audio.",
+        )
+        .with_detail(format!("{e:#}"))
+    })?;
+    if outcome.text.trim().is_empty() {
+        return Err(CliError::new(
+            ExitCode::InvalidInput,
+            "empty_transcript",
+            "No se reconoció voz en el audio.",
+        ));
+    }
+    Ok(outcome)
 }
 
 /// Única fuente de la regla de transcripción para la CLI y el daemon: transcribe
@@ -21,22 +82,21 @@ pub trait SttEngine: Send + Sync {
 /// - `transcription_failed` (código 10) si el motor falla, con la cadena de
 ///   causas de la biblioteca solo en `detail`, nunca en el mensaje.
 pub fn transcribe_speech(engine: &dyn SttEngine, pcm: &[i16]) -> Result<String, CliError> {
-    let text = engine.transcribe(pcm).map_err(|e| {
-        CliError::new(
-            ExitCode::TranscriptionFailed,
-            "transcription_failed",
-            "No se pudo transcribir el audio.",
-        )
-        .with_detail(format!("{e:#}"))
-    })?;
-    if text.trim().is_empty() {
-        return Err(CliError::new(
-            ExitCode::InvalidInput,
-            "empty_transcript",
-            "No se reconoció voz en el audio.",
-        ));
-    }
-    Ok(text)
+    map_stt_result(engine.transcribe(pcm).map(|text| TranscriptWithWords {
+        text,
+        words: Vec::new(),
+    }))
+    .map(|outcome| outcome.text)
+}
+
+/// Variante de `transcribe_speech` que conserva las marcas temporales por
+/// palabra para alinear texto y audio en subtítulos, resaltados, búsqueda o
+/// análisis.
+pub fn transcribe_speech_with_words(
+    engine: &dyn SttEngine,
+    pcm: &[i16],
+) -> Result<TranscriptWithWords, CliError> {
+    map_stt_result(engine.transcribe_with_words(pcm))
 }
 
 pub trait TranslationEngine: Send + Sync {
@@ -238,5 +298,12 @@ mod tests {
     fn normal_text_passes_through_untouched() {
         let text = transcribe_speech(&FakeStt(Ok(" hola mundo ")), &[0; 16]).unwrap();
         assert_eq!(text, " hola mundo ");
+    }
+
+    #[test]
+    fn transcribe_speech_with_words_preserves_text_and_default_words() {
+        let out = transcribe_speech_with_words(&FakeStt(Ok("hola mundo")), &[0; 16]).unwrap();
+        assert_eq!(out.text, "hola mundo");
+        assert!(out.words.is_empty());
     }
 }

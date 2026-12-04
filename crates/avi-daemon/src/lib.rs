@@ -1006,6 +1006,10 @@ async fn transcribe_handler(
         Ok(denoise) => denoise,
         Err(e) => return input_error_response(e.reason, e.message),
     };
+    let word_timestamps = match optional_bool_field(&payload, "word_timestamps") {
+        Ok(enabled) => enabled,
+        Err(e) => return input_error_response(e.reason, e.message),
+    };
     #[cfg(not(feature = "native-denoise"))]
     if denoise {
         return denoise_unsupported_response();
@@ -1115,23 +1119,37 @@ async fn transcribe_handler(
 
         let stt_state = state.clone();
         let stt_work = tokio::task::spawn_blocking(move || {
-            stt_state
-                .inference_engines
-                .as_ref()
-                .map(|engines| avi_core::engine::transcribe_speech(&engines.stt_engine, &pcm))
+            stt_state.inference_engines.as_ref().map(|engines| {
+                if word_timestamps {
+                    avi_core::engine::transcribe_speech_with_words(&engines.stt_engine, &pcm)
+                } else {
+                    avi_core::engine::transcribe_speech(&engines.stt_engine, &pcm).map(|text| {
+                        avi_core::engine::TranscriptWithWords {
+                            text,
+                            words: Vec::new(),
+                        }
+                    })
+                }
+            })
         });
         match with_heartbeats(&tx, "transcribe", stt_work).await {
             None => {}
-            Some(Ok(Some(Ok(text)))) => {
-                emit_ndjson(
-                    &tx,
-                    json!({
-                        "event": "result",
-                        "text": text,
-                        "source_language": source_language,
-                    }),
-                )
-                .await;
+            Some(Ok(Some(Ok(outcome)))) => {
+                let mut event = json!({
+                    "event": "result",
+                    "text": outcome.text,
+                    "source_language": source_language,
+                });
+                if word_timestamps {
+                    event["words"] = serde_json::Value::Array(
+                        outcome
+                            .words
+                            .iter()
+                            .map(avi_core::engine::WordTimestamp::to_json)
+                            .collect(),
+                    );
+                }
+                emit_ndjson(&tx, event).await;
             }
             Some(Ok(None)) => {
                 emit_ndjson(
@@ -1203,15 +1221,19 @@ impl InputError {
     }
 }
 
-/// Campo opcional `denoise`: ausente equivale a `false`; cualquier valor que no
+/// Campo opcional booleano: ausente equivale a `false`; cualquier valor que no
 /// sea booleano es error de entrada, nunca una conversión implícita.
-fn optional_denoise(body: &Value) -> Result<bool, InputError> {
-    match body.get("denoise") {
+fn optional_bool_field(body: &Value, field: &str) -> Result<bool, InputError> {
+    match body.get(field) {
         None => Ok(false),
         Some(v) => v
             .as_bool()
-            .ok_or_else(|| InputError::usage("El campo 'denoise' debe ser booleano.".into())),
+            .ok_or_else(|| InputError::usage(format!("El campo '{}' debe ser booleano.", field))),
     }
+}
+
+fn optional_denoise(body: &Value) -> Result<bool, InputError> {
+    optional_bool_field(body, "denoise")
 }
 
 /// Respuesta de un build sin `native-denoise` ante `denoise: true`: no se omite

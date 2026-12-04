@@ -1198,6 +1198,9 @@ enum SpeechCommands {
         #[cfg(feature = "native-denoise")]
         #[arg(long)]
         denoise: bool,
+        /// Incluir marcas de tiempo por palabra (`word`, `startSec`, `endSec`) en la salida JSON.
+        #[arg(long)]
+        word_timestamps: bool,
         #[command(flatten)]
         routing: Routing,
     },
@@ -3845,6 +3848,7 @@ async fn handle_speech(json_mode: bool, action: SpeechCommands) -> Result<(), Cl
             source_language,
             #[cfg(feature = "native-denoise")]
             denoise,
+            word_timestamps,
             routing,
         } => {
             let denoise = {
@@ -3931,10 +3935,17 @@ async fn handle_speech(json_mode: bool, action: SpeechCommands) -> Result<(), Cl
                     duration,
                     &source_language,
                     denoise,
+                    word_timestamps,
                     &progress,
                 )
                 .await;
-                return finish_transcription(json_mode, progress, result, &source_language);
+                return finish_transcription(
+                    json_mode,
+                    progress,
+                    result,
+                    &source_language,
+                    word_timestamps,
+                );
             }
 
             // Modelo ausente -> exit 4, previo a construir el motor.
@@ -4014,13 +4025,28 @@ async fn handle_speech(json_mode: bool, action: SpeechCommands) -> Result<(), Cl
                             )
                             .with_detail(format!("{e:#}"))
                         })?;
-                    let text = progress.while_running(|| {
-                        avi_core::engine::transcribe_speech(engine, &pcm_for_stt)
+                    let outcome = progress.while_running(|| {
+                        if word_timestamps {
+                            avi_core::engine::transcribe_speech_with_words(engine, &pcm_for_stt)
+                        } else {
+                            avi_core::engine::transcribe_speech(engine, &pcm_for_stt).map(|text| {
+                                avi_core::engine::TranscriptWithWords {
+                                    text,
+                                    words: Vec::new(),
+                                }
+                            })
+                        }
                     })?;
-                    Ok(text)
+                    Ok(outcome)
                 }
                 .await;
-                finish_transcription(json_mode, progress, result, &source_language)
+                finish_transcription(
+                    json_mode,
+                    progress,
+                    result,
+                    &source_language,
+                    word_timestamps,
+                )
             }
         }
         SpeechCommands::Synthesize {
@@ -5173,11 +5199,7 @@ async fn handle_daemon(
             if json_mode {
                 emit_raw_json(status_body(state, health.as_ref()));
             } else {
-                avi_term::line::write_out_line(&status_line(
-                    state,
-                    health.as_ref(),
-                    &client_addr,
-                ));
+                avi_term::line::write_out_line(&status_line(state, health.as_ref(), &client_addr));
             }
             Ok(Outcome::Done)
         }
@@ -7047,6 +7069,10 @@ async fn route_to_daemon(mode: DaemonMode) -> Result<bool, CliError> {
 /// POST /transcribe al daemon: codifica PCM i16 LE 16 kHz mono a base64, consume
 /// el stream NDJSON (`started` → limpieza opcional → `transcribe` → `result`) y
 /// devuelve el texto transcrito; el handler emite el envelope local.
+fn words_protocol_error(message: &str) -> CliError {
+    CliError::new(ExitCode::Error, "daemon_error", message)
+}
+
 async fn transcribe_via_daemon(
     client: &reqwest::Client,
     audio: Option<&str>,
@@ -7054,8 +7080,9 @@ async fn transcribe_via_daemon(
     duration: Option<u64>,
     source_language: &str,
     denoise: bool,
+    word_timestamps: bool,
     progress: &PhaseProgress,
-) -> Result<String, CliError> {
+) -> Result<avi_core::engine::TranscriptWithWords, CliError> {
     // El POST apunta a la dirección descubierta (fallback idéntico sin
     // pidfile).
     let client_addr = lifecycle::daemon_stop::resolve_client_addr(&effective_data_dir()?);
@@ -7077,6 +7104,9 @@ async fn transcribe_via_daemon(
         serde_json::json!({ "audio_b64": audio_b64, "source_language": source_language });
     if denoise {
         payload["denoise"] = serde_json::json!(true);
+    }
+    if word_timestamps {
+        payload["word_timestamps"] = serde_json::json!(true);
     }
     // El envío espera solo las cabeceras (la respuesta 200 sale tras validar
     // barato); el trabajo se consume como stream con inactividad de 1500 ms y
@@ -7111,7 +7141,57 @@ async fn transcribe_via_daemon(
             "El daemon no devolvió 'text'.",
         )
     })?;
-    Ok(text.to_string())
+    let words = if word_timestamps {
+        let items = val
+            .get("words")
+            .and_then(|value| value.as_array())
+            .ok_or_else(|| {
+                words_protocol_error("El daemon no devolvió marcas temporales por palabra.")
+            })?;
+        items
+            .iter()
+            .map(|item| {
+                let word = item
+                    .get("word")
+                    .and_then(|value| value.as_str())
+                    .ok_or_else(|| {
+                        words_protocol_error("El daemon devolvió una palabra sin texto válido.")
+                    })?;
+                let start_sec = item
+                    .get("startSec")
+                    .and_then(|value| value.as_f64())
+                    .ok_or_else(|| {
+                        words_protocol_error("El daemon devolvió una marca sin 'startSec' válido.")
+                    })?;
+                let end_sec = item
+                    .get("endSec")
+                    .and_then(|value| value.as_f64())
+                    .ok_or_else(|| {
+                        words_protocol_error("El daemon devolvió una marca sin 'endSec' válido.")
+                    })?;
+                if !start_sec.is_finite()
+                    || !end_sec.is_finite()
+                    || start_sec < 0.0
+                    || end_sec < start_sec
+                {
+                    return Err(words_protocol_error(
+                        "El daemon devolvió una marca temporal inválida.",
+                    ));
+                }
+                Ok(avi_core::engine::WordTimestamp {
+                    word: word.to_string(),
+                    start_sec,
+                    end_sec,
+                })
+            })
+            .collect::<Result<Vec<_>, CliError>>()?
+    } else {
+        Vec::new()
+    };
+    Ok(avi_core::engine::TranscriptWithWords {
+        text: text.to_string(),
+        words,
+    })
 }
 
 async fn translate_via_daemon(
@@ -8051,18 +8131,30 @@ fn transcription_envelope(text: &str, source_language: &str) -> Value {
 fn finish_transcription(
     json_mode: bool,
     progress: PhaseProgress,
-    result: Result<String, CliError>,
+    result: Result<avi_core::engine::TranscriptWithWords, CliError>,
     source_language: &str,
+    word_timestamps: bool,
 ) -> Result<(), CliError> {
-    if let Ok(text) = &result {
-        progress.result(Some("Transcripción"), text);
+    if let Ok(outcome) = &result {
+        progress.result(Some("Transcripción"), &outcome.text);
     }
-    finish_progress(progress, &result, "Transcripción completada", |_| {
+    let mapped = result.as_ref().map(|o| o.text.clone());
+    finish_progress(progress, &mapped, "Transcripción completada", |_| {
         Vec::new()
     });
-    let text = result?;
+    let outcome = result?;
     if json_mode {
-        emit_raw_json(transcription_envelope(&text, source_language));
+        let mut envelope = transcription_envelope(&outcome.text, source_language);
+        if word_timestamps {
+            envelope["words"] = serde_json::Value::Array(
+                outcome
+                    .words
+                    .iter()
+                    .map(avi_core::engine::WordTimestamp::to_json)
+                    .collect(),
+            );
+        }
+        emit_raw_json(envelope);
     }
     Ok(())
 }

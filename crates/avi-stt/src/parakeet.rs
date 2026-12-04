@@ -29,7 +29,7 @@ use ort::inputs;
 use ort::session::builder::GraphOptimizationLevel;
 use ort::session::Session;
 
-use avi_core::engine::{available_threads, SttEngine};
+use avi_core::engine::{available_threads, SttEngine, TranscriptWithWords, WordTimestamp};
 
 /// Dimensiones de la red de predicción del FastConformer-TDT 0.6B (capas LSTM × oculto).
 const PRED_LAYERS: i64 = 2;
@@ -140,12 +140,86 @@ impl Default for EngineHolder {
 
 impl SttEngine for ParakeetEngine {
     fn transcribe(&self, audio_pcm: &[i16]) -> anyhow::Result<String> {
+        self.decode_tdt(audio_pcm, false).map(|res| res.text)
+    }
+
+    fn transcribe_with_words(&self, audio_pcm: &[i16]) -> anyhow::Result<TranscriptWithWords> {
+        self.decode_tdt(audio_pcm, true)
+    }
+}
+
+/// Redondea segundos a milisegundos para que las marcas temporales sean estables.
+fn round_ms(secs: f64) -> f64 {
+    (secs * 1000.0).round() / 1000.0
+}
+
+/// Reconstruye palabras con marcas temporales a partir de los tokens emitidos
+/// por el decodificador TDT. SentencePiece marca el inicio de palabra con
+/// `▁`; los fragmentos que no lo llevan se concatenan a la palabra anterior.
+/// Los frames del encoder se convierten a segundos con la duración real del
+/// audio, de modo que las marcas sirven para alinear texto y audio en
+/// subtítulos, resaltados, búsqueda o análisis.
+fn group_word_timestamps(
+    emitted_tokens: &[(String, usize, usize)],
+    enc_len: usize,
+    audio_duration_secs: f64,
+) -> Vec<WordTimestamp> {
+    if emitted_tokens.is_empty() || enc_len == 0 || audio_duration_secs <= 0.0 {
+        return Vec::new();
+    }
+    let frame_sec = audio_duration_secs / enc_len as f64;
+    let mut words: Vec<(String, usize, usize)> = Vec::new();
+
+    for (raw_tok, start_frame, end_frame) in emitted_tokens {
+        let normalized = raw_tok.replace('\u{2581}', " ");
+        let starts_new_word = normalized.starts_with(' ') || words.is_empty();
+        let piece = normalized.trim_start();
+        if piece.is_empty() {
+            continue;
+        }
+        if starts_new_word {
+            words.push((piece.to_string(), *start_frame, *end_frame));
+        } else if let Some(last) = words.last_mut() {
+            last.0.push_str(piece);
+            last.2 = last.2.max(*end_frame);
+        }
+    }
+
+    words
+        .into_iter()
+        .filter_map(|(text, start_frame, end_frame)| {
+            let trimmed = text.trim().to_string();
+            if trimmed.is_empty() {
+                return None;
+            }
+            let start_sec = round_ms((start_frame as f64 * frame_sec).min(audio_duration_secs));
+            let raw_end = (end_frame as f64 * frame_sec).min(audio_duration_secs);
+            let end_sec = round_ms(raw_end.max(start_sec + 0.001).min(audio_duration_secs));
+            Some(WordTimestamp {
+                word: trimmed,
+                start_sec,
+                end_sec,
+            })
+        })
+        .collect()
+}
+
+impl ParakeetEngine {
+    /// Decodifica el audio con el cabezal TDT. Con `collect_words`, conserva los
+    /// tokens emitidos y sus frames para reconstruir marcas por palabra; sin él,
+    /// evita ese trabajo y devuelve `words` vacío.
+    fn decode_tdt(
+        &self,
+        audio_pcm: &[i16],
+        collect_words: bool,
+    ) -> anyhow::Result<TranscriptWithWords> {
         // i16 mono 16 kHz → f32 normalizado a [-1, 1] (el preprocesador NeMo
         // espera float con amplitud normalizada a i16::MAX).
         let samples: Vec<f32> = audio_pcm
             .iter()
             .map(|s| *s as f32 / i16::MAX as f32)
             .collect();
+        let audio_duration_secs = samples.len() as f64 / 16_000.0;
 
         // 1) Features: waveform [1,S] + lens [1] -> features [1,128,T], lens [1].
         // El preexport expone los outputs en orden: [0]=features [1,128,T],
@@ -194,6 +268,7 @@ impl SttEngine for ParakeetEngine {
         let mut s1 = vec![0f32; (PRED_LAYERS * PRED_HIDDEN) as usize];
         let mut s2 = s1.clone();
         let mut hypothesis: Vec<usize> = Vec::new();
+        let mut emitted_tokens: Vec<(String, usize, usize)> = Vec::new();
         let mut t = 0usize;
         let mut emitted = 0usize;
         while t < enc_len {
@@ -209,6 +284,10 @@ impl SttEngine for ParakeetEngine {
             let step = argmax(duration_logits).context("logits de duración vacíos")?;
             if token != self.blank {
                 hypothesis.push(token);
+                if collect_words {
+                    let end_frame = (t + step.max(1)).min(enc_len);
+                    emitted_tokens.push((self.tokens[token].clone(), t, end_frame));
+                }
                 s1.copy_from_slice(&state1);
                 s2.copy_from_slice(&state2);
                 emitted += 1;
@@ -222,13 +301,19 @@ impl SttEngine for ParakeetEngine {
             }
         }
 
-        Ok(hypothesis
+        let text = hypothesis
             .iter()
             .map(|&i| self.tokens[i].clone())
             .collect::<Vec<_>>()
             .join("")
             .trim()
-            .to_string())
+            .to_string();
+        let words = if collect_words {
+            group_word_timestamps(&emitted_tokens, enc_len, audio_duration_secs)
+        } else {
+            Vec::new()
+        };
+        Ok(TranscriptWithWords { text, words })
     }
 }
 
@@ -395,5 +480,23 @@ mod tests {
     fn argmax_returns_index_of_max_and_none_when_empty() {
         assert_eq!(argmax(&[0.1, 0.9, 0.3]), Some(1));
         assert_eq!(argmax(&[]), None);
+    }
+
+    #[test]
+    fn group_word_timestamps_merges_subwords_and_scales_seconds() {
+        let emitted = vec![
+            (" ho".to_string(), 0, 2),
+            ("la".to_string(), 2, 4),
+            (" mun".to_string(), 5, 7),
+            ("do".to_string(), 7, 10),
+        ];
+        let words = group_word_timestamps(&emitted, 10, 2.0);
+        assert_eq!(words.len(), 2);
+        assert_eq!(words[0].word, "hola");
+        assert_eq!(words[0].start_sec, 0.0);
+        assert_eq!(words[0].end_sec, 0.8);
+        assert_eq!(words[1].word, "mundo");
+        assert_eq!(words[1].start_sec, 1.0);
+        assert_eq!(words[1].end_sec, 2.0);
     }
 }

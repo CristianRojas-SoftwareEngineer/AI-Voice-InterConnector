@@ -2309,10 +2309,7 @@ impl FakeDaemon {
                     .unwrap()
                     .as_ref()
                     .map(|version| {
-                        format!(
-                            "{}: {version}\r\n",
-                            avi_shared::paths::DAEMON_SCHEMA_HEADER
-                        )
+                        format!("{}: {version}\r\n", avi_shared::paths::DAEMON_SCHEMA_HEADER)
                     })
                     .unwrap_or_default();
                 if let (Some(every), true) = (heartbeat, path != "/health") {
@@ -10080,7 +10077,9 @@ fn voice_list_reports_io_error_on_unwritable_stdout() {
         .envs(envs)
         .stdout(Stdio::from(readonly))
         .stderr(Stdio::piped());
-    let mut child = cmd.spawn().expect("no se pudo lanzar el binario bajo prueba");
+    let mut child = cmd
+        .spawn()
+        .expect("no se pudo lanzar el binario bajo prueba");
 
     let mut stderr_buf = Vec::new();
     if let Some(mut stderr) = child.stderr.take() {
@@ -10177,7 +10176,10 @@ fn non_utf8_data_dir_is_a_usage_error() {
         std::ffi::OsString::from("list"),
     ];
     let (code, stdout, stderr) = run_capture_os(&args, &envs);
-    assert_eq!(code, 2, "un entorno inválido es un error de uso; stderr: {stderr}");
+    assert_eq!(
+        code, 2,
+        "un entorno inválido es un error de uso; stderr: {stderr}"
+    );
     let json: Value = serde_json::from_str(stdout.trim())
         .unwrap_or_else(|e| panic!("stdout no es un único JSON válido ({e}): {stdout:?}"));
     assert_eq!(json["reason"], "usage_error", "{json}");
@@ -11750,6 +11752,118 @@ fn transcribe_daemon_with_denoise_renders_the_cleaning_stage() {
             "falta `{expected}` en:\n{stderr}"
         );
     }
+}
+
+/// Con `--word-timestamps`, `speech transcribe --json` propaga `words` desde el
+/// evento `result` del daemon sin alterar la salida por defecto cuando falta.
+#[test]
+fn transcribe_daemon_with_word_timestamps_emits_words_in_json() {
+    let events = vec![
+        serde_json::json!({ "event": "started" }),
+        serde_json::json!({ "event": "progress", "stage": "transcribe" }),
+        serde_json::json!({
+            "event": "result",
+            "text": "Hola mundo",
+            "source_language": "es",
+            "words": [
+                { "word": "Hola", "startSec": 0.0, "endSec": 0.4 },
+                { "word": "mundo", "startSec": 0.4, "endSec": 0.9 }
+            ]
+        }),
+    ];
+    let (code, stdout, stderr) = transcribe_against_fake_daemon_with(
+        "transcribe-word-ts",
+        true,
+        events,
+        &["--word-timestamps"],
+    );
+    assert_eq!(code, 0, "{stderr}");
+    let actual: Value = serde_json::from_str(stdout.trim()).expect("JSON válido");
+    assert_eq!(actual["status"], "transcribed");
+    assert_eq!(actual["text"], "Hola mundo");
+    assert_eq!(actual["source_language"], "es");
+    assert_eq!(actual["words"].as_array().map(|a| a.len()), Some(2));
+    assert_eq!(actual["words"][0]["word"], "Hola");
+    assert_eq!(actual["words"][1]["endSec"], 0.9);
+}
+
+/// Sin `--word-timestamps`, el envelope no incluye `words` aunque el daemon los
+/// envíe: la salida por defecto no cambia.
+#[test]
+fn transcribe_daemon_without_word_timestamps_omits_words() {
+    let events = vec![
+        serde_json::json!({ "event": "started" }),
+        serde_json::json!({ "event": "progress", "stage": "transcribe" }),
+        serde_json::json!({
+            "event": "result",
+            "text": "Hola mundo",
+            "source_language": "es",
+            "words": [
+                { "word": "Hola", "startSec": 0.0, "endSec": 0.4 }
+            ]
+        }),
+    ];
+    let (code, stdout, stderr) =
+        transcribe_against_fake_daemon_with("transcribe-word-ts-off", true, events, &[]);
+    assert_eq!(code, 0, "{stderr}");
+    let actual: Value = serde_json::from_str(stdout.trim()).expect("JSON válido");
+    assert_eq!(actual["status"], "transcribed");
+    assert!(actual.get("words").is_none(), "{actual}");
+}
+
+/// Con `--word-timestamps`, un `result` sin `words` incumple el contrato del
+/// daemon: exit 1 `daemon_error`, sin inventar una lista vacía.
+#[test]
+fn transcribe_daemon_word_timestamps_without_words_is_daemon_error() {
+    let events = vec![
+        serde_json::json!({ "event": "started" }),
+        serde_json::json!({ "event": "progress", "stage": "transcribe" }),
+        serde_json::json!({
+            "event": "result",
+            "text": "Hola mundo",
+            "source_language": "es"
+        }),
+    ];
+    let (code, stdout, stderr) = transcribe_against_fake_daemon_with(
+        "transcribe-word-ts-missing",
+        true,
+        events,
+        &["--word-timestamps"],
+    );
+    assert_eq!(code, 1, "{stderr}");
+    let actual: Value = serde_json::from_str(stdout.trim()).expect("JSON válido");
+    assert_eq!(actual["reason"], "daemon_error");
+    assert!(
+        actual["error"]
+            .as_str()
+            .unwrap_or("")
+            .contains("marcas temporales"),
+        "{actual}"
+    );
+}
+
+/// Con `--word-timestamps`, una marca incompleta también es `daemon_error`.
+#[test]
+fn transcribe_daemon_word_timestamps_malformed_is_daemon_error() {
+    let events = vec![
+        serde_json::json!({ "event": "started" }),
+        serde_json::json!({ "event": "progress", "stage": "transcribe" }),
+        serde_json::json!({
+            "event": "result",
+            "text": "Hola mundo",
+            "source_language": "es",
+            "words": [{ "word": "Hola", "startSec": 0.0 }]
+        }),
+    ];
+    let (code, stdout, stderr) = transcribe_against_fake_daemon_with(
+        "transcribe-word-ts-malformed",
+        true,
+        events,
+        &["--word-timestamps"],
+    );
+    assert_eq!(code, 1, "{stderr}");
+    let actual: Value = serde_json::from_str(stdout.trim()).expect("JSON válido");
+    assert_eq!(actual["reason"], "daemon_error");
 }
 
 /// Ejecuta `speech transcribe --daemon` sobre un WAV de silencio contra un daemon

@@ -142,7 +142,7 @@ Provisiona el modelo con `setup`; se usa el FFmpeg integrado. El único comando 
 ## `speech transcribe`
 
 ```
-ai-voice-interconnector speech transcribe (--audio <archivo.wav> | --mic) [--duration <segs>] --source-language <es|en> [--denoise] [--daemon|--no-daemon]
+ai-voice-interconnector speech transcribe (--audio <archivo.wav> | --mic) [--duration <segs>] --source-language <es|en> [--denoise] [--word-timestamps] [--daemon|--no-daemon]
 ```
 
 | Flag | Tipo | Default | Descripción |
@@ -152,6 +152,7 @@ ai-voice-interconnector speech transcribe (--audio <archivo.wav> | --mic) [--dur
 | `--duration` | u64 | — | Duración fija de grabación en segundos. Solo válido con `--mic` (el parser lo declara incompatible con `--audio`): con `--audio` sale con exit 2 `usage_error` |
 | `--source-language` | `es`\|`en` | — | Obligatorio. Idioma hablado en el audio |
 | `--denoise` | flag | `false` | Limpia el audio antes de transcribir; requiere `native-denoise` y el modelo DPDFNet provisionado |
+| `--word-timestamps` | flag | `false` | Añade `words: [{word, startSec, endSec}]` al contrato `--json` y al evento `result` del daemon. Cada entrada es una palabra con su inicio y fin en segundos; los motores sin alineación devuelven una lista vacía |
 | `--daemon` / `--no-daemon` | flag | — | Despacho tri-modal; mutuamente excluyentes |
 
 El parser exige exactamente uno de `--audio` o `--mic` y rechaza
@@ -189,15 +190,17 @@ Validaciones puras antes de despachar:
 
 Despacho:
 1. `route_to_daemon` → si aplica, `transcribe_via_daemon`:
- codifica el PCM a `audio_b64`, hace `POST /transcribe`, que responde con un stream NDJSON (`progress`, `heartbeat` y un `result {text, source_language}` final, o `error`), y emite el mismo
- envelope que la rama local. Un error HTTP del daemon se traduce por su
+ codifica el PCM a `audio_b64`, hace `POST /transcribe`, que responde con un stream NDJSON (`progress`, `heartbeat` y un `result {text, source_language, words?}` final, o `error`), y emite el mismo
+ envelope que la rama local. Con `--word-timestamps`, el cliente envía
+ `word_timestamps: true` y el daemon añade `words` al evento `result`. Un error HTTP del daemon se traduce por su
  `reason` con la tabla única; un 404 sin `reason` ni `error` sale con exit 1
  `daemon_error`, y la línea `Solución:` indica reiniciar el daemon con `ai-voice-interconnector daemon restart`.
 2. Rama directa: verifica que `parakeet-tdt-v3/nemo128.onnx` exista (si no,
  exit 4 `model_missing` antes de instanciar nada); si el binario se compiló
  sin el feature `native-stt`, exit 1 `stt_unsupported`; si el feature está
  activo, instancia `ParakeetEngine` (`crates/avi-stt/src/lib.rs`) y transcribe
- con `avi_core::engine::transcribe_speech`, la misma función que usa el daemon.
+ con `avi_core::engine::transcribe_speech` o `transcribe_speech_with_words` si
+ se solicita `--word-timestamps`: las mismas funciones que usa el daemon.
 
 `ParakeetEngine` solo transcribe, nunca traduce: el idioma declarado selecciona el modelo y la respuesta, pero la transcripción es directa sin traducción intermedia.
 
@@ -214,10 +217,15 @@ detalle de `--json`.
 ### Contrato `--json`
 
 ```json
-{ "status": "transcribed", "text": "<texto transcrito>", "source_language": "<valor de --source-language>" }
+{
+  "status": "transcribed",
+  "text": "<texto transcrito>",
+  "source_language": "<valor de --source-language>",
+  "words": [{ "word": "<palabra>", "startSec": 0.0, "endSec": 0.4 }]
+}
 ```
 
-más las claves comunes (`context`, `total_ms`, `stages`, `warnings`). Mismo envelope en la rama local y vía daemon. Sin `--json`, stdout lleva `Transcripción: <texto>` (con `│` en la terminal).
+`words` solo aparece con `--word-timestamps`: es la lista ordenada de palabras con su inicio y fin en segundos desde el comienzo del audio. Los motores sin alineación devuelven `[]`. Las marcas permiten alinear texto y audio para subtítulos, resaltados, búsqueda o análisis. El resto de claves comunes (`context`, `total_ms`, `stages`, `warnings`) y el comportamiento sin `--json` (`Transcripción: <texto>`, con `│` en la terminal) no cambian. Mismo envelope en la rama local y vía daemon.
 
 ---
 
@@ -706,6 +714,7 @@ Las esperas de la síntesis no son etapas propias, sino detalles de la fila de s
 ai-voice-interconnector speech list
 ai-voice-interconnector speech list --voice mi_voz
 ai-voice-interconnector speech transcribe --audio entrada.wav --source-language es
+ai-voice-interconnector speech transcribe --audio entrada.wav --source-language es --word-timestamps --json
 ai-voice-interconnector speech transcribe --mic --duration 5 --source-language en
 ai-voice-interconnector speech synthesize --text "Hola mundo" --label saludo --voice default
 ai-voice-interconnector speech synthesize --text "Hello" --label greeting --source-language en --target-language es --play

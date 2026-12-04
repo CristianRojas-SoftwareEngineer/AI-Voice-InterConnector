@@ -185,10 +185,11 @@ ai-voice-interconnector speech say --text "Hola mundo" -v mi_voz
 
 ### Transcripción y traducción
 
-[`speech transcribe`](USAGE.md#speech-transcribe) convierte voz a texto desde un archivo WAV o el micrófono. [`translate`](USAGE.md#translate) traduce texto entre español e inglés.
+[`speech transcribe`](USAGE.md#speech-transcribe) convierte voz a texto desde un archivo WAV o el micrófono. Con `--word-timestamps`, la salida `--json` incluye las marcas temporales de cada palabra, útiles para alinear texto y audio en subtítulos, resaltados, búsqueda o análisis. [`translate`](USAGE.md#translate) traduce texto entre español e inglés.
 
 ```bash
 ai-voice-interconnector speech transcribe --audio grabacion.wav --source-language es
+ai-voice-interconnector speech transcribe --audio grabacion.wav --source-language es --word-timestamps --json
 ai-voice-interconnector speech transcribe --mic --source-language en
 ai-voice-interconnector translate --text "Hola, ¿cómo estás?" --source-language es --target-language en
 ```

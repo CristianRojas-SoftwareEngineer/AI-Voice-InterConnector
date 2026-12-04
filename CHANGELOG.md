@@ -149,6 +149,10 @@ y el proyecto adhiere a [Versionado Semántico](https://semver.org/lang/es/).
 
 ## [No publicado]
 
+### Añadido
+
+- `speech transcribe --word-timestamps` añade `words: [{word, startSec, endSec}]` al payload `--json` y al evento `result` del daemon; el motor Parakeet reconstruye las palabras desde los tokens SentencePiece y los frames del encoder. Las marcas permiten alinear texto y audio para subtítulos, resaltados, búsqueda o análisis; los motores sin alineación devuelven una lista vacía.
+
 ### Cambios incompatibles
 
 - Un argumento que no es UTF-8 válido deja de terminar en pánico (exit 101) y sale con `usage_error` (2) y un único envelope; con `--json` el pre-análisis se hace con `args_os()` comparando bytes. Los tipos de `clap` `InvalidUtf8`, `TooFewValues` y `Io` entran en el contrato: el primero y el tercero con `usage_error`/`io_error` según su `ErrorKind`.
@@ -172,6 +176,7 @@ y el proyecto adhiere a [Versionado Semántico](https://semver.org/lang/es/).
 ### Documentación
 
 - `docs/CLI/CONTRACT.md`, `USAGE.md` y las páginas por comando describen el contrato corregido.
+- La documentación de `speech transcribe` describe el flag `--word-timestamps`, el campo `words` y su validación manual.
 - El informe de preparación para release pasa a `Resuelto` en los hallazgos corregidos.
 
 ### Interno
