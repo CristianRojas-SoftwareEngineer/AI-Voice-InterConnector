@@ -338,6 +338,24 @@ function ConvertFrom-JsonStrict {
     try { return ConvertFrom-Json -InputObject $trimmed -ErrorAction Stop } catch { throw "JSON inválido: $($_.Exception.Message)" }
 }
 
+# Acceso a un campo JSON sin que Set-StrictMode lance si la propiedad falta: ausente => $null.
+# Se accede por PSObject.Properties[...] porque el acceso directo ($obj.nombre) lanza bajo StrictMode.
+function Get-JsonField {
+    param($Object, [Parameter(Mandatory)][string]$Name)
+    if ($null -eq $Object) { return $null }
+    $prop = $Object.PSObject.Properties[$Name]
+    if ($null -eq $prop) { return $null }
+    return $prop.Value
+}
+
+# Igual que Get-JsonField pero para campos de colección: ausente o nulo => array vacío.
+function Get-JsonArray {
+    param($Object, [Parameter(Mandatory)][string]$Name)
+    $value = Get-JsonField $Object $Name
+    if ($null -eq $value) { return @() }
+    return @($value)
+}
+
 function Invoke-Cli {
     param([Parameter(Mandatory)][string[]]$Arguments, [Parameter(Mandatory)][string]$Name, [int]$TimeoutMs=120000, [int[]]$ExpectedExit=@(0), [switch]$Json=$true, [switch]$PersistedPath, [hashtable]$Environment=@{}, [switch]$KillOnTimeout, [bool]$SanitizeOutput=$true)
     if (!(Test-Path -LiteralPath $script:Bin -PathType Leaf)) { throw "CLI instalada ausente: $script:Bin" }
@@ -368,6 +386,21 @@ function Get-PathEntries {
 function Assert-PayloadSchema {
     param($Payload)
     Assert-True ($Payload.schema_version -eq $script:CliSchema) ('schema_version {0} distinto del vigente {1}.' -f $Payload.schema_version,$script:CliSchema)
+}
+
+# Valida la forma del envelope de `self uninstall --json` antes de consumirlo. Un
+# `schema_version` distinto del vigente es una precondición insegura (BLOCKED), no un
+# fallo del producto; `failed` es opcional porque una instalación previa puede no
+# traerlo (ausente => vacío), y los campos que el executor consume se exigen por forma.
+function Assert-UninstallEnvelope {
+    param($Payload)
+    $schema = Get-JsonField $Payload 'schema_version'
+    if ($schema -ne $script:CliSchema) { throw ('BLOCKED: envelope uninstall schema {0} distinto del vigente {1}; instalación previa incompatible.' -f $schema, $script:CliSchema) }
+    # Se exige la presencia de la propiedad, no su valor: un array vacío (p. ej. removed=@())
+    # es un campo válido y Get-JsonField lo colapsaría a $null.
+    foreach ($required in @('status','removed','planned','preserved','path_reverted')) {
+        if ($null -eq $Payload.PSObject.Properties[$required]) { throw ('BLOCKED: envelope uninstall sin campo requerido: {0}.' -f $required) }
+    }
 }
 
 function Test-NativeSttCapability {
@@ -840,7 +873,9 @@ function Run-E2E {
                 $uninstallImpact='Operación uninstall después de cleanup. Espacio liberado: {3} bytes. Destinos (cifras solapadas, no sumables): {0}. Preservados: {1}. {2}' -f $uninstallSummary,$uninstallPreserved,$downloadImpact,$uninstallFreed
                 Save-Event @{type='impact';operation='uninstall';targets=$uninstallTargets;freed_bytes=$uninstallFreed;impact=$uninstallImpact};Write-Host ('IMPACTO: {0}' -f $uninstallImpact) -ForegroundColor Yellow
                 $uninstall=Invoke-Cli @('self','uninstall','--yes') 'uninstall' -Json -ExpectedExit @(0,22)
-                Assert-True (@($uninstall.Payload.failed).Count -eq 0) ('uninstall dejó rutas sin borrar: {0}' -f (@($uninstall.Payload.failed) -join ', '))
+                Assert-UninstallEnvelope $uninstall.Payload
+                $uninstallFailed=@(Get-JsonArray $uninstall.Payload 'failed')
+                Assert-True ($uninstallFailed.Count -eq 0) ('uninstall dejó rutas sin borrar: {0}' -f ($uninstallFailed -join ', '))
                 $uninstallPlan=@($uninstall.Payload.planned)
                 $expectedUninstall=$uninstallTargets
                 if($uninstall.Payload.status -eq 'not_installed' -and !$uninstallPlan.Count -and !$expectedUninstall.Count){$expectedUninstall=@()}
@@ -985,7 +1020,7 @@ function Run-E2E {
         $cloneList=Invoke-Cli @('speech','list','--voice','mi_voz') 'speech-list-clone' -Json;Assert-True (@($cloneList.Payload.speech|ForEach-Object label) -contains 'e2e_auto_clone') 'Speech store no conserva síntesis Auto de voz clonada.'
         $filtered=Invoke-Cli @('speech','list','--voice','mi_voz') 'speech-list-filter' -Json;Assert-True (@($filtered.Payload.speech|ForEach-Object label) -contains 'e2e_auto_clone') 'Filtro por voz no devuelve su etiqueta de síntesis.'
         if($script:OutputAvailable){$play=Invoke-Cli @('speech','play','--label','e2e_auto_default','--voice','default') 'speech-play' -Json;Assert-True ($play.Payload.status -eq 'played') 'Speech play no reportó played.'}else{Set-SubcaseResult '09-store-play' 'SKIP' -Reason 'devices --json informó default_output nulo; play no se invocó.';Set-Step '09-store-play' 'SKIP' 'No hay salida predeterminada (default_output nulo).'}
-        $removeSpeech=Invoke-Cli @('speech','remove','--label','e2e_direct_en','--voice','default') 'speech-remove' -Json
+        $removeSpeech=Invoke-Cli @('speech','remove','--label','e2e_direct_en','--voice','default','--yes') 'speech-remove' -Json
         Assert-True ($removeSpeech.Payload.status -eq 'removed' -and $removeSpeech.Payload.label -eq 'e2e_direct_en') 'Speech remove no confirmó el audio sintetizado esperado.'
         $speechAfterRemove=Invoke-Cli @('speech','list') 'speech-list-after-remove' -Json;Assert-True (@($speechAfterRemove.Payload.speech|ForEach-Object label) -notcontains 'e2e_direct_en') 'La etiqueta removida continúa en speech store.'
         $null=Invoke-Cli @('speech','synthesize','--text','Test voice','--voice','mi_voz_denoise','--label','e2e_voice_remove','--no-daemon') 'synth-disposable' -Json
