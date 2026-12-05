@@ -111,16 +111,31 @@ pub fn registered_install_dir(receipt: Option<&InstallReceipt>) -> std::io::Resu
 }
 
 /// Directorio de programa registrado ahora mismo: el del recibo que hay en el
-/// directorio de la convención de rutas, o ese mismo si no hay recibo.
-/// Es la única forma de resolverlo desde el entorno, y de ella salen la ruta del
-/// bloqueo de ciclo de vida y la de todas las operaciones, para que ninguna tome
-/// el bloqueo de un sitio y opere sobre otro.
+/// directorio de la convención de rutas (que `AVI_INSTALL_DIR` puede desviar) y,
+/// si ahí no hay recibo, el del recibo que viaja junto al ejecutable. Es la única
+/// forma de resolverlo desde el entorno, y de ella salen la ruta del bloqueo de
+/// ciclo de vida y la de todas las operaciones, para que ninguna tome el bloqueo
+/// de un sitio y opere sobre otro.
+///
+/// El orden es estable: la convención y la variable mandan sobre el directorio
+/// del ejecutable. Así una instalación reubicada se reconoce aunque se ejecute
+/// sin `AVI_INSTALL_DIR`, sin necesidad de recordar la variable en ningún sitio.
 ///
 /// Un recibo presente pero ilegible es un error que nombra el fichero: no se
 /// confunde con la ausencia de recibo.
 pub fn registered_program_dir() -> anyhow::Result<PathBuf> {
-    let receipt = crate::receipt::read_from(&crate::install_dir()?)?;
-    Ok(registered_install_dir(receipt.as_ref())?)
+    let conventional = crate::install_dir()?;
+    if let Some(receipt) = crate::receipt::read_from(&conventional)? {
+        return Ok(registered_install_dir(Some(&receipt))?);
+    }
+    if let Ok(exe_dir) = avi_shared::paths::program_dir() {
+        if exe_dir != conventional {
+            if let Some(receipt) = crate::receipt::read_from(&exe_dir)? {
+                return Ok(registered_install_dir(Some(&receipt))?);
+            }
+        }
+    }
+    Ok(registered_install_dir(None)?)
 }
 
 #[cfg(test)]

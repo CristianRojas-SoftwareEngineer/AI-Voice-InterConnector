@@ -1725,7 +1725,8 @@ desde el binario como desde el código fuente. En concreto:
   provisionar (`speech say` o `daemon start` antes de `setup`); `5`, un daemon
   inalcanzable (`speech say --daemon` sin daemon); `6`, un conflicto de estado
   (`voice clone` sobre una voz existente sin `--force`); `20`, un fallo de red en
-  `setup` o `self update`; y `130`, una interrupción con Ctrl+C. Los códigos del `11`
+  `setup` o `self update`; y `130`, una interrupción por Ctrl+C o por una señal de
+  terminación (`SIGTERM` o `SIGHUP` en Unix), que el CLI normaliza a 130. Los códigos del `11`
   al `24` pertenecen al ciclo de vida, y el `11` hay que leerlo con cuidado: **no es un
   error**, es un éxito parcial con el programa ya instalado y la provisión de modelos
   reintentable con `setup` salvo que su causa sea `model_unavailable` o `checksum_mismatch`.
@@ -1743,7 +1744,7 @@ sistema debe aportar:
 | Reproducción de audio | cpal (WASAPI) | cpal (ALSA) | cpal (CoreAudio) |
 | Enumeración de dispositivos (`devices`) | cpal; el nombre es el descriptivo del sistema (`FriendlyName`) | cpal; sigue el criterio de `aplay -L` y puede listar más entradas | cpal; no abre el micrófono para enumerar |
 | Paralelismo de la traducción (CTranslate2) | OpenMP (`vcomp140.dll`, incluida en el archivo) | OpenMP (enlazado en el binario) | Sin OpenMP: sin paralelismo dentro de cada operación, más lenta con el mismo resultado |
-| Señales que paran `daemon serve` | Ctrl+C | Ctrl+C y `SIGTERM` | Ctrl+C y `SIGTERM` |
+| Señales que paran `daemon serve` | Ctrl+C | Ctrl+C, `SIGTERM` y `SIGHUP` | Ctrl+C, `SIGTERM` y `SIGHUP` |
 | Identidad de proceso del daemon | API del sistema | `/proc/<pid>/stat` | `proc_pidinfo` |
 | Librerías que hay que instalar | Ninguna | Ninguna (glibc ≥ 2.28; sin ALSA solo falla el audio) | Ninguna (macOS 26 o posterior) |
 Las rutas por SO de las voces de usuario y de la caché del modelo están en

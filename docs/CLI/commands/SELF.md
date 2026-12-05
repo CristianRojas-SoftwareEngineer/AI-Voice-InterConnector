@@ -69,7 +69,7 @@ La instalación con la integración en el `PATH` y la que reemplaza una versión
 El orden es el de [`self update`](../../specs/LIFECYCLE.md#84-self-update) y está escrito en el propio código (`handle_self`, brazo `Update`):
 
 1. **Recuperación y bloqueo.** La recuperación corre con el bloqueo tomado sobre la instalación registrada; barre por identidad exacta los residuos de dueño muerto (scratch, temporales con token, stagings de instalación, aparcados y registros de borrado resueltos) y conserva e informa los de dueño no observable.
-2. **Leer el recibo y el [canal](../../specs/LIFECYCLE.md#72-canales)**. `homebrew` → `externally_managed` (12) con el comando correcto; sin instalación → `not_installed` con el one-liner y salida 3.
+2. **Leer el recibo y el [canal](../../specs/LIFECYCLE.md#72-canales)**. El recibo se busca primero en el directorio de programa de la convención (que `AVI_INSTALL_DIR` desvía) y, si ahí no hay ninguno, junto al ejecutable que corre: así una instalación reubicada se reconoce aunque se ejecute sin la variable. `homebrew` → `externally_managed` (12) con el comando correcto; sin recibo en ninguno de los dos sitios → `not_installed` con el one-liner y salida 3.
 3. **Resolver la versión objetivo**: `--version` explícito sin tocar la red, o la última estable siguiendo la redirección de `releases/latest` (con `AVI_DOWNLOAD_BASE_URL` si está definida); la API REST solo es respaldo.
 4. **Comparar las versiones** con el comparador numérico vigente: iguales → `already_up_to_date` sin descargar, éxito con 0 (`--force` reinstala); objetivo menor → solo con `--version` explícito y marca destructiva.
 5. **`--check`**: es una consulta, no una operación: no escribe cabecera, etapas ni cierre, y por stdout dice `Versión instalada: X` y `Versión disponible: Y`. En `--json` emite `current`, `latest`, `update_available`, `channel` y `reason` (nulo), sin `status` ni claves comunes.
@@ -232,7 +232,7 @@ No hay reglas de firewall por aplicación ni registro de permisos de micrófono 
 | `confirmation_required` | 2 | Destructiva sin terminal y sin `--yes` |
 | `setup_failed` | 11 | `self install` terminó con el programa instalado y la provisión sin completar; `self update` propaga el mismo parcial del binario nuevo. La causa (`model_unavailable`, `checksum_mismatch`, `io_error`, `network_error` o `download_failed`) viaja en `models_cause` |
 | `already_up_to_date` | 0 | — (es el `status` del envelope, no un `reason`): `self update` sin descarga, ya se está en la versión objetivo (éxito) |
-| `not_installed` | 3 | `self update` sin instalación registrada, con el one-liner |
+| `not_installed` | 3 | `self update` sin instalación registrada (sin recibo en la convención ni junto al ejecutable), con el one-liner |
 | `unsupported_platform` | 18 | Target no soportado, antes de tocar la red |
 | `binary_incompatible` | 19 | El binario descargado no arranca o no informa la versión objetivo, con diagnóstico |
 | `network_error` | 20 | Fallo de transporte o del servidor en la descarga tras reintentos acotados (sin red, 5xx, o el 403 del límite de peticiones de GitHub); reintentar puede resolverlo |

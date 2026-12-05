@@ -3096,7 +3096,7 @@ pub async fn run_daemon_server(
     });
 
     // El shutdown se dispara por la misma ruta desde POST `/shutdown` y desde
-    // señales del sistema (Ctrl+C / SIGTERM): `tts_engine.shutdown()` mata el
+    // señales del sistema (Ctrl+C / SIGTERM / SIGHUP): `tts_engine.shutdown()` mata el
     // árbol preciso del residente (liberando sus conexiones HTTP keep-alive) y
     // luego `notify_one()` despierta esta future (o la señal completa el
     // select directamente tras el mismo `shutdown()`). Al no quedar conexiones
@@ -3104,15 +3104,19 @@ pub async fn run_daemon_server(
     // termina cerrando los `Drop` del `Arc<DaemonState>` compartido → cierre
     // limpio sin `process::exit` (que no termina fiablemente el proceso en
     // Windows cuando el runtime está dentro de `axum::serve`).
-    // `serve` en Unix cierra por esta misma ruta sin auto-muerte del CLI
-    // (la guarda `pid != propio` del handler CLI protege al `serve` en foreground;
-    // la carrera con el handler CLI se resuelve porque ambos convergen en
-    // `tts_engine.shutdown()` + salida).
+    // `serve` cierra por esta ruta, y solo por ella: el handler de terminación del
+    // CLI cede mientras se sirve, porque `tokio` encadena el handler previo de cada
+    // señal y, si interviniera, saldría con `terminate(130)` sin ejecutar ningún
+    // `Drop` y podría adelantarse al cierre del motor residente. Por eso `serve`
+    // atiende por sí mismo las tres señales de terminación de Unix, SIGHUP incluida.
     let closing_state = state.clone();
     let shutdown = async move {
         #[cfg(unix)]
         let mut sigterm = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
             .expect("suscribir SIGTERM del sistema");
+        #[cfg(unix)]
+        let mut sighup = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::hangup())
+            .expect("suscribir SIGHUP del sistema");
         // El `select!` resuelve al primer evento de cierre y no reintenta: la
         // espera es de un solo disparo, sin bucle.
         #[cfg(unix)]
@@ -3123,6 +3127,9 @@ pub async fn run_daemon_server(
                     state.tts_engine.shutdown();
                 }
                 _ = sigterm.recv() => {
+                    state.tts_engine.shutdown();
+                }
+                _ = sighup.recv() => {
                     state.tts_engine.shutdown();
                 }
             }

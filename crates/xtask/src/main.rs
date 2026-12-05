@@ -112,6 +112,10 @@ mismo release:
 
 {ffmpeg_buildconfs}
 
+Alcance de las fuentes por plataforma:
+
+{ffmpeg_scope}
+
 ## qwen-tts-engine {engine_version}
 
 El paquete incluye el motor de síntesis de voz **qwen-tts-engine
@@ -861,9 +865,26 @@ fn render_source_offer(
 ) -> Result<String> {
     let (sources, buildconfs) = ffmpeg_release_assets(pins);
     let mut binaries = Vec::new();
+    let mut scope = Vec::new();
     for triple in pins.ffmpeg_sha256.keys() {
         let (_, url) = package::ffmpeg_download(triple, &pins.ffmpeg)?;
-        binaries.push(format!("- {}: <{url}>", notices::platform_name(triple)));
+        let platform = notices::platform_name(triple);
+        binaries.push(format!("- {platform}: <{url}>"));
+        let scripts_published = package::ffmpeg_build_scripts_published(triple, &pins.ffmpeg)?;
+        let line = if scripts_published {
+            format!(
+                "- {platform}: el tarball upstream, los scripts de build del compilador y la \
+                 configuración de build, todos como assets de este release."
+            )
+        } else {
+            format!(
+                "- {platform}: el tarball upstream y la configuración de build como assets de \
+                 este release. El proveedor del binario no publica sus scripts de build, y las \
+                 bibliotecas que ese binario enlaza de forma estática no forman parte de estos \
+                 assets: se ofrecen mediante la solicitud descrita al final de este documento."
+            )
+        };
+        scope.push(line);
     }
     let mpl_section = if mpl_crates.is_empty() {
         String::new()
@@ -888,6 +909,7 @@ fn render_source_offer(
         .replace("{ffmpeg_sources}", &asset_links(version, &sources))
         .replace("{ffmpeg_binaries}", &binaries.join("\n"))
         .replace("{ffmpeg_buildconfs}", &asset_links(version, &buildconfs))
+        .replace("{ffmpeg_scope}", &scope.join("\n"))
         .replace("{ffmpeg_version}", &pins.ffmpeg)
         .replace("{ffmpeg_btbn_build}", package::FFMPEG_BTBN_BUILD)
         .replace("{ffmpeg_btbn_tag}", package::FFMPEG_BTBN_TAG)
@@ -3578,6 +3600,33 @@ mod tests {
         assert!(offer.contains(&package::engine_source_download(&pins.qwen_tts_engine).1));
         assert!(offer.contains(&pins.qwen_tts_engine_source_sha256));
         assert!(offer.contains(&format!("https://github.com/{GITHUB_REPO}/issues")));
+        assert!(!offer.contains('{'), "marcador sin resolver en la oferta");
+    }
+
+    /// La oferta declara, por plataforma, qué fuentes cubre: los scripts de build
+    /// solo donde el binario sale de BtbN, y el resto remite a la solicitud. Se
+    /// deriva de la procedencia de cada binario, no de una lista de plataformas.
+    #[test]
+    fn test_source_offer_declares_the_scope_per_platform() {
+        let pins = repo_pins();
+        let offer = render_offer("1.2.3");
+        assert!(offer.contains("Alcance de las fuentes por plataforma:"));
+        for triple in pins.ffmpeg_sha256.keys() {
+            let platform = notices::platform_name(triple);
+            let line = offer
+                .lines()
+                .find(|line| line.starts_with(&format!("- {platform}: el tarball upstream")))
+                .unwrap_or_else(|| panic!("falta el alcance de {platform}"));
+            let with_scripts = line.contains("los scripts de build del compilador");
+            assert_eq!(
+                with_scripts,
+                package::ffmpeg_build_scripts_published(triple, &pins.ffmpeg).unwrap(),
+                "{platform}: el alcance sigue a la procedencia del binario"
+            );
+            if !with_scripts {
+                assert!(line.contains("solicitud descrita al final"), "{line}");
+            }
+        }
         assert!(!offer.contains('{'), "marcador sin resolver en la oferta");
     }
 

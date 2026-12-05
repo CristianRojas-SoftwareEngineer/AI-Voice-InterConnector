@@ -28,13 +28,13 @@ Alcance y límites: la investigación fue de solo lectura, sin ejecutar `cargo`,
 | S2-09 | El daemon no valida `Host` ni `Origin` | S2 — Medio | P2 | Daemon | Sí | Resuelto |
 | S2-10 | Herramientas de CI descargadas sin hash | S2 — Medio | P2 | Cadena de suministro | Sí | Pendiente |
 | S2-11 | Artefactos sin firmar ni notarizar | S2 — Medio | P2 | Distribución | Sí | Resuelto |
-| S1-01 | SIGTERM no se maneja en la CLI | S1 — Bajo | P3 | CLI, Unix | Sí | Pendiente |
+| S1-01 | SIGTERM no se maneja en la CLI | S1 — Bajo | P3 | CLI, Unix | Sí | Resuelto |
 | S1-02 | `CHANGELOG.md` sin sección `## [No publicado]` | S1 — Bajo | P2 | Gobernanza | No | Resuelto |
 | S1-03 | `setup --force-update` toma el lock compartido con el daemon activo | S1 — Bajo | P3 | `setup` | No | Resuelto |
 | S1-04a | La sonda del daemon acepta cualquier respuesta 2xx | S1 — Bajo | P3 | Daemon | No | Resuelto |
 | S1-04b | Un pidfile ilegible aborta el arranque del daemon | S1 — Bajo | P3 | Daemon | Sí | Resuelto |
 | S1-04c | El daemon no recicla los modelos cargados | S1 — Bajo | P3 | Daemon | Sí | Resuelto |
-| S1-04d | La espera de síntesis del daemon no tiene tope | S1 — Bajo | P3 | Daemon | Sí | Pendiente |
+| S1-04d | La espera de síntesis del daemon no tiene tope | S1 — Bajo | P3 | Daemon | Sí | Resuelto |
 | S1-05 | `speech`: el guardado de una locución no es atómico | S1 — Bajo | P3 | `speech` | No | Resuelto |
 | S1-06 | La descarga de modelos no se reanuda (función no implementada) | S1 — Bajo | P3 | `setup` | Sí | Pendiente |
 | S1-07 | `install.sh` culpa a glibc cuando `/tmp` está montado `noexec` | S1 — Bajo | P3 | Instalación, Linux | No | Resuelto |
@@ -42,11 +42,11 @@ Alcance y límites: la investigación fue de solo lectura, sin ejecutar `cargo`,
 | S1-09 | El empaquetado compila sin `--locked` | S1 — Bajo | P3 | Build | No | Resuelto |
 | S1-10 | El FFmpeg de macOS viene de una URL de tercero no inmutable | S1 — Bajo | P3 | Cadena de suministro | Sí | Resuelto |
 | S1-11 | `licenses --check` y `source-offer --check` no corren en CI | S1 — Bajo | P3 | Cumplimiento | Sí | Resuelto |
-| S1-12 | La oferta de fuentes GPL de FFmpeg en Windows y macOS es débil | S1 — Bajo | P2 | Licencias | Sí | Pendiente |
+| S1-12 | La oferta de fuentes GPL de FFmpeg en Windows y macOS es débil | S1 — Bajo | P2 | Licencias | Sí | Resuelto |
 | S1-13 | `Voice Sampler.wav` sin procedencia ni licencia documentadas | S1 — Bajo | P3 | Licencias | Sí | Resuelto |
 | S1-14 | El aviso de uso responsable de la clonación solo está en el README | S1 — Bajo | P3 | Documentación | Sí | Resuelto |
 | S1-15 | El README no declara que Linux y macOS no están validados de extremo a extremo | S1 — Bajo | P3 | Documentación | No | Resuelto |
-| S1-16 | Cuatro lecturas del directorio de usuario y `AVI_INSTALL_DIR` sin recordar | S1 — Bajo | P3 | Instalación | Sí | Pendiente |
+| S1-16 | Cuatro lecturas del directorio de usuario y `AVI_INSTALL_DIR` sin recordar | S1 — Bajo | P3 | Instalación | Sí | Resuelto |
 | S0-01 | Sin canal de soporte distinto de los issues | S0 — Informativo | P3 | Gobernanza | Sí | Resuelto |
 | S0-02 | `init_console` y `enable_vt` cambian el estado de la consola de Windows sin restaurarlo | S0 — Informativo | P3 | Windows | Sí | Pendiente |
 
@@ -56,9 +56,9 @@ Alcance y límites: la investigación fue de solo lectura, sin ejecutar `cargo`,
 - La tabla `reason` a código de salida tiene un oráculo literal con pruebas (`crates/avi-core/src/exit_codes.rs:120-191`, `:471-553`, `:544-575`), y un `reason` desconocido degrada a 1 (`:103-108`).
 - Toda salida del proceso con código explícito pasa por `terminate` (único `process::exit` del producto, impuesto por `clippy.toml`); `exit_with_error` es uno de sus llamantes, y también `stdout_write_failed`, la política de fallo del sumidero de stdout. Quedan fuera la vuelta normal de `main` y los pánicos.
 - Todo rechazo de `clap` se traduce a español: la función pura `clap_rejection` decide el `reason` y el texto de cada `ErrorKind` (`usage_error` para los de uso, `io_error` para `Io`, y la rama final obligada por `#[non_exhaustive]`), y con `--json` sale como envelope por stdout.
-- Ctrl+C sale con 130 (`src/main.rs:1374-1400`, `tests/cli_golden.rs:11144-11145`); con `--json` emite además el envelope `interrupted`. Un lote `denoise` cancela primero de forma cooperativa y sale en la segunda pulsación; SIGTERM no se maneja (S1-01).
+- Ctrl+C sale con 130 (`src/main.rs:1374-1400`, `tests/cli_golden.rs:11144-11145`); con `--json` emite además el envelope `interrupted`. Un lote `denoise` cancela primero de forma cooperativa y sale en la segunda pulsación. En Unix, SIGTERM y SIGHUP siguen la misma ruta y salen con 130 (S1-01); `daemon serve` queda fuera de ese handler y se apaga de forma ordenada por su cuenta.
 - Las fichas y los audios de `speech`, y la publicación de voces, se preparan en temporales y se publican con `rename`; no hay `fsync`. El orden es WAV y después ficha, de modo que el peor estado intermedio es un WAV sin ficha.
-- Abiertos: S2-07, S1-01, S1-06.
+- Abiertos: S2-07, S1-06.
 
 **2. Contrato programático.** [LISTO]:
 - Hay un único envelope por proceso de la CLI (`crates/avi-core/src/json_emitter.rs:165-169`, `:185-188`); el daemon emite NDJSON, que es otro protocolo.
@@ -75,7 +75,7 @@ Alcance y límites: la investigación fue de solo lectura, sin ejecutar `cargo`,
 - Dos barreras impiden dos daemons a la vez: el `bind` del puerto (`lib.rs:2882`), que solo actúa con el mismo puerto, y `register_daemon` → `ensure_no_live_peer`, que rechaza el arranque si `daemon.pid` registra a otro daemon vivo (`lib.rs:2947-2953`; `crates/avi-daemon/src/registry.rs:56-109`). El bloqueo de ciclo de vida es compartido entre comandos de uso y no excluye a un segundo daemon: protege frente a `install`, `update`, `uninstall` y `cleanup`.
 - La síntesis se serializa con `synthesis_lock` (`lib.rs:80`, `:524`) y se cancela de forma cooperativa al desconectarse el cliente (`CancelOnDrop`, `:415-421`, `:559`); el hilo de trabajo termina por su cuenta (`:474-476`).
 - Los comandos de uso toman el lock compartido y `cleanup`, `uninstall`, `install`, `self update`, `doctor --repair` y `setup --force-update` el exclusivo (`src/main.rs:1549-1560`, `:1725-1735`, `crates/avi-lifecycle/src/cleanup.rs:767`, `crates/avi-lifecycle/src/setup.rs:514`). No toman lock `daemon status`, `daemon stop`, `doctor` sin `--repair`, `version`, `devices` ni los `--dry-run`.
-- Abiertos: S1-04d.
+- Abiertos: ninguno.
 
 **4. Modelos y estado en disco.** [LISTO]:
 - Los cinco modelos se fijan por revisión de 40 caracteres hexadecimales (`crates/avi-shared/src/paths.rs:240-293`); el código propio no valida su longitud, la valida el `hf-hub` vendorizado (`vendor/hf-hub-1.0.0/src/cache/storage.rs:114`).
@@ -93,14 +93,14 @@ Alcance y límites: la investigación fue de solo lectura, sin ejecutar `cargo`,
 - Se respeta `XDG_CACHE_HOME` para la caché (`crates/avi-shared/src/paths.rs:68-75`, `:479-490`) y `XDG_DATA_HOME` para los datos en Linux, a través de `directories` (`:113-129`). El directorio de programa y el del enlace quedan fijos en `~/.local/opt` y `~/.local/bin` (`:155`, `:192`).
 - El mínimo real de glibc es **2.28, no 2.35**: se compila en `manylinux_2_28` (`.circleci/config.yml:1357-1362`, `:1460-1463`) y `cargo xtask package` audita todos los ELF contra los techos `GLIBC_2.28` y `GLIBCXX_3.4.21` (`crates/xtask/src/deps.rs:255-317`, `crates/xtask/src/package.rs:1661`, `packaging/bundle-manifest.json:49`, `:69`); las familias `CXXABI_` y `GCC_` no tienen techo. `docs/audit/production-readiness.md:48` todavía dice «glibc ≥ 2.35».
 - Apple Silicon se detecta con `sysctl -n hw.optional.arm64` y Intel se rechaza (`packaging/bootstrap/install.sh:140-146`); si `sysctl` falla, cae al mensaje de «Mac Intel no soportado» (`:141`), un diagnóstico erróneo.
-- Abiertos: S1-16.
+- Abiertos: ninguno.
 
 **6. UX de instalación y desinstalación de extremo a extremo.** [LISTO] parcial:
 - El instalador comprueba el checksum por nombre exacto (`install.sh:185-198`, `install.ps1:259-265`); es integridad, no autenticidad, porque `SHA256SUMS.txt` viene del mismo Release (`install.sh:182`).
 - Ejecuta `--version` antes de instalar (`install.sh:211-220`, `install.ps1:284-290`).
 - `self update` reemplaza el directorio de programa por transacción con diario y rollback (`crates/avi-lifecycle/src/transaction.rs:7-34`, `:138-171`). No toca las voces de usuario ni los modelos vigentes, que viven fuera de ese directorio (`docs/CLI/commands/SELF.md:135-136`). Después ejecuta `setup`, salvo con `--no-setup`: provisiona lo que el pin nuevo exija y `prune_obsolete` retira los modelos que ya no se fijan (`setup.rs:195-204`, `:556-559`).
 - La desinstalación opera sobre el recibo (`uninstall.rs:22-26`) y solo quita el bloque de perfil si el final del archivo coincide exactamente con lo que se añadió (`path_unix.rs:162-189`). Si el usuario editó dentro o después del bloque, no lo toca; un perfil creado por el instalador queda vacío, no borrado.
-- Abiertos: S2-06b, S1-16.
+- Abiertos: S2-06b.
 
 **7. Calidad y cobertura de pruebas.** [LISTO] en disciplina, no en alcance:
 - `tests/test_classes.rs` prohíbe tres patrones concretos de omisión silenciosa en las fuentes Rust: el aviso `skip:` por stderr, `#[ignore]` sin «requiere» y `return` injustificado en puertas `require_*` (`:14-20`, `:306-336`); no detecta otras formas de omitir una prueba.
@@ -120,9 +120,9 @@ Alcance y límites: la investigación fue de solo lectura, sin ejecutar `cargo`,
 - `LICENSE` (MPL-2.0) y `NOTICE` son coherentes.
 - El empaquetado exige que existan `LICENSE`, `NOTICE`, `THIRD-PARTY-LICENSES.md`, `SOURCE-OFFER.md` y `README.md` (`crates/xtask/src/package.rs:1333-1339`); no valida su contenido.
 - Los avisos de ONNX Runtime se verifican contra `packaging/notices/` (`package.rs:583-668`).
-- Las fuentes GPL de FFmpeg se descargan con SHA-256 y se publican como assets (`package.rs:308-348`; `.circleci/config.yml:1808` para la descarga verificada y `:1852-1853` para la publicación; `SOURCE-OFFER.md:27-52`). La cobertura por plataforma es S1-12.
+- Las fuentes GPL de FFmpeg se descargan con SHA-256 y se publican como assets (`package.rs:308-348`; `.circleci/config.yml:1808` para la descarga verificada y `:1852-1853` para la publicación; `SOURCE-OFFER.md:27-52`). La oferta declara su alcance por plataforma (S1-12): los scripts de build solo se ofrecen para los binarios de BtbN.
 - El aviso de uso responsable existe (`README.md:31-40`).
-- Abiertos: S1-12.
+- Abiertos: ninguno. La oferta para Windows y macOS sigue apoyada en un contacto manual (S1-12); si eso basta es un juicio legal del propietario.
 
 **10. Cadena de suministro y CI.** [LISTO] en lo central:
 - `Cargo.lock` está versionado y `cargo fetch --locked` (`.circleci/config.yml:738-748`) falla si el lockfile está desactualizado; la compilación posterior no repite `--locked` (`crates/xtask/src/package.rs:1285-1298`, S1-09).
@@ -354,14 +354,11 @@ Alcance y límites: la investigación fue de solo lectura, sin ejecutar `cargo`,
 - **Confianza**: Media. La ausencia de la feature es un hecho; el efecto exacto (exit 143, sin envelope, scratch sin liberar) no se ejecutó.
 - **Causa**: no hay una política de señales de terminación para el CLI. El único handler es el de Ctrl+C y se instala también en `daemon serve`, que ya gestiona SIGTERM por su propia ruta.
 - **Impacto**: un orquestador que cancela con SIGTERM recibe un código no documentado y stdout sin envelope; el scratch huérfano lo barre un recorrido posterior.
-- **Corrección(es) propuesta(s)**: activar la feature `termination` de `ctrlc` no basta: su manejador también se dispararía con SIGTERM en `daemon serve` y haría `report_interruption` y `terminate(130)` en carrera con `tts_engine.shutdown()` (el efecto exacto sobre el servidor es hipótesis, no se ejecutó). La corrección tiene dos partes:
-  1. Acotar el manejador del CLI para que no interfiera con la escucha de señales de `daemon serve`.
-  2. Fijar qué código y qué `reason` llevan SIGTERM y SIGHUP:
-     - A (Recomendada): reutilizar 130 con `interrupted`. Pros: no amplía el contrato público. Contras: confunde una terminación externa con una interrupción del usuario.
-     - B: un código y un reason nuevos. Pros: distingue la causa. Contras: amplía el contrato (variante de `ExitCode`, `REASON_CODES`, `REASON_SOLUTIONS` y `docs/CLI/CONTRACT.md`).
-     - C: tratar solo SIGTERM y no SIGHUP. Pros: evita emitir un envelope a un stdout posiblemente ya cerrado. Contras: deja SIGHUP sin tratar.
-- **Comprobaciones**: instancias hermanas por lectura: `daemon serve` ya trata SIGTERM en Unix y en Windows no hay equivalente escuchado (`docs/CLI/commands/DAEMON.md:195`), y su suscripción hace `.expect("suscribir SIGTERM del sistema")` en `crates/avi-daemon/src/lib.rs:3017`, que hace pánico si falla (misma clase que S2-04). Decisión oculta: el código y el `reason` de SIGTERM y SIGHUP.
-- **Decisión requerida**: Sí — elegir entre A (130 con `interrupted`), B (código y reason nuevos) y C (solo SIGTERM).
+- **Corrección aplicada**: alternativa A, sin código ni `reason` nuevos. `ctrlc` se declara con la feature `termination` (`Cargo.toml`) y `install_termination_handler` (`src/main.rs`) atiende Ctrl+C en todos los sistemas y, en Unix, SIGTERM y SIGHUP: el CLI sale con 130 y el envelope `interrupted`, con la misma limpieza que Ctrl+C (cancelación cooperativa de `denoise`, corte solo del árbol del daemon que lanzó este proceso). El contrato normaliza 143 y 129 a 130 (`docs/CLI/CONTRACT.md`, `docs/CLI/commands/DAEMON.md` y `USAGE.md`).
+- **Parte de `daemon serve`**: se verificó en el código que la advertencia original era cierta y que la premisa de que `serve` «gana» con su propia escucha era falsa: `signal-hook-registry`, sobre el que está `tokio::signal`, encadena el handler previo de cada señal, así que el del CLI también se dispararía en `serve` y saldría con `terminate(130)` sin ejecutar ningún `Drop`, en carrera con el cierre del motor residente (el comentario anterior de `run_daemon_server` daba esa carrera por convergente sin comprobarlo). El handler cede mientras se sirve (`SERVING_DAEMON`) y `serve` atiende por sí mismo las tres señales: se añade SIGHUP en Unix para que ceder no la trague. Como consecuencia, Ctrl+C sobre `serve` sale con 0 tras el apagado ordenado, no con 130.
+- **Pruebas**: `terminate_signals_end_speech_synthesize_with_the_interrupted_envelope` y `daemon_serve_shuts_down_cleanly_on_sigterm_and_sighup` (`tests/cli_golden.rs`, solo Unix). **Límite declarado**: ambas están compiladas pero no se ejecutaron en Windows, que es donde se hizo el cambio, y el bloque de `avi-daemon` con `cfg(unix)` tampoco se compila allí; su primera ejecución será en el entorno Unix de la CI o del propietario.
+- **Comprobaciones**: instancia hermana por lectura: la suscripción de `serve` hace `.expect("suscribir SIGTERM del sistema")` en `crates/avi-daemon/src/lib.rs`, que hace pánico si falla (misma clase que S2-04), y la de SIGHUP sigue el mismo patrón; no se cambia aquí.
+- **Decisión requerida**: No — resuelta con la alternativa A y SIGTERM y SIGHUP tratadas.
 - **Prioridad**: P3
 
 #### S1-02 — `CHANGELOG.md` sin sección `## [No publicado]`
@@ -433,9 +430,10 @@ Alcance y límites: la investigación fue de solo lectura, sin ejecutar `cargo`,
 - **Confianza**: Media. Es un hecho del código; el abuso es hipotético.
 - **Causa**: la espera es un mutex sin tope de longitud; el único límite es el plazo del lado del cliente.
 - **Impacto**: un cliente local con errores o abusivo puede acumular tareas y buffers; está ligado a S2-09.
-- **Corrección(es) propuesta(s)**: decisión: el valor N del tope, la respuesta (HTTP 409 o 503) y el reason. `denoise_busy` es el precedente, pero para la síntesis sería un reason nuevo o reutilizar el existente con el nombre equivocado, y ambos son cambios de contrato. Subir un número sin más trata el síntoma. Depende de S2-09: si el daemon valida `Host` y `Origin`, el riesgo baja.
-- **Comprobaciones**: instancias hermanas: ninguna. Decisiones ocultas: el valor del tope, el estado HTTP y el reason.
-- **Decisión requerida**: Sí — elegir el tope, la respuesta y el reason, o diferirlo hasta resolver S2-09.
+- **Decisión tomada**: diferido, sin tope. La dependencia que lo condicionaba, S2-09, está resuelta: el daemon rechaza con 403 toda petición sin `Host` de loopback o con `Origin` (`crates/avi-daemon/src/lib.rs:2627`), de modo que el riesgo queda reducido a un cliente local con errores. Poner un tope exigiría reutilizar `denoise_busy` con el nombre equivocado o crear un `reason` nuevo, y elegir N y el estado HTTP (409 o 503): un cambio de contrato y de código en el daemon que hoy no se justifica.
+- **Condición de reapertura**: si el daemon se expone fuera de loopback, o si aparece un cliente local que acumule peticiones en espera, el hallazgo se reabre con la decisión del tope, la respuesta y el `reason`.
+- **Comprobaciones**: instancias hermanas: ninguna.
+- **Decisión requerida**: No — diferida con su condición de reapertura.
 - **Prioridad**: P3
 
 #### S1-05 — `speech`: el guardado de una locución no es atómico
@@ -537,14 +535,12 @@ Alcance y límites: la investigación fue de solo lectura, sin ejecutar `cargo`,
 - **Confianza**: Media. Los hechos documentales están verificados en el repositorio. No se pudo comprobar qué bibliotecas enlaza cada build, porque el `buildconf` publicado es un asset del Release y no está en el repositorio, ni qué fuentes publican Gyan y Riedl.
 - **Causa**: `ffmpeg_sources` solo modela las fuentes de BtbN, comunes a los dos builds de Linux. Los builds de Gyan y Riedl no tienen asset de fuentes propio: para Windows y macOS solo se publican el tarball upstream y el `buildconf`, y la oferta escrita cubre la diferencia mediante un contacto manual con terceros.
 - **Impacto**: hipótesis de riesgo de cumplimiento, no incumplimiento probado. Lo demostrado es que para dos de las cuatro plataformas la fuente de las bibliotecas enlazadas no se publica y depende de que el propietario la consiga de terceros. Si eso satisface la GPL-3.0-or-later es un juicio legal pendiente.
-- **Corrección(es) propuesta(s)**: decisión del propietario, empezando por comprobar qué fuentes publican Gyan y Riedl:
-  - A: publicar como assets las fuentes de cada proveedor, con hashes en `pins.json`. Pros: la fuente va con el binario. Contras: depende de que cada proveedor las publique, aumenta el tamaño del Release y el mantenimiento en cada subida de versión, y exige ampliar `ffmpeg_sources`, `pins.json`, la plantilla de `SOURCE-OFFER.md` y las pruebas.
-  - B: sustituir Gyan y Riedl por BtbN donde sea viable. Pros: un solo proveedor y una sola cadena de fuentes. Contras: BtbN no publica macOS arm64 y habría que verificar la equivalencia en Windows.
-  - C: compilar un FFmpeg propio y reproducible. Pros: control total de la fuente. Contras: coste de mantenimiento alto y CI adicional.
-  - D: mantener la oferta escrita y documentar su alcance por plataforma. Pros: coste mínimo. Contras: sigue apoyada en un contacto manual y en que el propietario consiga las fuentes de terceros.
-  - La revisión legal es una acción del propietario, no una alternativa técnica. Todo fichero, script o automatización nuevo requiere aprobación explícita (`AGENTS.md`). La plantilla que genera `SOURCE-OFFER.md` vive en `crates/xtask/src/main.rs`, así que corregir el texto implica tocarla y no solo el fichero generado.
-- **Comprobaciones**: instancias hermanas: `THIRD-PARTY-LICENSES.md` y `NOTICE:16-19` remiten a `SOURCE-OFFER.md`, y las pruebas de `crates/xtask/src/package.rs` fijan solo estos dos assets. Decisión oculta: A, B, C o D.
-- **Decisión requerida**: Sí — elegir entre A, B, C y D.
+- **Verificación previa**: las páginas de Gyan (`gyan.dev/ffmpeg/builds`) y de Martin Riedl (`ffmpeg.martin-riedl.de`) publican binarios y sumas `.sha256`, y ninguna ofrece un asset de fuentes descargable; solo los scripts de BtbN se publican con una URL estable.
+- **Decisión tomada**: alternativa D, mantener la oferta escrita y declarar su alcance por plataforma. Publicar las fuentes de cada proveedor (A) no es posible mientras ellos no las publiquen, sustituir Gyan y Riedl por BtbN (B) no cubre macOS arm64 y compilar un FFmpeg propio (C) tiene un coste de mantenimiento alto.
+- **Corrección aplicada**: `SOURCE-OFFER.md` declara ahora, por plataforma, qué se ofrece: en Linux, el tarball upstream, los scripts de build de BtbN y la configuración de build; en Windows y macOS, solo el tarball upstream y la configuración de build, con las bibliotecas enlazadas disponibles mediante la solicitud que el propio documento describe. El texto se genera desde la plantilla de `crates/xtask/src/main.rs` y se deriva de la procedencia de cada binario (`package::ffmpeg_build_scripts_published`, que usa la URL de `ffmpeg_download`), sin una lista de plataformas aparte; `cargo xtask source-offer --check` lo mantiene en sincronía. Prueba: `test_source_offer_declares_the_scope_per_platform`.
+- **Límite declarado**: la oferta para Windows y macOS sigue apoyada en un contacto manual con el propietario y en que este consiga las fuentes de las bibliotecas enlazadas. Si eso satisface la GPL-3.0-or-later es un juicio legal pendiente, acción del propietario y no una corrección técnica.
+- **Comprobaciones**: instancias hermanas: `THIRD-PARTY-LICENSES.md`, `NOTICE:16-19`, `README.md` y `docs/DISTRIBUTION.md` remiten a `SOURCE-OFFER.md` como fuente única y no repiten su contenido, así que no se tocan.
+- **Decisión requerida**: No — resuelta con la alternativa D; la revisión legal queda con el propietario.
 - **Prioridad**: P2
 
 #### S1-13 — `Voice Sampler.wav` sin procedencia ni licencia documentadas
@@ -596,13 +592,12 @@ Alcance y límites: la investigación fue de solo lectura, sin ejecutar `cargo`,
 - **Confianza**: Media
 - **Causa**: cuatro lecturas del directorio de usuario con dos autoridades distintas, tres de ellas con un fallback encadenado entre variables; y el directorio de programa registrado se busca con una ruta que depende del entorno.
 - **Impacto**: si se instaló con `AVI_INSTALL_DIR` y se ejecuta sin ella, todo comando que resuelve el directorio registrado (`src/main.rs:1540`, `:5250`, `:5590`, `:5705` y `crates/avi-lifecycle/src/cleanup.rs:134`) busca el recibo en el directorio de la convención y no lo encuentra. `self update` responde `not_installed` (`src/main.rs:5705-5722`) y `self uninstall` pasa por el mismo camino. Una vez hallado el recibo, las operaciones sí usan su `install_dir` (`channel.rs:106-111`). Es un defecto menor de una función poco frecuente (instalación reubicada), de ahí la severidad.
-- **Corrección(es) propuesta(s)**: dos decisiones independientes.
-  1. Autoridad del directorio de usuario, con una sola función pública en `avi-shared` que usen los cuatro sitios:
-     - A (Recomendada): `directories::UserDirs`. Pros: coincide con las rutas de datos. Contras: los sandboxes de prueba que fijan `HOME` o `USERPROFILE` podrían dejar de aislarse en Windows (hipótesis, no se probó).
-     - B: el entorno (`HOME` y `USERPROFILE`). Pros: conserva el aislamiento de las pruebas. Contras: contradice a `UserDirs` en `paths.rs` y mantiene el fallback encadenado entre variables.
-  2. Recordar `AVI_INSTALL_DIR`. Leer la raíz del recibo no lo resuelve, porque el recibo vive dentro de `install_dir()` y se necesita la ruta para leerlo. Opciones: derivarla de `current_exe()` si hay un recibo junto al ejecutable (choca con el principio de `channel.rs:100-103` de operar sobre la instalación registrada aunque se ejecute otra copia); un fichero puntero en una ruta fija (estado nuevo en disco); o mantener el entorno como fuente y mejorar el mensaje de `not_installed`, que solo trata el síntoma.
-- **Comprobaciones**: instancia hermana: `AVI_BIN_DIR` se lee igual desde el entorno (`paths.rs:184-185`). Decisiones ocultas: la autoridad del directorio de usuario y el mecanismo para recordar la raíz de instalación.
-- **Decisión requerida**: Sí — elegir la autoridad del directorio de usuario (A o B) y el mecanismo para recordar `AVI_INSTALL_DIR`.
+- **Corrección aplicada**: dos decisiones independientes, las dos resueltas.
+  1. Autoridad del directorio de usuario: `directories::UserDirs`, expuesta como única función pública `avi_shared::paths::home_dir` (`crates/avi-shared/src/paths.rs`). `src/main.rs` (`self uninstall`), `crates/avi-lifecycle/src/install.rs` y `cleanup.rs` la usan y desaparecen sus lecturas propias de `HOME` y `USERPROFILE`; conservan sus `reason` (`self_uninstall_failed`, `self_install_failed`) y su código de salida. El mensaje de error nombra el remedio de cada plataforma (`HOME` en Unix, el perfil del usuario en Windows) y no una variable que en Windows no consulta. Prueba: `home_dir_names_the_platform_remedy`.
+  2. Recordar `AVI_INSTALL_DIR`: sin estado nuevo en disco. `registered_program_dir` (`crates/avi-lifecycle/src/channel.rs`) busca el recibo primero en el directorio de la convención —que `AVI_INSTALL_DIR` desvía— y, si ahí no hay ninguno, junto al ejecutable que corre. La convención manda sobre el ejecutable, así que se respeta el principio de operar sobre la instalación registrada aunque se ejecute otra copia. Pruebas: la sección 4 y la 5 de `channels_behave_per_spec` (`crates/avi-lifecycle/tests/channels.rs`) y, de extremo a extremo, `relocated_install_is_recognized_without_the_variable` (`tests/cli_golden.rs`), que sin la corrección responde `not_installed`.
+- **Límite declarado**: un recibo junto a un binario que no es la instalación registrada, por ejemplo copiado a mano al directorio de `target/`, se tomaría como instalación cuando la convención no tiene ninguno; es la consecuencia de reconocer una instalación sin recordar la variable.
+- **Comprobaciones**: instancia hermana: `AVI_BIN_DIR` se lee igual desde el entorno (`paths.rs`) y no se cambia. La autoridad única se comprobó con el grafo de llamadas: `paths::home_dir` ya era la base de las rutas de datos, y sus tres consumidores nuevos solo la usan para el campo `home` de la reversión del `PATH`.
+- **Decisión requerida**: No — resuelta con `UserDirs` y el recibo junto al ejecutable.
 - **Prioridad**: P3
 
 ### S0 — Informativos
@@ -643,11 +638,12 @@ Alcance y límites: la investigación fue de solo lectura, sin ejecutar `cargo`,
 - **Fase 3: modelos, seguridad y cumplimiento (P2).**
   - S2-08 quedó resuelto con el reemplazo in situ, junto con S1-03. Siguen S2-07, que hereda la limitación ante `checksum_mismatch` de S2-08, S2-06b, cuyo umbral ya no necesita el pico de una purga. S2-06c quedó resuelto conservando `io_error`; un reason propio solo tendría sentido con la comprobación de espacio previa de S2-06b.
   - Seguridad y cadena de suministro: S2-10. S2-09 y S2-11 quedaron resueltos (el filtro de `Host` y `Origin` del daemon; la decisión de diferir la firma, con la documentación corregida).
-  - Cumplimiento y gobernanza: S1-12.
+  - Cumplimiento y gobernanza: S1-12 quedó resuelto con la declaración de alcance por plataforma de la oferta; el juicio legal sobre si basta es del propietario.
 - **Fase 4: deuda residual (P3).**
   - Mecánicos de bajo esfuerzo: ninguno; S1-03 quedó resuelto con S2-08, y S1-04b y S1-10 con el estado `invalid_pidfile` y la puerta de disponibilidad del corte.
   - Cerrados por decisión: S1-04c (sin política de reciclado), S1-08 (declarado como no verificado), S1-11 (lo cubre el corte) y S0-01 (Issues como canal, respuesta de mejor esfuerzo).
-  - Con decisión pendiente: S1-01, S1-04d, S1-06, S1-16 y S0-02.
+  - Resueltos después: S1-01 (SIGTERM y SIGHUP salen con 130), S1-16 (autoridad única del directorio de usuario y recibo junto al ejecutable) y S1-04d (diferido con su condición de reapertura).
+  - Con decisión pendiente: S1-06 y S0-02.
 
 ## Puerta de release
 

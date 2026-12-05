@@ -8,8 +8,9 @@
 //!
 //! Fuente única de las rutas que comparten `avi-store`, `avi-lifecycle`, el
 //! daemon y `xtask`. Las funciones que parten del directorio del usuario
-//! devuelven `io::Result`: si no se puede resolver (`HOME` o `USERPROFILE` sin
-//! definir) es un error, nunca una ruta inventada en el directorio de trabajo.
+//! devuelven `io::Result`: si no se puede resolver (`HOME` sin definir en Unix, o
+//! un perfil de usuario ilocalizable en Windows) es un error, nunca una ruta
+//! inventada en el directorio de trabajo.
 
 use std::io;
 use std::path::{Path, PathBuf};
@@ -82,15 +83,24 @@ fn unresolved(what: &str, remedy: &str) -> io::Error {
     )
 }
 
-/// Directorio del usuario (`HOME` en Unix, Known Folder del perfil en Windows).
-fn home_dir() -> io::Result<PathBuf> {
+/// Directorio del usuario: **la única autoridad** para resolverlo, usada por las
+/// rutas de datos y por los consumidores del ciclo de vida. No debe haber otra
+/// lectura de las variables del perfil para este fin: dos autoridades pueden
+/// discrepar sobre el mismo usuario.
+///
+/// Lo resuelve `directories::UserDirs` (`HOME` en Unix, Known Folder del perfil
+/// en Windows), y el mensaje de error nombra el remedio que corresponde a cada
+/// plataforma.
+pub fn home_dir() -> io::Result<PathBuf> {
     directories::UserDirs::new()
         .map(|d| d.home_dir().to_path_buf())
         .ok_or_else(|| {
-            unresolved(
-                "el directorio del usuario",
-                "defina HOME (USERPROFILE en Windows)",
-            )
+            let remedy = if cfg!(windows) {
+                "inicie sesión en un usuario del sistema"
+            } else {
+                "defina HOME"
+            };
+            unresolved("el directorio del usuario", remedy)
         })
 }
 
@@ -102,7 +112,7 @@ fn local_app_data() -> io::Result<PathBuf> {
     match relocated_dir("LOCALAPPDATA") {
         Some(dir) => Ok(dir),
         None => Ok(home_dir()
-            .map_err(|_| unresolved("%LOCALAPPDATA%", "defina LOCALAPPDATA o USERPROFILE"))?
+            .map_err(|_| unresolved("%LOCALAPPDATA%", "defina LOCALAPPDATA"))?
             .join("AppData")
             .join("Local")),
     }
@@ -822,6 +832,36 @@ mod tests {
     }
 
     /// `AVI_DATA_DIR` mueve solo la hoja de datos. Con las dos raíces
+    /// `home_dir` es la autoridad única: resuelve el directorio del usuario y su
+    /// mensaje de error nombra el remedio de la plataforma que compila.
+    #[test]
+    fn home_dir_names_the_platform_remedy() {
+        let base = std::env::temp_dir().join("avi-paths-home");
+        let _env = EnvSandbox::new(&base);
+        // En Windows `UserDirs` resuelve la Known Folder del perfil, que no
+        // depende de `HOME`; en Unix sí.
+        if !cfg!(windows) {
+            assert_eq!(home_dir().unwrap(), base.join("home"));
+        }
+
+        std::env::remove_var("HOME");
+        // En Windows la Known Folder del perfil sigue existiendo, así que el
+        // remedio solo se observa si `UserDirs` no puede resolverlo.
+        let error = match home_dir() {
+            Ok(dir) => {
+                assert!(!dir.as_os_str().is_empty());
+                return;
+            }
+            Err(error) => error.to_string(),
+        };
+        if cfg!(windows) {
+            assert!(error.contains("inicie sesión"), "{error}");
+        } else {
+            assert!(error.contains("defina HOME"), "{error}");
+        }
+        assert!(!error.contains("USERPROFILE"), "{error}");
+    }
+
     /// reubicadas ya nada cuelga del contenedor raíz de Windows.
     #[test]
     fn avi_data_dir_relocates_the_data_leaf() {

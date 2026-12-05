@@ -154,7 +154,7 @@ y el proyecto adhiere a [Versionado Semántico](https://semver.org/lang/es/).
 - `speech transcribe --word-timestamps` añade `words: [{word, start_sec, end_sec}]` al payload `--json` y al evento `result` del daemon; el motor Parakeet reconstruye las palabras desde los tokens SentencePiece y los frames del encoder. Las marcas permiten alinear texto y audio para subtítulos, resaltados, búsqueda o análisis; los motores sin alineación devuelven una lista vacía.
 - El workflow `build-all` incluye el job `test-macos`, que compila y prueba en macOS la suite del workspace sin features con `cargo nextest`, y `publish-release` lo exige: el código exclusivo de macOS deja de publicarse sin ninguna ejecución de pruebas.
 - `cargo xtask release-assets --dir <DIR>` verifica el directorio de artefactos contra el contrato de los trece assets; `--dir` y `--check` son excluyentes y uno es obligatorio.
-
+- `SOURCE-OFFER.md` declara, por plataforma, qué fuentes de FFmpeg se ofrecen: el tarball upstream, los scripts de build y la configuración de build donde el binario sale de BtbN (Linux), y solo el tarball y la configuración de build donde el proveedor no publica sus scripts (Windows y macOS), con las bibliotecas enlazadas disponibles mediante la solicitud descrita en el mismo documento. El alcance se deriva de la procedencia de cada binario.
 - `daemon status --json` informa `"degraded": "invalid_pidfile"` cuando `daemon.pid` está ilegible o es de un esquema que no se entiende y nada vivo lo respalda; es un valor nuevo y aditivo de `degraded`.
 - `cargo xtask cut` comprueba con una petición `HEAD`, como primera puerta, que siguen disponibles todas las descargas externas del empaquetado y de la oferta de fuentes (FFmpeg y sus fuentes, ONNX Runtime y el motor con su archivo de fuentes), y falla antes de escribir nada con la lista de las que no responden.
 
@@ -186,9 +186,13 @@ y el proyecto adhiere a [Versionado Semántico](https://semver.org/lang/es/).
 - `setup --force-update` sin red, o con un fallo del disco a mitad, ya no deja al usuario sin modelos ni al daemon inservible: cada fichero se reescribe aparte y solo sustituye al anterior al terminar. Un fichero completo que no coincide con su hash fijado sigue descartando ese modelo.
 - `daemon start` retira un `daemon.pid` ilegible, o de un esquema que no se entiende, cuando nada vivo lo respalda, en vez de abortar hasta que se borrara a mano: lo trata como un resto más y lo reclama con la parada, que avisa del descarte, verifica que no queda nada en marcha y borra el fichero. `cleanup` y `setup --force-update` también lo ven.
 - `setup --force-update` ya no reescribe la caché mientras el daemon o una orden de uso tienen los modelos abiertos; en Windows eso podía dejar un modelo apuntando al contenido anterior sin avisar.
+- Una instalación hecha con `AVI_INSTALL_DIR` se reconoce al ejecutar sin la variable: `self update` y `self uninstall` buscan el recibo también junto al ejecutable, en vez de responder `not_installed` sobre una instalación que existe.
+- El mensaje de error del directorio de usuario nombra el remedio que corresponde a la plataforma (`HOME` en Unix, el perfil del usuario en Windows) y no una variable que en Windows no consulta.
 
 ### Cambiado
 
+- El CLI captura SIGTERM y SIGHUP en Unix además de Ctrl+C y sale con 130 y el envelope `interrupted`, con la misma limpieza y sin tocar al daemon ajeno; antes un `kill` o un orquestador que cancelara con SIGTERM obtenía 143 sin envelope. `daemon serve` queda fuera de ese handler: se apaga de forma ordenada y sale con 0 ante Ctrl+C, SIGTERM y SIGHUP (esta última es nueva en Unix), en vez de competir con el cierre del motor residente.
+- El directorio del usuario se resuelve por una única función de `avi-shared`, en vez de leer `HOME` y `USERPROFILE` por separado en `self`, `self install` y `cleanup`.
 - La línea de texto de `daemon status` ante restos del daemon dice ahora «Daemon: detenido, con restos que retirará `daemon start`: <motivo>.», igual que su JSON (`"daemon": "stopped"`), en vez de «en marcha, pero no responde»; y el aviso de `daemon start` nombra el motivo concreto: «Quedaban restos del daemon (<motivo>); se retiran y se arranca de nuevo.».
 - La validación E2E del README declara qué está validado y qué depende de feedback de usuarios.
 - La puerta de calidad de `cargo xtask cut` ejecuta `clippy` sin features y con `--features full`, y el corte informa al terminar del SO en el que ejecutó las pruebas.

@@ -273,6 +273,77 @@ fn channels_behave_per_spec() {
         Some(bare.program_dir.to_string_lossy().as_ref()),
         "la reubicación por variable apunta al otro sitio, que es la trampa"
     );
+
+    // El sandbox de la trampa se crea y se destruye aquí: su `Drop` restaura
+    // `AVI_INSTALL_DIR`, que el montaje de la trampa quita a mano.
+    {
+        let bare = Sandbox::new("bare");
+        bare.seed_env();
+    }
+
+    // ── 4. Una instalación reubicada se reconoce sin `AVI_INSTALL_DIR` ─────────
+    // El recibo viaja junto al ejecutable: si la convención no lo tiene, se busca
+    // ahí. Es lo que evita que `self update` y `self uninstall` respondan
+    // `not_installed` sobre una instalación que existe.
+    //
+    // La convención se desvía a un directorio vacío del sandbox, y
+    // `LOCALAPPDATA` se reubica: si la convención apuntara al directorio real
+    // de instalación, el recibo de la máquina que ejecuta la prueba ganaría y
+    // el caso no se ejercería.
+    let relocated = Sandbox::new("relocated-receipt");
+    relocated.seed_env();
+    let exe_dir = avi_shared::paths::program_dir().expect("la prueba conoce su directorio");
+    let empty_conventional = relocated.root.join("convencion-vacia");
+    std::fs::create_dir_all(&empty_conventional).expect("se crea la convención vacía");
+    std::env::set_var("AVI_INSTALL_DIR", &empty_conventional);
+    std::env::set_var("LOCALAPPDATA", relocated.root.join("LocalAppData"));
+    relocated.install_registered(PathIntegration::none());
+    let seeded = receipt::read_from(&relocated.program_dir)
+        .expect("se lee el recibo sembrado")
+        .expect("el recibo sembrado existe");
+    std::fs::remove_dir_all(&empty_conventional).expect("se quita la convención vacía");
+    // El directorio del ejecutable es el del binario de pruebas: el recibo
+    // sembrado viaja ahí y basta para resolver la instalación. Se retira al salir.
+    let moved_receipt = exe_dir.join(avi_lifecycle::receipt::RECEIPT_NAME);
+    receipt::write_to(&seeded, &exe_dir).expect("se escribe el recibo junto al ejecutable");
+    std::env::remove_var("AVI_INSTALL_DIR");
+
+    assert_eq!(
+        channel::registered_program_dir().expect("resuelve por el recibo del ejecutable"),
+        relocated.program_dir,
+        "sin convención, el recibo que viaja junto al ejecutable da la instalación registrada"
+    );
+
+    std::fs::remove_file(&moved_receipt).expect("se retira el recibo junto al ejecutable");
+
+    // ── 5. La convención manda sobre el directorio del ejecutable ─────────────
+    // Con recibo en los dos sitios, gana el de la convención: una instalación
+    // registrada no se desvía porque se ejecute otra copia del binario.
+    let both = Sandbox::new("both-receipts");
+    both.seed_env();
+    std::env::set_var("LOCALAPPDATA", both.root.join("LocalAppData"));
+    both.install_registered(PathIntegration::none());
+    let both_exe_dir = avi_shared::paths::program_dir().expect("el directorio del ejecutable");
+    let both_moved = both_exe_dir.join(avi_lifecycle::receipt::RECEIPT_NAME);
+    let other = receipt::InstallReceipt::new(
+        "0.24.0",
+        avi_lifecycle::target::host_triple(),
+        Channel::Script,
+        &both.root.join("otra").join(avi_lifecycle::APP_NAME),
+        vec![avi_lifecycle::uninstall::executable_name_default()],
+        PathIntegration::none(),
+        receipt::Roots {
+            data_dir: both.data_dir.clone(),
+            cache_dir: both.cache_dir.clone(),
+        },
+    );
+    receipt::write_to(&other, &both_exe_dir).expect("se escribe el recibo del ejecutable");
+    assert_eq!(
+        channel::registered_program_dir().expect("resuelve por la convención"),
+        both.program_dir,
+        "con recibo en la convención, ese manda sobre el del ejecutable"
+    );
+    std::fs::remove_file(&both_moved).expect("se retira el recibo del ejecutable");
 }
 
 /// `Env` de desinstalación tal como lo compone el binario en `handle_self`: el directorio

@@ -7679,6 +7679,65 @@ mod tts {
         drop(holder);
     }
 
+    /// `daemon serve` se apaga de forma ordenada ante SIGTERM y SIGHUP: el handler
+    /// de terminación del CLI cede mientras se sirve (`tokio` encadena el handler
+    /// previo de cada señal, así que de no ceder saldría con 130 en carrera con el
+    /// cierre del motor), y `run_daemon_server` atiende ambas por su cuenta.
+    /// Afirma salida 0, no 130. Solo en Unix.
+    #[cfg(unix)]
+    #[test]
+    fn daemon_serve_shuts_down_cleanly_on_sigterm_and_sighup() {
+        for (tag, signal) in [
+            ("serve_sigterm", libc::SIGTERM),
+            ("serve_sighup", libc::SIGHUP),
+        ] {
+            let inst = IsolatedInstance::new(tag);
+            let ready = inst.dir.join("ready.txt");
+            let mut args = vec!["daemon", "serve", "--ready-file"];
+            args.push(ready.to_str().expect("la ruta del ready es UTF-8"));
+            let envs = owned_contract_envs(&inst);
+            let envs: Vec<(&str, &str)> =
+                envs.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
+
+            let mut child = bin_command()
+                .args(&args)
+                .stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .envs(envs)
+                .spawn()
+                .expect("el binario debe ejecutarse");
+
+            // Espera a que el daemon publique su disponibilidad en el fichero ready.
+            let started = Instant::now();
+            while !ready.is_file() {
+                assert!(
+                    started.elapsed() < Duration::from_secs(30),
+                    "daemon serve no publicó el fichero ready"
+                );
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            send_termination(&child, signal);
+
+            let waited = Instant::now();
+            let status = loop {
+                if let Some(status) = child.try_wait().expect("consultar al hijo") {
+                    break status;
+                }
+                if waited.elapsed() > Duration::from_secs(20) {
+                    child.kill().expect("matar al hijo propio");
+                    panic!("daemon serve no terminó tras la señal {signal}");
+                }
+                std::thread::sleep(Duration::from_millis(50));
+            };
+            assert_eq!(
+                status.code(),
+                Some(0),
+                "el apagado ordenado sale 0, no 130 (señal {signal}): {status:?}"
+            );
+        }
+    }
+
     /// `daemon start --warm-voice <inexistente>` sale con `voice_not_found`
     /// (exit 3) sin cargar modelos y sin tocar el `daemon.pid` previo.
     #[test]
@@ -10075,8 +10134,18 @@ fn milestone_guard_expires_with_diagnostics() {
 // duraciones y presupuestos explícitamente sobre operaciones sin
 // contención ni inferencia pesada.
 
+/// Las pruebas con presupuesto de tiempo toman lectura (corren en paralelo entre
+/// sí); la que ejecuta un binario en una ruta nueva toma escritura. Ejecutar un
+/// binario recién enlazado cuesta segundos en Windows (el antivirus lo escanea) y
+/// ese coste, solapado con un presupuesto de 1,5 s, lo agotaría sin que haya
+/// ninguna regresión del producto.
+static TIMING_BUDGET_GUARD: std::sync::RwLock<()> = std::sync::RwLock::new(());
+
 #[test]
 fn perf_local_fast_commands_under_budget() {
+    let _timing = TIMING_BUDGET_GUARD
+        .read()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
     // Los comandos locales de metadatos/ayuda deben responder de inmediato (< 1500 ms).
     let t0 = Instant::now();
     let (code_v, _) = run_json(&["--json", "version"]);
@@ -10101,6 +10170,9 @@ fn perf_local_fast_commands_under_budget() {
 
 #[test]
 fn perf_invalid_input_rejection_is_immediate() {
+    let _timing = TIMING_BUDGET_GUARD
+        .read()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
     // Validaciones baratas deben fallar inmediatamente sin pagar cold-start de inferencia.
     let t0 = Instant::now();
     let (code_say, _) = run_json(&["--json", "speech", "say", "--text", ""]);
@@ -10702,6 +10774,73 @@ fn uninstall_dry_run_with_receipt_plans_without_removing() {
             .iter()
             .any(|p| p.as_str() == Some(program.display().to_string().as_str())),
         "el plan lleva el directorio de programa: {actual}"
+    );
+}
+
+/// Una instalación reubicada se reconoce sin `AVI_INSTALL_DIR`: el binario corre
+/// desde su propio directorio, con el recibo al lado, y la convención de rutas del
+/// sandbox está vacía. Sin la búsqueda junto al ejecutable, `self uninstall`
+/// respondería `not_installed` sobre una instalación que existe. El binario se
+/// enlaza (enlace duro) en el sandbox: un recibo junto al de `target/debug`
+/// cambiaría el desenlace de las pruebas que esperan `not_installed`, y copiarlo
+/// movería 45 MB de datos justo cuando corren en paralelo las pruebas con
+/// presupuesto de tiempo. El enlace duro conserva la ruta propia del ejecutable,
+/// que es la que decide dónde se busca el recibo.
+#[test]
+fn relocated_install_is_recognized_without_the_variable() {
+    use avi_lifecycle::receipt::{self, InstallReceipt, PathIntegration};
+    let _cold_exec = TIMING_BUDGET_GUARD
+        .write()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let (sandbox, envs) = contract_sandbox("relocated-install");
+    let relocated = sandbox.path().join("relocated");
+    std::fs::create_dir_all(&relocated).expect("crear el directorio reubicado");
+    let exe = relocated.join(avi_lifecycle::uninstall::executable_name_default());
+    std::fs::hard_link(BIN, &exe)
+        .expect("enlazar el binario en el directorio reubicado (mismo volumen que target/)");
+    let receipt = InstallReceipt::new(
+        env!("CARGO_PKG_VERSION"),
+        std::env::consts::ARCH,
+        avi_lifecycle::channel::Channel::Script,
+        &relocated,
+        vec![avi_lifecycle::uninstall::executable_name_default()],
+        PathIntegration::none(),
+        receipt::Roots {
+            data_dir: sandbox.path().join("data"),
+            cache_dir: sandbox.path().join("cache"),
+        },
+    );
+    receipt::write_to(&receipt, &relocated).expect("escribir el recibo junto al binario");
+
+    let mut cmd = Command::new(&exe);
+    cmd.env_remove("RUST_LOG")
+        .args(["--json", "self", "uninstall", "--dry-run"])
+        .stdin(std::process::Stdio::null());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(avi_process::CREATE_NO_WINDOW);
+    }
+    for (k, v) in &envs {
+        cmd.env(k, v);
+    }
+    let output = cmd.output().expect("el binario copiado debe ejecutarse");
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let actual: Value = serde_json::from_str(stdout.trim())
+        .unwrap_or_else(|e| panic!("stdout debe ser un único envelope: {e}\n{stdout}"));
+
+    assert_eq!(output.status.code(), Some(0), "{actual}");
+    assert_eq!(
+        actual["status"], "planned",
+        "la instalación reubicada se reconoce, no es `not_installed`: {actual}"
+    );
+    assert!(
+        actual["planned"]
+            .as_array()
+            .expect("planned es array")
+            .iter()
+            .any(|p| p.as_str() == Some(relocated.display().to_string().as_str())),
+        "el plan lleva el directorio reubicado: {actual}"
     );
 }
 
@@ -11340,6 +11479,22 @@ fn send_interrupt(child: &std::process::Child) {
     }
 }
 
+/// Envía una señal de terminación al hijo en Unix. `SIGTERM` y `SIGHUP` son las
+/// que `ctrlc` captura con la feature `termination`; en Windows no existen y la
+/// prueba equivalente sigue siendo Ctrl+Break (`send_interrupt`).
+#[cfg(unix)]
+fn send_termination(child: &std::process::Child, signal: i32) {
+    let pid = i32::try_from(child.id()).expect("el PID cabe en un pid_t");
+    // SAFETY: `kill` solo recibe dos enteros; su fallo se comprueba abajo.
+    let rc = unsafe { libc::kill(pid, signal) };
+    assert_eq!(
+        rc,
+        0,
+        "kill({signal}) falló: {}",
+        std::io::Error::last_os_error()
+    );
+}
+
 /// Ctrl+C durante `speech synthesize --daemon --json`: sale con 130, emite un
 /// único envelope `interrupted` con la etapa de síntesis interrumpida, pinta la
 /// interrupción por stderr y no toca al daemon, que sigue respondiendo.
@@ -11440,6 +11595,107 @@ fn synthesize_daemon_ctrl_c_emits_interrupted_envelope_and_spares_the_daemon() {
     let mut reply = String::new();
     sock.read_to_string(&mut reply).expect("leer /health");
     assert!(reply.starts_with("HTTP/1.1 200"), "{reply}");
+}
+
+/// SIGTERM y SIGHUP durante `speech synthesize --daemon --json`: salen con 130 y
+/// el mismo envelope `interrupted` que Ctrl+C. Es la caracterización de la
+/// captura de señales de terminación: si el handler dejara de cubrirlas, el
+/// proceso moriría con 143 o 129 y sin envelope. Solo en Unix.
+#[cfg(unix)]
+#[test]
+fn terminate_signals_end_speech_synthesize_with_the_interrupted_envelope() {
+    for (name, signal) in [
+        ("synthesize-sigterm", libc::SIGTERM),
+        ("synthesize-sighup", libc::SIGHUP),
+    ] {
+        let (sandbox, envs) = contract_sandbox(name);
+        let dir = sandbox.path();
+        let fake = FakeDaemon::start_heartbeats(Duration::from_millis(500));
+        fake.publish_in(&dir.join("data"));
+        let mut out_file = tempfile::tempfile().expect("crear el archivo anónimo de stdout");
+        let mut err_file = tempfile::tempfile().expect("crear el archivo anónimo de stderr");
+        let mut cmd = bin_command();
+        cmd.args([
+            "--json",
+            "speech",
+            "synthesize",
+            "--daemon",
+            "--text",
+            "Hola",
+            "--voice",
+            "default",
+            "--label",
+            "interrumpido",
+        ])
+        .stdin(std::process::Stdio::null())
+        .stdout(out_file.try_clone().expect("duplicar stdout"))
+        .stderr(err_file.try_clone().expect("duplicar stderr"));
+        for (k, v) in &envs {
+            cmd.env(k, v);
+        }
+        let mut child = cmd.spawn().expect("el binario debe ejecutarse");
+
+        // Espera a que la síntesis esté en curso: el daemon recibió la petición
+        // de trabajo y después dejó pasar algunos latidos.
+        let started = Instant::now();
+        while !fake.requested_paths().iter().any(|p| p != "/health") {
+            assert!(
+                started.elapsed() < Duration::from_secs(20),
+                "el binario no llegó a pedir la síntesis"
+            );
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        std::thread::sleep(Duration::from_millis(1500));
+        send_termination(&child, signal);
+
+        let waited = Instant::now();
+        let status = loop {
+            if let Some(status) = child.try_wait().expect("consultar al hijo") {
+                break status;
+            }
+            if waited.elapsed() > Duration::from_secs(15) {
+                child.kill().expect("matar al hijo propio");
+                panic!("el binario no terminó tras la señal {signal}");
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        };
+        let mut stdout = String::new();
+        out_file
+            .seek(SeekFrom::Start(0))
+            .and_then(|_| out_file.read_to_string(&mut stdout))
+            .expect("leer el stdout capturado");
+        let mut stderr = String::new();
+        err_file
+            .seek(SeekFrom::Start(0))
+            .and_then(|_| err_file.read_to_string(&mut stderr))
+            .expect("leer el stderr capturado");
+
+        assert_eq!(status.code(), Some(130), "{stdout}\n{stderr}");
+        let envelope: Value = serde_json::from_str(stdout.trim())
+            .unwrap_or_else(|e| panic!("stdout debe ser un único envelope: {e}\n{stdout}"));
+        assert_eq!(envelope["reason"], "interrupted", "{envelope}");
+        let stages = envelope["stages"].as_array().expect("stages es una lista");
+        let synthesis = stages
+            .iter()
+            .find(|stage| stage["stage"] == "synthesizing")
+            .unwrap_or_else(|| panic!("falta la etapa de síntesis: {envelope}"));
+        assert_eq!(synthesis["interrupted"], true, "{envelope}");
+        assert_eq!(synthesis["failed"], true, "{envelope}");
+        assert!(
+            stderr.contains("· interrumpido") && stderr.contains("Interrumpido en"),
+            "stderr pinta la interrupción: {stderr}"
+        );
+
+        // El daemon ajeno sigue vivo y responde.
+        let mut sock = std::net::TcpStream::connect(fake.addr).expect("el daemon sigue escuchando");
+        sock.set_read_timeout(Some(Duration::from_secs(5)))
+            .expect("plazo de lectura");
+        sock.write_all(b"GET /health HTTP/1.1\r\nhost: x\r\nconnection: close\r\n\r\n")
+            .expect("enviar /health");
+        let mut reply = String::new();
+        sock.read_to_string(&mut reply).expect("leer /health");
+        assert!(reply.starts_with("HTTP/1.1 200"), "{reply}");
+    }
 }
 
 /// Con un error tras la cabecera, stderr es el mismo con y sin `--json`: el

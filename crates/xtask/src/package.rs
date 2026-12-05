@@ -63,6 +63,11 @@ pub(crate) const FFMPEG_BTBN_BUILD: &str = "n9.0.2-39-g7adfbe40dc";
 /// descarga el archivo del commit y no el del tag, que un autor podría mover.
 const FFMPEG_BTBN_COMMIT: &str = "5031c6f1082414e53688d39e521849905071070d";
 
+/// Repositorio de BtbN: de él salen los binarios de Linux y sus scripts de build.
+/// Es la única fuente de esta URL: las descargas, las fuentes y la declaración de
+/// alcance de la oferta la comparten.
+const FFMPEG_BTBN_REPO_URL: &str = "https://github.com/BtbN/FFmpeg-Builds";
+
 /// Marcador del SHA-256 del paquete NuGet dentro de `ort-bundle/`: un cambio de
 /// pin invalida el bundle aunque la versión nominal no cambie. Un bundle sin
 /// marcador no se reutiliza. Es la única fuente de este nombre en `xtask`.
@@ -280,16 +285,14 @@ pub(crate) fn ffmpeg_download(triple: &str, version: &str) -> Result<(String, St
         ),
         "x86_64-unknown-linux-gnu" => {
             let file = format!("ffmpeg-{FFMPEG_BTBN_BUILD}-linux64-gpl-{major}.tar.xz");
-            let url = format!(
-                "https://github.com/BtbN/FFmpeg-Builds/releases/download/{FFMPEG_BTBN_TAG}/{file}"
-            );
+            let url =
+                format!("{FFMPEG_BTBN_REPO_URL}/releases/download/{FFMPEG_BTBN_TAG}/{file}");
             (file, url)
         }
         "aarch64-unknown-linux-gnu" => {
             let file = format!("ffmpeg-{FFMPEG_BTBN_BUILD}-linuxarm64-gpl-{major}.tar.xz");
-            let url = format!(
-                "https://github.com/BtbN/FFmpeg-Builds/releases/download/{FFMPEG_BTBN_TAG}/{file}"
-            );
+            let url =
+                format!("{FFMPEG_BTBN_REPO_URL}/releases/download/{FFMPEG_BTBN_TAG}/{file}");
             (file, url)
         }
         "aarch64-apple-darwin" => (
@@ -314,9 +317,20 @@ pub(crate) fn ffmpeg_sources(version: &str) -> Vec<(String, String)> {
         ),
         (
             format!("ffmpeg-builds-{FFMPEG_BTBN_TAG}.tar.gz"),
-            format!("https://github.com/BtbN/FFmpeg-Builds/archive/{FFMPEG_BTBN_COMMIT}.tar.gz"),
+            format!("{FFMPEG_BTBN_REPO_URL}/archive/{FFMPEG_BTBN_COMMIT}.tar.gz"),
         ),
     ]
+}
+
+/// ¿Se publican los scripts de build del binario de FFmpeg del `triple`? Solo
+/// cuando el binario sale del repositorio de BtbN, el único compilador cuyo
+/// repositorio los publica con una URL estable (los que cubre [`ffmpeg_sources`]).
+/// Se deriva de la URL de [`ffmpeg_download`], de modo que no hay una lista de
+/// plataformas aparte que pueda divergir de la procedencia real de cada binario.
+pub(crate) fn ffmpeg_build_scripts_published(triple: &str, version: &str) -> Result<bool> {
+    Ok(ffmpeg_download(triple, version)?
+        .1
+        .starts_with(FFMPEG_BTBN_REPO_URL))
 }
 
 /// URLs de todas las descargas externas que consume el empaquetado o que promete

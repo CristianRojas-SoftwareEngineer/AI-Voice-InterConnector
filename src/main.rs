@@ -85,6 +85,14 @@ const CTRL_C_CLEANUP_DEADLINE: std::time::Duration = std::time::Duration::from_s
 /// `spawn_background` y lo pone a 0 al abortar un arranque fallido.
 static IN_MEMORY_PID: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 
+/// `true` mientras el proceso es `daemon serve`. El servidor atiende por su cuenta
+/// las señales de terminación (Ctrl+C en todos los sistemas; SIGTERM y SIGHUP en
+/// Unix) y las convierte en un apagado ordenado que cierra al motor residente. El
+/// handler del CLI cede en ese caso: `tokio` encadena el handler previo de la
+/// señal, así que, si no cediera, saldría con `terminate(130)` en carrera con ese
+/// cierre y podría adelantarse a él sin ejecutar ningún `Drop`.
+static SERVING_DAEMON: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 /// Flag de cancelación del lote `denoise` en curso, para que el handler global
 /// de Ctrl+C lo active en vez de terminar de inmediato y dejar temporales.
 #[cfg(feature = "native-denoise")]
@@ -128,7 +136,7 @@ fn direct_tts_engine() -> Result<Qwen3TtsEngine, CliError> {
 }
 
 /// Almacén de voces del usuario. Una raíz de datos que no se puede resolver
-/// (sin `HOME`/`USERPROFILE`/`LOCALAPPDATA`) es `io_error`.
+/// (sin directorio de usuario ni `LOCALAPPDATA`) es `io_error`.
 fn open_voice_store() -> Result<VoiceStore, CliError> {
     VoiceStore::new().map_err(|e| CliError::new(ExitCode::Error, "io_error", e.to_string()))
 }
@@ -1393,7 +1401,13 @@ fn report_interruption(report: &mut avi_term::report::ReportGuard) {
     }
 }
 
-/// Instalar handler de SIGINT → pinta la interrupción + exit 130.
+/// Instalar el handler de señales de terminación → pinta la interrupción + exit 130.
+///
+/// Con la feature `termination`, `ctrlc::set_handler` atiende Ctrl+C y, en Unix,
+/// SIGTERM y SIGHUP: un orquestador que cancele el proceso obtiene el mismo
+/// contrato de salida que quien pulsa Ctrl+C. La normalización es deliberada:
+/// 143 (SIGTERM) y 129 (SIGHUP) se convierten en 130, el código que el contrato
+/// documenta. En Windows la feature solo añade los eventos de cierre de consola.
 ///
 /// Preserva el código 130 en todos los modos. Pinta la interrupción desde el
 /// registro de ejecución y, con `--json`, emite su envelope de error antes de
@@ -1401,11 +1415,23 @@ fn report_interruption(report: &mut avi_term::report::ReportGuard) {
 /// lanzó este proceso (`taskkill /F /T /PID` en Windows, `kill -9` al grupo en
 /// Unix) con deadline breve: un comando cliente nunca mata el daemon ajeno.
 /// Vencido el deadline sale igualmente con 130 sin colgarse.
-/// Instalado en `main` antes del despacho: cubre todos los modos.
-fn install_sigint_handler() -> Result<(), ctrlc::Error> {
+///
+/// Un lote `denoise` en curso cancela de forma cooperativa: la primera señal
+/// activa su flag y deja que limpie temporales; la segunda termina el proceso
+/// por el camino general.
+///
+/// Instalado en `main` antes del despacho: cubre todos los modos salvo
+/// `daemon serve` (`SERVING_DAEMON`), que atiende estas señales por su cuenta en
+/// `run_daemon_server` y se apaga de forma ordenada: aquí el handler cede.
+fn install_termination_handler() -> Result<(), ctrlc::Error> {
     ctrlc::set_handler(move || {
+        // `daemon serve` se apaga por su propia ruta; intervenir aquí lo dejaría en
+        // carrera con el cierre del motor residente.
+        if SERVING_DAEMON.load(std::sync::atomic::Ordering::SeqCst) {
+            return;
+        }
         // Un lote `denoise` en curso cancela de forma cooperativa: la primera
-        // pulsación activa su flag y deja que limpie temporales; la segunda
+        // señal activa su flag y deja que limpie temporales; la segunda
         // termina el proceso por el camino general.
         #[cfg(feature = "native-denoise")]
         if let Some(flag) = DENOISE_CANCEL.get() {
@@ -1424,7 +1450,8 @@ fn install_sigint_handler() -> Result<(), ctrlc::Error> {
             daemon::kill_tree_by_pid(pid);
             daemon::wait_for_pid_death(pid, CTRL_C_CLEANUP_DEADLINE);
         }
-        // Exit code 130 = interrumpido por usuario (Ctrl+C)
+        // Exit code 130 = interrumpido por el usuario o por una señal de
+        // terminación externa (SIGTERM, SIGHUP).
         avi_process::scratch::terminate(ExitCode::Interrupted.code());
     })
 }
@@ -1472,7 +1499,7 @@ async fn main() {
     // Libera el scratch del proceso en la vuelta normal y en el pánico; las
     // salidas explícitas pasan por `terminate`, que no ejecuta `Drop`.
     let _scratch_guard = avi_process::scratch::ReleaseGuard;
-    // Bootstrap: UTF-8, SIGINT, parseo de la CLI y tracing
+    // Bootstrap: UTF-8, señales de terminación, parseo de la CLI y tracing
     avi_term::line::init_console();
     // Pre-análisis de los args crudos antes de instalar los handlers: al fallar
     // el parseo no existe `Cli`, así que solo decide si el rechazo se emite como
@@ -1493,13 +1520,13 @@ async fn main() {
             CliError::new(ExitCode::InvalidInput, "usage_error", e.to_string()),
         );
     }
-    if let Err(e) = install_sigint_handler() {
+    if let Err(e) = install_termination_handler() {
         exit_with_error(
             json_hint,
             CliError::new(
                 ExitCode::Error,
                 "startup_failed",
-                format!("no se pudo instalar el handler de Ctrl+C: {e}"),
+                format!("no se pudo instalar el handler de terminación: {e}"),
             ),
         );
     }
@@ -1517,6 +1544,7 @@ async fn main() {
             action: DaemonCommands::Serve { .. }
         })
     );
+    SERVING_DAEMON.store(daemon_serve, std::sync::atomic::Ordering::SeqCst);
 
     // Los logs van a stderr: stdout queda reservado al contrato JSON. Sin color
     // cuando stderr no es una terminal (p. ej. el log del daemon), para que el
@@ -5662,7 +5690,9 @@ async fn handle_self(json_mode: bool, action: SelfSub) -> Result<Outcome, CliErr
                 channel: lifecycle::channel::detect(&exe, receipt.as_ref()),
                 program_dir: registered_program_dir,
                 daemon_addr: lifecycle::daemon_stop::default_addr(),
-                home: home_dir()?,
+                home: avi_shared::paths::home_dir().map_err(|e| {
+                    CliError::new(ExitCode::Error, "self_uninstall_failed", e.to_string())
+                })?,
             };
             // La cabecera va antes del plan y de cualquier pregunta.
             avi_term::line::context_with(
@@ -6475,22 +6505,6 @@ fn startup_error_to_cli(err: &daemon::StartupError) -> CliError {
 /// implementación del mismo formato.
 fn effective_data_dir() -> Result<PathBuf, CliError> {
     lifecycle::data_dir().map_err(|e| CliError::new(ExitCode::Error, "io_error", e.to_string()))
-}
-
-/// `$HOME` del usuario, la misma clave que usa `lifecycle::path_unix` al escribir los
-/// bloques delimitados del `PATH`. Se pasa al motor como dato porque la reversión
-/// necesita **el mismo** `$HOME` con el que se escribió el bloque.
-fn home_dir() -> Result<PathBuf, CliError> {
-    std::env::var("HOME")
-        .or_else(|_| std::env::var("USERPROFILE"))
-        .map(PathBuf::from)
-        .map_err(|_| {
-            CliError::new(
-                ExitCode::Error,
-                "self_uninstall_failed",
-                "No se pudo determinar el directorio del usuario: ni HOME ni USERPROFILE están definidas.",
-            )
-        })
 }
 
 /// Ruta del fichero ready de esta instancia: absoluta bajo el

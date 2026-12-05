@@ -51,6 +51,13 @@ mismo release:
 - `ffmpeg-9.0.2-buildconf-x86_64-pc-windows-msvc.txt`: <https://github.com/CristianRojas-SoftwareEngineer/AI-Voice-InterConnector/releases/download/v0.51.0/ffmpeg-9.0.2-buildconf-x86_64-pc-windows-msvc.txt>
 - `ffmpeg-9.0.2-buildconf-x86_64-unknown-linux-gnu.txt`: <https://github.com/CristianRojas-SoftwareEngineer/AI-Voice-InterConnector/releases/download/v0.51.0/ffmpeg-9.0.2-buildconf-x86_64-unknown-linux-gnu.txt>
 
+Alcance de las fuentes por plataforma:
+
+- macOS ARM64: el tarball upstream y la configuración de build como assets de este release. El proveedor del binario no publica sus scripts de build, y las bibliotecas que ese binario enlaza de forma estática no forman parte de estos assets: se ofrecen mediante la solicitud descrita al final de este documento.
+- Linux ARM64: el tarball upstream, los scripts de build del compilador y la configuración de build, todos como assets de este release.
+- Windows x64: el tarball upstream y la configuración de build como assets de este release. El proveedor del binario no publica sus scripts de build, y las bibliotecas que ese binario enlaza de forma estática no forman parte de estos assets: se ofrecen mediante la solicitud descrita al final de este documento.
+- Linux x64: el tarball upstream, los scripts de build del compilador y la configuración de build, todos como assets de este release.
+
 ## qwen-tts-engine 1.4.0
 
 El paquete incluye el motor de síntesis de voz **qwen-tts-engine

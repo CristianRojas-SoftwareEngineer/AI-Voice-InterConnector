@@ -26,7 +26,9 @@ tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 # Registro de trazas: el detalle técnico de un error (`CliError::detail`) va a
 # `tracing::debug!` y no a la salida de texto.
 tracing = "0.1"
-ctrlc = "3.4"
+# `termination` añade SIGTERM y SIGHUP a Ctrl+C: el handler del CLI sale con
+# contrato ante cualquier señal de terminación, no solo ante Ctrl+C.
+ctrlc = { version = "3.4", features = ["termination"] }
 avi-core = { path = "crates/avi-core" }
 avi-audio = { path = "crates/avi-audio" }
 avi-tts = { path = "crates/avi-tts" }

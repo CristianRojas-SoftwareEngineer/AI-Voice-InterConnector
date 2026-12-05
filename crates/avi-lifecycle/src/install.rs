@@ -170,7 +170,9 @@ impl Env {
             models_dir: crate::models_cache_dir().map_err(path_error)?,
             cache_dir: crate::cache_container().map_err(path_error)?,
             scratch_root: crate::scratch_root().map_err(path_error)?,
-            home: home_dir()?,
+            // Sin directorio de usuario no hay sobre qué decidir perfiles ni rutas
+            // protegidas. La autoridad única es `avi_shared::paths::home_dir`.
+            home: avi_shared::paths::home_dir().map_err(path_error)?,
             path_env: std::env::var("PATH").unwrap_or_default(),
             shell: path_unix::Shell::from_env(std::env::var("SHELL").ok().as_deref()),
             zdotdir: std::env::var_os("ZDOTDIR").map(PathBuf::from),
@@ -200,22 +202,6 @@ fn registry_subkey_default() -> String {
 /// Error de instalación por una ruta del producto que no se puede resolver.
 fn path_error(e: std::io::Error) -> LifecycleError {
     LifecycleError::new("self_install_failed", e.to_string())
-}
-
-/// `$HOME` del usuario. Sin `HOME` ni `USERPROFILE` es un error: no hay directorio
-/// de usuario sobre el que decidir perfiles ni rutas protegidas.
-fn home_dir() -> Result<PathBuf, LifecycleError> {
-    std::env::var("HOME")
-        .or_else(|_| std::env::var("USERPROFILE"))
-        .map(PathBuf::from)
-        .map_err(|_| {
-            LifecycleError::new(
-                "self_install_failed",
-                "no se pudo determinar el directorio del usuario: ni HOME ni USERPROFILE \
-                 están definidas"
-                    .to_string(),
-            )
-        })
 }
 
 /// Opciones de `self install`. El parseo se queda en el binario, que es quien ve

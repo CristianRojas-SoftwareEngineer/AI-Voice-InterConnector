@@ -597,7 +597,7 @@ El exit 2 es, en Unix y en `clap`, el código del error de invocación, y aquí 
 
 Dos pruebas de que la convención es la correcta:
 
-1. **La tabla la honra en otro punto**: `ExitCode::Interrupted = 130` es exactamente `128 + SIGINT`. Respetar 128+n y no respetar 2 sería incoherente dentro de la misma tabla.
+1. **La tabla la honra en otro punto**: `ExitCode::Interrupted = 130` es exactamente `128 + SIGINT`. Respetar 128+n y no respetar 2 sería incoherente dentro de la misma tabla. La misma regla se aplica a las señales de terminación: el CLI captura Ctrl+C en todos los sistemas y, en Unix, SIGTERM y SIGHUP, y normaliza las tres a 130 (`128 + SIGTERM` sería 143 y `128 + SIGHUP`, 129; el contrato expone 130 para todas, de modo que un orquestador no necesita distinguirlas).
 2. **El proyecto hermano aplica la misma convención**: `evolutivex-agents` usa **2 = uso incorrecto** en sus tres casos —valor fuera de dominio, argumento vacío y comando desconocido— con **1 = error genérico**.
 
 ### Dónde viven las constantes, y por qué eso es parte del contrato
@@ -706,8 +706,8 @@ Esta sección es el **contrato de salida** de cada comando: qué escribe por std
 **Desenlaces especiales.** Tres desenlaces cierran sin el `✓ <acción> en <total>` normal:
 
 - **Cancelación.** Si el usuario contesta que no a la pregunta, la salida termina con el separador y una sola línea, sin cuerpo: `Cancelado; no se ha borrado nada.` en los comandos que borran o sustituyen datos (`voice clone --force`, `voice remove`, `speech remove`, `cleanup`, `self uninstall`, `setup --force-update`) o `Cancelado.` en los que no borran nada (`setup`, `self install`, `self update`). Sale con 0. Con `--json`, el envelope lleva `status` `cancelled` y `stages: []`.
-- **Ctrl+C.** Durante una etapa, esta queda como `✗ <Etapa> · interrumpido`, sigue el separador y el cierre `Interrumpido en <duración>`; el proceso sale con 130 y, con `--json`, el envelope de error lleva `reason` `interrupted`.
-- **Ctrl+C en la pregunta.** Si el usuario interrumpe la confirmación, la salida es `Interrumpido; no se ha modificado nada.` y el código es 130.
+- **Señal de terminación (Ctrl+C; SIGTERM y SIGHUP en Unix).** Durante una etapa, esta queda como `✗ <Etapa> · interrumpido`, sigue el separador y el cierre `Interrumpido en <duración>`; el proceso sale con 130 y, con `--json`, el envelope de error lleva `reason` `interrupted`. En Windows solo se captura Ctrl+C (y los eventos de cierre de consola); SIGTERM no existe allí.
+- **Señal de terminación en la pregunta.** Si el usuario interrumpe la confirmación, la salida es `Interrumpido; no se ha modificado nada.` y el código es 130.
 
 **`speech denoise` no tiene excepción de formato.** Con `--json`, stdout lleva un único envelope (`status` `completed` o `planned`, `files`, `summary` y las claves comunes; §3). Sin `--json`, usa el formato común: cabecera `Eliminación de ruido · N archivos`, una etapa por archivo numerada con el nombre del archivo en todos los estados, la ruta de cada archivo generado como resultado `│` y el cierre `✓ Eliminación de ruido completada en <total> · N archivos limpios`. Con `--dry-run` no hay etapas: la cabecera, el plan por stdout (`<entrada> → <salida> (se procesaría | se sobrescribiría | se omitiría | fallaría: ya existe la salida)`) y `✓ Simulación completada · no se ha borrado nada`; con `--json`, el envelope `planned` lleva `files`, `summary` y `context`.
 

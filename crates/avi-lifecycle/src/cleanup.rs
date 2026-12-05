@@ -148,14 +148,7 @@ impl Roots {
             models_dir,
             scratch_root: crate::scratch_root()?,
             bin_dir: crate::bin_dir()?,
-            home: std::env::var("HOME")
-                .or_else(|_| std::env::var("USERPROFILE"))
-                .map(PathBuf::from)
-                .map_err(|_| {
-                    anyhow::anyhow!(
-                        "no se pudo determinar el directorio del usuario: ni HOME ni USERPROFILE están definidas"
-                    )
-                })?,
+            home: avi_shared::paths::home_dir()?,
         })
     }
 

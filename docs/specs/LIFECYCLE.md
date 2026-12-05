@@ -354,7 +354,7 @@ Los dos prompts terminan con un espacio, para que la respuesta no quede pegada. 
 | `reason` | Operaciones | Significado | Resultado |
 |---|---|---|---|
 | `already_up_to_date` | `self update` | Ya se está en la versión objetivo | Éxito |
-| `not_installed` | `self update`, `self uninstall` | No hay instalación registrada | `uninstall`: éxito (idempotente); `update`: error, con el one-liner |
+| `not_installed` | `self update`, `self uninstall` | No hay instalación registrada: ni recibo en el directorio de programa de la convención (el que `AVI_INSTALL_DIR` desvía) ni junto al ejecutable que corre | `uninstall`: éxito (idempotente); `update`: error, con el one-liner |
 | `externally_managed` | `self *` | La copia la gestiona otra herramienta | Error, con el comando correcto |
 | `unsupported_platform` | Bootstrap, `self install` | Target no soportado; en el bootstrap de Windows, también un entorno de PowerShell sin los cmdlets estándar requeridos | Error |
 | `binary_incompatible` | Bootstrap, `self update` | El binario descargado no arranca en este sistema | Error, con diagnóstico |
