@@ -178,6 +178,7 @@ y el proyecto adhiere a [Versionado Semántico](https://semver.org/lang/es/).
 - La descarga de `self update` ya no tiene un plazo total de 30 s sobre un bundle de 150-320 MB: el cliente de descarga acota la conexión y el silencio entre lecturas, y solo la resolución de la versión conserva un plazo total.
 - `save` de una locución deja siempre el par WAV y sidecar anterior o un WAV sin sidecar: todo lo fallible se prepara en temporales y se publica el WAV antes que el sidecar.
 - `xtask` y la CI llevan `--locked` en todo `cargo` que resuelve dependencias, y una prueba lo impide en invocaciones nuevas.
+- Un disco sin permiso de escritura, o lleno, durante la descarga de modelos por xet sale como `io_error` (1) y no como `download_failed`: el clasificador reconoce el `XetError` por su categoría, porque el error de disco de xet no es accesible por `source()`.
 
 ### Cambiado
 

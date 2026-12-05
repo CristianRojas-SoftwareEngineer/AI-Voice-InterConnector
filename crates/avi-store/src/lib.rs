@@ -1117,8 +1117,8 @@ impl DownloadFailure {
 /// El descarte por defecto (todo lo que no es rechazo es red) mandaba un disco
 /// lleno o un hash distinto a `network_error`, con el consejo de comprobar la
 /// conexión: el integrador reintentaba sin arreglar nada. Aquí cada clase se
-/// reconoce por su tipo: `HFError::Io` es E/S local, `HFError::Xet` se recorre
-/// por `source()` (el error de disco de xet viaja envuelto), `HFError::Request`
+/// reconoce por su tipo: `HFError::Io` es E/S local, `HFError::Xet` se clasifica
+/// por la categoría de su `XetError` (disco, red o integridad), `HFError::Request`
 /// y los estados 429/5xx son transporte, y las variantes de rechazo del Hub son
 /// `model_unavailable`.
 pub fn classify_download_failure(error: &anyhow::Error) -> DownloadFailure {
@@ -1148,15 +1148,35 @@ pub fn classify_download_failure(error: &anyhow::Error) -> DownloadFailure {
             hf_hub::HFError::Request { .. } | hf_hub::HFError::RateLimited { .. } => {
                 return DownloadFailure::Transport;
             }
-            hf_hub::HFError::Xet { source, .. }
-                if source.downcast_ref::<std::io::Error>().is_some() =>
-            {
-                return DownloadFailure::Io;
+            hf_hub::HFError::Xet { source, .. } => {
+                if let Some(class) = source
+                    .downcast_ref::<xet::error::XetError>()
+                    .and_then(xet_failure)
+                {
+                    return class;
+                }
             }
             _ => {}
         }
     }
     DownloadFailure::Unclassified
+}
+
+/// Clase de un error de xet por su categoría.
+///
+/// `hf-hub` guarda en `HFError::Xet` el `XetError` de xet, que ya viene
+/// categorizado y conserva el texto del error de fondo, no su tipo: buscar un
+/// `std::io::Error` en la cadena de causas no lo encuentra, y un disco sin
+/// permisos o lleno salía como `download_failed`. Las demás categorías (sesión,
+/// cancelación, error interno) no tienen una clase del contrato.
+fn xet_failure(error: &xet::error::XetError) -> Option<DownloadFailure> {
+    use xet::error::XetError;
+    match error {
+        XetError::Io(_) => Some(DownloadFailure::Io),
+        XetError::Network(_) | XetError::Timeout(_) => Some(DownloadFailure::Transport),
+        XetError::DataIntegrity(_) => Some(DownloadFailure::Integrity),
+        _ => None,
+    }
 }
 
 impl ModelStore {
@@ -1884,7 +1904,7 @@ mod tests {
     }
 
     /// El disco local es `io_error`, no un fallo de red: un `HFError::Io` directo
-    /// y el error de disco que viaja envuelto en `HFError::Xet`.
+    /// y el `XetError::Io` que `hf-hub` guarda en `HFError::Xet`.
     #[test]
     fn local_io_failures_are_classified_as_io() {
         let direct = anyhow::Error::from(hf_hub::HFError::Io(std::io::Error::new(
@@ -1897,18 +1917,51 @@ mod tests {
             "un HFError::Io es E/S local"
         );
 
-        let xet = anyhow::Error::from(hf_hub::HFError::Xet {
-            operation: hf_hub::XetOperation::Download,
-            source: Box::new(std::io::Error::new(
-                std::io::ErrorKind::StorageFull,
-                "no queda espacio",
-            )),
-        });
+        let xet = |error: xet::error::XetError| {
+            anyhow::Error::from(hf_hub::HFError::xet(
+                hf_hub::XetOperation::BatchDownload,
+                error,
+            ))
+        };
         assert_eq!(
-            classify_download_failure(&xet),
+            classify_download_failure(&xet(xet::error::XetError::Io(
+                "I/O error: Acceso denegado. (os error 5)".to_string()
+            ))),
             DownloadFailure::Io,
-            "el error de disco de xet es accesible por source()"
+            "el error de disco de xet llega como XetError::Io y no como io::Error"
         );
+    }
+
+    /// Las categorías de red y de integridad de xet conservan su clase, y una
+    /// categoría sin clase del contrato queda sin clasificar.
+    #[test]
+    fn xet_categories_are_classified_by_kind() {
+        let xet = |error: xet::error::XetError| {
+            anyhow::Error::from(hf_hub::HFError::xet(
+                hf_hub::XetOperation::BatchDownload,
+                error,
+            ))
+        };
+        for (error, expected) in [
+            (
+                xet::error::XetError::Network("conexión cortada".to_string()),
+                DownloadFailure::Transport,
+            ),
+            (
+                xet::error::XetError::Timeout("plazo agotado".to_string()),
+                DownloadFailure::Transport,
+            ),
+            (
+                xet::error::XetError::DataIntegrity("hash distinto".to_string()),
+                DownloadFailure::Integrity,
+            ),
+            (
+                xet::error::XetError::Internal("fallo interno".to_string()),
+                DownloadFailure::Unclassified,
+            ),
+        ] {
+            assert_eq!(classify_download_failure(&xet(error)), expected);
+        }
     }
 
     /// Un hash distinto y un snapshot incompleto son integridad, no red.

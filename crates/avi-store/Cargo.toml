@@ -29,6 +29,10 @@ sha2 = "0.10"
 # OpenSSL nativo (compila igual en Windows x64, Linux x64/arm64 y macOS arm64).
 # La versión es exacta porque es la que parchea la copia vendorizada del raíz.
 hf-hub = { version = "=1.0.0", default-features = false, features = ["rustls-tls"] }
+# Solo para reconocer por tipo el `XetError` que `hf-hub` guarda en `HFError::Xet`
+# (el error de disco de xet no es accesible por `source()`); `hf-hub` ya lo
+# compila, así que no suma nada a la unión ni al inventario de licencias.
+hf-xet = { version = "=1.6.0", default-features = false }
 # Solo para el `connect_timeout` del cliente propio que se inyecta a `hf-hub`:
 # sin features, no suma nada a la unión ya compilada (TLS lo aporta `hf-hub`).
 reqwest = { version = "0.13", default-features = false }

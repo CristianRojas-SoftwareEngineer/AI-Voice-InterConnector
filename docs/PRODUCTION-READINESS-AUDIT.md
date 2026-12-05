@@ -20,7 +20,7 @@ Alcance y límites: la investigación fue de solo lectura, sin ejecutar `cargo`,
 | S2-03 | El contrato de 13 assets del Release no se verifica en CI | S2 — Medio | P1 | Publicación | Sí | Resuelto |
 | S2-04 | Salidas con código 101 y errores de `clap` fuera del contrato | S2 — Medio | P1 | CLI, todas | No | Resuelto |
 | S2-05 | `self update` descarga el bundle con un plazo total de 30 s | S2 — Medio | P1 | Actualización | No | Resuelto |
-| S2-06a | Los fallos de descarga se clasifican por descarte y salen como `network_error` | S2 — Medio | P1 | `setup`, `self` | No | En progreso |
+| S2-06a | Los fallos de descarga se clasifican por descarte y salen como `network_error` | S2 — Medio | P1 | `setup`, `self` | No | Resuelto |
 | S2-06b | No se comprueba el espacio libre antes de descargar | S2 — Medio | P2 | `setup`, `self` | Sí | Pendiente |
 | S2-06c | El contrato no distingue «sin espacio» de «sin permisos» | S2 — Medio | P2 | `setup`, `self` | Sí | Pendiente |
 | S2-07 | La integridad de los modelos se reduce a «tamaño mayor que 0» | S2 — Medio | P2 | Modelos | Sí | Pendiente |
@@ -58,7 +58,7 @@ Alcance y límites: la investigación fue de solo lectura, sin ejecutar `cargo`,
 - Todo rechazo de `clap` se traduce a español: la función pura `clap_rejection` decide el `reason` y el texto de cada `ErrorKind` (`usage_error` para los de uso, `io_error` para `Io`, y la rama final obligada por `#[non_exhaustive]`), y con `--json` sale como envelope por stdout.
 - Ctrl+C sale con 130 (`src/main.rs:1374-1400`, `tests/cli_golden.rs:11144-11145`); con `--json` emite además el envelope `interrupted`. Un lote `denoise` cancela primero de forma cooperativa y sale en la segunda pulsación; SIGTERM no se maneja (S1-01).
 - Las fichas y los audios de `speech`, y la publicación de voces, se preparan en temporales y se publican con `rename`; no hay `fsync`. El orden es WAV y después ficha, de modo que el peor estado intermedio es un WAV sin ficha.
-- Abiertos: S2-06a, S2-07, S1-01, S1-06.
+- Abiertos: S2-07, S1-01, S1-06.
 
 **2. Contrato programático.** [LISTO]:
 - Hay un único envelope por proceso de la CLI (`crates/avi-core/src/json_emitter.rs:165-169`, `:185-188`); el daemon emite NDJSON, que es otro protocolo.
@@ -84,7 +84,7 @@ Alcance y límites: la investigación fue de solo lectura, sin ejecutar `cargo`,
 - Un snapshot sin ficheros críticos se borra y falla (`lib.rs:1396-1424`).
 - Hay recuperación transaccional con diario (`crates/avi-lifecycle/src/transaction.rs:7-34`, `recovery.rs:173`).
 - Existe una ruta de desaprovisionamiento con `cleanup` y `self uninstall` (`cleanup.rs:722-1000`, `uninstall.rs:296-584`).
-- Abiertos: S2-06a, S2-06b, S2-07, S2-08, S1-03, S1-06.
+- Abiertos: S2-06b, S2-07, S2-08, S1-03, S1-06.
 
 **5. Compatibilidad multiplataforma real.** [LISTO]:
 - Instalación por usuario, con aborto bajo `sudo` (`crates/avi-lifecycle/src/privileges.rs:60-81`): uid 0 con `SUDO_USER` no vacío; root sin `SUDO_USER` (contenedores) se permite, y `su` o `doas` no abortan. En Windows solo avisa (`:94-106`).
@@ -100,7 +100,7 @@ Alcance y límites: la investigación fue de solo lectura, sin ejecutar `cargo`,
 - Ejecuta `--version` antes de instalar (`install.sh:211-220`, `install.ps1:284-290`).
 - `self update` reemplaza el directorio de programa por transacción con diario y rollback (`crates/avi-lifecycle/src/transaction.rs:7-34`, `:138-171`). No toca las voces de usuario ni los modelos vigentes, que viven fuera de ese directorio (`docs/CLI/commands/SELF.md:135-136`). Después ejecuta `setup`, salvo con `--no-setup`: provisiona lo que el pin nuevo exija y `prune_obsolete` retira los modelos que ya no se fijan (`setup.rs:195-204`, `:556-559`).
 - La desinstalación opera sobre el recibo (`uninstall.rs:22-26`) y solo quita el bloque de perfil si el final del archivo coincide exactamente con lo que se añadió (`path_unix.rs:162-189`). Si el usuario editó dentro o después del bloque, no lo toca; un perfil creado por el instalador queda vacío, no borrado.
-- Abiertos: S2-06a, S2-06b, S1-16.
+- Abiertos: S2-06b, S1-16.
 
 **7. Calidad y cobertura de pruebas.** [LISTO] en disciplina, no en alcance:
 - `tests/test_classes.rs` prohíbe tres patrones concretos de omisión silenciosa en las fuentes Rust: el aviso `skip:` por stderr, `#[ignore]` sin «requiere» y `return` injustificado en puertas `require_*` (`:14-20`, `:306-336`); no detecta otras formas de omitir una prueba.
@@ -235,10 +235,11 @@ Alcance y límites: la investigación fue de solo lectura, sin ejecutar `cargo`,
 - **Categoría**: Fiabilidad
 - **Área/plataforma**: `setup`, `self install`, `self update`
 - **Evidencia**: `map_download_failure` solo distinguía el rechazo del Hub de todo lo demás, y `retry_advice` repetía el descarte en su brazo por defecto; el clasificador de `avi-store` era un `is_download_rejected` binario, el snapshot incompleto y el hash distinto salían por `bail!` sin tipo, y el contrato ya reservaba `network_error` al transporte y documentaba `io_error` y `checksum_mismatch` para estos casos.
-- **Confianza**: Alta, salvo el brazo de xet (Media).
+- **Confianza**: Alta.
 - **Causa**: clasificación por descarte. Todo error que no sea un rechazo del Hub sale como `network_error` con el consejo «reintentar puede resolverlo», aunque el contrato ya reserva ese `reason` al transporte y documenta `io_error` y `checksum_mismatch` para estos casos. El código incumple el contrato existente.
 - **Impacto**: un disco lleno, un permiso denegado o un hash distinto durante `setup` produce «comprueba tu conexión» (código 20), y un integrador que hace backoff por ese código reintenta algo que los reintentos no arreglan.
-- **Corrección(es) propuesta(s)**: errores tipados en `avi-store`, con el patrón de `avi_tts::ModelMissing` (se recupera con `downcast_ref`), y mapeo positivo en `map_download_failure` y en `retry_advice`: un hash distinto sale como `checksum_mismatch` (21), un fallo de E/S como `io_error` (1) y `network_error` queda solo para el transporte. Precondición: comprobar si el error de disco dentro de xet es accesible recorriendo `source()`, porque `hf-hub` lo envuelve en un `Box<dyn Error>` (hipótesis, no verificada). Si no lo es, ese brazo queda fuera de esta corrección y se difiere a una decisión. Pruebas: E/S y permiso denegado → `io_error`; transporte → `network_error`; hash → `checksum_mismatch`; E/S en la extracción de `self update` → `io_error`.
+- **Corrección(es) propuesta(s)**: errores tipados en `avi-store`, con el patrón de `avi_tts::ModelMissing` (se recupera con `downcast_ref`), y mapeo positivo en `map_download_failure` y en `retry_advice`: un hash distinto sale como `checksum_mismatch` (21), un fallo de E/S como `io_error` (1) y `network_error` queda solo para el transporte. Pruebas: E/S y permiso denegado → `io_error`; transporte → `network_error`; hash → `checksum_mismatch`; E/S en la extracción de `self update` → `io_error`.
+- **Corrección aplicada**: `classify_download_failure` reconoce cada clase por su tipo, y para xet reconoce el `XetError` que `hf-hub` guarda en `HFError::Xet` y lo clasifica por su categoría: `Io` es `io_error`, `Network` y `Timeout` son `network_error` y `DataIntegrity` es `checksum_mismatch`. La hipótesis de la precondición era falsa: el error de disco de xet no es accesible por `source()`, porque `XetError::Io` guarda solo el texto. Se verificó con la CLI real y una carpeta de modelos sin permiso de escritura, en un directorio temporal aislado con las cuatro raíces reubicadas: antes salía `download_failed`, y ahora sale `io_error` (código 1); sin red sale `network_error` (código 20). No se probó un disco lleno, que exige un disco virtual y privilegios de administrador; la clase `Io` es la misma.
 - **Comprobaciones**: instancias hermanas: errores de E/S de la extracción de `self update` informados como `bundle_invalid`; fallo al resolver la raíz de modelos informado como `setup_failed`; `direct_tts_engine` convierte cualquier error en `model_missing`; el brazo final `synthesis_failed` de `synthesis_cli_error` (otro contrato, no la clasificación de descargas). Decisión oculta: ninguna en esta parte, porque `io_error` ya está documentado.
 - **Decisión requerida**: No
 - **Prioridad**: P1
@@ -650,7 +651,7 @@ Alcance y límites: la investigación fue de solo lectura, sin ejecutar `cargo`,
 
 - **Fase 1: puerta de release (P0).** Vacía: S3-01 quedó resuelto.
 - **Fase 2: robustez del contrato y de la publicación (P1).**
-  - Sin decisión, de corrección mecánica: S2-06a (clasificación positiva de los fallos de descarga), pendiente solo del brazo de xet.
+  - S2-06a (clasificación positiva de los fallos de descarga) quedó resuelto, incluido el brazo de xet.
   - S2-01, S2-02 y S2-03 quedaron resueltos: queda pendiente confirmar en el siguiente tag la primera ejecución de `test-macos` y de las verificaciones de `publish-release`.
 - **Fase 3: modelos, seguridad y cumplimiento (P2).**
   - S2-08 primero: su decisión condiciona S1-03, S1-06, el umbral de S2-06b y la vía de reparación de S2-07. Después S2-07, S2-06b y S2-06c.
@@ -677,7 +678,6 @@ Hallazgos ya probados por lectura de código cuyo efecto en ejecución se confir
 - **S2-01 y S2-02**: la primera ejecución de `test-macos` en el próximo tag (resultado y tiempo frente a la ruta crítica) confirmará si hay ramas de macOS rotas que ningún entorno compilaba.
 - **S2-03**: la primera ejecución de las dos verificaciones de `publish-release` en el próximo tag confirmará el conjunto exacto de 13 assets antes y después de publicar.
 - **S3-01**: un humo en macOS que ejecute el instalador y abra una shell zsh nueva confirmará que el comando queda en el `PATH`.
-- **S2-06a**: una prueba con un error de disco dentro de la descarga por xet confirmará si su causa es accesible recorriendo `source()`; el brazo de xet es lo único que queda abierto.
 
 Hipótesis sin comprobar que no se promueven a hallazgo:
 

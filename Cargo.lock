@@ -321,6 +321,7 @@ dependencies = [
  "avi-shared",
  "chrono",
  "hf-hub",
+ "hf-xet",
  "hound",
  "reqwest 0.13.4",
  "same-file",
