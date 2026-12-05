@@ -262,9 +262,11 @@ Para empaquetar o instalar el build local no hace falta compilar antes:
 `cargo xtask package` y `cargo xtask install` compilan el binario completo desde
 el árbol actual, y Cargo no rehace nada si ya estaba al día.
 
-En Windows, el producto y `cargo xtask` fijan la consola a UTF-8 al arrancar
-(helper compartido `avi_term::line::init_console`, que además activa las secuencias de color de la consola), así que los mensajes
-con tildes se ven bien aunque la PowerShell use otra página de códigos.
+En Windows, el producto y `cargo xtask` activan las secuencias de color de la
+consola al arrancar (helper compartido `avi_term::line::init_console`). No
+cambian la página de códigos: la biblioteca estándar escribe y lee la consola en
+UTF-16, así que los mensajes con tildes se ven bien con cualquier página y la
+consola no queda alterada al salir.
 
 ### ONNX Runtime vía `load-dynamic` (sin build en compilación)
 

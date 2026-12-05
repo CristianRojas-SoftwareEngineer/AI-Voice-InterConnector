@@ -71,7 +71,18 @@ la integridad se verifica cotejando los checksums SHA-256.
   4. actualizar `tests/golden/model_pins.json` con la nueva `revision`,
      `approx_bytes` o lista de ficheros: el E2E de Windows lee los modelos de
      ese fixture y el test `model_pins_match_fixture` falla si difiere de
-     `MODEL_REVISIONS` o de `MODEL_FILE_PATTERNS`.
+     `MODEL_REVISIONS`, cuyo campo `ModelPin.files` declara los ficheros de
+     cada modelo.
+- **Herramientas de la CI.** Subir la versión de `sccache`, `ninja`, `pwsh`,
+  `nextest` o `rustup` exige fijar en `ci_tool_sha256` de `packaging/pins.json`
+  el hash de cada URL de descarga nueva (la URL exacta es la clave) y retirar las
+  anteriores: `cargo xtask pins --check` deriva el conjunto de URL de las
+  versiones y falla ante un hash ausente, sobrante o mal formado. El hash se
+  obtiene descargando el asset oficial y contrastándolo con la suma que publica
+  su proyecto (`.sha256` de sccache y de rustup, `hashes.sha256` de PowerShell);
+  Ninja y nextest no publican suma y se fija la del primer uso. Subir `bats`
+  exige fijar también `bats_commit` (el commit al que apunta el tag, desreferenciado
+  con `git ls-remote`).
 - **Versión del motor TTS.** El motor es el binario publicado de
   `qwen-tts-engine`, fijado por versión y SHA-256 en `packaging/pins.json`. Para
   subirlo:

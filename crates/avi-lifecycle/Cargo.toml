@@ -66,6 +66,8 @@ avi-core = { path = "../avi-core" }
 avi-term = { path = "../avi-term", features = ["test-support"] }
 # Directorios de trabajo de las pruebas con dueño que los borra al soltarse.
 tempfile = "3"
+# Sembrador de ficheros de modelo con la estructura real de la caché HF.
+avi-store = { path = "../avi-store", features = ["test-support"] }
 # Las pruebas de la traducción de fallos de descarga construyen el `HFError` que
 # devuelve la descarga. Es la misma versión exacta, parcheada, que ya compila
 # `avi-store`, así que no añade otra copia.
@@ -78,7 +80,7 @@ hf-hub = { version = "=1.0.0", default-features = false, features = ["rustls-tls
 # "¿este PID sigue vivo?" no tiene respuesta en Windows y el barrido borraria
 # temporales de un proceso vivo. Es una feature de una dependencia ya declarada,
 # no una dependencia nueva.
-windows-sys = { version = "0.52", features = ["Win32_Foundation", "Win32_System_Registry", "Win32_Security", "Win32_System_Threading", "Win32_UI_WindowsAndMessaging"] }
+windows-sys = { version = "0.52", features = ["Win32_Foundation", "Win32_System_Registry", "Win32_Security", "Win32_System_Threading", "Win32_UI_WindowsAndMessaging", "Win32_Storage_FileSystem"] }
 
 [target.'cfg(unix)'.dependencies]
 # Enlace simbolico, permisos y deteccion de privilegios elevados.

@@ -265,13 +265,12 @@ pub const DPDFNET_MODEL_FILE: &str = "onnx/dpdfnet8_48khz_hr.onnx";
 /// auditable en THIRD-PARTY-LICENSES.md.
 ///
 /// `approx_bytes` es lo que se descarga, y por tanto lo que ocupa en disco, en
-/// la revisión fijada: la suma de los archivos del repo, o solo la de los que
-/// casan con `MODEL_FILE_PATTERNS` cuando el modelo los tiene. Hay que
-/// actualizarlo al cambiar la revisión.
+/// la revisión fijada: la suma de los ficheros de `files`. Hay que actualizarlo
+/// al cambiar la revisión.
 ///
-/// `artifact_sha256` fija el hash del único artefacto de los modelos que lo
-/// declaran; los repos multiarchivo lo dejan en `None` y su integridad la
-/// garantizan la revisión y el hash LFS que verifica `hf-hub`.
+/// `files` son los ficheros que se descargan (`allow_patterns`) y que se exigen
+/// del snapshot. Su integridad no depende de `hf-hub`: se comprueba contra el
+/// nombre del blob de la caché, que es el hash que el Hub asignó al contenido.
 ///
 /// `startup_optional` marca los modelos que no bloquean el arranque del
 /// daemon: `setup` los provisiona igual, pero las operaciones que los usan
@@ -282,15 +281,25 @@ pub struct ModelPin {
     pub repo: &'static str,
     pub revision: &'static str,
     pub approx_bytes: u64,
-    pub artifact_sha256: Option<&'static str>,
+    pub files: &'static [&'static str],
     pub startup_optional: bool,
 }
 
+/// Ficheros de los modelos de traducción: los cinco del modelo CTranslate2,
+/// sin el README ni `.gitattributes` del repo.
+const OPUS_MT_FILES: &[&str] = &[
+    "config.json",
+    "model.bin",
+    "shared_vocabulary.json",
+    "source.spm",
+    "target.spm",
+];
+
 /// Pines de los modelos que provisiona la aplicación.
 ///
-/// `tests/golden/model_pins.json` copia esta tabla, junto con los ficheros de
-/// `MODEL_FILE_PATTERNS`, para el E2E de Windows; el test
-/// `model_pins_match_fixture` falla si la copia difiere de estas constantes.
+/// `tests/golden/model_pins.json` copia esta tabla, con los ficheros de cada
+/// pin, para el E2E de Windows; el test `model_pins_match_fixture` falla si la
+/// copia difiere de estas constantes.
 pub const MODEL_REVISIONS: &[ModelPin] = &[
     // Traducción es→en / en→es: Helsinki-NLP/opus-mt (CC-BY 4.0) convertido una
     // sola vez a CTranslate2 int8 y publicado en repos propios; el motor lo lee
@@ -300,7 +309,7 @@ pub const MODEL_REVISIONS: &[ModelPin] = &[
         repo: "CristianRojaas/opus-mt-es-en-ct2-int8",
         revision: "6eabf2f7d9f92dd52e38fe95c9da29f219613c19",
         approx_bytes: 82_536_565,
-        artifact_sha256: None,
+        files: OPUS_MT_FILES,
         startup_optional: false,
     },
     ModelPin {
@@ -308,7 +317,7 @@ pub const MODEL_REVISIONS: &[ModelPin] = &[
         repo: "CristianRojaas/opus-mt-en-es-ct2-int8",
         revision: "452971fec59e5a4093f8630e55022909dc5beceb",
         approx_bytes: 82_536_565,
-        artifact_sha256: None,
+        files: OPUS_MT_FILES,
         startup_optional: false,
     },
     // STT Parakeet TDT 0.6B v3 int8 (export istupakov/onnx-asr; 4 artefactos
@@ -318,30 +327,36 @@ pub const MODEL_REVISIONS: &[ModelPin] = &[
         repo: "istupakov/parakeet-tdt-0.6b-v3-onnx",
         revision: "8f23f0c03c8761650bdb5b40aaf3e40d2c15f1ce",
         approx_bytes: 670_619_706,
-        artifact_sha256: None,
+        files: &[
+            "encoder-model.int8.onnx",
+            "decoder_joint-model.int8.onnx",
+            "nemo128.onnx",
+            "vocab.txt",
+        ],
         startup_optional: false,
     },
     // Limpieza DPDFNet 48 kHz HR (8 bloques, Apache-2.0). La revisión es el
-    // commit que publicó el ONNX; el SHA256 es el hash LFS de ese artefacto en
-    // la revisión, comprobado contra el archivo de `Denoise/src/models.rs`.
+    // commit que publicó el ONNX. Un único grafo: la lista de descarga y el
+    // resolvedor de inferencia comparten la constante, de modo que no puede
+    // haber dos rutas para el mismo artefacto.
     ModelPin {
         name: DPDFNET_MODEL,
         repo: "Ceva-IP/DPDFNet",
         revision: "dd6818d00f50c836fed43a6243ebe49116de5964",
         approx_bytes: 14_857_107,
-        artifact_sha256: Some("7b3afbb260a08fe9af3d16e3bda992971be1e7e951d1dee7c2d235f5c43f5631"),
+        files: &[DPDFNET_MODEL_FILE],
         startup_optional: true,
     },
-    // Modelo Base Qwen3-TTS 0.6B para clonado de voz (speaker encoder) — snapshot
-    // completo. Repo público Qwen/Qwen3-TTS-12Hz-0.6B-Base verificado por dry-run:
-    // config.json con "tts_model_type": "base" + speaker_encoder_config; artefactos
-    // model.safetensors + speech_tokenizer/model.safetensors (no requiere allow_patterns).
+    // Modelo Base Qwen3-TTS 0.6B para clonado de voz (speaker encoder). Repo
+    // público Qwen/Qwen3-TTS-12Hz-0.6B-Base verificado por dry-run: config.json
+    // con "tts_model_type": "base" + speaker_encoder_config; artefactos
+    // model.safetensors + speech_tokenizer/model.safetensors.
     ModelPin {
         name: "qwen3-tts-0.6b-base",
         repo: "Qwen/Qwen3-TTS-12Hz-0.6B-Base",
         revision: "5d83992436eae1d760afd27aff78a71d676296fc",
         approx_bytes: 2_516_106_051,
-        artifact_sha256: None,
+        files: QWEN3_TTS_SNAPSHOT_FILES,
         startup_optional: false,
     },
 ];
@@ -431,16 +446,14 @@ pub const GOLDEN_DAEMON_DIR_NAME: &str = "golden-avi-daemon";
 // que solo aparece en un plan de limpieza es un recurso que sobrevive a la
 // desinstalación.
 
-/// Patrones de descarga por modelo (`snapshot_download` con `allow_patterns`).
-/// Vacío = snapshot completo (repos pequeños/cohesivos). Para `parakeet-tdt-v3`
-/// se acota a los 4 artefactos que consume `ParakeetEngine`; sin esto se bajarían
-/// ~40 GB de formatos no usados.
-/// Los modelos de traducción se acotan a los cinco ficheros del modelo CTranslate2
-/// y excluyen el README y `.gitattributes` del repo.
 /// Ficheros que se descargan y se exigen del snapshot de un modelo Qwen3-TTS:
 /// los dos pesos —modelo y codificador de habla— y los contratos de tokenizer y
 /// configuración que el motor lee. La documentación del repositorio
 /// (`README.md`, `.gitattributes`) queda fuera a propósito.
+///
+/// Declarar la lista completa evita que un snapshot interrumpido —configs
+/// presentes, `model.safetensors` ausente— cuente como provisionado: los
+/// configs y el tokenizer se escriben al principio de la descarga.
 const QWEN3_TTS_SNAPSHOT_FILES: &[&str] = &[
     "config.json",
     "generation_config.json",
@@ -453,47 +466,6 @@ const QWEN3_TTS_SNAPSHOT_FILES: &[&str] = &[
     "speech_tokenizer/preprocessor_config.json",
     "tokenizer_config.json",
     "vocab.json",
-];
-
-pub const MODEL_FILE_PATTERNS: &[(&str, &[&str])] = &[
-    (
-        "parakeet-tdt-v3",
-        &[
-            "encoder-model.int8.onnx",
-            "decoder_joint-model.int8.onnx",
-            "nemo128.onnx",
-            "vocab.txt",
-        ],
-    ),
-    // Un único grafo: el patrón y el resolvedor de inferencia comparten la
-    // constante, de modo que no puede haber dos rutas para el mismo artefacto.
-    (DPDFNET_MODEL, &[DPDFNET_MODEL_FILE]),
-    (
-        "opus-mt-es-en",
-        &[
-            "config.json",
-            "model.bin",
-            "shared_vocabulary.json",
-            "source.spm",
-            "target.spm",
-        ],
-    ),
-    (
-        "opus-mt-en-es",
-        &[
-            "config.json",
-            "model.bin",
-            "shared_vocabulary.json",
-            "source.spm",
-            "target.spm",
-        ],
-    ),
-    // El pin Qwen3-TTS declara sus ficheros. Sin esta entrada,
-    // `is_provisioned` aceptaba «algún fichero con tamaño > 0», y como los
-    // configs y el tokenizer se escriben al principio de la descarga, un
-    // snapshot interrumpido —configs presentes, `model.safetensors` ausente—
-    // contaba como provisionado: ni `setup` lo reparaba ni `doctor` lo veía.
-    ("qwen3-tts-0.6b-base", QWEN3_TTS_SNAPSHOT_FILES),
 ];
 
 /// Raíz de la caché de HuggingFace que el usuario eligió compartir, si la
@@ -960,12 +932,8 @@ mod tests {
             assert_eq!(pin.repo, repo);
             assert_eq!(pin.revision, revision);
             assert_eq!(pin.approx_bytes, 82_536_565);
-            let (_, patterns) = MODEL_FILE_PATTERNS
-                .iter()
-                .find(|(n, _)| *n == name)
-                .unwrap_or_else(|| panic!("faltan los patrones de {name}"));
             assert_eq!(
-                *patterns,
+                pin.files,
                 [
                     "config.json",
                     "model.bin",

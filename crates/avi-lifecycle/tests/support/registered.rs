@@ -89,13 +89,9 @@ impl Sandbox {
         let hub = &self.models_dir;
         for pin in avi_shared::paths::MODEL_REVISIONS {
             // Snapshot propio, con el layout que `avi-store` resuelve.
-            write(
-                &hub.join(repo_dir(pin.repo))
-                    .join("snapshots")
-                    .join(pin.revision)
-                    .join("weights.bin"),
-                "pesos",
-            );
+            for file in pin.files {
+                avi_store::test_support::seed_model_file(hub, pin.name, file, b"pesos");
+            }
             // Y su lock, atribuible a la aplicación.
             write(
                 &hub.join(".locks").join(repo_dir(pin.repo)).join("lock"),

@@ -1155,6 +1155,9 @@ async fn provision(provisioner: &impl setup::Provisioner, progress: &PhaseProgre
         Err(setup::ProvisionError::Download { name, cause }) => ModelsState::Failed {
             cause: setup::map_download_failure(&name, &cause),
         },
+        Err(error) => ModelsState::Failed {
+            cause: LifecycleError::io_error(error.to_string()),
+        },
     }
 }
 

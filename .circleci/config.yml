@@ -45,6 +45,15 @@ parameters:
     type: string
     default: "1.13.2"
     description: Versión de Ninja (release oficial ninja-win.zip) usada como generador CMake en Windows.
+  rustup_pin:
+    type: string
+    default: "1.29.3"
+    description: >
+      Versión de rustup cuyo `rustup-init` descargan los jobs que instalan la
+      toolchain, desde la ruta versionada de static.rust-lang.org y verificado
+      contra `ci_tool_sha256` de packaging/pins.json antes de ejecutarlo, en
+      lugar del instalador flotante que siempre sirve la última versión. Espeja
+      `rustup` de pins.json.
   sccache_cache_size:
     type: string
     default: "3G"
@@ -58,7 +67,9 @@ parameters:
     description: >
       Versión de bats-core de la suite del bootstrap (Linux y macOS).
       Se instala desde el tag de git en $HOME/.local y la instalación aborta si
-      `bats --version` no coincide: misma versión en ambos SO, sin apt/brew.
+      el clon no resuelve al `bats_commit` de packaging/pins.json (un tag se
+      puede mover) o si `bats --version` no coincide: misma versión en ambos SO,
+      sin apt/brew.
   pwsh_pin:
     type: string
     default: "7.6.6"
@@ -72,8 +83,9 @@ parameters:
     default: "5.8.0"
     description: >
       Versión de Pester con la que la suite de Windows ejecuta sus pruebas.
-      El executor trae Pester 3.x; se instala esta versión desde PSGallery y
-      el paso aborta si la importación no coincide.
+      El executor trae Pester 3.x; se instala esta versión desde PSGallery
+      (las versiones publicadas son inmutables, sin hash propio) y el paso que
+      ejecuta la suite falla si `Import-Module -RequiredVersion` no la encuentra.
   nextest_pin:
     type: string
     default: "0.9.148"
@@ -177,6 +189,11 @@ commands:
             set -euo pipefail
             printf '%s\n%s\n' "$HOME" "$(pwd)" > .cache-root
             echo "Raíz de las cachés: $(tr '\n' ' ' < .cache-root)"
+            # Hashes, commit y huella de las herramientas que la CI descarga: las
+            # claves de las cachés que guardan una herramienta incluyen su checksum,
+            # de modo que cambiar un hash invalida la caché en vez de saltárselo.
+            grep -E '"(https://|bats_commit|gh_keyring_fingerprint)' packaging/pins.json > .ci-tools-sha256
+            test -s .ci-tools-sha256 || { echo "packaging/pins.json no fija los hashes de las herramientas" >&2; exit 1; }
   cargo_restore_caches:
     description: Restaura caché de registry/git y de target/ (clave exacta, sin fallback)
     # `variant` discrimina el feature set del target/ (test, el de test-macos sin features; full con
@@ -311,10 +328,13 @@ commands:
           when: on_success
 
   # Caché de toolchain: ~/.rustup (toolchain + componentes) y ~/.cargo/bin
-  # (binarios instalados: rustup, cargo, cargo-llvm-cov). Clave sin checksum de
-  # contenido —depende de la raíz del job, arch, os y rust_pin—, así que es
-  # inmutable y se reconstruye al bumpear rust_pin. Evita rustup-init (Win/macOS) y el `cargo install
-  # cargo-llvm-cov --locked` (test-shared-process) en cada corrida.
+  # (binarios instalados: rustup, cargo, cargo-llvm-cov). Clave sin checksum del
+  # código —depende de la raíz del job, de los hashes de las herramientas
+  # (`.ci-tools-sha256`), arch, os y rust_pin—, así que es inmutable y se
+  # reconstruye al bumpear rust_pin o al cambiar el hash de `rustup-init`. Evita
+  # rustup-init (Win/macOS) y el `cargo install cargo-llvm-cov --locked`
+  # (test-shared-process) en cada corrida. sccache no viaja en ella: se instala
+  # siempre, verificado, fuera de ~/.cargo/bin.
   toolchain_restore_cache:
     description: Restaura ~/.rustup y ~/.cargo/bin por arch + rust_pin + OS + extra
     parameters:
@@ -327,7 +347,7 @@ commands:
     steps:
       - restore_cache:
           keys:
-            - toolchain-v1-{{ checksum ".cache-root" }}-{{ arch }}-<< parameters.os >>-<< pipeline.parameters.rust_pin >><< parameters.extra >>
+            - toolchain-v2-{{ checksum ".cache-root" }}-{{ checksum ".ci-tools-sha256" }}-{{ arch }}-<< parameters.os >>-<< pipeline.parameters.rust_pin >><< parameters.extra >>
   toolchain_save_cache:
     description: Guarda ~/.rustup y ~/.cargo/bin (clave inmutable por arch + rust_pin + OS + extra)
     parameters:
@@ -339,7 +359,7 @@ commands:
         default: ""
     steps:
       - save_cache:
-          key: toolchain-v1-{{ checksum ".cache-root" }}-{{ arch }}-<< parameters.os >>-<< pipeline.parameters.rust_pin >><< parameters.extra >>
+          key: toolchain-v2-{{ checksum ".cache-root" }}-{{ checksum ".ci-tools-sha256" }}-{{ arch }}-<< parameters.os >>-<< pipeline.parameters.rust_pin >><< parameters.extra >>
           paths:
             - ~/.rustup
             - ~/.cargo/bin
@@ -416,25 +436,36 @@ commands:
             echo "[STEP] Configurar sccache - INICIO"
             # Versión viva desde packaging/pins.json: sin literales que se desalineen.
             SCCACHE_VERSION="$(sed -n 's/.*"sccache": *"\([^"]*\)".*/\1/p' packaging/pins.json)"
-            if ! command -v sccache >/dev/null 2>&1; then
-              case "$(uname -m)" in
-                x86_64|amd64) SCCACHE_ARCH="x86_64" ;;
-                aarch64|arm64) SCCACHE_ARCH="aarch64" ;;
-                *) echo "arch no soportada por sccache: $(uname -m)" >&2; exit 1 ;;
-              esac
-              case "$(uname -s)" in
-                Linux) SCCACHE_TRIPLE="${SCCACHE_ARCH}-unknown-linux-musl" ;;
-                Darwin) SCCACHE_TRIPLE="${SCCACHE_ARCH}-apple-darwin" ;;
-                *) echo "SO no soportado por sccache: $(uname -s)" >&2; exit 1 ;;
-              esac
-              SCCACHE_PKG="sccache-v${SCCACHE_VERSION}-${SCCACHE_TRIPLE}"
-              curl -fsSL "https://github.com/mozilla/sccache/releases/download/v${SCCACHE_VERSION}/${SCCACHE_PKG}.tar.gz" -o /tmp/sccache.tar.gz
-              tar -xzf /tmp/sccache.tar.gz -C /tmp
-              # Como root (imagen manylinux de los build-linux-*) no hay sudo ni hace falta.
-              SUDO=""
-              [ "$(id -u)" -eq 0 ] || SUDO=sudo
-              $SUDO install -m 755 "/tmp/${SCCACHE_PKG}/sccache" /usr/local/bin/sccache
+            # Siempre la versión fijada: un sccache preinstalado de otra versión no se acepta.
+            case "$(uname -m)" in
+              x86_64|amd64) SCCACHE_ARCH="x86_64" ;;
+              aarch64|arm64) SCCACHE_ARCH="aarch64" ;;
+              *) echo "arch no soportada por sccache: $(uname -m)" >&2; exit 1 ;;
+            esac
+            case "$(uname -s)" in
+              Linux) SCCACHE_TRIPLE="${SCCACHE_ARCH}-unknown-linux-musl" ;;
+              Darwin) SCCACHE_TRIPLE="${SCCACHE_ARCH}-apple-darwin" ;;
+              *) echo "SO no soportado por sccache: $(uname -s)" >&2; exit 1 ;;
+            esac
+            SCCACHE_PKG="sccache-v${SCCACHE_VERSION}-${SCCACHE_TRIPLE}"
+            SCCACHE_URL="https://github.com/mozilla/sccache/releases/download/v${SCCACHE_VERSION}/${SCCACHE_PKG}.tar.gz"
+            # Hash esperado: el de la URL exacta en `ci_tool_sha256` de packaging/pins.json.
+            SCCACHE_SHA256="$(grep -F "\"${SCCACHE_URL}\"" packaging/pins.json | sed -n 's/.*: *"\([0-9a-f]\{64\}\)".*/\1/p')"
+            [ -n "$SCCACHE_SHA256" ] || { echo "packaging/pins.json no fija el hash de ${SCCACHE_URL}" >&2; exit 1; }
+            curl -fsSL "$SCCACHE_URL" -o /tmp/sccache.tar.gz
+            if command -v sha256sum >/dev/null 2>&1; then
+              echo "${SCCACHE_SHA256}  /tmp/sccache.tar.gz" | sha256sum -c -
+            else
+              echo "${SCCACHE_SHA256}  /tmp/sccache.tar.gz" | shasum -a 256 -c -
             fi
+            tar -xzf /tmp/sccache.tar.gz -C /tmp
+            # Como root (imagen manylinux de los build-linux-*) no hay sudo ni hace falta.
+            SUDO=""
+            [ "$(id -u)" -eq 0 ] || SUDO=sudo
+            $SUDO install -m 755 "/tmp/${SCCACHE_PKG}/sccache" /usr/local/bin/sccache
+            # Un sccache anterior en el PATH no debe tapar al instalado.
+            [ "$(command -v sccache)" = "/usr/local/bin/sccache" ] || { echo "sccache en el PATH no es el instalado: $(command -v sccache)" >&2; exit 1; }
+            [ "$(sccache --version)" = "sccache ${SCCACHE_VERSION}" ] || { echo "sccache: $(sccache --version) != ${SCCACHE_VERSION}" >&2; exit 1; }
             # Persistir env a $BASH_ENV para los steps de compilación siguientes.
             echo 'export RUSTC_WRAPPER=sccache' >> "$BASH_ENV"
             # `.cargo/config.toml` confina TMP/TEMP/TMPDIR a `target`, y cargo
@@ -460,20 +491,22 @@ commands:
             # Versión viva desde packaging/pins.json: sin literales que se desalineen.
             $SccacheVersion = (Get-Content packaging/pins.json -Raw | ConvertFrom-Json).sccache
             $Pkg = "sccache-v$SccacheVersion-x86_64-pc-windows-msvc"
-            $env:PATH = "$env:USERPROFILE\.cargo\bin;$env:PATH"
-            # sccache.exe en ~/.cargo/bin (en PATH). PowerShell no tiene $BASH_ENV:
-            # los steps de compilación exportan RUSTC_WRAPPER/SCCACHE_DIR inline.
-            $Dest = "$env:USERPROFILE\.cargo\bin\sccache.exe"
-            if (-not (Test-Path $Dest)) {
-              # Asegura ~/.cargo/bin: el destino de sccache puede no existir aún
-              # (p. ej. si rustup instaló en un perfil distinto). Copy-Item no
-              # crea directorios intermedios y fallaría con DirectoryNotFound.
-              New-Item -ItemType Directory -Force -Path "$env:USERPROFILE\.cargo\bin" | Out-Null
-              Invoke-WebRequest -Uri "https://github.com/mozilla/sccache/releases/download/v$SccacheVersion/$Pkg.tar.gz" -OutFile "$env:TEMP\sccache.tar.gz"
-              tar -xzf "$env:TEMP\sccache.tar.gz" -C "$env:TEMP"
-              Copy-Item "$env:TEMP\$Pkg\sccache.exe" $Dest -Force
-            }
-            & $Dest --version
+            $Url = "https://github.com/mozilla/sccache/releases/download/v$SccacheVersion/$Pkg.tar.gz"
+            # Hash esperado: el de la URL exacta en `ci_tool_sha256` de packaging/pins.json.
+            $Expected = (Get-Content packaging/pins.json -Raw | ConvertFrom-Json).ci_tool_sha256.PSObject.Properties[$Url].Value
+            if (-not $Expected) { throw "packaging/pins.json no fija el hash de $Url" }
+            # Siempre la versión fijada y fuera de ~/.cargo/bin, que viaja en la caché
+            # del toolchain: ninguna caché ni preinstalación aporta otro sccache. Los
+            # steps de compilación anteponen este directorio al PATH. PowerShell no
+            # tiene $BASH_ENV: exportan RUSTC_WRAPPER/SCCACHE_DIR inline.
+            $Dir = "$env:TEMP\sccache"
+            New-Item -ItemType Directory -Force -Path $Dir | Out-Null
+            Invoke-WebRequest -Uri $Url -OutFile "$env:TEMP\sccache.tar.gz"
+            $Got = (Get-FileHash "$env:TEMP\sccache.tar.gz" -Algorithm SHA256).Hash.ToLowerInvariant()
+            if ($Got -ne $Expected) { throw "sha256 de sccache ($Got) != pins.json ($Expected)" }
+            tar -xzf "$env:TEMP\sccache.tar.gz" -C "$env:TEMP"
+            Copy-Item "$env:TEMP\$Pkg\sccache.exe" "$Dir\sccache.exe" -Force
+            & "$Dir\sccache.exe" --version
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
             # `.cargo/config.toml` confina TMP/TEMP/TMPDIR a `target`, y cargo
             # invoca a sccache (`rustc -vV`) antes de crear `target/`: sin él,
@@ -514,7 +547,13 @@ commands:
             $NinjaVersion = "<< pipeline.parameters.ninja_pin >>"
             $Dir = "$env:TEMP\ninja"
             New-Item -ItemType Directory -Force -Path $Dir | Out-Null
-            Invoke-WebRequest -Uri "https://github.com/ninja-build/ninja/releases/download/v$NinjaVersion/ninja-win.zip" -OutFile "$env:TEMP\ninja-win.zip"
+            $Url = "https://github.com/ninja-build/ninja/releases/download/v$NinjaVersion/ninja-win.zip"
+            # Hash esperado: el de la URL exacta en `ci_tool_sha256` de packaging/pins.json.
+            $Expected = (Get-Content packaging/pins.json -Raw | ConvertFrom-Json).ci_tool_sha256.PSObject.Properties[$Url].Value
+            if (-not $Expected) { throw "packaging/pins.json no fija el hash de $Url" }
+            Invoke-WebRequest -Uri $Url -OutFile "$env:TEMP\ninja-win.zip"
+            $Got = (Get-FileHash "$env:TEMP\ninja-win.zip" -Algorithm SHA256).Hash.ToLowerInvariant()
+            if ($Got -ne $Expected) { throw "sha256 de ninja-win.zip ($Got) != pins.json ($Expected)" }
             Expand-Archive -Path "$env:TEMP\ninja-win.zip" -DestinationPath $Dir -Force
             $Got = (& "$Dir\ninja.exe" --version).Trim()
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
@@ -584,7 +623,20 @@ commands:
           command: |
             echo "[STEP] Instalar Rust - INICIO"
             set -euo pipefail
-            curl -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain << pipeline.parameters.rust_pin >>
+            case "$(uname -m)" in
+              x86_64|amd64) RUSTUP_TRIPLE="x86_64-unknown-linux-gnu" ;;
+              aarch64|arm64) RUSTUP_TRIPLE="aarch64-unknown-linux-gnu" ;;
+              *) echo "arch no soportada por rustup: $(uname -m)" >&2; exit 1 ;;
+            esac
+            # `rustup-init` de la versión fijada, verificado contra `ci_tool_sha256` de
+            # packaging/pins.json (URL exacta) antes de ejecutarlo.
+            RUSTUP_URL="https://static.rust-lang.org/rustup/archive/<< pipeline.parameters.rustup_pin >>/${RUSTUP_TRIPLE}/rustup-init"
+            RUSTUP_SHA256="$(grep -F "\"${RUSTUP_URL}\"" packaging/pins.json | sed -n 's/.*: *"\([0-9a-f]\{64\}\)".*/\1/p')"
+            [ -n "$RUSTUP_SHA256" ] || { echo "packaging/pins.json no fija el hash de ${RUSTUP_URL}" >&2; exit 1; }
+            curl --proto '=https' --tlsv1.2 -fsSL "$RUSTUP_URL" -o /tmp/rustup-init
+            echo "${RUSTUP_SHA256}  /tmp/rustup-init" | sha256sum -c -
+            chmod +x /tmp/rustup-init
+            /tmp/rustup-init -y --profile minimal --default-toolchain << pipeline.parameters.rust_pin >>
             echo 'export PATH="$HOME/.cargo/bin:$PATH"' >> "$BASH_ENV"
             echo "[STEP] Instalar Rust - FIN"
 
@@ -617,7 +669,14 @@ commands:
             if (Test-Path "$env:USERPROFILE\.cargo\bin\cargo.exe") {
               Write-Host "Toolchain restaurado de caché; se omite rustup-init"
             } else {
-              Invoke-WebRequest -Uri https://static.rust-lang.org/rustup/dist/x86_64-pc-windows-msvc/rustup-init.exe -OutFile rustup-init.exe
+              # `rustup-init` de la versión fijada, verificado contra `ci_tool_sha256` de
+              # packaging/pins.json (URL exacta) antes de ejecutarlo.
+              $RustupUrl = "https://static.rust-lang.org/rustup/archive/<< pipeline.parameters.rustup_pin >>/x86_64-pc-windows-msvc/rustup-init.exe"
+              $Expected = (Get-Content packaging/pins.json -Raw | ConvertFrom-Json).ci_tool_sha256.PSObject.Properties[$RustupUrl].Value
+              if (-not $Expected) { throw "packaging/pins.json no fija el hash de $RustupUrl" }
+              Invoke-WebRequest -Uri $RustupUrl -OutFile rustup-init.exe
+              $Got = (Get-FileHash rustup-init.exe -Algorithm SHA256).Hash.ToLowerInvariant()
+              if ($Got -ne $Expected) { throw "sha256 de rustup-init.exe ($Got) != pins.json ($Expected)" }
               .\rustup-init.exe -y --default-toolchain $RustVersion --profile minimal --no-modify-path
               if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
             }
@@ -642,7 +701,15 @@ commands:
             if [ -x "$HOME/.cargo/bin/rustup" ]; then
               echo "Toolchain restaurado de caché; se omite rustup-init"
             else
-              curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --default-toolchain << pipeline.parameters.rust_pin >> --profile minimal
+              # `rustup-init` de la versión fijada, verificado contra `ci_tool_sha256`
+              # de packaging/pins.json (URL exacta) antes de ejecutarlo.
+              RUSTUP_URL="https://static.rust-lang.org/rustup/archive/<< pipeline.parameters.rustup_pin >>/aarch64-apple-darwin/rustup-init"
+              RUSTUP_SHA256="$(grep -F "\"${RUSTUP_URL}\"" packaging/pins.json | sed -n 's/.*: *"\([0-9a-f]\{64\}\)".*/\1/p')"
+              [ -n "$RUSTUP_SHA256" ] || { echo "packaging/pins.json no fija el hash de ${RUSTUP_URL}" >&2; exit 1; }
+              curl --proto '=https' --tlsv1.2 -fsSL "$RUSTUP_URL" -o /tmp/rustup-init
+              echo "${RUSTUP_SHA256}  /tmp/rustup-init" | shasum -a 256 -c -
+              chmod +x /tmp/rustup-init
+              /tmp/rustup-init -y --default-toolchain << pipeline.parameters.rust_pin >> --profile minimal
             fi
             # No sourcear ~/.cargo/env: no está en la caché de toolchain
             # (solo ~/.rustup y ~/.cargo/bin), así que en caché tibia no existe.
@@ -804,8 +871,19 @@ commands:
             echo "[STEP] Instalar gh CLI - INICIO"
             set -euo pipefail
             sudo mkdir -p -m 755 /etc/apt/keyrings
-            wget -nv -O- https://cli.github.com/packages/githubcli-archive-keyring.gpg \
-              | sudo tee /etc/apt/keyrings/githubcli-archive-keyring.gpg > /dev/null
+            # La llave descargada solo se instala si contiene la huella fijada en
+            # `gh_keyring_fingerprint` de packaging/pins.json; se instala solo esa llave.
+            GH_FPR="$(sed -n 's/.*"gh_keyring_fingerprint": *"\([0-9A-F]\{40\}\)".*/\1/p' packaging/pins.json)"
+            [ -n "$GH_FPR" ] || { echo "packaging/pins.json no fija gh_keyring_fingerprint" >&2; exit 1; }
+            GH_TMP="$(mktemp -d)"
+            wget -nv -O "$GH_TMP/keyring.gpg" https://cli.github.com/packages/githubcli-archive-keyring.gpg
+            gpg --show-keys --with-colons "$GH_TMP/keyring.gpg" 2>/dev/null \
+              | awk -F: '/^pub:/ {primary=1; next} /^fpr:/ && primary {print $10; primary=0}' \
+              | grep -qx "$GH_FPR" || { echo "la llave de gh no contiene la huella fijada $GH_FPR" >&2; exit 1; }
+            mkdir -m 700 "$GH_TMP/gnupg"
+            GNUPGHOME="$GH_TMP/gnupg" gpg --batch --quiet --import "$GH_TMP/keyring.gpg" 2>/dev/null
+            GNUPGHOME="$GH_TMP/gnupg" gpg --batch --export "$GH_FPR" | sudo tee /etc/apt/keyrings/githubcli-archive-keyring.gpg > /dev/null
+            test -s /etc/apt/keyrings/githubcli-archive-keyring.gpg
             sudo chmod go+r /etc/apt/keyrings/githubcli-archive-keyring.gpg
             echo "deb [arch=$(dpkg --print-architecture) signed-by=/etc/apt/keyrings/githubcli-archive-keyring.gpg] https://cli.github.com/packages stable main" \
               | sudo tee /etc/apt/sources.list.d/github-cli.list > /dev/null
@@ -819,7 +897,7 @@ commands:
     steps:
       - restore_cache:
           keys:
-            - bats-v1-{{ checksum ".cache-root" }}-<< pipeline.parameters.bats_pin >>
+            - bats-v2-{{ checksum ".cache-root" }}-{{ checksum ".ci-tools-sha256" }}-<< pipeline.parameters.bats_pin >>
       - run:
           name: Instalar bats-core (pineado << pipeline.parameters.bats_pin >>)
           command: |
@@ -832,6 +910,11 @@ commands:
               echo "bats restaurado de caché"
             else
               git -c advice.detachedHead=false clone -q --depth 1 --branch "v${BATS_VERSION}" https://github.com/bats-core/bats-core.git /tmp/bats-core
+              # Un tag se puede mover: el clon debe resolver al commit fijado en
+              # `bats_commit` de packaging/pins.json.
+              BATS_COMMIT="$(sed -n 's/.*"bats_commit": *"\([0-9a-f]\{40\}\)".*/\1/p' packaging/pins.json)"
+              [ -n "$BATS_COMMIT" ] || { echo "packaging/pins.json no fija bats_commit" >&2; exit 1; }
+              [ "$(git -C /tmp/bats-core rev-parse HEAD)" = "$BATS_COMMIT" ] || { echo "bats: $(git -C /tmp/bats-core rev-parse HEAD) != ${BATS_COMMIT}" >&2; exit 1; }
               /tmp/bats-core/install.sh "$PWD/.local" >/dev/null
             fi
             echo 'export PATH="$PWD/.local/bin:$PATH"' >> "$BASH_ENV"
@@ -839,7 +922,7 @@ commands:
             test "$(bats --version)" = "Bats ${BATS_VERSION}" || { echo "bats: $(bats --version) != ${BATS_VERSION}" >&2; exit 1; }
             echo "[STEP] Instalar bats-core - FIN"
       - save_cache:
-          key: bats-v1-{{ checksum ".cache-root" }}-<< pipeline.parameters.bats_pin >>
+          key: bats-v2-{{ checksum ".cache-root" }}-{{ checksum ".ci-tools-sha256" }}-<< pipeline.parameters.bats_pin >>
           paths:
             - .local
           when: on_success
@@ -1017,7 +1100,12 @@ jobs:
             echo "[STEP] Instalar cargo-nextest (pineado << pipeline.parameters.nextest_pin >>) - INICIO"
             set -euo pipefail
             pin="<< pipeline.parameters.nextest_pin >>"
-            curl -LsSf "https://github.com/nextest-rs/nextest/releases/download/cargo-nextest-${pin}/cargo-nextest-${pin}-universal-apple-darwin.tar.gz" -o /tmp/nextest.tar.gz
+            url="https://github.com/nextest-rs/nextest/releases/download/cargo-nextest-${pin}/cargo-nextest-${pin}-universal-apple-darwin.tar.gz"
+            # Hash esperado: el de la URL exacta en `ci_tool_sha256` de packaging/pins.json.
+            sha="$(grep -F "\"${url}\"" packaging/pins.json | sed -n 's/.*: *"\([0-9a-f]\{64\}\)".*/\1/p')"
+            [ -n "$sha" ] || { echo "packaging/pins.json no fija el hash de ${url}" >&2; exit 1; }
+            curl -LsSf "$url" -o /tmp/nextest.tar.gz
+            echo "${sha}  /tmp/nextest.tar.gz" | shasum -a 256 -c -
             mkdir -p "$HOME/.cargo/bin" && tar zxf /tmp/nextest.tar.gz -C "$HOME/.cargo/bin"
             got="$("$HOME/.cargo/bin/cargo-nextest" --version | head -1 | awk '{print $2}')"
             if [ "$got" != "$pin" ]; then echo "nextest: $got != $pin" >&2; exit 1; fi
@@ -1136,7 +1224,7 @@ jobs:
       - cache_root
       - restore_cache:
           keys:
-            - pwsh-v1-{{ checksum ".cache-root" }}-<< pipeline.parameters.pwsh_pin >>
+            - pwsh-v2-{{ checksum ".cache-root" }}-{{ checksum ".ci-tools-sha256" }}-<< pipeline.parameters.pwsh_pin >>
       - run:
           name: Instalar PowerShell 7 (pineado << pipeline.parameters.pwsh_pin >>)
           command: |
@@ -1148,14 +1236,20 @@ jobs:
             # si se acaba de expandir.
             if (-not (Test-Path C:\pwsh\pwsh.exe)) {
               $zip = Join-Path $env:TEMP "PowerShell-$pin-win-x64.zip"
-              Invoke-WebRequest -Uri "https://github.com/PowerShell/PowerShell/releases/download/v$pin/PowerShell-$pin-win-x64.zip" -OutFile $zip
+              $url = "https://github.com/PowerShell/PowerShell/releases/download/v$pin/PowerShell-$pin-win-x64.zip"
+              # Hash esperado: el de la URL exacta en `ci_tool_sha256` de packaging/pins.json.
+              $expected = (Get-Content packaging/pins.json -Raw | ConvertFrom-Json).ci_tool_sha256.PSObject.Properties[$url].Value
+              if (-not $expected) { throw "packaging/pins.json no fija el hash de $url" }
+              Invoke-WebRequest -Uri $url -OutFile $zip
+              $got = (Get-FileHash $zip -Algorithm SHA256).Hash.ToLowerInvariant()
+              if ($got -ne $expected) { throw "sha256 de pwsh ($got) != pins.json ($expected)" }
               Expand-Archive -Path $zip -DestinationPath "C:\pwsh" -Force
             }
             $got = & C:\pwsh\pwsh.exe -NoProfile -Command '$PSVersionTable.PSVersion.ToString()'
             if ($got -ne $pin) { throw "pwsh: $got != $pin" }
             Write-Host "[STEP] Instalar PowerShell 7 (pineado << pipeline.parameters.pwsh_pin >>) - FIN"
       - save_cache:
-          key: pwsh-v1-{{ checksum ".cache-root" }}-<< pipeline.parameters.pwsh_pin >>
+          key: pwsh-v2-{{ checksum ".cache-root" }}-{{ checksum ".ci-tools-sha256" }}-<< pipeline.parameters.pwsh_pin >>
           paths:
             - C:\pwsh
           when: on_success
@@ -1326,7 +1420,7 @@ jobs:
             $Cl = (Get-Command cl.exe -ErrorAction Stop).Source
             $env:CC = $Cl
             $env:CXX = $Cl
-            $env:PATH = "$env:TEMP\ninja;$env:USERPROFILE\.cargo\bin;$env:PATH"
+            $env:PATH = "$env:TEMP\sccache;$env:TEMP\ninja;$env:USERPROFILE\.cargo\bin;$env:PATH"
             # PowerShell no tiene $BASH_ENV: activar sccache inline para este step.
             $env:RUSTC_WRAPPER = "sccache"
             $env:SCCACHE_DIR = "$env:USERPROFILE\.cache\sccache"
@@ -1358,7 +1452,7 @@ jobs:
       - run:
           name: Estadísticas de sccache (hit-rate)
           command: |
-            $env:PATH = "$env:USERPROFILE\.cargo\bin;$env:PATH"
+            $env:PATH = "$env:TEMP\sccache;$env:USERPROFILE\.cargo\bin;$env:PATH"
             sccache --show-stats
       - store_artifacts:
           path: cargo-timings

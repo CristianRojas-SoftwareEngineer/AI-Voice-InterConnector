@@ -73,7 +73,7 @@ use avi_lifecycle::update;
 use avi_lifecycle::update_fetch;
 use avi_lifecycle::update_resolve::{self, ResolveRequest, Verdict};
 use avi_lifecycle::LifecycleError;
-use avi_shared::paths::{MODEL_FILE_PATTERNS, MODEL_REVISIONS};
+use avi_shared::paths::MODEL_REVISIONS;
 #[cfg(feature = "faults")]
 use inert::Inert;
 use release_server::FakeReleaseServer;
@@ -791,20 +791,8 @@ fn set_snapshot(sandbox: &Sandbox, name: &str) {
         .iter()
         .find(|pin| pin.name == name)
         .expect("el seleccionado tiene pin");
-    let snapshot = sandbox
-        .models_dir
-        .join(repo::repo_dir(pin.repo))
-        .join("snapshots")
-        .join(pin.revision);
-    match MODEL_FILE_PATTERNS.iter().find(|(n, _)| *n == name) {
-        Some((_, patterns)) => {
-            for pattern in *patterns {
-                support::write(&snapshot.join(pattern), "pesos");
-            }
-        }
-        None => {
-            support::write(&snapshot.join("model.safetensors"), "pesos");
-        }
+    for file in pin.files {
+        avi_store::test_support::seed_model_file(&sandbox.models_dir, name, file, b"pesos");
     }
 }
 

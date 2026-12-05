@@ -543,7 +543,7 @@ enum Commands {
 }
 
 fn main() -> Result<()> {
-    // Bootstrap: consola en UTF-8 antes de cualquier salida.
+    // Bootstrap: consola antes de cualquier salida.
     avi_term::line::init_console();
     let cmd = localize_command(Cli::command());
     let matches = cmd
@@ -2193,7 +2193,7 @@ mod tests {
             .expect("debe existir el command install_bats");
         assert!(
             bats_cmd.contains(
-                "bats-v1-{{ checksum \".cache-root\" }}-<< pipeline.parameters.bats_pin >>"
+                "bats-v2-{{ checksum \".cache-root\" }}-{{ checksum \".ci-tools-sha256\" }}-<< pipeline.parameters.bats_pin >>"
             ),
             "install_bats debe cachear bats"
         );
@@ -2231,7 +2231,7 @@ mod tests {
         );
         assert!(
             cfg.contains(
-                "toolchain-v1-{{ checksum \".cache-root\" }}-{{ arch }}-<< parameters.os >>-<< pipeline.parameters.rust_pin >><< parameters.extra >>"
+                "toolchain-v2-{{ checksum \".cache-root\" }}-{{ checksum \".ci-tools-sha256\" }}-{{ arch }}-<< parameters.os >>-<< pipeline.parameters.rust_pin >><< parameters.extra >>"
             ),
             "la clave toolchain debe aceptar extra"
         );
@@ -3307,7 +3307,7 @@ mod tests {
             r#"$env:CMAKE_GENERATOR = "Ninja""#,
             r#"$env:CMAKE_C_COMPILER_LAUNCHER = "sccache""#,
             r#"$env:CMAKE_CXX_COMPILER_LAUNCHER = "sccache""#,
-            r#"$env:PATH = "$env:TEMP\ninja;$env:USERPROFILE\.cargo\bin;$env:PATH""#,
+            r#"$env:PATH = "$env:TEMP\sccache;$env:TEMP\ninja;$env:USERPROFILE\.cargo\bin;$env:PATH""#,
             r#"$env:CC = $Cl"#,
             r#"$env:CXX = $Cl"#,
             r#"\VC\Auxiliary\Build\vcvars64.bat""#,
@@ -3323,7 +3323,7 @@ mod tests {
         );
         let pos_vcvars = compile_step.find("vcvars64.bat").unwrap();
         let pos_path = compile_step
-            .find(r#"$env:PATH = "$env:TEMP\ninja"#)
+            .find(r#"$env:PATH = "$env:TEMP\sccache;$env:TEMP\ninja"#)
             .unwrap();
         let pos_launcher = compile_step.find("$env:CMAKE_GENERATOR").unwrap();
         let pos_build = compile_step

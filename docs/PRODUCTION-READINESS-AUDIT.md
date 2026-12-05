@@ -6,7 +6,7 @@ Auditoría del 2026-12-04 sobre el commit `4b6cd47d` (última versión publicada
 
 El proyecto tiene una base sólida: contrato de salida estable, ciclo de vida transaccional, verificación SHA-256 de los binarios externos y humo post-build por plataforma. El único hallazgo S3, que el instalador no configuraba el `PATH` en macOS con zsh (ni en fish ni en bash con `~/.bash_profile`), ya está resuelto. Quedan debilidades de robustez ante fallos del entorno, de seguridad y de cumplimiento, ninguna crítica. Diez hallazgos no esconden ninguna decisión de diseño y tienen una única corrección estructural (los marcados «No» en el índice); el resto exige elegir entre alternativas reales.
 
-Conteo por severidad (filas del índice, con los hallazgos mixtos divididos en partes): 0 S4, 1 S3, 13 S2, 19 S1, 2 S0. Por estado: 29 resueltos, 1 diferido (S1-04d, con su condición de reapertura) y 5 pendientes (S2-06b, S2-07, S2-10, S1-06 y S0-02).
+Conteo por severidad (filas del índice, con los hallazgos mixtos divididos en partes): 0 S4, 1 S3, 13 S2, 19 S1, 2 S0. Por estado: 33 resueltos, 1 descartado (S1-06, con su evidencia) y 1 diferido (S1-04d, con su condición de reapertura); no queda ningún pendiente.
 
 Alcance y límites: la investigación fue de solo lectura, sin ejecutar `cargo`, `xtask` ni CI. Cada hecho sale de la lectura del código. Las hipótesis no promovidas a hallazgo figuran al final, en «Confirmación en CI». Quedó sin hacer el contraste exhaustivo de comandos y flags documentados frente a `clap` fuera de `self` y `cleanup` (`docs/CLI/CONTRACT.md`, `docs/BUILD.md` y la mayoría de `docs/CLI/commands/*.md`). Esta es la primera auditoría registrada con este preset, así que no hay historial previo.
 
@@ -21,12 +21,12 @@ Alcance y límites: la investigación fue de solo lectura, sin ejecutar `cargo`,
 | S2-04 | Salidas con código 101 y errores de `clap` fuera del contrato | S2 — Medio | P1 | CLI, todas | No | Resuelto |
 | S2-05 | `self update` descarga el bundle con un plazo total de 30 s | S2 — Medio | P1 | Actualización | No | Resuelto |
 | S2-06a | Los fallos de descarga se clasifican por descarte y salen como `network_error` | S2 — Medio | P1 | `setup`, `self` | No | Resuelto |
-| S2-06b | No se comprueba el espacio libre antes de descargar | S2 — Medio | P2 | `setup`, `self` | Sí | Pendiente |
+| S2-06b | No se comprueba el espacio libre antes de descargar | S2 — Medio | P2 | `setup`, `self` | Sí | Resuelto |
 | S2-06c | El contrato no distingue «sin espacio» de «sin permisos» | S2 — Medio | P2 | `setup`, `self` | Sí | Resuelto |
-| S2-07 | La integridad de los modelos se reduce a «tamaño mayor que 0» | S2 — Medio | P2 | Modelos | Sí | Pendiente |
+| S2-07 | La integridad de los modelos se reduce a «tamaño mayor que 0» | S2 — Medio | P2 | Modelos | Sí | Resuelto |
 | S2-08 | `setup --force-update` purga los modelos antes de descargar | S2 — Medio | P2 | `setup` | Sí | Resuelto |
 | S2-09 | El daemon no valida `Host` ni `Origin` | S2 — Medio | P2 | Daemon | Sí | Resuelto |
-| S2-10 | Herramientas de CI descargadas sin hash | S2 — Medio | P2 | Cadena de suministro | Sí | Pendiente |
+| S2-10 | Herramientas de CI descargadas sin hash | S2 — Medio | P2 | Cadena de suministro | Sí | Resuelto |
 | S2-11 | Artefactos sin firmar ni notarizar | S2 — Medio | P2 | Distribución | Sí | Resuelto |
 | S1-01 | SIGTERM no se maneja en la CLI | S1 — Bajo | P3 | CLI, Unix | Sí | Resuelto |
 | S1-02 | `CHANGELOG.md` sin sección `## [No publicado]` | S1 — Bajo | P2 | Gobernanza | No | Resuelto |
@@ -36,7 +36,7 @@ Alcance y límites: la investigación fue de solo lectura, sin ejecutar `cargo`,
 | S1-04c | El daemon no recicla los modelos cargados | S1 — Bajo | P3 | Daemon | Sí | Resuelto |
 | S1-04d | La espera de síntesis del daemon no tiene tope | S1 — Bajo | P3 | Daemon | Sí | Diferido |
 | S1-05 | `speech`: el guardado de una locución no es atómico | S1 — Bajo | P3 | `speech` | No | Resuelto |
-| S1-06 | La descarga de modelos no se reanuda (función no implementada) | S1 — Bajo | P3 | `setup` | Sí | Pendiente |
+| S1-06 | La descarga de modelos no se reanuda (función no implementada) | S1 — Bajo | P3 | `setup` | Sí | Descartado |
 | S1-07 | `install.sh` culpa a glibc cuando `/tmp` está montado `noexec` | S1 — Bajo | P3 | Instalación, Linux | No | Resuelto |
 | S1-08 | El mínimo de Windows 10 1903 nunca se ejecuta en CI | S1 — Bajo | P3 | CI, Windows | Sí | Resuelto |
 | S1-09 | El empaquetado compila sin `--locked` | S1 — Bajo | P3 | Build | No | Resuelto |
@@ -48,7 +48,7 @@ Alcance y límites: la investigación fue de solo lectura, sin ejecutar `cargo`,
 | S1-15 | El README no declara que Linux y macOS no están validados de extremo a extremo | S1 — Bajo | P3 | Documentación | No | Resuelto |
 | S1-16 | Cuatro lecturas del directorio de usuario y `AVI_INSTALL_DIR` sin recordar | S1 — Bajo | P3 | Instalación | Sí | Resuelto |
 | S0-01 | Sin canal de soporte distinto de los issues | S0 — Informativo | P3 | Gobernanza | Sí | Resuelto |
-| S0-02 | `init_console` y `enable_vt` cambian el estado de la consola de Windows sin restaurarlo | S0 — Informativo | P3 | Windows | Sí | Pendiente |
+| S0-02 | `init_console` y `enable_vt` cambian el estado de la consola de Windows sin restaurarlo | S0 — Informativo | P3 | Windows | Sí | Resuelto |
 
 ## Veredicto por dimensión
 
@@ -58,7 +58,7 @@ Alcance y límites: la investigación fue de solo lectura, sin ejecutar `cargo`,
 - Todo rechazo de `clap` se traduce a español: la función pura `clap_rejection` decide el `reason` y el texto de cada `ErrorKind` (`usage_error` para los de uso, `io_error` para `Io`, y la rama final obligada por `#[non_exhaustive]`), y con `--json` sale como envelope por stdout.
 - Ctrl+C sale con 130 (`src/main.rs`, `install_termination_handler`, y `tests/cli_golden.rs` en la prueba de interrupción de `speech synthesize`); con `--json` emite además el envelope `interrupted`. Un lote `denoise` cancela primero de forma cooperativa y sale en la segunda pulsación. En Unix, SIGTERM y SIGHUP siguen la misma ruta y salen con 130 (S1-01); `daemon serve` queda fuera de ese handler y se apaga de forma ordenada por su cuenta.
 - Las fichas y los audios de `speech`, y la publicación de voces, se preparan en temporales y se publican con `rename`; no hay `fsync`. El orden es WAV y después ficha, de modo que el peor estado intermedio es un WAV sin ficha.
-- Abiertos: S2-07, S1-06.
+- Abiertos: ninguno.
 
 **2. Contrato programático.** [LISTO]:
 - Hay un único envelope por proceso de la CLI (`crates/avi-core/src/json_emitter.rs:165-169`, `:185-188`); el daemon emite NDJSON, que es otro protocolo.
@@ -66,7 +66,7 @@ Alcance y límites: la investigación fue de solo lectura, sin ejecutar `cargo`,
 - `CLI_SCHEMA_VERSION = "7"` y `DAEMON_SCHEMA_VERSION = "8"` son constantes independientes (`json_emitter.rs:23`, `:34`), cuyos valores fija una prueba (`crates/avi-core/src/lib.rs:164-165`).
 - Las respuestas de `/transcribe`, `/translate`, `/synthesize`, `/voices/clone` y `/dub` se validan con `x-schema-version` (`src/main.rs:7458-7475`; llamadas en `:7064`, `:7108`, `:7200`, `:7879` y `:8096`); `/health` y `/shutdown` no se validan.
 - Las pruebas de conformidad comprueban que los `reason` emitidos están en la tabla, que los de la tabla se emiten y que el contrato los nombra (`tests/contract_conformance.rs:487-544`); cubren la presencia del literal, no que cada sitio use el código de la tabla.
-- Abiertos: S0-02.
+- Abiertos: ninguno.
 
 **3. Daemon.** [LISTO]:
 - Escucha solo en loopback: `DEFAULT_ADDR` fija `127.0.0.1:8765` y `addr_for_port_env` solo cambia el puerto (`crates/avi-lifecycle/src/daemon_stop.rs:59`, `:150-155`; `src/main.rs:43-46`). El `bind` (`crates/avi-daemon/src/lib.rs:2882`) enlaza el `addr` que recibe, de modo que la garantía viene del llamante.
@@ -80,11 +80,11 @@ Alcance y límites: la investigación fue de solo lectura, sin ejecutar `cargo`,
 **4. Modelos y estado en disco.** [LISTO]:
 - Los cinco modelos se fijan por revisión de 40 caracteres hexadecimales (`crates/avi-shared/src/paths.rs`, `MODEL_REVISIONS`); el código propio no valida su longitud, la valida el `hf-hub` vendorizado (`vendor/hf-hub-1.0.0/src/cache/storage.rs:114`).
 - `setup` es idempotente sin `--force-update` (`crates/avi-lifecycle/src/setup.rs:531-549`); con `--force-update` vuelve a descargar sobre la copia existente, sin borrar antes, con el lock exclusivo y el daemon detenido.
-- Un pin nuevo se detecta como no provisionado y `prune_obsolete` retira lo obsoleto (`crates/avi-store/src/lib.rs:1159-1190`, `:1200-1206`; `setup.rs:195-252`). La integridad es «ficheros críticos con tamaño mayor que 0» (`lib.rs:1229-1235`, S2-07).
+- Un pin nuevo se detecta como no provisionado y `prune_obsolete` retira lo obsoleto (`crates/avi-store/src/lib.rs:1159-1190`, `:1200-1206`; `setup.rs:195-252`). La presencia es «cada fichero de `ModelPin.files` con tamaño mayor que 0» (`provisioning_status`) y la integridad la acredita `verify_integrity`, que compara cada fichero con el nombre de su blob tras cada descarga, en `doctor` y en `speech denoise` (S2-07).
 - Un snapshot sin ficheros críticos se borra y falla (`lib.rs:1396-1424`).
 - Hay recuperación transaccional con diario (`crates/avi-lifecycle/src/transaction.rs:7-34`, `recovery.rs:173`).
 - Existe una ruta de desaprovisionamiento con `cleanup` y `self uninstall` (`cleanup.rs:722-1000`, `uninstall.rs:296-584`).
-- Abiertos: S2-06b, S2-07, S1-06.
+- Abiertos: ninguno.
 
 **5. Compatibilidad multiplataforma real.** [LISTO]:
 - Instalación por usuario, con aborto bajo `sudo` (`crates/avi-lifecycle/src/privileges.rs:60-81`): uid 0 con `SUDO_USER` no vacío; root sin `SUDO_USER` (contenedores) se permite, y `su` o `doas` no abortan. En Windows solo avisa (`:94-106`).
@@ -100,7 +100,7 @@ Alcance y límites: la investigación fue de solo lectura, sin ejecutar `cargo`,
 - Ejecuta `--version` antes de instalar (`install.sh:211-220`, `install.ps1:284-290`).
 - `self update` reemplaza el directorio de programa por transacción con diario y rollback (`crates/avi-lifecycle/src/transaction.rs:7-34`, `:138-171`). No toca las voces de usuario ni los modelos vigentes, que viven fuera de ese directorio (`docs/CLI/commands/SELF.md:135-136`). Después ejecuta `setup`, salvo con `--no-setup`: provisiona lo que el pin nuevo exija y `prune_obsolete` retira los modelos que ya no se fijan (`setup.rs:195-204`, `:556-559`).
 - La desinstalación opera sobre el recibo (`uninstall.rs:22-26`) y solo quita el bloque de perfil si el final del archivo coincide exactamente con lo que se añadió (`path_unix.rs:162-189`). Si el usuario editó dentro o después del bloque, no lo toca; un perfil creado por el instalador queda vacío, no borrado.
-- Abiertos: S2-06b.
+- Abiertos: ninguno.
 
 **7. Calidad y cobertura de pruebas.** [LISTO] en disciplina, no en alcance:
 - `tests/test_classes.rs` prohíbe tres patrones concretos de omisión silenciosa en las fuentes Rust: el aviso `skip:` por stderr, `#[ignore]` sin «requiere» y `return` injustificado en puertas `require_*` (`:14-20`, `:306-336`); no detecta otras formas de omitir una prueba.
@@ -131,7 +131,8 @@ Alcance y límites: la investigación fue de solo lectura, sin ejecutar `cargo`,
 - SHA-256 verificado para ONNX Runtime, FFmpeg, qwen-tts-engine y las fuentes de FFmpeg (`package.rs:448-458`, `:834`, `:1086`, `:1132`, `:348`); un bundle en caché con marcador igual al pin se reutiliza sin volver a hashearse (`:501`, `:859`, `:878`).
 - Humo post-build por plataforma (`config.yml:850-879`, `:1309-1338`) y portabilidad en glibc 2.28 solo en Linux (`:1680-1754`); los humos de sandbox usan `--no-setup --no-modify-path`, así que no ejercitan modelos ni síntesis.
 - `publish-release` exige los 14 jobs previos, incluido `test-macos`.
-- Abiertos: S2-10.
+- Cada descarga de herramienta de la CI se verifica contra `packaging/pins.json` (`ci_tool_sha256`, `bats_commit`, `gh_keyring_fingerprint`) antes de usarse, y `pins --check` exige los hashes (S2-10).
+- Abiertos: ninguno.
 
 ## Hallazgos por severidad
 
@@ -247,15 +248,15 @@ Alcance y límites: la investigación fue de solo lectura, sin ejecutar `cargo`,
 #### S2-06b — No se comprueba el espacio libre antes de descargar
 - **Categoría**: Fiabilidad
 - **Área/plataforma**: `setup`, `self install`, `self update`
-- **Evidencia**: una búsqueda de `available_space`, `statvfs`, `GetDiskFreeSpace`, `fs2` y `fs4` en `crates` y `src` no devolvió resultados. `crates/avi-lifecycle/src/setup.rs:1052` fija la selección completa en 3 366 655 994 bytes (prueba). `crates/avi-lifecycle/Cargo.toml:85` ya declara `libc`, y `:81` declara `windows-sys` sin `Win32_Storage_FileSystem`, feature que sí activa `crates/avi-process/Cargo.toml:38`.
+- **Evidencia**: una búsqueda de `available_space`, `statvfs`, `GetDiskFreeSpace`, `fs2` y `fs4` en `crates` y `src` no devolvió resultados antes de la corrección. La selección completa se fija en 3 366 655 994 bytes (prueba `opening_paragraph_announces_the_total_of_the_selection` de `crates/avi-lifecycle/src/setup.rs`). `crates/avi-lifecycle/Cargo.toml` ya declaraba `libc` y `windows-sys`, este sin `Win32_Storage_FileSystem`, feature que sí activaba `crates/avi-process/Cargo.toml`.
 - **Confianza**: Alta
 - **Causa**: los bytes aproximados de cada modelo (`approx_bytes`) solo alimentan el aviso de tamaño; no hay ninguna comprobación previa del volumen de destino.
 - **Impacto**: un disco lleno hace fallar la descarga a mitad, tras haber transferido varios GB.
-- **Corrección(es) propuesta(s)**: decisión con tres ejes. (1) Umbral: lo pendiente más un margen para los `.incomplete`, la caché xet y, con `--force-update`, el pico del reemplazo in situ de S2-08 (un `.incomplete` por fichero junto a la copia previa). (2) Volumen que se mide: modelos, staging junto al programa y scratch; en `self update` el tamaño extraído de un `.tar.gz` no se conoce de antemano. (3) API sin dependencias nuevas: `libc::statvfs` en Unix y `GetDiskFreeSpaceExW` en Windows, activando la feature de `windows-sys` ya declarada en otro crate.
-  - A (Recomendada): preflight con margen fijo sobre lo pendiente. Pros: falla antes de transferir. Contras: exige fijar el margen y no conoce el tamaño extraído en `self update`.
-  - B: no hacer preflight y solo clasificar el error (S2-06a). Pros: sin cambios de contrato ni de dependencias. Contras: el usuario descubre el fallo tras descargar varios GB.
-- **Comprobaciones**: instancias hermanas: ninguna fuera de las rutas de `setup`, `self install` y `self update`. Decisiones ocultas: el umbral y el volumen medido; S2-08 ya fijó el pico de `--force-update`.
-- **Decisión requerida**: Sí — elegir entre A y B y fijar el umbral y el volumen medido.
+- **Corrección aplicada**: alternativa A con una cota inferior y sin margen. `provision` (`crates/avi-lifecycle/src/setup.rs`), que comparten `setup`, `self install` y, a través de este, `self update`, calcula con `required_bytes` lo necesario (la suma de `approx_bytes` de los modelos pendientes no presentes y, con `--force-update`, además el mayor fichero presente de la selección) y lo compara con `free_bytes` del volumen de modelos (`libc::statvfs` en Unix y `GetDiskFreeSpaceExW` en Windows, con la feature `Win32_Storage_FileSystem` de `windows-sys`, sin dependencias nuevas). Si no cabe, devuelve `ProvisionError::InsufficientSpace` antes de transferir nada, y `setup` sale con `io_error` y `self install` con `setup_failed` de causa `io_error`, con un mensaje que nombra el volumen, el espacio necesario y el disponible. Sin `reason` nuevo, como fijó S2-06c. Pruebas: `space_shortfall_rejects_only_what_does_not_fit` (lo disponible igual a lo necesario no se rechaza), `required_bytes_counts_missing_models_and_the_largest_present_file_on_force`, `free_bytes_measures_the_nearest_existing_ancestor` e `insufficient_space_message_names_the_volume_and_both_figures`.
+- **Decisión descartada**: un margen fijo. Una cota inferior solo rechaza lo que fallaría de todos modos, así que no produce falsos positivos y no obliga a fijar un número arbitrario.
+- **Limitación declarada**: la cota no cubre el sobrecoste temporal de `xet`, que sigue saliendo como `io_error` a mitad de la descarga; tampoco mide el staging de `self update`, cuyo tamaño extraído no se conoce de antemano. Con `setup --force-update` la comprobación ocurre dentro de `provision`, después de la confirmación y de la parada del daemon.
+- **Comprobaciones**: instancias hermanas: ninguna fuera de las rutas de `setup`, `self install` y `self update`, que pasan todas por `provision`.
+- **Decisión requerida**: No — resuelta con la alternativa A, una cota inferior sin margen.
 - **Prioridad**: P2
 
 #### S2-06c — El contrato no distingue «sin espacio» de «sin permisos»
@@ -276,16 +277,17 @@ Alcance y límites: la investigación fue de solo lectura, sin ejecutar `cargo`,
 - **Área/plataforma**: modelos; todas
 - **Evidencia**: `crates/avi-store/src/lib.rs:1195-1237` (`provisioning_status`), `crates/avi-shared/src/paths.rs:231` (un único `artifact_sha256: Option` por `ModelPin`), `:249`, `:257`, `:267`, `:290` (`None`; solo DPDFNet lo declara en `:278`), `:218-220` (el comentario afirma que la integridad de los repos multiarchivo la garantizan «la revisión y el hash LFS que verifica `hf-hub`»), `crates/avi-store/src/lib.rs:1499-1504` (`verify_pinned_artifact` falla si hay más de un patrón), `crates/avi-lifecycle/src/doctor.rs:665` y `:689` (`verify(...).is_ok()` informa un fallo de hash como «falta»), `crates/denoise/src/models.rs:45`, `src/main.rs:124-127` (cualquier error de `Qwen3TtsEngine::new` se mapea a `model_missing`), `crates/avi-daemon/src/lib.rs:1412` y `:2086` (`is_provisioned` en cada petición del daemon) y `crates/avi-lifecycle/src/setup.rs:1052` (la selección completa pesa 3 366 655 994 bytes).
 - **Confianza**: Alta en el código; Media en el mensaje exacto ante un blob truncado, que no se ejecutó.
-- **Causa**: `is_provisioned` solo comprueba existencia y longitud. El esquema solo admite un hash por modelo, de modo que Parakeet, los opus-mt y Qwen (multiarchivo) no pueden declararlo. La premisa de `paths.rs:218-220` es falsa: el `hf-hub` vendorizado no verifica ningún hash (una búsqueda de `sha256` y `digest` en `vendor/hf-hub-1.0.0/src/repository/download.rs` no devuelve resultados).
+- **Causa**: `is_provisioned` solo comprueba existencia y longitud. El esquema solo admitía un hash por modelo, de modo que Parakeet, los opus-mt y Qwen (multiarchivo) no podían declararlo. La premisa de `paths.rs:218-220` era falsa: el `hf-hub` vendorizado no verifica ningún hash (una búsqueda de `sha256` y `digest` en `vendor/hf-hub-1.0.0/src/repository/download.rs` no devuelve resultados).
 - **Impacto**: un safetensors truncado (corte de luz, antivirus) deja `setup` diciendo «nada pendiente» y la síntesis falla de forma opaca. La salida real es `setup --force-update`, que ni el mensaje ni `doctor` mencionan.
-- **Corrección(es) propuesta(s)**: decisión de diseño con dos ejes.
-  1. Origen del hash:
-     - A: una tabla embebida por fichero en `MODEL_REVISIONS`. Pros: reproducible, verificable sin red y detecta un Hub comprometido. Contras: cada subida de revisión exige generar los hashes (para los ficheros LFS los da el Hub; para los pequeños hay que calcular el sha256 del contenido) y cambia el esquema de `ModelPin` y el fixture `tests/golden/model_pins.json`.
-     - B: derivarlo de lo que el Hub entrega al descargar. Pros: sin mantenimiento. Contras: la raíz de confianza pasa a ser el Hub en el momento de la descarga y los ficheros no LFS usan sha1 de git. Que el blob de la caché se nombre por su sha256 es la convención de HF, no verificada en código.
-  2. Cuándo verificar: no en `is_provisioned`, que se llama en cada petición del daemon y recorrería 3,4 GB. Opciones: solo tras descargar (`ensure_downloaded` ya lo hace para DPDFNet), además en `doctor`, además en `setup::pending` o además en el arranque del daemon. Si `doctor` marca un modelo corrupto y `pending` sigue usando solo el tamaño, `setup` seguirá respondiendo «nada pendiente»; la reparación necesita que `pending` use la integridad o la vía explícita que ya ofrece `setup --force-update` (S2-08).
+- **Corrección aplicada**: origen B y verificación tras cada descarga, en `doctor` y en `denoise`.
+  1. Origen del hash: el nombre del blob. La caché de HuggingFace nombra cada blob con el hash que el Hub asignó al contenido: el sha256 en los ficheros LFS y el sha1 de git (`blob <longitud>\0` + contenido) en los demás, como se comprobó en los diez blobs locales. `ModelStore::verify_integrity` hashea cada fichero de `ModelPin.files` del snapshot y exige que exista `blobs/<sha256>` o `blobs/<sha1>`; funciona igual con enlaces simbólicos (Unix), enlaces duros o copias (Windows), porque solo lee el contenido. No hay tabla de hashes que mantener y los cinco modelos quedan cubiertos con un único verificador, que sustituyó al mecanismo especial de DPDFNet (`artifact_sha256`, `verify_pinned_artifact`). La lista de ficheros pasó a ser el campo obligatorio `files` de `ModelPin` y `MODEL_FILE_PATTERNS` desapareció, junto con las ramas «modelo sin lista».
+  2. Cuándo verificar: tras cada descarga (`ensure_downloaded`, que ante un fallo descarta el repo y sale con `checksum_mismatch`), en `doctor` y en `speech denoise`; nunca en `setup` ni en `is_provisioned`, que el daemon llama en cada petición y recorrería 3,4 GB. `doctor` informa los modelos presentes que no superan la verificación en `models.corrupt` y en la comprobación `models_intact`, con la indicación `setup --force-update`, que sí los repara; ya no se cuentan como ausentes.
+  - Pruebas: `verify_integrity_accepts_a_seeded_model`, `verify_integrity_detects_a_truncated_lfs_file`, `verify_integrity_detects_an_altered_small_file` y `verify_integrity_accepts_a_git_sha1_blob` (`crates/avi-store/src/lib.rs`), `corrupt_model_is_reported_apart_from_missing` (`crates/avi-lifecycle/src/doctor.rs`) y `doctor_reports_corrupt_models_and_hints_force_update` (`tests/cli_golden.rs`). Toda fixture que siembra modelos usa un único sembrador, `avi_store::test_support::seed_model_file`, con la estructura real de la caché (blob más fichero del snapshot).
   - Descartada: que `doctor` solo sugiera `setup --force-update` ante un fallo de carga, porque trata el síntoma.
-- **Comprobaciones**: hereda de S2-08 una limitación declarada: con `setup --force-update`, un fichero que baja completo pero no coincide con su SHA fijado ya sustituyó la copia previa cuando se comprueba, y el repo se descarta; verificar antes del renombrado lo cerraría. Instancias hermanas: `doctor.rs:689` cuenta un fallo de hash como ausencia; las pruebas de `avi-lifecycle` escriben `"pesos"` para pasar `is_provisioned` (`crates/avi-lifecycle/tests/acceptance.rs:186`, `:192`, `tests/support/registered.rs:97`, `tests/update.rs:802`) y se romperían si la integridad entra en esa función. Decisiones ocultas: el origen del hash y la política de verificación.
-- **Decisión requerida**: Sí — elegir el origen del hash (A o B) y el momento de verificar.
+- **Garantía acotada**: el verificador acredita que el contenido coincide con el nombre del blob que el Hub asignó en la revisión fijada; no protege ante un Hub comprometido que sirva contenido y nombre coherentes (la alternativa A, una tabla embebida de hashes, sí lo haría, a costa de regenerarla en cada subida de revisión). La premisa errónea de que `hf-hub` verifica hashes se retiró del código y de la documentación.
+- **Limitación heredada de S2-08**: con `setup --force-update`, un fichero que baja completo pero no coincide con el nombre de su blob se detecta después de haber sustituido la copia previa, porque el renombrado ocurre dentro del `hf-hub` vendorizado, que no se parchea; el repo se descarta y el siguiente `setup` lo descarga de nuevo.
+- **Comprobaciones**: instancias hermanas: la rama de `doctor` que hashearía el fichero de DPDFNet para cualquier otro modelo con hash y la que contaba un fallo de hash como ausencia desaparecieron con el verificador único.
+- **Decisión requerida**: No — resuelta con el origen B y la verificación tras cada descarga, en `doctor` y en `denoise`.
 - **Prioridad**: P2
 
 #### S2-08 — `setup --force-update` purga los modelos antes de descargar
@@ -296,7 +298,7 @@ Alcance y límites: la investigación fue de solo lectura, sin ejecutar `cargo`,
 - **Causa**: el orden confirmar, purgar y descargar no dejaba ningún estado válido si la descarga fallaba. Por la estructura de la caché del Hub, la misma revisión ocupa el mismo directorio `snapshots/<revisión>`, así que no se puede descargar al lado de la copia vieja sin usar otra caché.
 - **Impacto**: sin conexión, o con el Hub rechazando un modelo, el usuario se quedaba sin modelos y el daemon quedaba inutilizable (`MissingModel`) hasta recuperar la red. La acción es voluntaria y requiere confirmación, y los modelos son re-descargables, de ahí la severidad media.
 - **Corrección aplicada**: diseño A, reemplazo in situ. `setup --force-update` ya no borra nada antes de descargar: `provision` toma toda la selección como pendiente y pasa el forzado a `ModelStore::ensure_downloaded(name, force, observer)`, que lo encadena a `snapshot_download().force_download(force)` (`crates/avi-store/src/lib.rs:1402`, `crates/avi-lifecycle/src/setup.rs:348`). Desaparecen `purge`, `PurgeOutcome`, `Outcome.purge` y la etapa `purging`, y con ellos el borrado de `xet` y `.locks`, que queda para `cleanup --model`. La confirmación sigue siendo destructiva, con el párrafo «Se volverán a descargar los N modelos y se detendrá el daemon si está en marcha;». `self install` provisiona sin forzar. La prueba `forced_download_cut_midway_keeps_the_previous_file` (`crates/avi-store/tests/hf_cache_layout.rs`) corta una descarga forzada a mitad del cuerpo contra un servidor local y comprueba que el blob y el puntero previos quedan intactos; `force_update_redownloads_every_model_without_deleting_any` comprueba que cada modelo sigue en disco al empezar su descarga forzada. Con la CLI real y sin red, en un directorio temporal aislado, `setup --force-update --yes` sale con `network_error` (20) sin etapa de borrado.
-- **Limitación declarada**: la garantía cubre los fallos de transporte o del disco durante la descarga, que ocurren antes del renombrado. Si un fichero baja completo pero no coincide con su SHA fijado (`checksum_mismatch`, hoy solo DPDFNet declara uno), la comprobación ocurre después de sustituir la copia previa y `ensure_downloaded` descarta el repo (`crates/avi-store/src/lib.rs:1514`). No deja un estado peor, porque el contenido nuevo ya no sirve; su cierre pertenece a S2-07.
+- **Limitación declarada**: la garantía cubre los fallos de transporte o del disco durante la descarga, que ocurren antes del renombrado. Si un fichero baja completo pero no coincide con su SHA fijado (`checksum_mismatch`), la comprobación ocurre después de sustituir la copia previa y `ensure_downloaded` descarta el repo (`verify_files_against_blobs` en `crates/avi-store/src/lib.rs`). No deja un estado peor, porque el contenido nuevo ya no sirve; S2-07 generalizó la comprobación a todos los ficheros de todos los modelos y mantiene esta limitación, porque el renombrado ocurre dentro del `hf-hub` vendorizado.
 - **Comprobaciones**: la instancia hermana, el borrado de `ensure_downloaded` ante un fallo de validación, solo afecta a contenido que ya no supera la validación: un fallo de red corta antes de validar y no borra nada. Queda fuera, con la limitación anterior.
 - **Decisión requerida**: No — resuelta con la alternativa A, sin borrado de `xet` ni `.locks` y con la confirmación destructiva conservada.
 - **Prioridad**: P2
@@ -321,9 +323,18 @@ Alcance y límites: la investigación fue de solo lectura, sin ejecutar `cargo`,
 - **Confianza**: Alta
 - **Causa**: `packaging/pins.json` fija versiones de esas herramientas pero no sus hashes, a diferencia de los bundles de FFmpeg, ONNX Runtime y qwen-tts-engine, y `pins --check` no verifica descargas.
 - **Impacto**: esas herramientas corren en los jobs que producen los artefactos publicados. Un tag reescrito en GitHub o un compromiso de `sh.rustup.rs` inyectaría código en el build.
-- **Corrección(es) propuesta(s)**: decisión del mecanismo común. (1) Dónde viven los hashes: `packaging/pins.json` (ampliando el esquema de `Pins` en `crates/avi-shared` y su validación) o literales en el YAML. (2) Quién verifica: sccache y rustup se instalan antes de que exista `xtask`, así que la verificación ha de ser en línea (`sha256sum -c` en Unix y `Get-FileHash` en Windows), leyendo `pins.json` como ya hace sccache. (3) Rustup: `sh.rustup.rs` y `rustup-init` son mutables, así que pinear exige fijar una versión de rustup y un hash por triple. (4) Pester, `gh` y `brew` no tienen un hash de archivo y requieren un criterio propio (el fingerprint de la clave, el `.nupkg` de Pester o aceptar explícitamente `brew` sin pin). (5) Los hashes los calcula el propietario a partir de las descargas oficiales (confianza en el primer uso). Una vez decidido el mecanismo, el resto es mecánico: sccache, Ninja, PowerShell y `rustup-init` (descarga más `sha256sum -c`), bats (verificar `git rev-parse HEAD`) y el comentario obsoleto de `nextest_pin`. Descartada: sustituir `rustup-init` por una imagen Docker fijada por digest, porque los jobs de Windows y macOS no usan imágenes Docker (instalan rustup en `:621` y `:646`).
-- **Comprobaciones**: instancias hermanas: las anteriores (bats, Pester, `gh`, `brew` y el comentario obsoleto de `nextest_pin`). Lo que ya está bien: `cargo install cargo-llvm-cov --locked` (`.circleci/config.yml:931`) y los bundles de ORT, FFmpeg y el motor, que se verifican en `crates/xtask/src/package.rs`. Decisión oculta: el mecanismo común y el tratamiento de `gh`, Pester y `brew`.
-- **Decisión requerida**: Sí — elegir el mecanismo común (dónde viven los hashes y quién los verifica) y el criterio para `gh`, Pester y `brew`.
+- **Corrección aplicada**: los hashes viven en `packaging/pins.json` y los verifica cada paso de la CI en línea, en el mismo paso que la descarga, porque sccache y rustup se instalan antes de que exista `xtask`.
+  1. `Pins` (`crates/avi-shared/src/pins.rs`) ganó `rustup` (versión, con su parámetro espejo `rustup_pin`), `ci_tool_sha256` (SHA-256 indexado por la URL exacta de descarga, el único nombre que identifica el asset sin ambigüedad: `ninja-win.zip` y `rustup-init` no llevan versión en el nombre), `bats_commit` y `gh_keyring_fingerprint`. `cargo xtask pins --check` deriva de las versiones el conjunto exacto de URL y falla ante un hash ausente, sobrante o mal formado, y ante un commit o una huella mal formados.
+  2. sccache, Ninja, PowerShell, `cargo-nextest` y `rustup-init` se descargan, se comprueban con `sha256sum -c`, `shasum -a 256 -c` o `Get-FileHash` y solo entonces se extraen o ejecutan. `rustup` se instala con el `rustup-init` verificado de la ruta versionada de `static.rust-lang.org` (Linux x64 y arm64, macOS y Windows), no con `curl | sh`. sccache se instala siempre en la versión fijada: sin atajo de «ya existe» y fuera de `~/.cargo/bin` en Windows, que viaja en la caché del toolchain.
+  3. bats se clona por su tag y aborta si `git rev-parse HEAD` difiere de `bats_commit`; la llave de `gh` se descarga a un fichero y solo se instala, y solo esa llave, si contiene la huella `gh_keyring_fingerprint`.
+  4. El paso común `cache_root` escribe `.ci-tools-sha256` con los hashes, el commit y la huella, y las claves de caché de toolchain, pwsh y bats incluyen su checksum: ninguna caché permite saltarse un cambio de hash.
+  5. Cada hash salió de descargar el asset oficial a un directorio temporal fuera del repositorio y contrastarlo con la suma que publica su proyecto: el `.sha256` de sccache y de rustup, y el `hashes.sha256` de PowerShell, que coincidieron. Ninja y `cargo-nextest` no publican suma, y su hash declara la confianza en el primer uso. La huella de `gh` es la que GitHub CLI publica en `docs/install_linux.md` y coincide con la de la llave descargada; esa llave contiene además una anterior ya caducada, que no se instala. El `bats_commit` es el commit al que apunta el tag `v1.14.0` (desreferenciado con `git ls-remote`).
+  - Aceptado sin hash propio: Pester, porque las versiones de PSGallery son inmutables y la importación con `-RequiredVersion` falla en el paso de ejecución si no es la fijada, y `brew`, porque Homebrew verifica los hashes de sus bottles. La descripción de `pester_pin` decía que el paso de instalación abortaba si la importación no coincidía, y no lo hacía; se corrigió.
+  - Corrección sobre nextest: el hallazgo afirmaba que ningún paso instala `cargo-nextest`; `test-macos` sí lo instala con el asset oficial `universal-apple-darwin` (`nextest_pin`), que ahora se verifica por hash.
+  - Descartada: sustituir `rustup-init` por una imagen Docker fijada por digest, porque los jobs de Windows y macOS no usan imágenes Docker.
+- **Confirmación en CI pendiente de ejecución**: los pasos de la CI no se ejecutaron en CircleCI; los hashes, la huella y la lógica de extracción (`sed`, `awk`, `gpg`) se comprobaron localmente contra los assets oficiales. La primera ejecución del pipeline en el próximo tag confirma las descargas verificadas.
+- **Comprobaciones**: instancias hermanas: bats, Pester, `gh`, `brew` y el comentario de `nextest_pin`, tratadas arriba. Lo que ya estaba bien: `cargo install cargo-llvm-cov --locked` y los bundles de ORT, FFmpeg y el motor, que se verifican en `crates/xtask/src/package.rs`.
+- **Decisión requerida**: No — resuelta con los hashes en `packaging/pins.json`, verificación en línea y el criterio anterior para `gh`, Pester y `brew`.
 - **Prioridad**: P2
 
 #### S2-11 — Artefactos sin firmar ni notarizar
@@ -453,16 +464,11 @@ Alcance y límites: la investigación fue de solo lectura, sin ejecutar `cargo`,
 - **Área/plataforma**: `setup`
 - **Evidencia**: `crates/avi-store/src/lib.rs:1313` («No reanuda: ante una descarga interrumpida vuelve a bajar el archivo completo»), `vendor/hf-hub-1.0.0/src/repository/download.rs:985` (la ruta sin xet reabre el destino con `File::create`) y `:552` y `:578` (`.incomplete` y `rename`), `Cargo.toml:98-103` (el repo ya parchea esa copia vendorizada).
 - **Confianza**: Alta
-- **Causa**: el `hf-hub` 1.0.0 vendorizado no reanuda. No es un defecto del cliente de AVI sino una función ausente. Si xet-core reanuda internamente es una hipótesis sin verificar.
+- **Causa**: el `hf-hub` 1.0.0 vendorizado no reanuda. No es un defecto del cliente de AVI sino una función ausente. Que los ficheros grandes bajan por xet quedó comprobado (ver la decisión); si xet-core reanuda internamente sigue sin verificarse.
 - **Impacto**: en redes inestables cada corte reinicia el fichero desde cero; Parakeet pesa unos 670 MB (`crates/avi-shared/src/paths.rs`, `approx_bytes`). Se desconoce qué modelos se descargan por xet y cuáles por LFS clásico, lo que determina cuánto ayudaría reanudar.
-- **Corrección(es) propuesta(s)**: decisión entre:
-  - A: un parche en el `hf-hub` vendorizado con `Range` e `If-Range` por etag sobre `.incomplete`. Pros: encaja con cómo ya se mantiene esa copia. Contras: diverge de upstream y no ayuda a los ficheros por xet.
-  - B: un descargador propio sobre `download_file_stream` con rango. Pros: control total. Contras: esfuerzo grande.
-  - C: un experimento previo sobre xet antes de decidir. Pros: evita construir sobre una hipótesis. Contras: retrasa la decisión.
-  - D: no hacerlo. Pros: sin cambios. Contras: mantiene la limitación.
-  - Documentar la limitación no es una corrección. S2-08 ya fijó dónde viven los `.incomplete`: junto al blob de la caché, también con `--force-update`.
-- **Comprobaciones**: instancia hermana: el bundle de `self update` (`crates/avi-lifecycle/src/update_fetch.rs:412-414`) tiene la misma limitación sobre GitHub. Decisión oculta: la elección entre A, B, C y D.
-- **Decisión requerida**: Sí — elegir entre A, B, C y D.
+- **Decisión tomada**: descartado, tras el experimento previo (alternativa C) que decidía entre las demás. Una petición `HEAD` a los ficheros de los cinco repos fijados mostró la cabecera `X-Xet-Hash` en los ficheros grandes, que son los que importan: `model.safetensors` de Qwen (1 829 344 272 bytes), `speech_tokenizer/model.safetensors` (682 293 092 bytes) y `encoder-model.int8.onnx` de Parakeet. Esos ficheros bajan por xet, que gestiona sus propios fragmentos y su caché, de modo que un parche de `Range` e `If-Range` sobre `.incomplete` en el `hf-hub` vendorizado (alternativa A) no los alcanzaría, y un descargador propio (B) sustituiría a xet y reescribiría la verificación para ayudar solo a los ficheros pequeños, que se repiten en segundos. La reanudación de los ficheros por xet depende de xet-core, no de este repositorio.
+- **Comprobaciones**: instancia hermana: el bundle de `self update` (`crates/avi-lifecycle/src/update_fetch.rs:412-414`) tiene la misma limitación sobre GitHub y se decide con el mismo criterio. La limitación queda declarada en `docs/CLI/commands/SETUP.md` («Descarga interrumpida»), que es documentación de un comportamiento aceptado y no una corrección.
+- **Decisión requerida**: No — descartado con la evidencia del experimento; se reabre si xet deja de ser el canal de los ficheros grandes.
 - **Prioridad**: P3
 
 #### S1-07 — `install.sh` culpa a glibc cuando `/tmp` está montado `noexec`
@@ -617,16 +623,15 @@ Alcance y límites: la investigación fue de solo lectura, sin ejecutar `cargo`,
 #### S0-02 — `init_console` y `enable_vt` cambian el estado de la consola de Windows sin restaurarlo
 - **Categoría**: Mantenibilidad
 - **Área/plataforma**: Windows
-- **Evidencia**: `crates/avi-term/src/line.rs:560-574` (`SetConsoleOutputCP` y `SetConsoleCP` a `CP_UTF8`, sin restauración), `crates/avi-term/src/style.rs:166-186` (`enable_vt` activa `ENABLE_VIRTUAL_TERMINAL_PROCESSING` con `SetConsoleMode` y tampoco restaura el modo previo), `crates/avi-process/src/scratch.rs:160-172` (`terminate` sale con `std::process::exit`, que no ejecuta `Drop`), `src/main.rs:1481` y `crates/xtask/src/main.rs:539` (llamadores de `init_console`).
+- **Evidencia**: `init_console` llamaba a `SetConsoleOutputCP` y `SetConsoleCP` con `CP_UTF8`, sin restauración (`crates/avi-term/src/line.rs:560-574`), `crates/avi-term/src/style.rs:166-186` (`enable_vt` activa `ENABLE_VIRTUAL_TERMINAL_PROCESSING` con `SetConsoleMode` y tampoco restaura el modo previo), `crates/avi-process/src/scratch.rs:160-172` (`terminate` sale con `std::process::exit`, que no ejecuta `Drop`), `src/main.rs:1481` y `crates/xtask/src/main.rs:539` (llamadores de `init_console`).
 - **Confianza**: Media. Que el cambio persista en la consola tras terminar el proceso es hipótesis.
 - **Causa**: no hay un ciclo de vida para el estado global de la consola. Ni la página de códigos ni el modo de la consola se guardan antes de cambiarlos, y la salida única del proceso no deja un punto donde restaurarlos.
 - **Impacto**: posible efecto sobre otros programas de la misma consola heredada.
-- **Corrección(es) propuesta(s)**:
-  - A (Recomendada): un guardián que guarde el estado previo y lo restaure con un gancho en `terminate` y en el retorno normal de `main`. Pros: corrige la causa con el menor cambio. Contras: es best-effort y no cubre `taskkill /F` ni el cierre de la ventana.
-  - B: no cambiar la página de códigos y escribir en UTF-16 con `WriteConsoleW`. Pros: elimina el estado global. Contras: reescribe la capa de salida.
-  - C: aceptarlo y documentarlo. Pros: sin cambios. Contras: deja el posible efecto sobre otros programas sin resolver.
-- **Comprobaciones**: instancia hermana: `enable_vt` (`style.rs:166-186`). Decisión oculta: el mecanismo de restauración o su descarte.
-- **Decisión requerida**: Sí — elegir entre A, B y C.
+- **Corrección aplicada**: `init_console` (`crates/avi-term/src/line.rs`) dejó de llamar a `SetConsoleOutputCP` y `SetConsoleCP`, y `avi-term` retiró la feature `Win32_Globalization`; el arranque solo activa las secuencias ANSI. La fijación era una herencia del `chcp 65001` del port de Python y no aportaba nada: la biblioteca estándar de Rust escribe y lee la consola con `WriteConsoleW` y `ReadConsoleW` (UTF-16), de modo que las tildes salen bien sin cambiar la página de códigos.
+- **Evidencia del experimento**: se comparó el binario con y sin la fijación, con texto acentuado («canción», «ñandú»), según cinco criterios fijados antes de medir: (1) captura con `for /f` en cmd, (2) captura con `ConvertFrom-Json` en PowerShell 5.1, (3) la misma en PowerShell 7, (4) salida interactiva en conhost y en Windows Terminal y (5) entrada con acentos en una confirmación. Las capturas y la E/S interactiva resultaron idénticas con y sin la fijación, así que no hubo regresión que justificara conservarla.
+- **Hallazgo adicional**: capturar `--json` desde cmd o PowerShell con una consola que no está en UTF-8 corrompe los acentos, con o sin la fijación del CLI, y no estaba documentado. `docs/CLI/CONTRACT.md` declara ahora que stdout es UTF-8 y da la receta de captura (`[Console]::OutputEncoding = [System.Text.Encoding]::UTF8` en PowerShell y `chcp 65001` en cmd).
+- **Comprobaciones**: instancia hermana: `enable_vt` (`crates/avi-term/src/style.rs`) activa `ENABLE_VIRTUAL_TERMINAL_PROCESSING` y no restaura el modo previo; es el estado mínimo que necesitan los colores y el modo de la consola no lo hereda un programa que lee otra consola, así que se acepta sin restauración.
+- **Decisión requerida**: No — resuelta con una variante de la alternativa B: no cambiar la página de códigos, porque la biblioteca estándar ya escribe en UTF-16 y no hay capa de salida que reescribir.
 - **Prioridad**: P3
 
 ## Orden de corrección recomendado
@@ -636,15 +641,16 @@ Alcance y límites: la investigación fue de solo lectura, sin ejecutar `cargo`,
   - S2-06a (clasificación positiva de los fallos de descarga) quedó resuelto, incluido el brazo de xet.
   - S2-01, S2-02 y S2-03 quedaron resueltos: queda pendiente confirmar en el siguiente tag la primera ejecución de `test-macos` y de las verificaciones de `publish-release`.
 - **Fase 3: modelos, seguridad y cumplimiento (P2).**
-  - S2-08 quedó resuelto con el reemplazo in situ, junto con S1-03. Siguen S2-07, que hereda la limitación ante `checksum_mismatch` de S2-08, S2-06b, cuyo umbral ya no necesita el pico de una purga. S2-06c quedó resuelto conservando `io_error`; un reason propio solo tendría sentido con la comprobación de espacio previa de S2-06b.
-  - Seguridad y cadena de suministro: S2-10. S2-09 y S2-11 quedaron resueltos (el filtro de `Host` y `Origin` del daemon; la decisión de diferir la firma, con la documentación corregida).
+  - S2-08 quedó resuelto con el reemplazo in situ, junto con S1-03. S2-07 quedó resuelto con el verificador por nombre de blob y hereda la limitación ante `checksum_mismatch` de S2-08, y S2-06b con una cota inferior de espacio libre sin margen. S2-06c quedó resuelto conservando `io_error`: la comprobación de espacio previa de S2-06b tampoco necesitó un reason propio.
+  - Seguridad y cadena de suministro: S2-10 quedó resuelto con los hashes de las descargas de la CI en `packaging/pins.json`. S2-09 y S2-11 quedaron resueltos (el filtro de `Host` y `Origin` del daemon; la decisión de diferir la firma, con la documentación corregida).
   - Cumplimiento y gobernanza: S1-12 quedó resuelto con la declaración de alcance por plataforma de la oferta; el juicio legal sobre si basta es del propietario.
 - **Fase 4: deuda residual (P3).**
   - Mecánicos de bajo esfuerzo: ninguno; S1-03 quedó resuelto con S2-08, y S1-04b y S1-10 con el estado `invalid_pidfile` y la puerta de disponibilidad del corte.
   - Cerrados por decisión: S1-04c (sin política de reciclado), S1-08 (declarado como no verificado), S1-11 (lo cubre el corte) y S0-01 (Issues como canal, respuesta de mejor esfuerzo).
   - Resueltos después: S1-01 (SIGTERM y SIGHUP salen con 130) y S1-16 (autoridad única del directorio de usuario y recibo junto al ejecutable).
   - Diferido: S1-04d (sin tope en la espera de síntesis), con la evidencia de S2-09 y su condición de reapertura.
-  - Con decisión pendiente: S1-06 y S0-02.
+  - Resuelto con un experimento: S0-02 (la consola ya no cambia la página de códigos, sin regresión en cinco criterios). Descartado con evidencia: S1-06 (los ficheros grandes bajan por xet).
+  - Con decisión pendiente: ninguno.
 
 ## Puerta de release
 
@@ -654,7 +660,7 @@ Ninguno: S3-01 quedó resuelto. No hay hallazgos S4.
 
 ## Recomendación global de madurez
 
-**Listo con reservas**: la puerta de release está vacía desde que S3-01 quedó resuelto, y falta confirmar su efecto con un humo en macOS. Las debilidades de CI de S2-01, S2-02 y S2-03 quedaron resueltas con `test-macos`, `clippy` con `--features full` en el corte y la verificación de los 13 assets en `publish-release`; sus primeras ejecuciones están pendientes del siguiente tag. Queda como divergencia aceptada que las pruebas `unix` con `full` no las compila ningún entorno, y que las de Windows dependen de cortar en Windows. Tampoco hay validación de extremo a extremo de Linux y macOS por parte del propietario (S1-15).
+**Listo con reservas**: la puerta de release está vacía desde que S3-01 quedó resuelto, y falta confirmar su efecto con un humo en macOS. Las debilidades de CI de S2-01, S2-02 y S2-03 quedaron resueltas con `test-macos`, `clippy` con `--features full` en el corte y la verificación de los 13 assets en `publish-release`; sus primeras ejecuciones, y las de las descargas verificadas de S2-10, están pendientes del siguiente tag. Queda como divergencia aceptada que las pruebas `unix` con `full` no las compila ningún entorno, y que las de Windows dependen de cortar en Windows. Tampoco hay validación de extremo a extremo de Linux y macOS por parte del propietario (S1-15).
 
 ## Confirmación en CI
 
@@ -663,6 +669,7 @@ Hallazgos ya probados por lectura de código cuyo efecto en ejecución se confir
 - **S2-01 y S2-02**: la primera ejecución de `test-macos` en el próximo tag (resultado y tiempo frente a la ruta crítica) confirmará si hay ramas de macOS rotas que ningún entorno compilaba.
 - **S2-03**: la primera ejecución de las dos verificaciones de `publish-release` en el próximo tag confirmará el conjunto exacto de 13 assets antes y después de publicar.
 - **S3-01**: un humo en macOS que ejecute el instalador y abra una shell zsh nueva confirmará que el comando queda en el `PATH`.
+- **S2-10**: la primera ejecución del pipeline en el próximo tag confirmará las descargas verificadas: los hashes, la huella de la llave de `gh` y el commit de bats se contrastaron localmente con los assets oficiales, pero ningún paso de `.circleci/config.yml` se ha ejecutado en CircleCI.
 
 Hipótesis sin comprobar que no se promueven a hallazgo:
 

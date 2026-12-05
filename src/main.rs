@@ -1499,7 +1499,7 @@ async fn main() {
     // Libera el scratch del proceso en la vuelta normal y en el pánico; las
     // salidas explícitas pasan por `terminate`, que no ejecuta `Drop`.
     let _scratch_guard = avi_process::scratch::ReleaseGuard;
-    // Bootstrap: UTF-8, señales de terminación, parseo de la CLI y tracing
+    // Bootstrap: consola, señales de terminación, parseo de la CLI y tracing
     avi_term::line::init_console();
     // Pre-análisis de los args crudos antes de instalar los handlers: al fallar
     // el parseo no existe `Cli`, así que solo decide si el rechazo se emite como
@@ -6276,6 +6276,7 @@ fn doctor_check_label(name: &str) -> &str {
         "path_duplicates" => "PATH sin duplicados",
         "pending_artifacts" => "Restos pendientes",
         "models_provisioned" => "Modelos",
+        "models_intact" => "Modelos íntegros",
         "onnx_runtime" => "ONNX Runtime",
         other => other,
     }
@@ -6286,6 +6287,7 @@ fn doctor_check_label(name: &str) -> &str {
 fn doctor_check_hint(name: &str) -> Option<&'static str> {
     match name {
         "models_provisioned" => Some("ejecuta `ai-voice-interconnector setup`"),
+        "models_intact" => Some("ejecuta `ai-voice-interconnector setup --force-update`"),
         "pending_artifacts" => Some("ejecuta `ai-voice-interconnector doctor --repair`"),
         _ => None,
     }

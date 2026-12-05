@@ -631,7 +631,7 @@ Solo se especifican los aspectos de `setup` que afectan al ciclo de vida:
 | Instalación (`install`) | Directorio de programa y estado del recibo: válido o ausente |
 | PATH (`path`) | Si el comando resuelve a esta instalación, si hay duplicados en el PATH (Cask + `script`) y el estado del enlace o de la entrada de registro |
 | Pendientes (`pending`) | Diario de transacción, residuos de dueño muerto por familia (aparcados, stagings, scratch, temporales y registros de borrado resueltos), residuos de dueño no observable, borrados diferidos sin completar y directorios que no se pudieron listar |
-| Modelos (`models`) | Provisionados, faltantes (evaluados contra el conjunto completo de pines) y revisiones obsoletas, con tamaños |
+| Modelos (`models`) | Provisionados, faltantes (evaluados contra el conjunto completo de pines), corruptos (presentes con algún fichero que no coincide con el nombre de su blob; comprobación `models_intact`) y revisiones obsoletas, con tamaños |
 
 ## 9. Entorno del desarrollador
 

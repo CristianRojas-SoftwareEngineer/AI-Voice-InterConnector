@@ -198,6 +198,9 @@ pub struct Models {
     pub provisioned: Vec<String>,
     /// Repos de la selección sin provisionar, el modelo Base de clonado incluido.
     pub missing: Vec<String>,
+    /// Modelos presentes con algún fichero cuyo contenido no coincide con el blob
+    /// que el Hub asignó. No figuran en `provisioned` ni en `missing`.
+    pub corrupt: Vec<String>,
     pub size_bytes: u64,
 }
 
@@ -379,6 +382,16 @@ fn report_from_state(product_version: &str, roots: &cleanup::Roots, state: Repor
             "todos los modelos de la selección están provisionados".to_string()
         } else {
             format!("faltan: {}", models.missing.join(", "))
+        },
+    );
+    // Falla si algún modelo presente no supera la verificación por blob.
+    check(
+        "models_intact",
+        models.corrupt.is_empty(),
+        if models.corrupt.is_empty() {
+            "los modelos provisionados coinciden con sus blobs".to_string()
+        } else {
+            format!("corruptos: {}", models.corrupt.join(", "))
         },
     );
 
@@ -660,51 +673,30 @@ fn models(roots: &cleanup::Roots) -> Models {
     // usuario: la fila `root` y los indicadores de provisión tienen que hablar
     // del mismo árbol.
     let store = avi_store::ModelStore::at(roots.effective_models_dir().to_path_buf());
-    models_with(roots, &store, |snapshot, name| {
-        if name == avi_shared::paths::DPDFNET_MODEL {
-            store.verify_artifact(name)?;
-        } else if let Some(expected) = avi_shared::paths::MODEL_REVISIONS
-            .iter()
-            .find(|pin| pin.name == name)
-            .and_then(|pin| pin.artifact_sha256)
-        {
-            let actual =
-                avi_store::sha256_file(&snapshot.join(avi_shared::paths::DPDFNET_MODEL_FILE))?;
-            if actual != expected {
-                anyhow::bail!("SHA-256 de {name} no coincide con el pin");
-            }
-        }
-        Ok(())
-    })
+    models_with(roots, &store)
 }
 
-fn models_with(
-    roots: &cleanup::Roots,
-    store: &avi_store::ModelStore,
-    verify: impl Fn(&Path, &str) -> anyhow::Result<()>,
-) -> Models {
+/// Clasifica cada pin: ausente (`missing`), presente pero con algún fichero que
+/// no coincide con su blob (`corrupt`) o íntegro (`provisioned`).
+fn models_with(roots: &cleanup::Roots, store: &avi_store::ModelStore) -> Models {
     let mut provisioned = Vec::new();
     let mut missing = Vec::new();
+    let mut corrupt = Vec::new();
     for pin in avi_shared::paths::MODEL_REVISIONS {
-        if store.is_provisioned(pin.name) && verify(&store.model_dir(pin.name), pin.name).is_ok() {
+        if !store.is_provisioned(pin.name) {
+            missing.push(pin.name.to_string());
+        } else if store.verify_integrity(pin.name).is_ok() {
             provisioned.push(pin.name.to_string());
         } else {
-            missing.push(pin.name.to_string());
+            corrupt.push(pin.name.to_string());
         }
     }
-    models_from_names(roots, provisioned, missing)
-}
-
-fn models_from_names(
-    roots: &cleanup::Roots,
-    provisioned: Vec<String>,
-    missing: Vec<String>,
-) -> Models {
     Models {
         root: roots.effective_models_dir().to_path_buf(),
         shared_root: roots.shared_models_dir.is_some(),
         provisioned,
         missing,
+        corrupt,
         size_bytes: cleanup::path_size(roots.effective_models_dir()),
     }
 }
@@ -820,7 +812,7 @@ mod tests {
         assert!(report.pending.is_clean());
         assert_eq!(report.models.root, env.roots.models_dir);
         assert!(!report.models.shared_root);
-        assert_eq!(report.checks.len(), 5, "cinco comprobaciones");
+        assert_eq!(report.checks.len(), 6, "seis comprobaciones");
         assert!(
             report.is_failure(),
             "el canal unmanaged no exime de receipt/PATH en el veredicto integral"
@@ -889,6 +881,7 @@ mod tests {
                         .map(|pin| pin.name.to_string())
                         .collect(),
                     missing: Vec::new(),
+                    corrupt: Vec::new(),
                     size_bytes: 0,
                 },
             },
@@ -938,24 +931,10 @@ mod tests {
     #[test]
     fn doctor_reports_models_of_the_root_it_describes() {
         let (_scratch, env) = env("models-root");
-        // El layout es el de la caché HF: `models--<org>--<repo>/snapshots/<rev>`.
-        // La revisión pinneada se toma de `MODEL_REVISIONS` en vez de fijarla a
-        // mano, para que un bump de pin no pueda volver obsoleta la prueba.
-        let (repo, revision) = avi_shared::paths::MODEL_REVISIONS
-            .iter()
-            .find(|pin| pin.name == avi_shared::paths::CLONING_MODEL)
-            .map(|pin| (pin.repo, pin.revision))
-            .expect("el modelo de clonación está pinneado");
-        let snapshot = env
-            .roots
-            .models_dir
-            .join(format!("models--{}", repo.replace('/', "--")))
-            .join("snapshots")
-            .join(revision);
         // El snapshot se escribe con el contrato completo del pin: solo con el peso
         // del modelo no acreditaría provisión, porque el contrato incluye también
         // el codificador de habla.
-        write_pinned_snapshot(&snapshot, avi_shared::paths::CLONING_MODEL);
+        write_pinned_snapshot(&env.roots.models_dir, avi_shared::paths::CLONING_MODEL);
 
         let report = report(&env, &env.roots.program_dir.join(exe_name()), "0.24.0");
 
@@ -968,38 +947,27 @@ mod tests {
         );
     }
 
-    /// Escribe en la raíz del sandbox los snapshots pinneados de todos los modelos
-    /// con los archivos que el producto exige.
-    /// Escribe en `snapshot` los ficheros que el contrato del pin `name` exige:
-    /// los patrones de `MODEL_FILE_PATTERNS` cuando el pin los declara —que es lo
-    /// que `is_provisioned` comprueba— y el peso del modelo cuando no.
-    fn write_pinned_snapshot(snapshot: &std::path::Path, name: &str) {
-        if name == avi_shared::paths::DPDFNET_MODEL {
-            let path = snapshot.join(avi_shared::paths::DPDFNET_MODEL_FILE);
-            write_file(&path, "fixture DPDFNet");
-            return;
-        }
-        if let Some((_, patterns)) = avi_shared::paths::MODEL_FILE_PATTERNS
+    /// Siembra en la raíz de modelos `models_dir` los ficheros que el contrato
+    /// del pin `name` exige, con la estructura real de la caché HF (blob más
+    /// fichero del snapshot).
+    fn write_pinned_snapshot(models_dir: &std::path::Path, name: &str) {
+        let pin = avi_shared::paths::MODEL_REVISIONS
             .iter()
-            .find(|(pattern_name, _)| *pattern_name == name)
-        {
-            for pattern in *patterns {
-                write_file(&snapshot.join(pattern), "artefacto");
-            }
-        } else {
-            write_file(&snapshot.join("model.safetensors"), "pesos");
+            .find(|pin| pin.name == name)
+            .expect("el modelo está pinneado");
+        for file in pin.files {
+            avi_store::test_support::seed_model_file(
+                models_dir,
+                name,
+                file,
+                format!("fixture {name} {file}").as_bytes(),
+            );
         }
     }
 
     fn set_all_models(env: &Env) {
         for pin in avi_shared::paths::MODEL_REVISIONS {
-            let snapshot = env
-                .roots
-                .models_dir
-                .join(format!("models--{}", pin.repo.replace('/', "--")))
-                .join("snapshots")
-                .join(pin.revision);
-            write_pinned_snapshot(&snapshot, pin.name);
+            write_pinned_snapshot(&env.roots.models_dir, pin.name);
         }
     }
 
@@ -1056,28 +1024,31 @@ mod tests {
             .contains(&avi_shared::paths::CLONING_MODEL.to_string()));
     }
 
-    /// Un error de verificación del artefacto fijado impide declarar el modelo provisionado.
+    /// Un modelo presente cuyo contenido no coincide con su blob se informa como
+    /// corrupto —ni provisionado ni ausente— y la comprobación `models_intact`
+    /// falla; `models_provisioned` sigue evaluando solo los ausentes.
     #[test]
-    fn model_check_rejects_bad_pinned_artifact() {
+    fn corrupt_model_is_reported_apart_from_missing() {
         let (_scratch, env) = env("bad-pinned-model");
+        set_all_models(&env);
         let store = avi_store::ModelStore::at(env.roots.effective_models_dir().to_path_buf());
-        let pin = avi_shared::paths::MODEL_REVISIONS
-            .iter()
-            .find(|pin| pin.name == avi_shared::paths::DPDFNET_MODEL)
-            .unwrap();
         let snapshot = store
-            .model_snapshot_status(pin.name)
+            .model_snapshot_status(avi_shared::paths::DPDFNET_MODEL)
             .unwrap()
-            .expect("snapshot con artefacto inválido");
+            .expect("snapshot sembrado");
         write_file(
             &snapshot.join(avi_shared::paths::DPDFNET_MODEL_FILE),
             "corrupto",
         );
 
-        let models = models_with(&env.roots, &store, |_, name| store.verify_artifact(name));
+        let report = report(&env, &env.roots.program_dir.join(exe_name()), "0.24.0");
 
-        assert!(models.missing.contains(&pin.name.to_string()));
-        assert!(!models.provisioned.contains(&pin.name.to_string()));
+        let name = avi_shared::paths::DPDFNET_MODEL.to_string();
+        assert_eq!(report.models.corrupt, vec![name.clone()]);
+        assert!(!report.models.missing.contains(&name));
+        assert!(!report.models.provisioned.contains(&name));
+        assert!(report.failed.iter().any(|c| c == "models_intact"));
+        assert!(!report.failed.iter().any(|c| c == "models_provisioned"));
     }
 
     /// Sin nada en la raíz que describe el reporte, la fila de modelos dice que

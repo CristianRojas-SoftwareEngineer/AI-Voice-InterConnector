@@ -112,7 +112,7 @@ Sin daemon activo (o con `--no-daemon`), la traducción corre en el propio
 proceso CLI:
 
 - `ModelStore::is_provisioned("opus-mt-<par>")` (`crates/avi-store`) exige
-  que cada fichero de `MODEL_FILE_PATTERNS` del snapshot esté presente y pese
+  que cada fichero del pin del snapshot esté presente y pese
   más de 0 bytes (`config.json`, `model.bin`, `shared_vocabulary.json`,
   `source.spm`, `target.spm`). El motor lee el modelo directo del snapshot
   (`ModelStore::new().model_dir("opus-mt-<par>")`).

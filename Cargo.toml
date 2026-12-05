@@ -43,7 +43,7 @@ avi-translation = { path = "crates/avi-translation" }
 # distribuido no contiene el punto de inyección de fallo.
 avi-lifecycle = { path = "crates/avi-lifecycle" }
 avi-shared = { path = "crates/avi-shared" }
-# Núcleo de presentación en terminal: arranque de consola en UTF-8 compartido
+# Núcleo de presentación en terminal: arranque de consola (secuencias ANSI) compartido
 # con `xtask` (`avi_term::line::init_console`), color, formatos y etapas.
 avi-term = { path = "crates/avi-term" }
 # Limpieza de ruido DPDFNet para archivos de audio y vídeo. Opt-in: el
@@ -87,6 +87,9 @@ avi-audio = { path = "crates/avi-audio", features = ["test-support"] }
 # Solo para los tests: expone la guarda que serializa las pruebas que comparten
 # el registro de ejecución.
 avi-term = { path = "crates/avi-term", features = ["test-support"] }
+# Solo para los tests: expone el sembrador de ficheros de modelo con la
+# estructura real de la caché HF.
+avi-store = { path = "crates/avi-store", features = ["test-support"] }
 # Solo para los tests: habilita el feature `faults` del motor, de modo que
 # `cargo test --all` disponga del punto de inyección de fallo sin que
 # `cargo build --release` lo lleve.

@@ -7,10 +7,10 @@
 //! Estado global de la salida de la consola y líneas de contexto, aviso y
 //! error.
 //!
-//! En Windows, el arranque fija la página de códigos de entrada y salida a
-//! UTF-8 para que los mensajes con tildes se vean bien en la PowerShell tal
-//! como viene configurada, y activa las secuencias ANSI. Best-effort y
-//! silencioso: sin consola no hace nada y fuera de Windows es un no-op.
+//! En Windows, la biblioteca estándar escribe y lee la consola en UTF-16, así
+//! que los mensajes con tildes se ven bien sin tocar la página de códigos; el
+//! arranque solo activa las secuencias ANSI. Best-effort y silencioso: sin
+//! consola no hace nada y fuera de Windows es un no-op.
 //!
 //! Lo último que el indicador de progreso deja en stderr en una terminal es una
 //! superficie abierta (`OpenSurface`): una fila de fase sin salto final que
@@ -592,20 +592,11 @@ pub fn detail(text: &str) {
     write_err(&format!("{}\n", paint(Stream::Stderr, Tone::Dim, text)));
 }
 
-/// Fija la consola heredada a UTF-8 y activa las secuencias ANSI de stdout y
-/// stderr. Llamar lo primero al arrancar, antes de cualquier salida.
+/// Activa las secuencias ANSI de stdout y stderr. No toca la página de códigos:
+/// la biblioteca estándar escribe y lee la consola en UTF-16, así que las tildes
+/// salen bien sin cambiarla y la consola no queda alterada al salir. Llamar lo
+/// primero al arrancar, antes de cualquier salida.
 pub fn init_console() {
-    #[cfg(windows)]
-    {
-        use windows_sys::Win32::Globalization::CP_UTF8;
-        use windows_sys::Win32::System::Console::{SetConsoleCP, SetConsoleOutputCP};
-        // SAFETY: fijaciones de la página de códigos del proceso, sin
-        // punteros; sin consola fallan sin efecto.
-        unsafe {
-            SetConsoleOutputCP(CP_UTF8);
-            SetConsoleCP(CP_UTF8);
-        }
-    }
     crate::style::vt_enabled(Stream::Stdout);
     crate::style::vt_enabled(Stream::Stderr);
 }

@@ -61,7 +61,7 @@ use avi_lifecycle::install::{self, ModelsState};
 use avi_lifecycle::receipt::{self, InstallReceipt, PathIntegration};
 use avi_lifecycle::setup;
 use avi_lifecycle::uninstall;
-use avi_shared::paths::{MODEL_FILE_PATTERNS, MODEL_REVISIONS};
+use avi_shared::paths::MODEL_REVISIONS;
 use avi_store::ModelStore;
 use inert::Inert;
 use registered::Now;
@@ -175,22 +175,8 @@ fn run_category(sandbox: &Sandbox, runtime: &tokio::runtime::Runtime, options: c
 /// por presencia y tamaño de esos archivos.
 fn provision_selection(sandbox: &Sandbox) {
     for pin in MODEL_REVISIONS {
-        let snapshot = sandbox
-            .models_dir
-            .join(repo::repo_dir(pin.repo))
-            .join("snapshots")
-            .join(pin.revision);
-        match MODEL_FILE_PATTERNS.iter().find(|(n, _)| *n == pin.name) {
-            Some((_, patterns)) => {
-                for pattern in *patterns {
-                    support::write(&snapshot.join(pattern), "pesos");
-                }
-            }
-            // Sin patrones: basta un archivo con contenido, que es lo que
-            // `is_provisioned` comprueba para los repos no acotados.
-            None => {
-                support::write(&snapshot.join("model.safetensors"), "pesos");
-            }
+        for file in pin.files {
+            avi_store::test_support::seed_model_file(&sandbox.models_dir, pin.name, file, b"pesos");
         }
     }
 }

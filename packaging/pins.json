@@ -28,5 +28,21 @@
   "pester": "5.8.0",
   "nextest": "0.9.148",
   "llvm_cov": "0.9.2",
-  "windows_image": "2026.10.1"
+  "windows_image": "2026.10.1",
+  "rustup": "1.29.3",
+  "ci_tool_sha256": {
+    "https://github.com/mozilla/sccache/releases/download/v0.8.2/sccache-v0.8.2-x86_64-unknown-linux-musl.tar.gz": "ecda4ddc89a49f1ec6f35bdce5ecbf6f205b399a680d11119d4ce9f6d962104e",
+    "https://github.com/mozilla/sccache/releases/download/v0.8.2/sccache-v0.8.2-aarch64-unknown-linux-musl.tar.gz": "d4b6c04edf7ed687a50be0d3d899dca01bc3037dcf99f16bc46a7b9a76f78db9",
+    "https://github.com/mozilla/sccache/releases/download/v0.8.2/sccache-v0.8.2-aarch64-apple-darwin.tar.gz": "32604da614ce679623a8de0d38eab91b87431d59f3344c5523c82e1b6e85ffc4",
+    "https://github.com/mozilla/sccache/releases/download/v0.8.2/sccache-v0.8.2-x86_64-pc-windows-msvc.tar.gz": "de5e9f66bb8a6bbdf0e28cb8a086a8d12699af796bf70bcd9dc40d80715bf9b8",
+    "https://github.com/ninja-build/ninja/releases/download/v1.13.2/ninja-win.zip": "07fc8261b42b20e71d1720b39068c2e14ffcee6396b76fb7a795fb460b78dc65",
+    "https://github.com/PowerShell/PowerShell/releases/download/v7.6.6/PowerShell-7.6.6-win-x64.zip": "02fe458be20493fbdf43f61ea20610b811ee6c738ab1676c61b9cfcd1a33c860",
+    "https://github.com/nextest-rs/nextest/releases/download/cargo-nextest-0.9.148/cargo-nextest-0.9.148-universal-apple-darwin.tar.gz": "6c23b7fb4ca82c571fc8dfedbab45bfa773d45918f933170c85d21cd7f4b852b",
+    "https://static.rust-lang.org/rustup/archive/1.29.3/x86_64-unknown-linux-gnu/rustup-init": "b1c8cb14e30889e7e2999e6b69e62d9e9b9ffc0f4df8180564d306d9680e6c55",
+    "https://static.rust-lang.org/rustup/archive/1.29.3/aarch64-unknown-linux-gnu/rustup-init": "9f608c142e0e38a78957d0661ba1dfaf0b6fb37184cfaa4b9a0aa57af6184282",
+    "https://static.rust-lang.org/rustup/archive/1.29.3/aarch64-apple-darwin/rustup-init": "63752a1919a3a4793173ec70f8f212621a7ce38ba6a246095984482f4de20f9f",
+    "https://static.rust-lang.org/rustup/archive/1.29.3/x86_64-pc-windows-msvc/rustup-init.exe": "38027d51d69a5d05493627a0634dbea52d6cd793c8f072d2373d3f4163eec7db"
+  },
+  "bats_commit": "eb7f42f8d608ac693d7a4b67474f6714ea68cfc5",
+  "gh_keyring_fingerprint": "7F38BBB59D064DBCB3D84D725612B36462313325"
 }

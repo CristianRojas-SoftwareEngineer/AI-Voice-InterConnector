@@ -40,7 +40,7 @@ use avi_term::download::{DownloadModel, DownloadSample};
 use avi_term::progress::PhaseProgress;
 use avi_term::report::{PhaseSpec, Pipeline};
 use avi_term::stage;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -246,8 +246,8 @@ fn live_snapshot_name(snapshots: &Path, revision: &str) -> Option<String> {
 /// - `model_unavailable` cuando Hugging Face rechaza el modelo fijado (401, 403
 ///   o 404): el repositorio, la revisión o el archivo no existe o dejó de ser
 ///   público, y reintentar no lo resuelve.
-/// - `checksum_mismatch` cuando el contenido descargado no coincide con el hash
-///   fijado.
+/// - `checksum_mismatch` cuando el contenido descargado no coincide con el
+///   nombre de su blob en la caché.
 /// - `io_error` cuando el fallo es del disco local.
 /// - `network_error` para el transporte o el servidor: reintentar con `setup`
 ///   puede resolverlo.
@@ -274,8 +274,8 @@ pub fn retry_advice(cause_reason: &str) -> &'static str {
              Face y hace falta una versión que vuelva a fijarlo"
         }
         "checksum_mismatch" => {
-            "reintentar no lo resuelve: el archivo descargado no coincide con el hash fijado \
-             y hace falta revisar el pin o la caché"
+            "reintentar no lo resuelve: el archivo descargado no coincide con el hash del Hub \
+             y hace falta repetirlo con `setup --force-update` o revisar el pin"
         }
         _ => "puedes reintentarlo con `ai-voice-interconnector setup`",
     }
@@ -329,6 +329,126 @@ pub struct Provisioned {
 pub enum ProvisionError {
     /// Falló la descarga de `name`.
     Download { name: String, cause: anyhow::Error },
+    /// El volumen de modelos no tiene espacio para lo pendiente: se rechaza antes
+    /// de transferir nada. `needed` es una cota inferior de lo que ocupará.
+    InsufficientSpace {
+        volume: PathBuf,
+        needed: u64,
+        available: u64,
+    },
+    /// No se pudo resolver la raíz de modelos ni medir su espacio libre.
+    SpaceCheck { cause: anyhow::Error },
+}
+
+impl std::fmt::Display for ProvisionError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Download { name, cause } => write!(f, "{name}: {cause}"),
+            Self::InsufficientSpace {
+                volume,
+                needed,
+                available,
+            } => write!(
+                f,
+                "no hay espacio suficiente en el volumen de modelos '{}': hacen falta {} y \
+                 hay {} libres; libera espacio y repite la operación",
+                volume.display(),
+                avi_term::fmt::bytes(*needed),
+                avi_term::fmt::bytes(*available)
+            ),
+            Self::SpaceCheck { cause } => write!(
+                f,
+                "no se pudo comprobar el espacio libre del volumen de modelos: {cause}"
+            ),
+        }
+    }
+}
+
+/// Bytes libres para el usuario en el volumen que contiene `path`: el del
+/// ancestro existente más cercano, porque la raíz de modelos puede no existir
+/// todavía.
+#[cfg(unix)]
+fn free_bytes(path: &Path) -> std::io::Result<u64> {
+    use std::os::unix::ffi::OsStrExt;
+    let probe = nearest_existing(path);
+    let c_path = std::ffi::CString::new(probe.as_os_str().as_bytes())
+        .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidInput, e))?;
+    // SAFETY: `statvfs` es una estructura de enteros para la que cero es un valor
+    // válido, y `c_path` es una cadena C terminada en nulo que vive toda la llamada.
+    let mut stat: libc::statvfs = unsafe { std::mem::zeroed() };
+    if unsafe { libc::statvfs(c_path.as_ptr(), &mut stat) } != 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    Ok((stat.f_bavail as u64).saturating_mul(stat.f_frsize as u64))
+}
+
+/// Bytes libres para el usuario en el volumen que contiene `path`: el del
+/// ancestro existente más cercano, porque la raíz de modelos puede no existir
+/// todavía.
+#[cfg(windows)]
+fn free_bytes(path: &Path) -> std::io::Result<u64> {
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::Storage::FileSystem::GetDiskFreeSpaceExW;
+    let probe = nearest_existing(path);
+    let wide: Vec<u16> = probe.as_os_str().encode_wide().chain(Some(0)).collect();
+    let mut available = 0u64;
+    // SAFETY: `wide` es una cadena ancha terminada en nulo que vive toda la
+    // llamada y `available` es un destino válido; los otros dos son opcionales.
+    let ok = unsafe {
+        GetDiskFreeSpaceExW(
+            wide.as_ptr(),
+            &mut available,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+        )
+    };
+    if ok == 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    Ok(available)
+}
+
+/// El ancestro más cercano de `path` que existe (o `path` si ya existe).
+fn nearest_existing(path: &Path) -> &Path {
+    path.ancestors()
+        .find(|ancestor| ancestor.exists())
+        .unwrap_or(path)
+}
+
+/// Cota inferior de lo que ocupará la provisión de `pending`: la suma de los
+/// tamaños fijados de los modelos que no están presentes y, con `force`, además
+/// el mayor fichero presente de la selección, porque cada fichero se reescribe
+/// aparte y convive con su copia previa hasta renombrarse. No incluye el
+/// sobrecoste temporal de `xet`.
+fn required_bytes(store: &avi_store::ModelStore, pending: &[&str], force: bool) -> u64 {
+    let mut needed = 0u64;
+    let mut largest_present = 0u64;
+    for name in pending {
+        let Some(pin) = avi_shared::paths::MODEL_REVISIONS
+            .iter()
+            .find(|pin| pin.name == *name)
+        else {
+            continue;
+        };
+        if !store.is_provisioned(name) {
+            needed += pin.approx_bytes;
+        } else if force {
+            if let Some(snapshot) = store.model_snapshot_path(name) {
+                for file in pin.files {
+                    if let Ok(metadata) = std::fs::metadata(snapshot.join(file)) {
+                        largest_present = largest_present.max(metadata.len());
+                    }
+                }
+            }
+        }
+    }
+    needed + largest_present
+}
+
+/// Bytes que faltan para que quepa lo necesario; 0 si cabe. Lo disponible igual a
+/// lo necesario cabe: la cota es inferior y solo rechaza lo que fallaría igual.
+fn space_shortfall(needed: u64, available: u64) -> u64 {
+    needed.saturating_sub(available)
 }
 
 /// Provisión compartida por `setup` y `self install`: descarga la selección no
@@ -363,6 +483,22 @@ pub async fn provision(
     };
     if pending.is_empty() {
         return Ok(out);
+    }
+
+    // Antes de transferir nada: lo que no cabe fallaría a mitad de la descarga.
+    let volume = crate::models_cache_dir().map_err(|error| ProvisionError::SpaceCheck {
+        cause: anyhow::Error::from(error),
+    })?;
+    let needed = required_bytes(store, &pending, force);
+    let available = free_bytes(&volume).map_err(|error| ProvisionError::SpaceCheck {
+        cause: anyhow::Error::from(error),
+    })?;
+    if space_shortfall(needed, available) > 0 {
+        return Err(ProvisionError::InsufficientSpace {
+            volume,
+            needed,
+            available,
+        });
     }
 
     let models: Vec<DownloadModel<'_>> = pending
@@ -620,6 +756,12 @@ pub async fn run(
             progress.fail();
             return Err(anyhow::Error::from(map_download_failure(&name, &cause)));
         }
+        Err(error) => {
+            progress.fail();
+            return Err(anyhow::Error::from(LifecycleError::io_error(
+                error.to_string(),
+            )));
+        }
     };
     outcome.provisioned = provisioned.provisioned;
     outcome.downloaded = provisioned.downloaded.len();
@@ -777,7 +919,7 @@ fn confirm_plan(plan: &Pending, options: &Options) -> anyhow::Result<Option<crat
 pub(crate) mod tests {
     use super::*;
     use crate::test_support::{scratch, write_file, ENV_LOCK};
-    use avi_shared::paths::{CLONING_MODEL, MODEL_FILE_PATTERNS, MODEL_REVISIONS};
+    use avi_shared::paths::{CLONING_MODEL, MODEL_REVISIONS};
     use std::path::PathBuf;
     use std::sync::MutexGuard;
 
@@ -1114,26 +1256,97 @@ pub(crate) mod tests {
 
     /// Crea un snapshot falso del repo `repo` en la revisión fijada.
     ///
-    /// Lleva `config.json` y **todos** los ficheros que declara cualquier entrada de
-    /// `MODEL_FILE_PATTERNS`, de modo que el snapshot satisface el contrato del repo
-    /// que se simule. No crea artefactos que ningún pin declare
-    /// —`pytorch_model.bin`, por ejemplo—.
+    /// Lleva los ficheros que declara el pin de ese repo, con la estructura real
+    /// de la caché HF (blob más fichero del snapshot), de modo que el snapshot
+    /// satisface el contrato del repo y supera la verificación de integridad.
     pub(crate) fn fake_snapshot(repo: &str, revision: &str) -> PathBuf {
-        let dir = crate::models_cache_dir()
-            .unwrap()
-            .join(format!("models--{repo}"))
-            .join("snapshots")
-            .join(revision);
-        write_file(&dir.join("config.json"), "{}");
-        write_file(&dir.join("model.txt"), "pesos");
-        // Se crean los patrones de todos los modelos aunque cada uno solo aplique a su
-        // repo: las pruebas crean snapshots de un repo cada vez.
-        for (_, patterns) in MODEL_FILE_PATTERNS {
-            for pattern in *patterns {
-                write_file(&dir.join(pattern), "artefacto");
-            }
+        let pin = MODEL_REVISIONS
+            .iter()
+            .find(|pin| pin.repo.replace('/', "--") == repo)
+            .expect("el repo simulado tiene pin");
+        let root = crate::models_cache_dir().unwrap();
+        for file in pin.files {
+            avi_store::test_support::seed_model_file(
+                &root,
+                pin.name,
+                file,
+                format!("fixture {} {file}", pin.name).as_bytes(),
+            );
         }
-        dir
+        root.join(format!("models--{repo}"))
+            .join("snapshots")
+            .join(revision)
+    }
+
+    /// Lo disponible por debajo de lo necesario se rechaza; igual a lo necesario,
+    /// no: la cota es inferior y solo descarta lo que fallaría de todos modos.
+    #[test]
+    fn space_shortfall_rejects_only_what_does_not_fit() {
+        assert_eq!(space_shortfall(100, 99), 1);
+        assert_eq!(space_shortfall(100, 100), 0);
+        assert_eq!(space_shortfall(100, 101), 0);
+    }
+
+    /// Lo necesario suma los tamaños fijados de lo ausente y, solo con `force`,
+    /// el mayor fichero presente de la selección.
+    #[test]
+    fn required_bytes_counts_missing_models_and_the_largest_present_file_on_force() {
+        let (_guard, _root) = cache_relocated("setup-required-bytes");
+        let store = avi_store::ModelStore::new().unwrap();
+        let seeded = MODEL_REVISIONS
+            .iter()
+            .find(|pin| pin.name == "opus-mt-es-en")
+            .unwrap();
+        fake_snapshot(&seeded.repo.replace('/', "--"), seeded.revision);
+        let pending = selection();
+        let absent: u64 = MODEL_REVISIONS
+            .iter()
+            .filter(|pin| pin.name != seeded.name)
+            .map(|pin| pin.approx_bytes)
+            .sum();
+        let largest = seeded
+            .files
+            .iter()
+            .map(|file| format!("fixture {} {file}", seeded.name).len() as u64)
+            .max()
+            .unwrap();
+
+        assert_eq!(required_bytes(&store, &pending, false), absent);
+        assert_eq!(
+            required_bytes(&store, &pending, true),
+            absent + largest,
+            "con `force` se suma el mayor fichero presente"
+        );
+    }
+
+    /// El espacio libre de un directorio existente es positivo, y el de una ruta
+    /// que aún no existe se mide en el volumen de su ancestro existente.
+    #[test]
+    fn free_bytes_measures_the_nearest_existing_ancestor() {
+        let dir = scratch("setup-free-bytes");
+        assert!(free_bytes(&dir).unwrap() > 0);
+        assert!(free_bytes(&dir.join("aun").join("no-existe")).unwrap() > 0);
+    }
+
+    /// El rechazo nombra el volumen y las dos cifras, y pide liberar espacio.
+    #[test]
+    fn insufficient_space_message_names_the_volume_and_both_figures() {
+        let message = ProvisionError::InsufficientSpace {
+            volume: PathBuf::from("/datos/modelos"),
+            needed: 3_000_000_000,
+            available: 1_000_000_000,
+        }
+        .to_string();
+        assert!(message.contains("/datos/modelos"), "{message}");
+        assert!(
+            message.contains(&avi_term::fmt::bytes(3_000_000_000)),
+            "{message}"
+        );
+        assert!(
+            message.contains(&avi_term::fmt::bytes(1_000_000_000)),
+            "{message}"
+        );
+        assert!(message.contains("libera espacio"), "{message}");
     }
 
     /// El párrafo de apertura anuncia el número de modelos de la selección y la

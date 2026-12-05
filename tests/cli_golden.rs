@@ -1404,30 +1404,16 @@ fn require_ct2() {
 }
 
 /// Siembra en `models_root` un snapshot por cada modelo de `names`, en la
-/// revisión fijada del pin real. Cada snapshot lleva los archivos de
-/// `MODEL_FILE_PATTERNS` del modelo, o un `config.json` si no declara patrones,
-/// de modo que `is_provisioned` los da por provisionados sin descargar nada.
+/// revisión fijada del pin real. Cada snapshot lleva los ficheros del pin con la
+/// estructura real de la caché HF, de modo que `is_provisioned` y la
+/// verificación de integridad los dan por buenos sin descargar nada.
 fn seed_pinned_models(models_root: &std::path::Path, names: &[&str]) {
     for pin in avi_shared::paths::MODEL_REVISIONS
         .iter()
         .filter(|pin| names.contains(&pin.name))
     {
-        let snapshot = models_root
-            .join(format!("models--{}", pin.repo.replace('/', "--")))
-            .join("snapshots")
-            .join(pin.revision);
-        std::fs::create_dir_all(&snapshot).expect("crear snapshot sembrado");
-        let files: Vec<&str> = avi_shared::paths::MODEL_FILE_PATTERNS
-            .iter()
-            .find(|(name, _)| *name == pin.name)
-            .map(|(_, patterns)| patterns.to_vec())
-            .unwrap_or_else(|| vec!["config.json"]);
-        for file in files {
-            let path = snapshot.join(file);
-            if let Some(parent) = path.parent() {
-                std::fs::create_dir_all(parent).expect("crear subdirectorio del pin");
-            }
-            std::fs::write(path, b"marker").expect("sembrar fichero");
+        for file in pin.files {
+            avi_store::test_support::seed_model_file(models_root, pin.name, file, b"marker");
         }
     }
 }
@@ -1507,22 +1493,12 @@ fn model_pins_match_fixture() {
     let models: Vec<Value> = avi_shared::paths::MODEL_REVISIONS
         .iter()
         .map(|pin| {
-            let files = avi_shared::paths::MODEL_FILE_PATTERNS
-                .iter()
-                .find(|(name, _)| *name == pin.name)
-                .map(|(_, files)| *files)
-                .unwrap_or_else(|| {
-                    panic!(
-                        "el pin {} no tiene entrada en MODEL_FILE_PATTERNS",
-                        pin.name
-                    )
-                });
             serde_json::json!({
                 "name": pin.name,
                 "repo": pin.repo,
                 "revision": pin.revision,
                 "approx_bytes": pin.approx_bytes,
-                "files": files,
+                "files": pin.files,
             })
         })
         .collect();
@@ -3458,6 +3434,7 @@ fn doctor_json_emits_exactly_one_object_even_on_failure() {
             "shared_root",
             "provisioned",
             "missing",
+            "corrupt",
             "size_bytes"
         ]),
         "claves de `models`: {value}"
@@ -3492,6 +3469,58 @@ fn doctor_json_emits_exactly_one_object_even_on_failure() {
         code, 1,
         "unmanaged no convierte doctor en gate parcial: {value}"
     );
+}
+
+/// Con los modelos íntegros `doctor` no marca `models_intact`; al alterar el
+/// contenido de uno, sale en `models.corrupt` y `failed`, no en `missing`, y la
+/// solución del veredicto orienta a `setup --force-update`.
+#[test]
+fn doctor_reports_corrupt_models_and_hints_force_update() {
+    let (sandbox, envs) = sandbox_unique_state("doctorcorrupt");
+    let envs: Vec<(&str, &str)> = envs.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
+    let models_root = sandbox
+        .path()
+        .join("cache")
+        .join(avi_shared::paths::MODELS_SUBDIR);
+    let names: Vec<&str> = avi_shared::paths::MODEL_REVISIONS
+        .iter()
+        .map(|pin| pin.name)
+        .collect();
+    seed_pinned_models(&models_root, &names);
+
+    let (_, value) = run_json_env(&["--json", "doctor"], &envs);
+    let failed = value["failed"].as_array().cloned().unwrap_or_default();
+    assert!(
+        !failed
+            .iter()
+            .any(|f| f == "models_intact" || f == "models_provisioned"),
+        "con los modelos íntegros no fallan sus comprobaciones: {failed:?}"
+    );
+    assert_eq!(value["models"]["corrupt"], serde_json::json!([]));
+
+    let pin = &avi_shared::paths::MODEL_REVISIONS[0];
+    let file = models_root
+        .join(format!("models--{}", pin.repo.replace('/', "--")))
+        .join("snapshots")
+        .join(pin.revision)
+        .join(pin.files[0]);
+    std::fs::write(&file, b"alterado").expect("alterar el fichero del modelo");
+
+    let (_, value) = run_json_env(&["--json", "doctor"], &envs);
+    assert_eq!(value["models"]["corrupt"], serde_json::json!([pin.name]));
+    assert!(!value["models"]["missing"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|m| m == pin.name));
+    assert!(value["failed"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|f| f == "models_intact"));
+    let (_, out, err) = run_text_env(&["doctor"], &envs);
+    assert!(out.contains("✗ Modelos íntegros: corruptos:"), "{out:?}");
+    assert!(err.contains("setup --force-update"), "{err:?}");
 }
 
 /// `doctor --repair` recoge los restos y `pending_artifacts` sale de `failed`.

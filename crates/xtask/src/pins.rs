@@ -20,6 +20,15 @@
 //! del paquete NuGet que verifica `xtask package`, y ningún paso de la CI lo
 //! interpola.
 //!
+//! La cadena de suministro de la CI también se fija aquí: `rustup` es la versión
+//! del `rustup-init` que descargan los jobs (con su parámetro espejo);
+//! `ci_tool_sha256` guarda el SHA-256 de cada herramienta descargada, indexado por
+//! su URL exacta, y la puerta deriva de las versiones el conjunto exacto de URL y
+//! falla ante un hash ausente, sobrante o mal formado; `bats_commit` y
+//! `gh_keyring_fingerprint` (40 hexadecimales) fijan el commit de bats y la llave
+//! de `gh`. Ninguno de los tres últimos es una versión, así que no tienen
+//! parámetro.
+//!
 //! La misma puerta compara los literales de la CI que espejan valores del
 //! código: la limpieza anterior a guardar `target/` debe cubrir todos los
 //! prefijos de prueba declarados en `avi-shared`, además de los temporales por
@@ -95,9 +104,10 @@ pub(crate) fn run(check: bool, sync: bool, root: Option<&Path>) -> Result<()> {
     Ok(())
 }
 
-/// Las diez claves con su valor, en el orden del manifiesto.
-fn all_pins(pins: &Pins) -> [(&'static str, &String); 10] {
+/// Las once claves con su valor, en el orden del manifiesto.
+fn all_pins(pins: &Pins) -> [(&'static str, &String); 11] {
     [
+        ("rustup", &pins.rustup),
         ("rust", &pins.rust),
         ("ort", &pins.ort),
         ("sccache", &pins.sccache),
@@ -225,6 +235,100 @@ fn check_text(pins: &Pins, cfg: &str, toolchain: &str) -> Vec<String> {
     errors.extend(cache_cleanup_errors(cfg));
     errors.extend(windows_executor_errors(cfg));
     errors.extend(engine_pin_errors(pins));
+    errors.extend(ci_tool_errors(pins));
+    errors
+}
+
+/// URL exactas de descarga de las herramientas de la CI, derivadas de las
+/// versiones fijadas. Son las claves que `ci_tool_sha256` debe tener, ni más ni
+/// menos: los pasos de la CI buscan el hash por la URL que descargan.
+fn ci_tool_urls(pins: &Pins) -> Vec<String> {
+    let mut urls = Vec::new();
+    let sccache = &pins.sccache;
+    for triple in [
+        "x86_64-unknown-linux-musl",
+        "aarch64-unknown-linux-musl",
+        "aarch64-apple-darwin",
+        "x86_64-pc-windows-msvc",
+    ] {
+        urls.push(format!(
+            "https://github.com/mozilla/sccache/releases/download/v{sccache}/sccache-v{sccache}-{triple}.tar.gz"
+        ));
+    }
+    urls.push(format!(
+        "https://github.com/ninja-build/ninja/releases/download/v{}/ninja-win.zip",
+        pins.ninja
+    ));
+    urls.push(format!(
+        "https://github.com/PowerShell/PowerShell/releases/download/v{0}/PowerShell-{0}-win-x64.zip",
+        pins.pwsh
+    ));
+    urls.push(format!(
+        "https://github.com/nextest-rs/nextest/releases/download/cargo-nextest-{0}/cargo-nextest-{0}-universal-apple-darwin.tar.gz",
+        pins.nextest
+    ));
+    for (triple, file) in [
+        ("x86_64-unknown-linux-gnu", "rustup-init"),
+        ("aarch64-unknown-linux-gnu", "rustup-init"),
+        ("aarch64-apple-darwin", "rustup-init"),
+        ("x86_64-pc-windows-msvc", "rustup-init.exe"),
+    ] {
+        urls.push(format!(
+            "https://static.rust-lang.org/rustup/archive/{}/{triple}/{file}",
+            pins.rustup
+        ));
+    }
+    urls
+}
+
+/// Errores de los pines de la cadena de suministro de la CI: un hash ausente,
+/// sobrante o mal formado para las URL derivadas de las versiones, y un commit de
+/// bats o una huella de la llave de `gh` que no son 40 hexadecimales (la huella,
+/// en mayúsculas).
+fn ci_tool_errors(pins: &Pins) -> Vec<String> {
+    let mut errors = Vec::new();
+    let expected = ci_tool_urls(pins);
+    for url in &expected {
+        match pins.ci_tool_sha256.get(url) {
+            Some(hash) if super::package::is_sha256(hash) => {}
+            Some(hash) => errors.push(format!(
+                "ci_tool_sha256[{url}] no son 64 dígitos hexadecimales en minúsculas: {hash:?}"
+            )),
+            None => errors.push(format!(
+                "ci_tool_sha256 no fija el SHA-256 de la descarga {url}"
+            )),
+        }
+    }
+    for url in pins.ci_tool_sha256.keys() {
+        if !expected.contains(url) {
+            errors.push(format!(
+                "ci_tool_sha256 fija una descarga que ninguna versión fijada deriva: {url}"
+            ));
+        }
+    }
+    let is_hex40 = |text: &str, upper: bool| {
+        text.len() == 40
+            && text.bytes().all(|b| {
+                b.is_ascii_digit()
+                    || if upper {
+                        (b'A'..=b'F').contains(&b)
+                    } else {
+                        (b'a'..=b'f').contains(&b)
+                    }
+            })
+    };
+    if !is_hex40(&pins.bats_commit, false) {
+        errors.push(format!(
+            "bats_commit no son 40 dígitos hexadecimales en minúsculas: {:?}",
+            pins.bats_commit
+        ));
+    }
+    if !is_hex40(&pins.gh_keyring_fingerprint, true) {
+        errors.push(format!(
+            "gh_keyring_fingerprint no son 40 dígitos hexadecimales en mayúsculas: {:?}",
+            pins.gh_keyring_fingerprint
+        ));
+    }
     errors
 }
 
@@ -383,7 +487,22 @@ mod tests {
 
     /// Pines de fixture (los reales viven en `packaging/pins.json`).
     fn fixture_pins() -> Pins {
+        let mut pins = fixture_pins_without_ci_hashes();
+        pins.ci_tool_sha256 = ci_tool_urls(&pins)
+            .into_iter()
+            .map(|url| (url, "e".repeat(64)))
+            .collect();
+        pins
+    }
+
+    /// Los pines de fixture sin la tabla de hashes de la CI, que se deriva de
+    /// ellos.
+    fn fixture_pins_without_ci_hashes() -> Pins {
         Pins {
+            rustup: "1.29.3".to_string(),
+            ci_tool_sha256: std::collections::BTreeMap::new(),
+            bats_commit: "c".repeat(40),
+            gh_keyring_fingerprint: "D".repeat(40),
             rust: "1.96.0".to_string(),
             ort: "1.28.0".to_string(),
             ort_nupkg_sha256: String::new(),
@@ -679,6 +798,8 @@ mod tests {
                 "qwen_tts_engine": "1.0.0", "qwen_tts_engine_sha256": engine_fixture_hashes(), "qwen_tts_engine_source_sha256": engine_fixture_source_hash(),
                 "ninja": "1.13.2", "bats": "1.14.0", "pwsh": "7.6.6", "pester": "5.8.0",
                 "nextest": "0.9.148", "llvm_cov": "0.9.2", "windows_image": "2026.10.1",
+                "rustup": "1.29.3", "ci_tool_sha256": fixture_pins().ci_tool_sha256,
+                "bats_commit": "c".repeat(40), "gh_keyring_fingerprint": "D".repeat(40),
             }))
             .unwrap(),
         )
@@ -701,6 +822,8 @@ mod tests {
                 "qwen_tts_engine": "1.0.0", "qwen_tts_engine_sha256": engine_fixture_hashes(), "qwen_tts_engine_source_sha256": engine_fixture_source_hash(),
                 "ninja": "1.13.2", "bats": "1.14.0", "pwsh": "7.6.6", "pester": "5.8.0",
                 "nextest": "0.9.148", "llvm_cov": "0.9.2", "windows_image": "2026.10.1",
+                "rustup": "1.29.3", "ci_tool_sha256": fixture_pins().ci_tool_sha256,
+                "bats_commit": "c".repeat(40), "gh_keyring_fingerprint": "D".repeat(40),
             }))
             .unwrap(),
         )
@@ -723,6 +846,96 @@ mod tests {
                 .any(|e| e.contains("llvm_cov no fija ninguna versión")),
             "{errors:?}"
         );
+    }
+
+    /// El conjunto de URL que la puerta exige es exactamente el que derivan las
+    /// versiones fijadas: once descargas, cada una con su hash.
+    #[test]
+    fn ci_tool_urls_are_derived_from_the_versions() {
+        let urls = ci_tool_urls(&fixture_pins());
+        assert_eq!(urls.len(), 11);
+        assert!(urls.contains(
+            &"https://github.com/ninja-build/ninja/releases/download/v1.13.2/ninja-win.zip"
+                .to_string()
+        ));
+        assert!(urls.contains(
+            &"https://static.rust-lang.org/rustup/archive/1.29.3/x86_64-pc-windows-msvc/rustup-init.exe"
+                .to_string()
+        ));
+    }
+
+    /// Falta el hash de una descarga que una versión fijada exige.
+    #[test]
+    fn ci_tool_missing_hash_is_rejected() {
+        let mut pins = fixture_pins();
+        let url = ci_tool_urls(&pins)[0].clone();
+        pins.ci_tool_sha256.remove(&url);
+        let errors = check_text(&pins, &fixture_config(), &fixture_toolchain());
+        assert!(
+            errors
+                .iter()
+                .any(|e| e.contains(&url) && e.contains("no fija")),
+            "{errors:?}"
+        );
+    }
+
+    /// Una URL que ninguna versión deriva (la de una versión anterior) sobra.
+    #[test]
+    fn ci_tool_extra_hash_is_rejected() {
+        let mut pins = fixture_pins();
+        pins.ci_tool_sha256.insert(
+            "https://github.com/ninja-build/ninja/releases/download/v1.12.0/ninja-win.zip"
+                .to_string(),
+            "e".repeat(64),
+        );
+        let errors = check_text(&pins, &fixture_config(), &fixture_toolchain());
+        assert!(
+            errors
+                .iter()
+                .any(|e| e.contains("v1.12.0") && e.contains("ninguna versión")),
+            "{errors:?}"
+        );
+    }
+
+    /// Un hash que no son 64 hexadecimales en minúsculas se rechaza.
+    #[test]
+    fn ci_tool_malformed_hash_is_rejected() {
+        let mut pins = fixture_pins();
+        let url = ci_tool_urls(&pins)[1].clone();
+        pins.ci_tool_sha256.insert(url.clone(), "ABC".to_string());
+        let errors = check_text(&pins, &fixture_config(), &fixture_toolchain());
+        assert!(
+            errors
+                .iter()
+                .any(|e| e.contains(&url) && e.contains("64 dígitos")),
+            "{errors:?}"
+        );
+    }
+
+    /// El commit de bats y la huella de la llave de `gh` deben ser 40
+    /// hexadecimales (minúsculas y mayúsculas respectivamente).
+    #[test]
+    fn bats_commit_and_gh_fingerprint_must_be_well_formed() {
+        let mut pins = fixture_pins();
+        pins.bats_commit = "v1.14.0".to_string();
+        pins.gh_keyring_fingerprint = "d".repeat(40);
+        let errors = check_text(&pins, &fixture_config(), &fixture_toolchain());
+        assert!(
+            errors.iter().any(|e| e.contains("bats_commit")),
+            "{errors:?}"
+        );
+        assert!(
+            errors.iter().any(|e| e.contains("gh_keyring_fingerprint")),
+            "{errors:?}"
+        );
+    }
+
+    /// El árbol real fija un hash para cada descarga de la CI.
+    #[test]
+    fn real_pins_cover_every_ci_download() {
+        let pins = pins::parse_text(include_str!("../../../packaging/pins.json")).unwrap();
+        let errors = ci_tool_errors(&pins);
+        assert!(errors.is_empty(), "{errors:?}");
     }
 
     /// La salida de `cargo nextest --version` coincide con el pin o la puerta

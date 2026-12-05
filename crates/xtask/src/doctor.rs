@@ -1120,6 +1120,10 @@ mod tests {
     /// Pines de fixture (los reales viven en `packaging/pins.json`).
     fn fixture_pins() -> Pins {
         Pins {
+            rustup: "1.29.3".to_string(),
+            ci_tool_sha256: std::collections::BTreeMap::new(),
+            bats_commit: "c".repeat(40),
+            gh_keyring_fingerprint: "D".repeat(40),
             rust: "1.96.0".to_string(),
             ort: "1.28.0".to_string(),
             ort_nupkg_sha256: "a".repeat(64),

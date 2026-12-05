@@ -257,36 +257,8 @@ impl Sandbox {
             if pin.name == UNSEEDED_PIN {
                 continue;
             }
-            let snapshot = models
-                .join(format!("models--{}", pin.repo.replace('/', "--")))
-                .join("snapshots")
-                .join(pin.revision);
-            match avi_shared::paths::MODEL_FILE_PATTERNS
-                .iter()
-                .find(|(n, _)| *n == pin.name)
-            {
-                Some((_, patterns)) => {
-                    for pattern in *patterns {
-                        let file = snapshot.join(pattern);
-                        if let Some(parent) = file.parent() {
-                            std::fs::create_dir_all(parent).expect("crear subdirectorio del pin");
-                        }
-                        std::fs::write(file, "pesos").expect("escribir el pin");
-                    }
-                }
-                None if pin.name == avi_shared::paths::DPDFNET_MODEL => {
-                    let path = snapshot.join(avi_shared::paths::DPDFNET_MODEL_FILE);
-                    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-                    std::fs::File::create(&path)
-                        .expect("crear fixture disperso DPDFNet")
-                        .set_len(pin.approx_bytes)
-                        .expect("reservar tamaño fijado del fixture");
-                }
-                None => {
-                    std::fs::create_dir_all(&snapshot).expect("crear snapshot del repo");
-                    std::fs::write(snapshot.join("model.safetensors"), "pesos")
-                        .expect("escribir los pesos del snapshot");
-                }
+            for file in pin.files {
+                avi_store::test_support::seed_model_file(&models, pin.name, file, b"pesos");
             }
         }
 

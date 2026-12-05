@@ -22,8 +22,10 @@ serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 chrono = { version = "0.4", features = ["serde"] }
 hound = "3"
-# Verificación del SHA256 fijado para los modelos de un solo artefacto.
+# Verificación de los modelos por el nombre de su blob: sha256 (ficheros LFS) y
+# sha1 de git (el resto).
 sha2 = "0.10"
+sha1 = "0.10"
 # Descargador nativo de modelos HF: layout de caché estándar (la ubicación la fija
 # `models_cache_dir()`) y ETag; no reanuda descargas parciales. rustls evita
 # OpenSSL nativo (compila igual en Windows x64, Linux x64/arm64 y macOS arm64).
@@ -37,6 +39,11 @@ hf-xet = { version = "=1.6.0", default-features = false }
 # sin features, no suma nada a la unión ya compilada (TLS lo aporta `hf-hub`).
 reqwest = { version = "0.13", default-features = false }
 tracing = "0.1"
+
+[features]
+# Sembrador de ficheros de modelo con la estructura real de la caché HF, para
+# las pruebas de otros crates.
+test-support = []
 
 [dev-dependencies]
 # Prueba de integración del layout de caché de hf-hub: comprueba que el puntero

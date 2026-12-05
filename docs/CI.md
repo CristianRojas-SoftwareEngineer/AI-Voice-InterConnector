@@ -18,6 +18,7 @@ Este documento explica **por qué** el pipeline de CircleCI tiene la forma que t
     - [Clave normalizada de `Cargo.lock`](#clave-normalizada-de-cargolock)
     - [Parches vendorizados en la clave de `target/`](#parches-vendorizados-en-la-clave-de-target)
     - [Guardado inmutable frente a rolling](#guardado-inmutable-frente-a-rolling)
+    - [Descargas verificadas](#descargas-verificadas)
     - [Cobertura de `sccache`](#cobertura-de-sccache)
   - [3. Invalidación](#3-invalidación)
     - [Escenarios de invalidación](#escenarios-de-invalidación)
@@ -115,7 +116,7 @@ Un cambio en el código fuente no invalida ninguna caché y siempre se compila; 
 
 El `variant` de la clave (`test`, la de `test-macos`; `shared`, `full`, `xtask`) separa conjuntos de features distintos y el `os` separa los targets: sin ellos, jobs distintos compartirían una entrada incompatible. La variante `xtask` es la de los jobs pequeños que solo ejecutan `cargo xtask` (`validate-policy`, que la guarda, y `publish-release` y `publish-metadata`, que la restauran): con ella `xtask` solo recompila los crates propios, y esos jobs no restauran `sccache`. La variante `shared` añade el pin de `cargo-llvm-cov` a su clave; la caché `toolchain` acepta un `extra` vacío por defecto y `test-shared-process` lo usa para incluir ese pin. `validate-policy` además restaura, descarga y guarda registry.
 
-Los jobs bootstrap también cachean: `install_bats` guarda `~/.local` con la clave `bats-v1-…` en Linux y macOS, y `test-bootstrap-windows` guarda el módulo Pester con `pester-v1-…`. En los cuatro builds, los tres `save_cache` de ort, ffmpeg y engine van al final del job con `when: on_success`: un fallo de compilación no guarda un bundle incompleto y el reintento reutiliza el bundle si la corrida anterior tuvo éxito.
+Los jobs bootstrap también cachean: `install_bats` guarda `~/.local` con la clave `bats-v2-…` en Linux y macOS, `test-bootstrap-windows` guarda PowerShell 7 con `pwsh-v2-…` y el módulo Pester con `pester-v1-…`. Las claves de `toolchain`, `pwsh` y `bats` llevan además el checksum de `.ci-tools-sha256`, así que cambiar un hash invalida la caché en vez de saltárselo. En los cuatro builds, los tres `save_cache` de ort, ffmpeg y engine van al final del job con `when: on_success`: un fallo de compilación no guarda un bundle incompleto y el reintento reutiliza el bundle si la corrida anterior tuvo éxito.
 
 ### Raíz del job en la clave
 
@@ -150,12 +151,27 @@ Se usa git y no `find | sort` porque en el executor de Windows `sort` resuelve a
 - **La caché de `target/` es inmutable.** `save_cache` solo escribe si la clave no existe, así que la entrada refleja la primera corrida que la creó. Todos los jobs la guardan solo si tuvieron éxito, para no persistir un `target/` vacío o a medio compilar bajo una clave que ya no se puede reescribir.
 - **`sccache` se guarda en un cubo semanal.** La clave de guardado lleva la semana ISO UTC (`.sccache-week`, que se escribe antes de restaurar porque la clave se forma en tiempo de config) y la restauración es por prefijo, así que toma la entrada más reciente. Cada variante sube su caché como mucho una vez por semana, en lugar de en cada corrida, y aun así se renueva frente a la retención. El coste es que los objetos que compilen las demás corridas de la semana no se guardan: la siguiente vuelve a compilarlos mientras `target/` no los cubra. El guardado ocurre solo si el job tiene éxito: la primera corrida que guarda ocupa la clave toda la semana, y un job que falla antes de compilar la ocuparía con lo restaurado sin cambios y bloquearía el guardado de la corrida corregida. Cada cambio de `Cargo.lock` agrega objetos que ya nadie usa, así que el tamaño se acota con el parámetro de pipeline `sccache_cache_size`, dimensionado por encima del working set del job más grande. Al superarlo, `sccache` desaloja por LRU: un acierto actualiza el `mtime` de la entrada, también en una caché recién restaurada desde el tar de CircleCI, así que se desalojan los objetos sin uso y no los vigentes.
 
+### Descargas verificadas
+
+Toda herramienta que la CI descarga se verifica antes de usarse contra `packaging/pins.json`, en el mismo paso que la descarga:
+
+- **Hash por URL exacta.** `ci_tool_sha256` indexa el SHA-256 por la URL de descarga, el único nombre que identifica el asset sin ambigüedad (`ninja-win.zip` y `rustup-init` no llevan versión en el nombre). Cubre `sccache` (Linux x64 y arm64 musl, macOS arm64 y Windows), Ninja, PowerShell 7, `cargo-nextest` y `rustup-init`. Cada paso lee su hash con `sed` (bash) o `ConvertFrom-Json` (PowerShell) y lo comprueba con `sha256sum -c`, `shasum -a 256 -c` o `Get-FileHash` antes de extraer o ejecutar. `cargo xtask pins --check` deriva de las versiones el conjunto exacto de URL y falla ante un hash ausente, sobrante o mal formado.
+- **De dónde sale cada hash.** De descargar el asset oficial y contrastarlo con la suma que publica su proyecto (el `.sha256` de `sccache` y de `rustup`, el `hashes.sha256` de PowerShell). Ninja y `cargo-nextest` no publican suma: su hash declara la confianza en el primer uso.
+- **`rustup`.** Se instala ejecutando el `rustup-init` verificado de la ruta versionada de `static.rust-lang.org` (parámetro `rustup_pin`), nunca el instalador flotante.
+- **`sccache` sin caché.** Se instala siempre en la versión fijada, sin aceptar uno preinstalado de otra versión ni restaurarlo de la caché del toolchain: en Unix en `/usr/local/bin` (y el paso aborta si otro `sccache` lo tapa en el `PATH`) y en Windows en `$env:TEMP\sccache`.
+- **`bats` por commit.** Un tag se puede mover: tras clonar `v<bats>`, el paso aborta si `git rev-parse HEAD` difiere de `bats_commit`.
+- **`gh` por huella.** La llave del repositorio apt se descarga a un fichero y solo se instala si contiene la huella `gh_keyring_fingerprint`; se instala únicamente esa llave.
+- **`.ci-tools-sha256`.** `cache_root` escribe en ese fichero los hashes, el commit y la huella, y las claves de caché que guardan una herramienta (`toolchain`, `pwsh`, `bats`) incluyen su checksum.
+- **Aceptado sin hash propio.** Pester (las versiones de PSGallery son inmutables; la importación con `-RequiredVersion` falla en el paso de ejecución si no es la fijada) y `brew` (Homebrew verifica los hashes de sus bottles).
+
+La primera ejecución del pipeline en el próximo tag es la que confirma estas descargas verificadas en CI.
+
 ### Cobertura de `sccache`
 
 `sccache` envuelve tres tipos de compilación: `rustc` (`RUSTC_WRAPPER=sccache`); los nativos que compila el crate `cc` (`aws-lc-sys`, `ring`, `blake3`…), que detecta `RUSTC_WRAPPER` y lo usa como wrapper; y, en los builds de release, los proyectos CMake (`ct2rs`/CTranslate2, `onednn-src`, `sentencepiece-sys`) mediante `CMAKE_C_COMPILER_LAUNCHER` y `CMAKE_CXX_COMPILER_LAUNCHER`. CMake ≥ 3.17 lee esas variables del entorno al configurar, así que no se toca ningún `build.rs`. En Linux y macOS se exportan a `$BASH_ENV`. En Windows hacen falta tres piezas más, todas en el paso de compilación de `build-windows-x64`:
 
-- **Ninja como generador** (`CMAKE_GENERATOR=Ninja`): el generador Visual Studio, el que el crate `cmake` elige por defecto con MSVC, ignora los launchers. Ninja se descarga en cada corrida con la versión fijada por el parámetro `ninja_pin`, fuera de toda caché, y se verifica su versión.
-- **Entorno de MSVC**: Ninja no carga `INCLUDE`/`LIB` por sí mismo (el generador Visual Studio sí), así que el paso localiza Visual Studio con `vswhere`, importa `vcvars64.bat` y solo después antepone Ninja y `.cargo\bin` al `PATH`.
+- **Ninja como generador** (`CMAKE_GENERATOR=Ninja`): el generador Visual Studio, el que el crate `cmake` elige por defecto con MSVC, ignora los launchers. Ninja se descarga en cada corrida con la versión fijada por el parámetro `ninja_pin`, fuera de toda caché, y se verifica su hash (ver «Descargas verificadas») y su versión.
+- **Entorno de MSVC**: Ninja no carga `INCLUDE`/`LIB` por sí mismo (el generador Visual Studio sí), así que el paso localiza Visual Studio con `vswhere`, importa `vcvars64.bat` y solo después antepone `sccache`, Ninja y `.cargo\bin` al `PATH`.
 - **`CC`/`CXX` con la ruta absoluta de `cl.exe`**: el crate `cc` solo usa `RUSTC_WRAPPER` como wrapper en MSVC cuando el compilador es la ruta de un ejecutable existente.
 
 Por eso en Windows el C de `cc` solo se cachea en `build-windows-x64`. Los demás jobs de Windows no importan `vcvars64` ni fijan `CC`/`CXX`: los build scripts de `cc` (`aws-lc-sys`, `blake3`) vigilan esas variables y las de MSVC, y sus pasos de `xtask` compilan sin ellas, así que importarlas solo en un paso recompilaría toda la cadena de `cc` dos veces por corrida. Con un único entorno en el job, `cc` y `rustc` localizan la toolchain por sí mismos; solo se pierde `sccache` para ese C cuando `target/` parte vacío.

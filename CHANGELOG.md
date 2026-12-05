@@ -157,6 +157,8 @@ y el proyecto adhiere a [Versionado Semántico](https://semver.org/lang/es/).
 - `SOURCE-OFFER.md` declara, por plataforma, qué fuentes de FFmpeg se ofrecen: el tarball upstream, los scripts de build y la configuración de build donde el binario sale de BtbN (Linux), y solo el tarball y la configuración de build donde el proveedor no publica sus scripts (Windows y macOS), con las bibliotecas enlazadas disponibles mediante la solicitud descrita en el mismo documento. El alcance se deriva de la procedencia de cada binario.
 - `daemon status --json` informa `"degraded": "invalid_pidfile"` cuando `daemon.pid` está ilegible o es de un esquema que no se entiende y nada vivo lo respalda; es un valor nuevo y aditivo de `degraded`.
 - `cargo xtask cut` comprueba con una petición `HEAD`, como primera puerta, que siguen disponibles todas las descargas externas del empaquetado y de la oferta de fuentes (FFmpeg y sus fuentes, ONNX Runtime y el motor con su archivo de fuentes), y falla antes de escribir nada con la lista de las que no responden.
+- `doctor` informa los modelos presentes cuyo contenido no coincide con el que el Hub asignó en `models.corrupt` y en la comprobación nueva `models_intact`, cuya indicación es `setup --force-update`; ya no se cuentan como ausentes.
+- `setup` y `self install` comprueban, antes de transferir nada, que el volumen de modelos tenga espacio para lo pendiente; si no cabe salen con `io_error` y un mensaje que nombra el volumen, el espacio necesario y el disponible.
 
 ### Cambios incompatibles
 
@@ -173,6 +175,7 @@ y el proyecto adhiere a [Versionado Semántico](https://semver.org/lang/es/).
 
 ### Seguridad
 
+- Las descargas de herramientas de la CI se verifican antes de usarse contra `packaging/pins.json`: `sccache`, Ninja, PowerShell, `cargo-nextest` y `rustup-init` por su SHA-256 (por URL exacta), `bats` por el commit al que apunta su tag y la llave de `gh` por su huella. `rustup` ya no se instala con `curl | sh`, `sccache` se instala siempre en la versión fijada y las claves de caché incluyen los hashes, de modo que ninguna caché permite saltarse un cambio. `cargo xtask pins --check` exige un hash por cada descarga que derivan las versiones fijadas.
 - Una página web ya no puede apagar el daemon con `POST /shutdown` ni, mediante DNS rebinding, alcanzar sus rutas: el filtro de `Host` y `Origin` delante de todas las rutas lo impide. `SECURITY.md` trata ahora las páginas web como parte del modelo de amenaza.
 
 ### Corregido
@@ -188,6 +191,8 @@ y el proyecto adhiere a [Versionado Semántico](https://semver.org/lang/es/).
 - `setup --force-update` ya no reescribe la caché mientras el daemon o una orden de uso tienen los modelos abiertos; en Windows eso podía dejar un modelo apuntando al contenido anterior sin avisar.
 - Una instalación hecha con `AVI_INSTALL_DIR` se reconoce al ejecutar sin la variable: `self update` y `self uninstall` buscan el recibo también junto al ejecutable, en vez de responder `not_installed` sobre una instalación que existe.
 - El mensaje de error del directorio de usuario nombra el remedio que corresponde a la plataforma (`HOME` en Unix, el perfil del usuario en Windows) y no una variable que en Windows no consulta.
+- Un modelo corrupto ya no pasa por instalado: tras cada descarga, y en `doctor` y `speech denoise`, cada fichero de cada modelo se compara con el nombre de su blob en la caché de HuggingFace (el hash que el Hub asignó al contenido), no solo el de DPDFNet; un fichero que no coincide sale con `checksum_mismatch`. La lista de ficheros de cada modelo es un campo obligatorio de su pin.
+- El CLI ya no deja la consola de Windows en la página de códigos 65001 al salir: el arranque solo activa las secuencias ANSI, porque la consola se escribe y se lee en UTF-16 y las tildes salen bien sin cambiarla.
 
 ### Cambiado
 
@@ -208,6 +213,7 @@ y el proyecto adhiere a [Versionado Semántico](https://semver.org/lang/es/).
 - `NOTICE` declara `assets/audios/Voice Sampler.wav` como grabación propia del autor y se retira el logo del borrador, obsoleto.
 - `docs/CI.md`, `CONTRIBUTING.md` y `docs/RELEASING.md` asignan cada combinación de SO y features a un único entorno, declaran que las pruebas de Windows dependen de cortar en Windows y que las pruebas `unix` con `full` no las compila ningún entorno, y describen las dos verificaciones de assets como pasos de `publish-release`.
 - `voice clone --help`, `USAGE.md` y `docs/specs/VOICE_CLONING.md` enlazan al aviso de uso ético y responsable del README.
+- `docs/CLI/CONTRACT.md` declara que stdout se escribe en UTF-8 y da la receta para capturarlo desde PowerShell (`[Console]::OutputEncoding = [System.Text.Encoding]::UTF8`) y cmd (`chcp 65001`), sin la cual los acentos del JSON capturado llegan corrompidos.
 - El informe de preparación para release pasa a `Resuelto` en los hallazgos corregidos.
 
 ### Interno

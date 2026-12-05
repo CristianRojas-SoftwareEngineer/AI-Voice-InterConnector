@@ -42,7 +42,7 @@ impl ModelsProvider for AviModelsProvider {
                 "El modelo de limpieza de ruido {DPDFNET_MODEL} no está provisionado."
             )));
         }
-        store.verify_artifact(DPDFNET_MODEL).map_err(|e| {
+        store.verify_integrity(DPDFNET_MODEL).map_err(|e| {
             E::EModelMissing(format!(
                 "El modelo de limpieza de ruido {DPDFNET_MODEL} no supera la verificación de integridad: {e}."
             ))

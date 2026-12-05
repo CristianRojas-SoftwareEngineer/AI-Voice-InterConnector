@@ -18,10 +18,9 @@ description = "Núcleo de presentación en terminal: paleta, formatos, línea de
 test-support = []
 
 [target.'cfg(windows)'.dependencies]
-# Arranque de consola en UTF-8 y activación de las secuencias ANSI (`line`,
-# `style`): solo Windows. `Win32_Foundation` lo exige el BOOL que devuelven las
-# fijaciones.
-windows-sys = { version = "0.52", features = ["Win32_System_Console", "Win32_Foundation", "Win32_Globalization"] }
+# Activación de las secuencias ANSI (`line`, `style`): solo Windows.
+# `Win32_Foundation` lo exige el BOOL que devuelven las llamadas de consola.
+windows-sys = { version = "0.52", features = ["Win32_System_Console", "Win32_Foundation"] }
 
 # Ancho real de la terminal en Unix: consulta `TIOCGWINSZ` con `libc::ioctl`
 # sobre stderr (`line`).

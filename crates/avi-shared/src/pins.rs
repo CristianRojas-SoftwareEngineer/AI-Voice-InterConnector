@@ -23,7 +23,9 @@ pub const PINS_REL: &str = "packaging/pins.json";
 /// Pines versionados: un campo por clave del fichero. Cada clave de versión
 /// tiene su parámetro espejo en la CI salvo `sccache`, que no tiene parámetro y
 /// solo lo leen los pasos de instalación, y `ort_nupkg_sha256`, que no es una
-/// versión sino el hash que verifica la descarga de ONNX Runtime.
+/// versión sino el hash que verifica la descarga de ONNX Runtime. Tampoco son
+/// versiones, y no tienen parámetro, `ci_tool_sha256`, `bats_commit` y
+/// `gh_keyring_fingerprint`: los lee directamente cada paso de la CI.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize)]
 pub struct Pins {
     pub rust: String,
@@ -66,6 +68,22 @@ pub struct Pins {
     /// Versión de la imagen `windows-server-2022-gui` de los jobs de Windows de
     /// la CI: fija el compilador MSVC y el redist del que salen las DLL de VC++.
     pub windows_image: String,
+    /// Versión de `rustup` cuyo `rustup-init` descargan los jobs que instalan la
+    /// toolchain, en lugar del instalador flotante, que siempre sirve la última.
+    pub rustup: String,
+    /// SHA-256 de cada herramienta que la CI descarga, indexado por la URL exacta
+    /// de descarga: es el único nombre que identifica el asset sin ambigüedad
+    /// (`ninja-win.zip` y `rustup-init` no llevan versión en el nombre). El
+    /// conjunto de URL lo derivan de las versiones los pasos de la CI y
+    /// `cargo xtask pins --check`.
+    pub ci_tool_sha256: BTreeMap<String, String>,
+    /// Commit (40 hexadecimales) al que apunta el tag `v<bats>` de bats-core: el
+    /// paso de instalación aborta si el clon no resuelve a él.
+    pub bats_commit: String,
+    /// Huella (40 hexadecimales en mayúsculas) de la llave con la que GitHub CLI
+    /// firma su repositorio apt: el paso de instalación solo instala la llave
+    /// descargada si la contiene.
+    pub gh_keyring_fingerprint: String,
 }
 
 /// Parsea el texto de `pins.json`.

@@ -8,13 +8,14 @@
 
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
+use sha1::Sha1;
 use sha2::{Digest, Sha256};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use avi_shared::paths::{
     data_dir, models_cache_dir, models_root_is_shared, xet_cache_dir, MODELS_XET_SUBDIR,
-    MODEL_FILE_PATTERNS, MODEL_REVISIONS,
+    MODEL_REVISIONS,
 };
 
 /// Voces de fábrica: `default` es una voz clonada de fábrica (`.qvoice` con
@@ -1089,7 +1090,7 @@ pub enum DownloadFailure {
     /// El Hub rechazó el recurso fijado (401, 403 o 404): no existe o dejó de ser
     /// público, y reintentar no lo resuelve.
     Rejected,
-    /// El contenido descargado no coincide con el hash fijado.
+    /// El contenido descargado no coincide con el nombre de su blob en la caché.
     Integrity,
     /// Fallo del disco local (crear, escribir, leer o borrar).
     Io,
@@ -1285,31 +1286,20 @@ impl ModelStore {
         if !metadata.is_dir() {
             return Ok(false);
         }
-        if let Some((_, patterns)) = MODEL_FILE_PATTERNS
-            .iter()
-            .find(|(name, _)| *name == model_name)
-        {
-            for pattern in *patterns {
-                let path = snapshot.join(pattern);
-                let metadata = match std::fs::metadata(&path) {
-                    Ok(metadata) => metadata,
-                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(false),
-                    Err(error) => return Err(error.into()),
-                };
-                if !metadata.is_file() || metadata.len() == 0 {
-                    return Ok(false);
-                }
-            }
-            return Ok(true);
-        }
-        for entry in std::fs::read_dir(&snapshot)? {
-            let entry = entry?;
-            let metadata = entry.metadata()?;
-            if metadata.is_file() && metadata.len() > 0 {
-                return Ok(true);
+        let Some(pin) = MODEL_REVISIONS.iter().find(|pin| pin.name == model_name) else {
+            return Ok(false);
+        };
+        for file in pin.files {
+            let metadata = match std::fs::metadata(snapshot.join(file)) {
+                Ok(metadata) => metadata,
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+                Err(error) => return Err(error.into()),
+            };
+            if !metadata.is_file() || metadata.len() == 0 {
+                return Ok(false);
             }
         }
-        Ok(false)
+        Ok(true)
     }
 
     /// Directorio de un modelo: snapshot HF pinneado; si no resuelve, cae al
@@ -1368,18 +1358,36 @@ impl ModelStore {
         Ok(false)
     }
 
-    /// Verifica el SHA256 fijado del artefacto único de un modelo, cuando el
-    /// pin lo declara. La presencia del snapshot no basta: un archivo del
-    /// tamaño correcto pero con otro contenido no se usa para inferir. Los
-    /// modelos sin hash declarado pasan sin leer el disco.
-    pub fn verify_artifact(&self, model_name: &str) -> Result<()> {
+    /// Verifica que cada fichero del modelo coincida con un blob de su repo.
+    ///
+    /// La caché de HuggingFace nombra cada blob con el hash que el Hub asignó
+    /// al contenido: el sha256 en los ficheros LFS y el sha1 de git
+    /// (`blob <longitud>\0` + contenido) en los demás. Se calculan ambos hashes
+    /// del fichero del snapshot y se exige que exista `blobs/<hash>`. Funciona
+    /// igual si el fichero del snapshot es un enlace simbólico, un enlace duro
+    /// o una copia, porque solo lee su contenido; un fichero truncado o
+    /// alterado no coincide con ningún nombre de blob.
+    ///
+    /// La presencia no se comprueba aquí: un fichero ausente es un error de
+    /// lectura, no un contenido distinto. El llamador decide antes si el modelo
+    /// está provisionado.
+    pub fn verify_integrity(&self, model_name: &str) -> Result<()> {
+        let pin = MODEL_REVISIONS
+            .iter()
+            .find(|pin| pin.name == model_name)
+            .ok_or_else(|| {
+                anyhow::anyhow!(
+                    "Modelo desconocido (sin pin en MODEL_REVISIONS): {}",
+                    model_name
+                )
+            })?;
+        let repo_dir = self
+            .base_dir
+            .join(format!("models--{}", pin.repo.replace('/', "--")));
         let snapshot = self.model_snapshot_path(model_name).ok_or_else(|| {
-            anyhow::anyhow!(
-                "Modelo desconocido (sin pin en MODEL_REVISIONS): {}",
-                model_name
-            )
+            anyhow::anyhow!("El modelo {} no tiene snapshot resoluble", model_name)
         })?;
-        verify_pinned_artifact(&snapshot, model_name)
+        verify_files_against_blobs(&repo_dir, &snapshot, pin.files)
     }
 
     /// Descarga nativa de un modelo pinneado vía HuggingFace Hub.
@@ -1397,19 +1405,25 @@ impl ModelStore {
     /// Con `force`, cada fichero se vuelve a descargar sobre el existente: se
     /// escribe en `.incomplete` y solo al terminar se renombra encima, así que un
     /// corte de red o de disco a mitad deja la copia previa intacta. Un fallo de
-    /// integridad del artefacto fijado, en cambio, se detecta después del
-    /// renombrado y descarta el repo: en ese caso la copia previa ya no existe.
+    /// integridad, en cambio, se detecta después del renombrado: cada fichero se
+    /// compara con el nombre de su blob (`verify_integrity`) y, si alguno no
+    /// coincide, se descarta el repo y la copia previa ya no existe. El
+    /// renombrado ocurre dentro de `hf-hub`, que no se parchea.
     pub async fn ensure_downloaded(
         model_name: &str,
         force: bool,
         observer: Arc<dyn TransferObserver>,
     ) -> Result<PathBuf> {
-        let (repo_id, revision) = ModelStore::revision_of(model_name).ok_or_else(|| {
-            anyhow::anyhow!(
-                "Modelo desconocido (sin pin en MODEL_REVISIONS): {}",
-                model_name
-            )
-        })?;
+        let pin = MODEL_REVISIONS
+            .iter()
+            .find(|pin| pin.name == model_name)
+            .ok_or_else(|| {
+                anyhow::anyhow!(
+                    "Modelo desconocido (sin pin en MODEL_REVISIONS): {}",
+                    model_name
+                )
+            })?;
+        let (repo_id, revision) = (pin.repo, pin.revision);
         let progress = hf_hub::progress::Progress::new(TrackerHandler {
             tracker: std::sync::Mutex::new(TransferTracker::default()),
             observer,
@@ -1427,14 +1441,11 @@ impl ModelStore {
         let repo = client.model(owner, name);
         // allow_patterns acota la descarga a los ficheros que el motor usa
         // (crítico en repos multi-formato).
-        let patterns: Option<Vec<String>> = MODEL_FILE_PATTERNS
-            .iter()
-            .find(|(n, _)| *n == model_name)
-            .map(|(_, p)| p.iter().map(|s| s.to_string()).collect());
+        let patterns: Vec<String> = pin.files.iter().map(|s| s.to_string()).collect();
         let snapshot = repo
             .snapshot_download()
             .maybe_revision(Some(revision.to_string()))
-            .maybe_allow_patterns(patterns.clone())
+            .maybe_allow_patterns(Some(patterns))
             .force_download(force)
             .max_workers(4)
             .progress(progress)
@@ -1453,29 +1464,13 @@ impl ModelStore {
             })?;
             Ok(meta.len() > 0)
         };
-        let valid = if let Some(pats) = patterns {
-            let mut all = true;
-            for pat in &pats {
-                if !is_non_empty_file(&snapshot.join(pat))? {
-                    all = false;
-                    break;
-                }
+        let mut valid = true;
+        for file in pin.files {
+            if !is_non_empty_file(&snapshot.join(file))? {
+                valid = false;
+                break;
             }
-            all
-        } else {
-            let mut any = false;
-            for entry in std::fs::read_dir(&snapshot)
-                .with_context(|| format!("No se pudo listar '{}'", snapshot.display()))?
-            {
-                let entry =
-                    entry.with_context(|| format!("No se pudo listar '{}'", snapshot.display()))?;
-                if is_non_empty_file(&entry.path())? {
-                    any = true;
-                    break;
-                }
-            }
-            any
-        };
+        }
         if !valid {
             std::fs::remove_dir_all(&snapshot).with_context(|| {
                 format!(
@@ -1507,13 +1502,13 @@ impl ModelStore {
             }
             .into());
         }
-        // Integridad del artefacto fijado: si el contenido no es el revisado,
-        // se descarta el repo completo (snapshot y blobs) para que el siguiente
-        // intento descargue de nuevo en vez de reutilizar la corrupción. Con
-        // `force`, lo descartado ya había sustituido a la copia previa.
-        if let Err(cause) = verify_pinned_artifact(&snapshot, model_name) {
-            let repo_dir =
-                models_cache_dir()?.join(format!("models--{}", repo_id.replace('/', "--")));
+        // Integridad de los ficheros del modelo: si el contenido no es el
+        // revisado, se descarta el repo completo (snapshot y blobs) para que el
+        // siguiente intento descargue de nuevo en vez de reutilizar la
+        // corrupción. Con `force`, lo descartado ya había sustituido a la copia
+        // previa.
+        let repo_dir = models_cache_dir()?.join(format!("models--{}", repo_id.replace('/', "--")));
+        if let Err(cause) = verify_files_against_blobs(&repo_dir, &snapshot, pin.files) {
             if repo_dir.is_dir() {
                 std::fs::remove_dir_all(&repo_dir).with_context(|| {
                     format!(
@@ -1553,22 +1548,15 @@ pub fn sha256_file(path: &Path) -> Result<String> {
     Ok(format!("{:x}", hasher.finalize()))
 }
 
-/// Comprueba el SHA256 declarado por el pin contra el único artefacto del
-/// snapshot. Un pin sin hash no exige lectura; uno con hash y sin un patrón
-/// único es un error de catálogo, no una verificación superada.
 /// Fallo de integridad del artefacto descargado: el contenido no es el revisado.
 /// Es un tipo aparte para que el clasificador lo reconozca sin depender del texto
 /// del mensaje, igual que [`LocutionConflict`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ArtifactIntegrity {
-    /// El SHA256 del artefacto no coincide con el fijado.
-    HashMismatch {
-        /// Ruta del artefacto.
+    /// El contenido del fichero no coincide con ningún blob del repo.
+    ContentMismatch {
+        /// Ruta del fichero.
         artifact: PathBuf,
-        /// Hash esperado.
-        expected: String,
-        /// Hash obtenido.
-        actual: String,
     },
     /// El snapshot descargado no contiene los ficheros críticos con contenido.
     IncompleteSnapshot {
@@ -1582,16 +1570,10 @@ pub enum ArtifactIntegrity {
 impl std::fmt::Display for ArtifactIntegrity {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::HashMismatch {
-                artifact,
-                expected,
-                actual,
-            } => write!(
+            Self::ContentMismatch { artifact } => write!(
                 f,
-                "SHA256 de '{}' no coincide: esperado {}, obtenido {}",
-                artifact.display(),
-                expected,
-                actual
+                "el contenido de '{}' no coincide con ningún blob del Hub para la revisión fijada",
+                artifact.display()
             ),
             Self::IncompleteSnapshot { repo_id, revision } => write!(
                 f,
@@ -1603,51 +1585,48 @@ impl std::fmt::Display for ArtifactIntegrity {
 
 impl std::error::Error for ArtifactIntegrity {}
 
-fn verify_pinned_artifact(snapshot: &Path, model_name: &str) -> Result<()> {
-    verify_pinned_artifact_with(snapshot, model_name, sha256_file)
+/// Hashes con los que la caché de HuggingFace puede nombrar el blob de un
+/// fichero: el sha256 del contenido (LFS) y el sha1 de git (`blob <longitud>\0`
+/// seguido del contenido). Se calculan en una sola lectura.
+fn blob_names_of(path: &Path) -> Result<(String, String)> {
+    use std::io::Read;
+    let mut file = std::fs::File::open(path)
+        .with_context(|| format!("No se pudo abrir '{}'", path.display()))?;
+    let len = file
+        .metadata()
+        .with_context(|| format!("No se pudieron leer los metadatos de '{}'", path.display()))?
+        .len();
+    let mut sha256 = Sha256::new();
+    let mut sha1 = Sha1::new();
+    sha1.update(format!("blob {len}\0").as_bytes());
+    let mut buffer = [0u8; 64 * 1024];
+    loop {
+        let read = file
+            .read(&mut buffer)
+            .with_context(|| format!("No se pudo leer '{}'", path.display()))?;
+        if read == 0 {
+            break;
+        }
+        sha256.update(&buffer[..read]);
+        sha1.update(&buffer[..read]);
+    }
+    Ok((
+        format!("{:x}", sha256.finalize()),
+        format!("{:x}", sha1.finalize()),
+    ))
 }
 
-fn verify_pinned_artifact_with(
-    snapshot: &Path,
-    model_name: &str,
-    digest_file: impl Fn(&Path) -> Result<String>,
-) -> Result<()> {
-    let pin = MODEL_REVISIONS
-        .iter()
-        .find(|pin| pin.name == model_name)
-        .ok_or_else(|| {
-            anyhow::anyhow!(
-                "Modelo desconocido (sin pin en MODEL_REVISIONS): {}",
-                model_name
-            )
-        })?;
-    let Some(expected) = pin.artifact_sha256 else {
-        return Ok(());
-    };
-    let (_, patterns) = MODEL_FILE_PATTERNS
-        .iter()
-        .find(|(name, _)| *name == model_name)
-        .ok_or_else(|| {
-            anyhow::anyhow!(
-                "El pin de {} declara SHA256 pero no un patrón de artefacto",
-                model_name
-            )
-        })?;
-    if patterns.len() != 1 {
-        anyhow::bail!(
-            "El pin de {} declara SHA256 pero su patrón no identifica un único artefacto",
-            model_name
-        );
-    }
-    let artifact = snapshot.join(patterns[0]);
-    let actual = digest_file(&artifact)?;
-    if !actual.eq_ignore_ascii_case(expected) {
-        return Err(ArtifactIntegrity::HashMismatch {
-            artifact,
-            expected: expected.to_string(),
-            actual,
+/// Exige que cada fichero del snapshot coincida con el nombre de un blob de
+/// `repo_dir/blobs`. Un fichero que no coincide con ninguno es un
+/// [`ArtifactIntegrity::ContentMismatch`].
+fn verify_files_against_blobs(repo_dir: &Path, snapshot: &Path, files: &[&str]) -> Result<()> {
+    let blobs = repo_dir.join("blobs");
+    for file in files {
+        let artifact = snapshot.join(file);
+        let (sha256, sha1) = blob_names_of(&artifact)?;
+        if !blobs.join(&sha256).is_file() && !blobs.join(&sha1).is_file() {
+            return Err(ArtifactIntegrity::ContentMismatch { artifact }.into());
         }
-        .into());
     }
     Ok(())
 }
@@ -1768,6 +1747,39 @@ impl hf_hub::progress::ProgressHandler for TrackerHandler {
             self.observer.update(completed, total);
             self.observer.heartbeat(completed, total);
         }
+    }
+}
+
+/// Sembrador de ficheros de modelo para las pruebas, con la estructura real de
+/// la caché de HuggingFace: `blobs/<sha256(contenido)>` más el fichero del
+/// snapshot del pin vigente. Es la única forma de construir un modelo de prueba.
+#[cfg(any(test, feature = "test-support"))]
+pub mod test_support {
+    use super::*;
+
+    /// Escribe `relative` de `model_name` bajo `cache_root` con `contents`: el
+    /// blob con nombre sha256 y el fichero del snapshot como copia. Devuelve la
+    /// ruta del fichero del snapshot.
+    pub fn seed_model_file(
+        cache_root: &Path,
+        model_name: &str,
+        relative: &str,
+        contents: &[u8],
+    ) -> PathBuf {
+        let pin = MODEL_REVISIONS
+            .iter()
+            .find(|pin| pin.name == model_name)
+            .unwrap_or_else(|| panic!("el modelo {model_name} no tiene pin"));
+        let repo_dir = cache_root.join(format!("models--{}", pin.repo.replace('/', "--")));
+        let blobs = repo_dir.join("blobs");
+        std::fs::create_dir_all(&blobs).expect("directorio de blobs");
+        let name = format!("{:x}", Sha256::digest(contents));
+        std::fs::write(blobs.join(name), contents).expect("blob sembrado");
+        let target = repo_dir.join("snapshots").join(pin.revision).join(relative);
+        std::fs::create_dir_all(target.parent().expect("el fichero tiene directorio"))
+            .expect("directorio del snapshot");
+        std::fs::write(&target, contents).expect("fichero del snapshot sembrado");
+        target
     }
 }
 
@@ -1976,10 +1988,8 @@ mod tests {
     /// Un hash distinto y un snapshot incompleto son integridad, no red.
     #[test]
     fn integrity_failures_are_classified_as_integrity() {
-        let hash = anyhow::Error::from(ArtifactIntegrity::HashMismatch {
+        let hash = anyhow::Error::from(ArtifactIntegrity::ContentMismatch {
             artifact: PathBuf::from("modelo.bin"),
-            expected: "aa".to_string(),
-            actual: "bb".to_string(),
         });
         assert_eq!(classify_download_failure(&hash), DownloadFailure::Integrity);
         let incomplete = anyhow::Error::from(ArtifactIntegrity::IncompleteSnapshot {
@@ -3733,11 +3743,11 @@ mod tests {
         );
         assert!(!store.provisioning_status("qwen3-tts-0.6b-base").unwrap());
         // Con todos los ficheros del contrato, sí lo está.
-        let (_, patterns) = MODEL_FILE_PATTERNS
+        let pin = MODEL_REVISIONS
             .iter()
-            .find(|(n, _)| *n == "qwen3-tts-0.6b-base")
-            .expect("los dos pines Qwen declaran su contrato de ficheros");
-        for pattern in *patterns {
+            .find(|p| p.name == "qwen3-tts-0.6b-base")
+            .expect("el pin Qwen declara su contrato de ficheros");
+        for pattern in pin.files {
             let target = snap.join(pattern);
             if let Some(parent) = target.parent() {
                 std::fs::create_dir_all(parent).unwrap();
@@ -3763,53 +3773,84 @@ mod tests {
         );
     }
 
-    /// Un artefacto del tamaño fijado pero con otro contenido no supera la
-    /// verificación: la presencia y el tamaño del snapshot no bastan.
-    #[test]
-    fn verify_pinned_artifact_rejects_same_size_corruption() {
-        let dir = temp_dir("sha_corrupt");
+    /// Siembra todos los ficheros de un modelo con contenido propio de cada uno.
+    fn seed_whole_model(root: &Path, model_name: &str) {
         let pin = MODEL_REVISIONS
             .iter()
-            .find(|pin| pin.name == avi_shared::paths::DPDFNET_MODEL)
-            .expect("el pin de DPDFNet existe");
-        let snapshot = dir.join("snapshot");
-        let artifact = snapshot.join(avi_shared::paths::DPDFNET_MODEL_FILE);
-        std::fs::create_dir_all(artifact.parent().unwrap()).unwrap();
-        let file = std::fs::File::create(&artifact).unwrap();
-        file.set_len(pin.approx_bytes).unwrap();
-
-        let err = verify_pinned_artifact(&snapshot, avi_shared::paths::DPDFNET_MODEL).unwrap_err();
-        assert!(err.to_string().contains("SHA256"), "{err}");
-    }
-
-    /// Un pin sin SHA256 declarado no exige leer el snapshot.
-    #[test]
-    fn verify_pinned_artifact_skips_models_without_hash() {
-        assert!(verify_pinned_artifact(Path::new("no-existe"), "parakeet-tdt-v3").is_ok());
-    }
-
-    #[test]
-    fn pinned_artifact_verifier_uses_injected_digest_function() {
-        let dir = tempfile::tempdir().unwrap();
-        let pin = MODEL_REVISIONS
-            .iter()
-            .find(|pin| pin.name == avi_shared::paths::DPDFNET_MODEL)
+            .find(|pin| pin.name == model_name)
             .unwrap();
-        let file = dir.path().join(avi_shared::paths::DPDFNET_MODEL_FILE);
-        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
-        std::fs::write(&file, b"arbitrary tiny fixture").unwrap();
-        assert!(
-            verify_pinned_artifact_with(dir.path(), avi_shared::paths::DPDFNET_MODEL, |_| Ok(pin
-                .artifact_sha256
-                .unwrap()
-                .to_string()),)
-            .is_ok()
-        );
-        assert!(
-            verify_pinned_artifact_with(dir.path(), avi_shared::paths::DPDFNET_MODEL, |_| Ok(
-                "0".repeat(64)
-            ),)
-            .is_err()
-        );
+        for file in pin.files {
+            test_support::seed_model_file(
+                root,
+                model_name,
+                file,
+                format!("datos de {file}").as_bytes(),
+            );
+        }
+    }
+
+    /// Un modelo sembrado con la estructura de la caché supera la verificación,
+    /// y el snapshot puede ser una copia del blob.
+    #[test]
+    fn verify_integrity_accepts_a_seeded_model() {
+        let dir = temp_dir("verify_ok");
+        seed_whole_model(&dir, "opus-mt-es-en");
+        ModelStore::at(dir.to_path_buf())
+            .verify_integrity("opus-mt-es-en")
+            .unwrap();
+    }
+
+    /// Un fichero LFS truncado no coincide con el nombre de su blob.
+    #[test]
+    fn verify_integrity_detects_a_truncated_lfs_file() {
+        let dir = temp_dir("verify_truncated");
+        seed_whole_model(&dir, "opus-mt-es-en");
+        let store = ModelStore::at(dir.to_path_buf());
+        let model = store
+            .model_snapshot_path("opus-mt-es-en")
+            .unwrap()
+            .join("model.bin");
+        std::fs::write(&model, b"datos de").unwrap();
+        let err = store.verify_integrity("opus-mt-es-en").unwrap_err();
+        assert_eq!(classify_download_failure(&err), DownloadFailure::Integrity);
+    }
+
+    /// Un fichero pequeño alterado, con la misma longitud, se detecta.
+    #[test]
+    fn verify_integrity_detects_an_altered_small_file() {
+        let dir = temp_dir("verify_altered");
+        seed_whole_model(&dir, "opus-mt-es-en");
+        let store = ModelStore::at(dir.to_path_buf());
+        let config = store
+            .model_snapshot_path("opus-mt-es-en")
+            .unwrap()
+            .join("config.json");
+        let mut bytes = std::fs::read(&config).unwrap();
+        bytes[0] ^= 0xff;
+        std::fs::write(&config, bytes).unwrap();
+        let err = store.verify_integrity("opus-mt-es-en").unwrap_err();
+        assert_eq!(classify_download_failure(&err), DownloadFailure::Integrity);
+    }
+
+    /// Un blob nombrado con el sha1 de git (ficheros no LFS) también acredita
+    /// el contenido.
+    #[test]
+    fn verify_integrity_accepts_a_git_sha1_blob() {
+        let dir = temp_dir("verify_sha1");
+        seed_whole_model(&dir, "opus-mt-es-en");
+        let contents = b"datos de config.json";
+        let repo_dir = dir.join("models--CristianRojaas--opus-mt-es-en-ct2-int8");
+        let sha256_name = format!("{:x}", Sha256::digest(contents));
+        let mut git = Sha1::new();
+        git.update(format!("blob {}\0", contents.len()).as_bytes());
+        git.update(contents);
+        std::fs::rename(
+            repo_dir.join("blobs").join(sha256_name),
+            repo_dir.join("blobs").join(format!("{:x}", git.finalize())),
+        )
+        .unwrap();
+        ModelStore::at(dir.to_path_buf())
+            .verify_integrity("opus-mt-es-en")
+            .unwrap();
     }
 }
