@@ -1390,11 +1390,18 @@ impl ModelStore {
     /// completo sobre `.incomplete`. Los punteros de `snapshots/` son symlinks en
     /// Unix y enlaces duros en Windows. El progreso (bytes completados y total
     /// del modelo) se entrega a `observer` sin dibujar nada: dibujarlo es cosa de
-    /// quien conoce la selección. Idempotente: si el snapshot ya existe y no es
-    /// `force_download`, HF resuelve desde cache sin red. Compila igual en los 4
-    /// targets (rustls, sin OpenSSL nativo).
+    /// quien conoce la selección. Compila igual en los 4 targets (rustls, sin
+    /// OpenSSL nativo).
+    ///
+    /// Sin `force`, un snapshot ya presente se resuelve desde la caché sin red.
+    /// Con `force`, cada fichero se vuelve a descargar sobre el existente: se
+    /// escribe en `.incomplete` y solo al terminar se renombra encima, así que un
+    /// corte de red o de disco a mitad deja la copia previa intacta. Un fallo de
+    /// integridad del artefacto fijado, en cambio, se detecta después del
+    /// renombrado y descarta el repo: en ese caso la copia previa ya no existe.
     pub async fn ensure_downloaded(
         model_name: &str,
+        force: bool,
         observer: Arc<dyn TransferObserver>,
     ) -> Result<PathBuf> {
         let (repo_id, revision) = ModelStore::revision_of(model_name).ok_or_else(|| {
@@ -1428,6 +1435,7 @@ impl ModelStore {
             .snapshot_download()
             .maybe_revision(Some(revision.to_string()))
             .maybe_allow_patterns(patterns.clone())
+            .force_download(force)
             .max_workers(4)
             .progress(progress)
             .send()
@@ -1501,7 +1509,8 @@ impl ModelStore {
         }
         // Integridad del artefacto fijado: si el contenido no es el revisado,
         // se descarta el repo completo (snapshot y blobs) para que el siguiente
-        // intento descargue de nuevo en vez de reutilizar la corrupción.
+        // intento descargue de nuevo en vez de reutilizar la corrupción. Con
+        // `force`, lo descartado ya había sustituido a la copia previa.
         if let Err(cause) = verify_pinned_artifact(&snapshot, model_name) {
             let repo_dir =
                 models_cache_dir()?.join(format!("models--{}", repo_id.replace('/', "--")));

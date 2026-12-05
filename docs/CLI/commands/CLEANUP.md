@@ -78,7 +78,7 @@ La aceptación es `s`/`si`/`sí`/`y`/`yes`/`dale`/`ok` (sin distinguir mayúscul
 
 El prompt va a **stderr** y la respuesta se lee de **stdin**, para que `--json` no se contamine. La celda no destructiva de la tabla —lo que no borra nada procede sin preguntar— es la de `self install` y `setup`, **no** la de `cleanup`.
 
-Las tres operaciones destructivas del producto (`cleanup`, `self uninstall` y la purga de `setup --force-update`) usan **el mismo módulo `confirm`**, para que esa tabla tenga una sola implementación.
+Las tres operaciones destructivas del producto (`cleanup`, `self uninstall` y la re-descarga de `setup --force-update`) usan **el mismo módulo `confirm`**, para que esa tabla tenga una sola implementación.
 
 ---
 

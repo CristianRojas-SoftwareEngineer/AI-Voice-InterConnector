@@ -166,6 +166,7 @@ y el proyecto adhiere a [Versionado Semántico](https://semver.org/lang/es/).
 - `install.sh` aborta con `staging_not_executable` (1) antes de descargar el bundle cuando el staging no permite ejecutar ficheros, nombrando el directorio y `TMPDIR`.
 - Un fallo al escribir un archivo de arranque del `PATH` en Unix sale con `io_error` (1) y nombra el archivo, en vez de `path_conflict` (14), cuyo consejo de `--force` no lo resolvía; `path_conflict` queda solo para el enlace del comando.
 - El daemon responde `403` con el `reason` nuevo `request_origin_rejected` (exit 1) a toda petición sin cabecera `Host`, con un `Host` que no es `127.0.0.1`, `localhost` ni `[::1]`, o con cabecera `Origin`. Un cliente propio que arme la petición a mano debe enviar `Host`.
+- `setup --force-update` deja de borrar los modelos antes de descargar: vuelve a descargar toda la selección sobre la copia existente, y desaparece la etapa `purging`. Pasa a ser una operación de ciclo de vida: toma el bloqueo exclusivo, así que con otra orden en curso sale con `lifecycle_locked` (17), y tras la confirmación detiene el daemon en la etapa `stopping`, sin reiniciarlo, o sale con `daemon_stop_failed` (16) si no se detiene. La confirmación sigue siendo destructiva y su párrafo anuncia la re-descarga y la parada del daemon. Ya no borra la caché `xet` ni `.locks`; eso queda para `cleanup --model`.
 
 ### Seguridad
 
@@ -179,6 +180,8 @@ y el proyecto adhiere a [Versionado Semántico](https://semver.org/lang/es/).
 - `save` de una locución deja siempre el par WAV y sidecar anterior o un WAV sin sidecar: todo lo fallible se prepara en temporales y se publica el WAV antes que el sidecar.
 - `xtask` y la CI llevan `--locked` en todo `cargo` que resuelve dependencias, y una prueba lo impide en invocaciones nuevas.
 - Un disco sin permiso de escritura, o lleno, durante la descarga de modelos por xet sale como `io_error` (1) y no como `download_failed`: el clasificador reconoce el `XetError` por su categoría, porque el error de disco de xet no es accesible por `source()`.
+- `setup --force-update` sin red, o con un fallo del disco a mitad, ya no deja al usuario sin modelos ni al daemon inservible: cada fichero se reescribe aparte y solo sustituye al anterior al terminar. Un fichero completo que no coincide con su hash fijado sigue descartando ese modelo.
+- `setup --force-update` ya no reescribe la caché mientras el daemon o una orden de uso tienen los modelos abiertos; en Windows eso podía dejar un modelo apuntando al contenido anterior sin avisar.
 
 ### Cambiado
 

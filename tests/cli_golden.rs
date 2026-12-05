@@ -7326,20 +7326,25 @@ mod tts {
         );
     }
 
-    /// `setup --force-update` sin terminal rechaza su confirmación destructiva sin
-    /// tocar el disco: la cabecera es la primera línea y la apertura la sigue.
+    /// `setup --force-update` sin terminal ni `--yes` rechaza su confirmación
+    /// destructiva con `confirmation_required` (2) sin tocar el disco: la cabecera
+    /// es la primera línea y el párrafo de la re-descarga la sigue.
     #[test]
     fn setup_force_update_opens_with_its_header_and_paragraph() {
         let inst = IsolatedInstance::new("setup_header_forced");
-        let (_code, _stdout, stderr) =
+        let (code, _stdout, stderr) =
             run_capture(&["setup", "--force-update"], &inst.contract_args());
+        assert_eq!(
+            code, 2,
+            "sin `--yes` la confirmación es obligatoria:\n{stderr}"
+        );
         let lines: Vec<&str> = stderr.lines().collect();
         assert_eq!(lines[0], "Setup · descarga forzada", "{stderr}");
         assert_eq!(lines[1], "", "{stderr}");
         assert_eq!(
             lines[2],
             format!(
-                "Se borrarán los {} modelos descargados y se volverán a descargar;",
+                "Se volverán a descargar los {} modelos y se detendrá el daemon si está en marcha;",
                 avi_shared::paths::MODEL_REVISIONS.len()
             ),
             "{stderr}"
@@ -7347,7 +7352,7 @@ mod tts {
         assert!(
             lines[3].starts_with("en total suman unos ")
                 && lines[3].ends_with(" de espacio en disco."),
-            "falta la segunda línea del párrafo de borrado:\n{stderr}"
+            "falta la segunda línea del párrafo de la re-descarga:\n{stderr}"
         );
     }
 
@@ -9559,6 +9564,20 @@ fn usage_commands_fail_with_lifecycle_locked_while_exclusive_lock_is_held() {
     drop(held);
     let (code, actual) = run_json_env(&["--json", "voice", "list"], &env_refs);
     assert_eq!(code, 0, "liberado el bloqueo `voice list` corre: {actual}");
+}
+
+/// `setup --force-update` es una operación de ciclo de vida: con un comando de uso
+/// en curso (bloqueo compartido tomado) termina con `lifecycle_locked` (17) en
+/// lugar de reescribir la caché que ese comando está leyendo.
+#[test]
+fn setup_force_update_fails_with_lifecycle_locked_while_a_usage_lock_is_held() {
+    let (_sandbox, envs) = contract_sandbox("setup_forced_locked");
+    let _held = avi_lifecycle::lock::acquire_shared(&sandbox_program_dir(&envs))
+        .expect("tomar el bloqueo compartido del sandbox");
+    let env_refs: Vec<(&str, &str)> = envs.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
+    let (code, actual) = run_json_env(&["--json", "setup", "--force-update", "--yes"], &env_refs);
+    assert_eq!(code, 17, "debe salir 17: {actual}");
+    assert_eq!(actual["reason"], "lifecycle_locked", "{actual}");
 }
 
 /// Los comandos de uso comparten el bloqueo: dos a la vez, y con un tercer
@@ -12506,7 +12525,7 @@ mod parity {
     /// Identificador de catálogo, gerundio y participio (si la etapa deja fila `✓`)
     /// de las etapas que recorren los comandos de este módulo. `path` y `saving`
     /// llevan dos entradas cada una porque su texto depende del comando.
-    const STAGE_TEXTS: [(&str, &str, Option<&str>); 26] = [
+    const STAGE_TEXTS: [(&str, &str, Option<&str>); 25] = [
         ("cleaning", "Borrando los datos…", Some("Datos borrados")),
         ("state", "Borrando los datos…", Some("Datos borrados")),
         ("path", "Añadiendo al PATH…", Some("Añadido al PATH")),
@@ -12514,7 +12533,6 @@ mod parity {
         ("program", "Borrando el programa…", Some("Programa borrado")),
         ("locks", "Borrando los bloqueos…", Some("Bloqueos borrados")),
         ("repairing", "Borrando los restos…", Some("Restos borrados")),
-        ("purging", "Borrando los modelos…", Some("Modelos borrados")),
         (
             "downloading",
             "Descargando el programa…",

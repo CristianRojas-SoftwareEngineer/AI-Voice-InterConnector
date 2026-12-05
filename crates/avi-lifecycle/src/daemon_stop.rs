@@ -812,20 +812,10 @@ async fn wait_health_down(addr: &str, timeout: Duration) -> anyhow::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::test_support::scratch;
+    use crate::test_support::{dead_port, identity_of, scratch, set_pid_file, Alive, Observed};
     use avi_core::exit_codes::ExitCode;
     use avi_process::registry::write_pid_file;
     use std::sync::atomic::{AtomicU32, Ordering};
-
-    /// Puerto efímero que se enlaza y se suelta: garantiza que no hay nada
-    /// escuchando, sin depender de que 8765 esté libre en la máquina que ejecuta la
-    /// prueba.
-    fn dead_port() -> String {
-        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("se enlaza un puerto");
-        let addr = listener.local_addr().expect("dirección local");
-        drop(listener);
-        addr.to_string()
-    }
 
     /// Control de procesos que no hace nada: `pid_alive` dice que no vive nadie, y
     /// se cuentan las llamadas para poder afirmar que el protocolo ni siquiera
@@ -856,34 +846,6 @@ mod tests {
         fn kill_tree_resident_by_pid(&self, _pid: u32) -> bool {
             self.killed.fetch_add(1, Ordering::Relaxed);
             true
-        }
-    }
-
-    /// Control que dice que un PID dado vive siempre: sirve para el caso del
-    /// pidfile obsoleto, donde la parada no puede concluir.
-    struct Alive {
-        pid: u32,
-        identity: Option<ProcessIdentity>,
-    }
-
-    impl ProcessControl for Alive {
-        fn pid_alive(&self, pid: u32) -> bool {
-            pid == self.pid
-        }
-        fn kill_tree_by_pid(&self, _pid: u32) -> bool {
-            false
-        }
-        fn resident_pid_alive(&self, _pid: u32) -> bool {
-            false
-        }
-        fn kill_tree_resident_by_pid(&self, _pid: u32) -> bool {
-            false
-        }
-        fn identity(&self, pid: u32) -> Option<ProcessIdentity> {
-            if pid == self.pid {
-                return self.identity.clone();
-            }
-            None
         }
     }
 
@@ -1662,36 +1624,6 @@ mod tests {
         assert!(remaining.contains(&resident.to_string()), "{remaining}");
     }
 
-    fn identity_of(start: &str, image: &str) -> ProcessIdentity {
-        ProcessIdentity {
-            start: start.to_string(),
-            image: image.to_string(),
-        }
-    }
-
-    /// Escribe un pidfile completo del daemon, sin residente registrado salvo su
-    /// PID.
-    fn set_pid_file(
-        data_dir: &Path,
-        pid: u32,
-        addr: &str,
-        resident_pid: u32,
-        identity: ProcessIdentity,
-    ) -> anyhow::Result<()> {
-        write_pid_file(
-            data_dir,
-            &PidFile {
-                pid,
-                addr: Some(addr.to_string()),
-                started_at: None,
-                resident_pid,
-                identity: Some(identity),
-                resident_identity: None,
-                resident_port: None,
-            },
-        )
-    }
-
     /// Control donde nadie vive y que cuenta cada consulta de viveza del daemon y
     /// del residente.
     struct CountingDead {
@@ -1741,58 +1673,6 @@ mod tests {
         assert!(outcome.stopped && outcome.daemon_fully_stopped);
         assert_eq!(control.daemon_checks.load(Ordering::Relaxed), 3);
         assert_eq!(control.resident_checks.load(Ordering::Relaxed), 2);
-    }
-
-    /// Control con procesos vivos e identidades configurables. Matar un PID lo
-    /// retira de los vivos y se cuentan los kills, para afirmar a quién se mató.
-    struct Observed {
-        alive: std::sync::Mutex<Vec<u32>>,
-        identities: Vec<(u32, ProcessIdentity)>,
-        killed: AtomicU32,
-    }
-
-    impl Observed {
-        fn new(alive: &[u32], identities: &[(u32, ProcessIdentity)]) -> Self {
-            Self {
-                alive: std::sync::Mutex::new(alive.to_vec()),
-                identities: identities.to_vec(),
-                killed: AtomicU32::new(0),
-            }
-        }
-
-        fn is_alive(&self, pid: u32) -> bool {
-            self.alive.lock().unwrap().contains(&pid)
-        }
-
-        fn kill(&self, pid: u32) -> bool {
-            self.killed.fetch_add(1, Ordering::Relaxed);
-            self.alive.lock().unwrap().retain(|p| *p != pid);
-            true
-        }
-    }
-
-    impl ProcessControl for Observed {
-        fn pid_alive(&self, pid: u32) -> bool {
-            self.is_alive(pid)
-        }
-        fn kill_tree_by_pid(&self, pid: u32) -> bool {
-            self.kill(pid)
-        }
-        fn resident_pid_alive(&self, pid: u32) -> bool {
-            self.is_alive(pid)
-        }
-        fn kill_tree_resident_by_pid(&self, pid: u32) -> bool {
-            self.kill(pid)
-        }
-        fn identity(&self, pid: u32) -> Option<ProcessIdentity> {
-            if !self.is_alive(pid) {
-                return None;
-            }
-            self.identities
-                .iter()
-                .find(|(p, _)| *p == pid)
-                .map(|(_, id)| id.clone())
-        }
     }
 
     /// Pidfile con el daemon `daemon` y el residente `resident`, cada uno con su

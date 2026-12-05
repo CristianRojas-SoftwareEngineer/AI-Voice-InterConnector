@@ -109,14 +109,13 @@ pub const LOCKS: Stage = permanent("locks", "Borrando los bloqueos…", Some("Bl
 pub const CLEANING: Stage = permanent("cleaning", "Borrando los datos…", Some("Datos borrados"));
 pub const REPAIRING: Stage =
     permanent("repairing", "Borrando los restos…", Some("Restos borrados"));
-pub const PURGING: Stage = permanent("purging", "Borrando los modelos…", Some("Modelos borrados"));
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
     /// Todas las etapas del catálogo.
-    fn all() -> [Stage; 31] {
+    fn all() -> [Stage; 30] {
         [
             VALIDATING,
             STARTED,
@@ -148,7 +147,6 @@ mod tests {
             LOCKS,
             CLEANING,
             REPAIRING,
-            PURGING,
         ]
     }
 

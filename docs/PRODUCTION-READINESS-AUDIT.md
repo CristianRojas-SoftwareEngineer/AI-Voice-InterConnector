@@ -4,7 +4,7 @@ Auditoría del 2026-12-04 sobre el commit `4b6cd47d` (última versión publicada
 
 ## Resumen ejecutivo
 
-El proyecto tiene una base sólida: contrato de salida estable, ciclo de vida transaccional, verificación SHA-256 de los binarios externos y humo post-build por plataforma. El único hallazgo S3, que el instalador no configuraba el `PATH` en macOS con zsh (ni en fish ni en bash con `~/.bash_profile`), ya está resuelto. Quedan debilidades de robustez ante fallos del entorno, de seguridad y de cumplimiento, ninguna crítica. Diez hallazgos no esconden ninguna decisión de diseño y tienen una única corrección estructural (los marcados «No» en el índice; S1-03 depende además de la decisión de S2-08); el resto exige elegir entre alternativas reales.
+El proyecto tiene una base sólida: contrato de salida estable, ciclo de vida transaccional, verificación SHA-256 de los binarios externos y humo post-build por plataforma. El único hallazgo S3, que el instalador no configuraba el `PATH` en macOS con zsh (ni en fish ni en bash con `~/.bash_profile`), ya está resuelto. Quedan debilidades de robustez ante fallos del entorno, de seguridad y de cumplimiento, ninguna crítica. Diez hallazgos no esconden ninguna decisión de diseño y tienen una única corrección estructural (los marcados «No» en el índice); el resto exige elegir entre alternativas reales.
 
 Conteo por severidad (filas del índice, con los hallazgos mixtos divididos en partes): 0 S4, 1 S3, 13 S2, 19 S1, 2 S0.
 
@@ -24,13 +24,13 @@ Alcance y límites: la investigación fue de solo lectura, sin ejecutar `cargo`,
 | S2-06b | No se comprueba el espacio libre antes de descargar | S2 — Medio | P2 | `setup`, `self` | Sí | Pendiente |
 | S2-06c | El contrato no distingue «sin espacio» de «sin permisos» | S2 — Medio | P2 | `setup`, `self` | Sí | Pendiente |
 | S2-07 | La integridad de los modelos se reduce a «tamaño mayor que 0» | S2 — Medio | P2 | Modelos | Sí | Pendiente |
-| S2-08 | `setup --force-update` purga los modelos antes de descargar | S2 — Medio | P2 | `setup` | Sí | Pendiente |
+| S2-08 | `setup --force-update` purga los modelos antes de descargar | S2 — Medio | P2 | `setup` | Sí | Resuelto |
 | S2-09 | El daemon no valida `Host` ni `Origin` | S2 — Medio | P2 | Daemon | Sí | Resuelto |
 | S2-10 | Herramientas de CI descargadas sin hash | S2 — Medio | P2 | Cadena de suministro | Sí | Pendiente |
 | S2-11 | Artefactos sin firmar ni notarizar | S2 — Medio | P2 | Distribución | Sí | Resuelto |
 | S1-01 | SIGTERM no se maneja en la CLI | S1 — Bajo | P3 | CLI, Unix | Sí | Pendiente |
 | S1-02 | `CHANGELOG.md` sin sección `## [No publicado]` | S1 — Bajo | P2 | Gobernanza | No | Resuelto |
-| S1-03 | `setup --force-update` toma el lock compartido con el daemon activo | S1 — Bajo | P3 | `setup` | No | Pendiente |
+| S1-03 | `setup --force-update` toma el lock compartido con el daemon activo | S1 — Bajo | P3 | `setup` | No | Resuelto |
 | S1-04a | La sonda del daemon acepta cualquier respuesta 2xx | S1 — Bajo | P3 | Daemon | No | Resuelto |
 | S1-04b | Un pidfile ilegible aborta el arranque del daemon | S1 — Bajo | P3 | Daemon | Sí | Pendiente |
 | S1-04c | El daemon no recicla los modelos cargados | S1 — Bajo | P3 | Daemon | Sí | Pendiente |
@@ -74,17 +74,17 @@ Alcance y límites: la investigación fue de solo lectura, sin ejecutar `cargo`,
 - La identidad de proceso evita matar PIDs reutilizados (`crates/avi-process/src/registry.rs:100-117`).
 - Dos barreras impiden dos daemons a la vez: el `bind` del puerto (`lib.rs:2882`), que solo actúa con el mismo puerto, y `register_daemon` → `ensure_no_live_peer`, que rechaza el arranque si `daemon.pid` registra a otro daemon vivo (`lib.rs:2947-2953`; `crates/avi-daemon/src/registry.rs:56-109`). El bloqueo de ciclo de vida es compartido entre comandos de uso y no excluye a un segundo daemon: protege frente a `install`, `update`, `uninstall` y `cleanup`.
 - La síntesis se serializa con `synthesis_lock` (`lib.rs:80`, `:524`) y se cancela de forma cooperativa al desconectarse el cliente (`CancelOnDrop`, `:415-421`, `:559`); el hilo de trabajo termina por su cuenta (`:474-476`).
-- Los comandos de uso toman el lock compartido y `cleanup`, `uninstall`, `install`, `self update` y `doctor --repair` el exclusivo (`src/main.rs:1536-1548`, `:1703-1713`, `crates/avi-lifecycle/src/cleanup.rs:767`). No toman lock `daemon status`, `daemon stop`, `doctor` sin `--repair`, `version`, `devices` ni los `--dry-run`.
-- Abiertos: S1-03, S1-04b, S1-04c, S1-04d.
+- Los comandos de uso toman el lock compartido y `cleanup`, `uninstall`, `install`, `self update`, `doctor --repair` y `setup --force-update` el exclusivo (`src/main.rs:1549-1560`, `:1725-1735`, `crates/avi-lifecycle/src/cleanup.rs:767`, `crates/avi-lifecycle/src/setup.rs:514`). No toman lock `daemon status`, `daemon stop`, `doctor` sin `--repair`, `version`, `devices` ni los `--dry-run`.
+- Abiertos: S1-04b, S1-04c, S1-04d.
 
 **4. Modelos y estado en disco.** [LISTO]:
 - Los cinco modelos se fijan por revisión de 40 caracteres hexadecimales (`crates/avi-shared/src/paths.rs:240-293`); el código propio no valida su longitud, la valida el `hf-hub` vendorizado (`vendor/hf-hub-1.0.0/src/cache/storage.rs:114`).
-- `setup` es idempotente sin `--force-update` (`crates/avi-lifecycle/src/setup.rs:556-573`); con `--force-update` purga y vuelve a descargar (S2-08).
+- `setup` es idempotente sin `--force-update` (`crates/avi-lifecycle/src/setup.rs:531-549`); con `--force-update` vuelve a descargar sobre la copia existente, sin borrar antes, con el lock exclusivo y el daemon detenido.
 - Un pin nuevo se detecta como no provisionado y `prune_obsolete` retira lo obsoleto (`crates/avi-store/src/lib.rs:1159-1190`, `:1200-1206`; `setup.rs:195-252`). La integridad es «ficheros críticos con tamaño mayor que 0» (`lib.rs:1229-1235`, S2-07).
 - Un snapshot sin ficheros críticos se borra y falla (`lib.rs:1396-1424`).
 - Hay recuperación transaccional con diario (`crates/avi-lifecycle/src/transaction.rs:7-34`, `recovery.rs:173`).
 - Existe una ruta de desaprovisionamiento con `cleanup` y `self uninstall` (`cleanup.rs:722-1000`, `uninstall.rs:296-584`).
-- Abiertos: S2-06b, S2-07, S2-08, S1-03, S1-06.
+- Abiertos: S2-06b, S2-07, S1-06.
 
 **5. Compatibilidad multiplataforma real.** [LISTO]:
 - Instalación por usuario, con aborto bajo `sudo` (`crates/avi-lifecycle/src/privileges.rs:60-81`): uid 0 con `SUDO_USER` no vacío; root sin `SUDO_USER` (contenedores) se permite, y `su` o `doas` no abortan. En Windows solo avisa (`:94-106`).
@@ -251,10 +251,10 @@ Alcance y límites: la investigación fue de solo lectura, sin ejecutar `cargo`,
 - **Confianza**: Alta
 - **Causa**: los bytes aproximados de cada modelo (`approx_bytes`) solo alimentan el aviso de tamaño; no hay ninguna comprobación previa del volumen de destino.
 - **Impacto**: un disco lleno hace fallar la descarga a mitad, tras haber transferido varios GB.
-- **Corrección(es) propuesta(s)**: decisión con tres ejes. (1) Umbral: lo pendiente más un margen para los `.incomplete`, la caché xet y, con `--force-update`, el pico que decida S2-08. (2) Volumen que se mide: modelos, staging junto al programa y scratch; en `self update` el tamaño extraído de un `.tar.gz` no se conoce de antemano. (3) API sin dependencias nuevas: `libc::statvfs` en Unix y `GetDiskFreeSpaceExW` en Windows, activando la feature de `windows-sys` ya declarada en otro crate.
+- **Corrección(es) propuesta(s)**: decisión con tres ejes. (1) Umbral: lo pendiente más un margen para los `.incomplete`, la caché xet y, con `--force-update`, el pico del reemplazo in situ de S2-08 (un `.incomplete` por fichero junto a la copia previa). (2) Volumen que se mide: modelos, staging junto al programa y scratch; en `self update` el tamaño extraído de un `.tar.gz` no se conoce de antemano. (3) API sin dependencias nuevas: `libc::statvfs` en Unix y `GetDiskFreeSpaceExW` en Windows, activando la feature de `windows-sys` ya declarada en otro crate.
   - A (Recomendada): preflight con margen fijo sobre lo pendiente. Pros: falla antes de transferir. Contras: exige fijar el margen y no conoce el tamaño extraído en `self update`.
   - B: no hacer preflight y solo clasificar el error (S2-06a). Pros: sin cambios de contrato ni de dependencias. Contras: el usuario descubre el fallo tras descargar varios GB.
-- **Comprobaciones**: instancias hermanas: ninguna fuera de las rutas de `setup`, `self install` y `self update`. Decisiones ocultas: el umbral, el volumen medido y el efecto de S2-08 sobre el pico de disco.
+- **Comprobaciones**: instancias hermanas: ninguna fuera de las rutas de `setup`, `self install` y `self update`. Decisiones ocultas: el umbral y el volumen medido; S2-08 ya fijó el pico de `--force-update`.
 - **Decisión requerida**: Sí — elegir entre A y B y fijar el umbral y el volumen medido.
 - **Prioridad**: P2
 
@@ -284,25 +284,23 @@ Alcance y límites: la investigación fue de solo lectura, sin ejecutar `cargo`,
   1. Origen del hash:
      - A: una tabla embebida por fichero en `MODEL_REVISIONS`. Pros: reproducible, verificable sin red y detecta un Hub comprometido. Contras: cada subida de revisión exige generar los hashes (para los ficheros LFS los da el Hub; para los pequeños hay que calcular el sha256 del contenido) y cambia el esquema de `ModelPin` y el fixture `tests/golden/model_pins.json`.
      - B: derivarlo de lo que el Hub entrega al descargar. Pros: sin mantenimiento. Contras: la raíz de confianza pasa a ser el Hub en el momento de la descarga y los ficheros no LFS usan sha1 de git. Que el blob de la caché se nombre por su sha256 es la convención de HF, no verificada en código.
-  2. Cuándo verificar: no en `is_provisioned`, que se llama en cada petición del daemon y recorrería 3,4 GB. Opciones: solo tras descargar (`ensure_downloaded` ya lo hace para DPDFNet), además en `doctor`, además en `setup::pending` o además en el arranque del daemon. Si `doctor` marca un modelo corrupto y `pending` sigue usando solo el tamaño, `setup` seguirá respondiendo «nada pendiente»; la reparación necesita que `pending` use la integridad o una vía explícita ligada a S2-08.
+  2. Cuándo verificar: no en `is_provisioned`, que se llama en cada petición del daemon y recorrería 3,4 GB. Opciones: solo tras descargar (`ensure_downloaded` ya lo hace para DPDFNet), además en `doctor`, además en `setup::pending` o además en el arranque del daemon. Si `doctor` marca un modelo corrupto y `pending` sigue usando solo el tamaño, `setup` seguirá respondiendo «nada pendiente»; la reparación necesita que `pending` use la integridad o la vía explícita que ya ofrece `setup --force-update` (S2-08).
   - Descartada: que `doctor` solo sugiera `setup --force-update` ante un fallo de carga, porque trata el síntoma.
-- **Comprobaciones**: instancias hermanas: `doctor.rs:689` cuenta un fallo de hash como ausencia; las pruebas de `avi-lifecycle` escriben `"pesos"` para pasar `is_provisioned` (`crates/avi-lifecycle/tests/acceptance.rs:186`, `:192`, `tests/support/registered.rs:97`, `tests/update.rs:802`) y se romperían si la integridad entra en esa función. Decisiones ocultas: el origen del hash y la política de verificación.
+- **Comprobaciones**: hereda de S2-08 una limitación declarada: con `setup --force-update`, un fichero que baja completo pero no coincide con su SHA fijado ya sustituyó la copia previa cuando se comprueba, y el repo se descarta; verificar antes del renombrado lo cerraría. Instancias hermanas: `doctor.rs:689` cuenta un fallo de hash como ausencia; las pruebas de `avi-lifecycle` escriben `"pesos"` para pasar `is_provisioned` (`crates/avi-lifecycle/tests/acceptance.rs:186`, `:192`, `tests/support/registered.rs:97`, `tests/update.rs:802`) y se romperían si la integridad entra en esa función. Decisiones ocultas: el origen del hash y la política de verificación.
 - **Decisión requerida**: Sí — elegir el origen del hash (A o B) y el momento de verificar.
 - **Prioridad**: P2
 
 #### S2-08 — `setup --force-update` purga los modelos antes de descargar
 - **Categoría**: Fiabilidad
 - **Área/plataforma**: `setup`
-- **Evidencia**: `crates/avi-lifecycle/src/setup.rs:604-621` (paso 5 `purge(store)` y paso 6 `provision`; la purga está en `:605-607`), `crates/avi-store/src/lib.rs:1429-1445` (ante un fallo de validación `ensure_downloaded` también borra el repo entero), `vendor/hf-hub-1.0.0/src/repository/download.rs:57`, `:77` y `:408-410` (`force_download`) y `:552` y `:578` (cada blob se escribe en `.incomplete` y se renombra sobre el existente).
-- **Confianza**: Alta
-- **Causa**: el orden confirmar, purgar y descargar no deja ningún estado válido si la descarga falla. Por la estructura de la caché del Hub, la misma revisión ocupa el mismo directorio `snapshots/<revisión>`, así que no se puede descargar al lado de la copia vieja sin usar otra caché.
-- **Impacto**: sin conexión, o con el Hub rechazando un modelo, el usuario se queda sin modelos y el daemon queda inutilizable (`MissingModel`) hasta recuperar la red. La acción es voluntaria y requiere confirmación, y los modelos son re-descargables, de ahí la severidad media.
-- **Corrección(es) propuesta(s)**: dos diseños viables.
-  - A (Recomendada): reemplazo in situ con `force_download(true)`. Cada blob se escribe en `.incomplete` y se renombra, de forma atómica por fichero, sin purga previa ni pico de disco por modelo. Pros: es el cambio más pequeño. Contras: desaparecen la etapa `purging` y la confirmación destructiva actuales (`setup.rs:605-612`); en Windows un `rename` sobre un blob abierto por el daemon podría fallar (hipótesis, ligada a S1-03); si la descarga falla antes de llegar a un blob corrupto, ese blob sigue corrupto.
-  - B: una caché de preparación al lado e intercambio por repositorio. Pros: la copia vieja queda intacta hasta que todo se descarga bien. Contras: pico de disco por duplicado por modelo, hay que parametrizar `models_cache_dir()` en `ensure_downloaded`, barrer los restos y tratar la raíz compartida (`HF_HUB_CACHE`), y el intercambio de dos directorios no es atómico.
-  - Descartada: purgar modelo a modelo tras descargar cada uno, porque la misma revisión ocupa el mismo directorio.
-- **Comprobaciones**: instancia hermana: `ensure_downloaded` borra el snapshot o el repo entero ante un fallo de validación (`crates/avi-store/src/lib.rs:1429-1445`). Decisión oculta: A frente a B y la forma de la etapa `purging`. Esta decisión condiciona S1-03, S1-06, el umbral de S2-06b y la vía de reparación de S2-07.
-- **Decisión requerida**: Sí — elegir entre A y B.
+- **Evidencia**: `run` confirmaba, purgaba la selección (`purge`, con la caché `xet` y `.locks`) en la etapa `purging` y solo después descargaba; ante un fallo de validación `ensure_downloaded` borra además el snapshot o el repo entero. El `hf-hub` vendorizado escribe cada blob en `.incomplete` y lo renombra sobre el existente al terminar (`vendor/hf-hub-1.0.0/src/repository/download.rs:552-578`, `vendor/hf-hub-1.0.0/src/xet.rs:764-793`), y con `force_download` no resuelve desde la caché (`download.rs:408-410`).
+- **Confianza**: Alta.
+- **Causa**: el orden confirmar, purgar y descargar no dejaba ningún estado válido si la descarga fallaba. Por la estructura de la caché del Hub, la misma revisión ocupa el mismo directorio `snapshots/<revisión>`, así que no se puede descargar al lado de la copia vieja sin usar otra caché.
+- **Impacto**: sin conexión, o con el Hub rechazando un modelo, el usuario se quedaba sin modelos y el daemon quedaba inutilizable (`MissingModel`) hasta recuperar la red. La acción es voluntaria y requiere confirmación, y los modelos son re-descargables, de ahí la severidad media.
+- **Corrección aplicada**: diseño A, reemplazo in situ. `setup --force-update` ya no borra nada antes de descargar: `provision` toma toda la selección como pendiente y pasa el forzado a `ModelStore::ensure_downloaded(name, force, observer)`, que lo encadena a `snapshot_download().force_download(force)` (`crates/avi-store/src/lib.rs:1402`, `crates/avi-lifecycle/src/setup.rs:348`). Desaparecen `purge`, `PurgeOutcome`, `Outcome.purge` y la etapa `purging`, y con ellos el borrado de `xet` y `.locks`, que queda para `cleanup --model`. La confirmación sigue siendo destructiva, con el párrafo «Se volverán a descargar los N modelos y se detendrá el daemon si está en marcha;». `self install` provisiona sin forzar. La prueba `forced_download_cut_midway_keeps_the_previous_file` (`crates/avi-store/tests/hf_cache_layout.rs`) corta una descarga forzada a mitad del cuerpo contra un servidor local y comprueba que el blob y el puntero previos quedan intactos; `force_update_redownloads_every_model_without_deleting_any` comprueba que cada modelo sigue en disco al empezar su descarga forzada. Con la CLI real y sin red, en un directorio temporal aislado, `setup --force-update --yes` sale con `network_error` (20) sin etapa de borrado.
+- **Limitación declarada**: la garantía cubre los fallos de transporte o del disco durante la descarga, que ocurren antes del renombrado. Si un fichero baja completo pero no coincide con su SHA fijado (`checksum_mismatch`, hoy solo DPDFNet declara uno), la comprobación ocurre después de sustituir la copia previa y `ensure_downloaded` descarta el repo (`crates/avi-store/src/lib.rs:1514`). No deja un estado peor, porque el contenido nuevo ya no sirve; su cierre pertenece a S2-07.
+- **Comprobaciones**: la instancia hermana, el borrado de `ensure_downloaded` ante un fallo de validación, solo afecta a contenido que ya no supera la validación: un fallo de red corta antes de validar y no borra nada. Queda fuera, con la limitación anterior.
+- **Decisión requerida**: No — resuelta con la alternativa A, sin borrado de `xet` ni `.locks` y con la confirmación destructiva conservada.
 - **Prioridad**: P2
 
 #### S2-09 — El daemon no valida `Host` ni `Origin`
@@ -386,12 +384,12 @@ Alcance y límites: la investigación fue de solo lectura, sin ejecutar `cargo`,
 #### S1-03 — `setup --force-update` toma el lock compartido con el daemon activo
 - **Categoría**: Fiabilidad
 - **Área/plataforma**: `setup`
-- **Evidencia**: `src/main.rs:1703-1706` (`Setup` está entre los comandos de uso), `:4780-4783` (el daemon suelta su lock compartido al quedar registrado), `crates/avi-lifecycle/src/cleanup.rs:767` (`cleanup` toma el exclusivo) y `:870-871` (`daemon_stop::stop` y `require_stopped`).
-- **Confianza**: Media. Que el lock es compartido es un hecho; el efecto (en Windows, `remove_dir_all` falla por modelo; en Unix se desvinculan ficheros abiertos) es inferido.
-- **Causa**: `setup` se trata como comando de uso en lugar de operación de ciclo de vida. Como el daemon suelta su lock al registrarse, un lock exclusivo por sí solo no lo ve: hay que pararlo.
-- **Impacto**: purgar modelos mientras el daemon los tiene abiertos, o dos `setup` simultáneos sobre la misma caché.
-- **Corrección(es) propuesta(s)**: hacer que `takes_usage_lock` deje fuera `Setup { force_update: true }`, y que `handle_setup` tome el lock exclusivo tras confirmar y pare el daemon con `daemon_stop::stop` y `require_stopped`, como hace `cleanup`. No reinicia el daemon y avisa. Documentar la etapa `stopping` y `daemon_stop_failed` (16) en la fila de `setup` de `docs/CLI/CONTRACT.md:736`; no hay reason nuevo. Pruebas: con un lock compartido ajeno, `setup --force-update` sale con 17; con el daemon en marcha, lo detiene antes de actuar y avisa; si la parada falla, sale con 16; `setup` sin `--force-update` sigue coexistiendo con el daemon. Se aplica una vez decidida S2-08: con el reemplazo in situ, en Unix el daemon seguiría sirviendo desde el inodo viejo y en Windows habría que pararlo, y con el lock exclusivo y la parada ambas plataformas quedan iguales.
-- **Comprobaciones**: instancia hermana: `prune_obsolete` borra las revisiones obsoletas también en `setup` sin `--force-update` y con el lock compartido (`crates/avi-lifecycle/src/setup.rs:556-559`); probablemente inocuo, porque el daemon usa el pin vigente (hipótesis). Decisión oculta: ninguna, por el precedente de `cleanup`; depende de S2-08.
+- **Evidencia**: `takes_usage_lock` contaba cualquier `Setup` entre los comandos de uso, que toman el lock compartido; el daemon cede el suyo al quedar registrado (`src/main.rs:4895`), y `cleanup` es el precedente de operación que toma el exclusivo y para el daemon (`crates/avi-lifecycle/src/cleanup.rs:767`, `:870-871`). En Windows el puntero de `snapshots/` es un enlace duro y `create_pointer_symlink` ignora el fallo al borrarlo (`vendor/hf-hub-1.0.0/src/cache/storage.rs:80-102`): con el fichero abierto, el puntero seguía en el contenido anterior sin error.
+- **Confianza**: Media. Que el lock era compartido es un hecho; el efecto concreto con ficheros abiertos es inferido.
+- **Causa**: `setup --force-update` se trataba como comando de uso en lugar de operación de ciclo de vida. Como el daemon suelta su lock al registrarse, un lock exclusivo por sí solo no lo ve: hay que pararlo.
+- **Impacto**: reescribir modelos mientras el daemon o un comando de uso los tenían abiertos, o dos `setup` simultáneos sobre la misma caché.
+- **Corrección aplicada**: `takes_usage_lock` deja fuera `Setup { force_update: true }` (`src/main.rs:1725`). Con `--force-update`, `setup::run` toma el lock exclusivo antes del plan (`crates/avi-lifecycle/src/setup.rs:514`), mira el daemon antes de declarar el recorrido y declara `stopping` solo si está activo, y tras la confirmación lo detiene con `daemon_stop::stop` y `require_stopped` (`:602`), con el mismo aviso que `cleanup` y sin reiniciarlo. `run` recibe el descargador y el control de procesos inyectados. Contrato: 17 `lifecycle_locked` con otra orden en curso y 16 `daemon_stop_failed` si el daemon no se detiene, sin reason nuevo. Pruebas: `force_update_fails_with_lifecycle_locked_under_a_shared_lock`, `force_update_stops_the_daemon_before_downloading`, `force_update_without_a_stoppable_daemon_fails_without_downloading`, `setup_without_force_update_ignores_the_daemon` y `setup_force_update_is_not_a_usage_command`; y de extremo a extremo `setup_force_update_fails_with_lifecycle_locked_while_a_usage_lock_is_held`, que sale con 17.
+- **Comprobaciones**: instancia hermana: `prune_obsolete` borra las revisiones obsoletas también en `setup` sin `--force-update` y con el lock compartido; probablemente inocuo, porque el daemon usa el pin vigente (hipótesis), y queda fuera.
 - **Decisión requerida**: No
 - **Prioridad**: P3
 
@@ -467,7 +465,7 @@ Alcance y límites: la investigación fue de solo lectura, sin ejecutar `cargo`,
   - B: un descargador propio sobre `download_file_stream` con rango. Pros: control total. Contras: esfuerzo grande.
   - C: un experimento previo sobre xet antes de decidir. Pros: evita construir sobre una hipótesis. Contras: retrasa la decisión.
   - D: no hacerlo. Pros: sin cambios. Contras: mantiene la limitación.
-  - Documentar la limitación no es una corrección. Conviene resolver S2-08 antes, porque determina dónde viven los `.incomplete`.
+  - Documentar la limitación no es una corrección. S2-08 ya fijó dónde viven los `.incomplete`: junto al blob de la caché, también con `--force-update`.
 - **Comprobaciones**: instancia hermana: el bundle de `self update` (`crates/avi-lifecycle/src/update_fetch.rs:412-414`) tiene la misma limitación sobre GitHub. Decisión oculta: la elección entre A, B, C y D.
 - **Decisión requerida**: Sí — elegir entre A, B, C y D.
 - **Prioridad**: P3
@@ -654,11 +652,11 @@ Alcance y límites: la investigación fue de solo lectura, sin ejecutar `cargo`,
   - S2-06a (clasificación positiva de los fallos de descarga) quedó resuelto, incluido el brazo de xet.
   - S2-01, S2-02 y S2-03 quedaron resueltos: queda pendiente confirmar en el siguiente tag la primera ejecución de `test-macos` y de las verificaciones de `publish-release`.
 - **Fase 3: modelos, seguridad y cumplimiento (P2).**
-  - S2-08 primero: su decisión condiciona S1-03, S1-06, el umbral de S2-06b y la vía de reparación de S2-07. Después S2-07, S2-06b y S2-06c.
+  - S2-08 quedó resuelto con el reemplazo in situ, junto con S1-03. Siguen S2-07, que hereda la limitación ante `checksum_mismatch` de S2-08, S2-06b, cuyo umbral ya no necesita el pico de una purga, y S2-06c.
   - Seguridad y cadena de suministro: S2-10. S2-11 quedó resuelto por la decisión de diferir la firma, con la documentación corregida.
   - Cumplimiento y gobernanza: S1-12.
 - **Fase 4: deuda residual (P3).**
-  - Mecánicos de bajo esfuerzo: S1-03 una vez decidida S2-08.
+  - Mecánicos de bajo esfuerzo: ninguno; S1-03 quedó resuelto con S2-08.
   - Con decisión: S1-01, S1-04b, S1-04c, S1-04d, S1-06, S1-08, S1-10, S1-11, S1-16, S0-01 y S0-02.
 
 ## Puerta de release

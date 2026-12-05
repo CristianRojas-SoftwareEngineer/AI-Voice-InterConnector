@@ -560,4 +560,129 @@ pub(crate) mod test_support {
         };
         (format!("http://{addr}"), seen, handle)
     }
+
+    /// Puerto efímero que se enlaza y se suelta: garantiza que no hay nada
+    /// escuchando, sin depender de que 8765 esté libre en la máquina que ejecuta la
+    /// prueba.
+    pub fn dead_port() -> String {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("se enlaza un puerto");
+        let addr = listener.local_addr().expect("dirección local");
+        drop(listener);
+        addr.to_string()
+    }
+
+    /// Identidad de proceso con el instante de arranque y la imagen dados.
+    pub fn identity_of(start: &str, image: &str) -> crate::daemon_stop::ProcessIdentity {
+        crate::daemon_stop::ProcessIdentity {
+            start: start.to_string(),
+            image: image.to_string(),
+        }
+    }
+
+    /// Escribe un pidfile completo del daemon, sin residente registrado salvo su
+    /// PID.
+    pub fn set_pid_file(
+        data_dir: &Path,
+        pid: u32,
+        addr: &str,
+        resident_pid: u32,
+        identity: crate::daemon_stop::ProcessIdentity,
+    ) -> anyhow::Result<()> {
+        avi_process::registry::write_pid_file(
+            data_dir,
+            &avi_process::registry::PidFile {
+                pid,
+                addr: Some(addr.to_string()),
+                started_at: None,
+                resident_pid,
+                identity: Some(identity),
+                resident_identity: None,
+                resident_port: None,
+            },
+        )
+    }
+
+    /// Control que dice que un PID dado vive siempre: sirve para el caso del
+    /// pidfile obsoleto, donde la parada no puede concluir.
+    pub struct Alive {
+        pub pid: u32,
+        pub identity: Option<crate::daemon_stop::ProcessIdentity>,
+    }
+
+    impl crate::daemon_stop::ProcessControl for Alive {
+        fn pid_alive(&self, pid: u32) -> bool {
+            pid == self.pid
+        }
+        fn kill_tree_by_pid(&self, _pid: u32) -> bool {
+            false
+        }
+        fn resident_pid_alive(&self, _pid: u32) -> bool {
+            false
+        }
+        fn kill_tree_resident_by_pid(&self, _pid: u32) -> bool {
+            false
+        }
+        fn identity(&self, pid: u32) -> Option<crate::daemon_stop::ProcessIdentity> {
+            if pid == self.pid {
+                return self.identity.clone();
+            }
+            None
+        }
+    }
+
+    /// Control con procesos vivos e identidades configurables. Matar un PID lo
+    /// retira de los vivos y se cuentan los kills, para afirmar a quién se mató.
+    pub struct Observed {
+        alive: Mutex<Vec<u32>>,
+        identities: Vec<(u32, crate::daemon_stop::ProcessIdentity)>,
+        pub killed: std::sync::atomic::AtomicU32,
+    }
+
+    impl Observed {
+        pub fn new(
+            alive: &[u32],
+            identities: &[(u32, crate::daemon_stop::ProcessIdentity)],
+        ) -> Self {
+            Self {
+                alive: Mutex::new(alive.to_vec()),
+                identities: identities.to_vec(),
+                killed: std::sync::atomic::AtomicU32::new(0),
+            }
+        }
+
+        pub fn is_alive(&self, pid: u32) -> bool {
+            self.alive.lock().unwrap().contains(&pid)
+        }
+
+        fn kill(&self, pid: u32) -> bool {
+            self.killed
+                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            self.alive.lock().unwrap().retain(|p| *p != pid);
+            true
+        }
+    }
+
+    impl crate::daemon_stop::ProcessControl for Observed {
+        fn pid_alive(&self, pid: u32) -> bool {
+            self.is_alive(pid)
+        }
+        fn kill_tree_by_pid(&self, pid: u32) -> bool {
+            self.kill(pid)
+        }
+        fn resident_pid_alive(&self, pid: u32) -> bool {
+            self.is_alive(pid)
+        }
+        fn kill_tree_resident_by_pid(&self, pid: u32) -> bool {
+            self.kill(pid)
+        }
+        fn identity(&self, pid: u32) -> Option<crate::daemon_stop::ProcessIdentity> {
+            if !self.is_alive(pid) {
+                return None;
+            }
+            self.identities
+                .iter()
+                .find(|(p, _)| *p == pid)
+                .map(|(_, id)| id.clone())
+        }
+    }
 }

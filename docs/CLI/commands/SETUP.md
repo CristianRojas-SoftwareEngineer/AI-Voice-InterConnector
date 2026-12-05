@@ -2,7 +2,7 @@
 
 Provisiona el runtime: descarga los modelos pinneados desde HuggingFace Hub, incluidos los modelos de traducción, que ya vienen convertidos. Es **idempotente**: una segunda ejecución con todo presente no descarga nada.
 
-**Implementación:** el motor es el módulo `setup` de `avi-lifecycle` (`crates/avi-lifecycle/src/setup.rs`), que aplica la semántica de provisión —selección de modelos, idempotencia por presencia del snapshot, purga de `--force-update` sobre la selección y validación de cada modelo por presencia de sus ficheros—. En `src/main.rs` quedan solo `handle_setup` y el envelope `--json`, porque el parseo de la CLI y el emisor no viven en ese crate.
+**Implementación:** el motor es el módulo `setup` de `avi-lifecycle` (`crates/avi-lifecycle/src/setup.rs`), que aplica la semántica de provisión —selección de modelos, idempotencia por presencia del snapshot, re-descarga de `--force-update` sobre la selección y validación de cada modelo por presencia de sus ficheros—. En `src/main.rs` quedan solo `handle_setup` y el envelope `--json`, porque el parseo de la CLI y el emisor no viven en ese crate.
 
 ---
 
@@ -14,7 +14,7 @@ ai-voice-interconnector setup [--force-update] [--yes|-y] [--json]
 
 | Flag | Default | Descripción |
 |---|---|---|
-| `--force-update` | `false` | Purga la **selección** y la vuelve a provisionar. Es una operación destructiva: su confirmación única lo advierte |
+| `--force-update` | `false` | Vuelve a descargar toda la **selección** sobre la copia existente, con el bloqueo exclusivo y el daemon detenido. Es una operación destructiva: su confirmación única lo advierte |
 | `--yes`, `-y` | `false` | Omite la confirmación única (la destructiva de `--force-update` o la de tamaño) |
 | `--json` | `false` | Global; emite el payload en stdout |
 
@@ -25,10 +25,10 @@ El conjunto provisionado es fijo: `parakeet-tdt-v3` y el modelo Base de clonado 
 ## Flujo de provisión
 
 1. **Inicializar el registro de voces** (`VoiceStore::ensure_initialized`), que crea el directorio del registro con el directorio de la voz de fábrica (`default`) y escribe el `reference.qvoice` embebido si falta o si el instalado difiere de él, en cuyo caso borra antes los audios sintetizados de `default` (ver [el modelo de voces](../../DESIGN.md#modelo-de-voces)).
-2. **Calcular lo pendiente** para el resumen previo: repos sin snapshot. Ese cálculo solo alimenta el resumen y la confirmación; no decide qué se ejecuta. Con `--force-update`, la selección completa es lo que se purga y se vuelve a descargar.
-3. **Cabecera y una sola confirmación.** Lo primero que sale por stderr es la cabecera, sin número de modelos: `Setup · descarga de modelos` cuando falta algo, `Setup · descarga forzada` con `--force-update` y `Setup` cuando no falta nada. Una línea en blanco la separa de la explicación. La pregunta llega después y el tiempo que el usuario tarda en contestarla no cuenta en el reloj del cierre. Con `--force-update` la confirmación es destructiva: su resumen es un único párrafo de dos líneas, «Se borrarán los 5 modelos descargados y se volverán a descargar;» y «en total suman unos 3,4 GB de espacio en disco.», y la pregunta es `¿Deseas continuar? [s/N]`. Sin él es no destructiva: su resumen es el párrafo de apertura, también de dos líneas, y, si falta solo una parte de la selección, la línea de lo que falta; la pregunta es `¿Deseas continuar con la descarga? [S/n]`. Se omite si no hay nada que descargar o con `--yes`; sin terminal procede. La confirmación destructiva sin terminal y sin `--yes` es un error (`confirmation_required`, exit 2), igual que en `cleanup`. Desde `self install` **no vuelve a preguntar**, porque esa operación ya mostró su propio resumen (ver [`setup` en el ciclo de vida](../../specs/LIFECYCLE.md#87-setup-en-el-ciclo-de-vida)). Si el usuario cancela, no se purga ni se descarga nada: tras el separador de 50 `─` solo aparece «Cancelado.» (o «Cancelado; no se ha borrado nada.» con `--force-update`) y con `--json` el envelope es `cancelled`, con `models_provisioned` vacío, `context` y `stages: []`, y exit 0.
-4. **Borrado de los modelos** (solo con `--force-update`) de **la misma selección** que se va a provisionar: todos los modelos, el de clonado incluido. Es la etapa `purging` (`Borrando los modelos…` y, al terminar, `Modelos borrados`), que precede a las descargas. La purga **pasa por el plan de borrado de modelos** —las mismas reglas de propiedad: en una caché compartida solo se borran los repos fijados y sus bloqueos, nunca `xet` ni el `.locks` completo— y no por purgas ad hoc.
-5. **Descargar** lo pendiente, repo a repo, en la revisión fijada, con una etapa `downloading` por modelo (ver «Progreso» más abajo), y **podar** después las revisiones propias obsoletas. En la carpeta de modelos **exclusiva** la poda retira además todo repo `models--*` que la versión ya no fija, con su carpeta de `.locks`. `setup` no para el daemon: no hay etapa de parada.
+2. **Calcular lo pendiente** para el resumen previo: repos sin snapshot. Ese cálculo solo alimenta el resumen y la confirmación; no decide qué se ejecuta. Con `--force-update`, la selección completa es lo que se vuelve a descargar.
+3. **Cabecera y una sola confirmación.** Lo primero que sale por stderr es la cabecera, sin número de modelos: `Setup · descarga de modelos` cuando falta algo, `Setup · descarga forzada` con `--force-update` y `Setup` cuando no falta nada. Una línea en blanco la separa de la explicación. La pregunta llega después y el tiempo que el usuario tarda en contestarla no cuenta en el reloj del cierre. Con `--force-update` la confirmación es destructiva: su resumen es un único párrafo de dos líneas, «Se volverán a descargar los 5 modelos y se detendrá el daemon si está en marcha;» y «en total suman unos 3,4 GB de espacio en disco.», y la pregunta es `¿Deseas continuar? [s/N]`. Sin él es no destructiva: su resumen es el párrafo de apertura, también de dos líneas, y, si falta solo una parte de la selección, la línea de lo que falta; la pregunta es `¿Deseas continuar con la descarga? [S/n]`. Se omite si no hay nada que descargar o con `--yes`; sin terminal procede. La confirmación destructiva sin terminal y sin `--yes` es un error (`confirmation_required`, exit 2), igual que en `cleanup`. Desde `self install` **no vuelve a preguntar**, porque esa operación ya mostró su propio resumen (ver [`setup` en el ciclo de vida](../../specs/LIFECYCLE.md#87-setup-en-el-ciclo-de-vida)). Si el usuario cancela, no se detiene el daemon ni se descarga nada: tras el separador de 50 `─` solo aparece «Cancelado.» (o «Cancelado; no se ha borrado nada.» con `--force-update`) y con `--json` el envelope es `cancelled`, con `models_provisioned` vacío, `context` y `stages: []`, y exit 0.
+4. **Exclusividad y parada del daemon** (solo con `--force-update`). La re-descarga reescribe la caché que leen el daemon y los comandos de uso, así que `setup --force-update` es una operación de ciclo de vida: toma el bloqueo exclusivo antes de calcular el plan y, si un comando de uso o una operación lo retiene, termina con `lifecycle_locked` (17) sin tocar nada. Tras la confirmación detiene el daemon si está en marcha, en la etapa `stopping` (`Deteniendo el daemon…`), que solo aparece cuando había uno activo; si no se detiene, termina con `daemon_stop_failed` (16) sin descargar. No lo reinicia, y lo avisa: «El daemon estaba en marcha y se detuvo; vuelve a iniciarlo con `ai-voice-interconnector daemon start`». Sin `--force-update`, `setup` toma el bloqueo compartido de los comandos de uso y coexiste con el daemon.
+5. **Descargar** repo a repo, en la revisión fijada, con una etapa `downloading` por modelo (ver «Progreso» más abajo): lo pendiente o, con `--force-update`, toda la selección, el modelo de clonado incluido. Con `--force-update` no se borra nada antes: cada fichero se vuelve a descargar sobre el existente, se escribe aparte y solo sustituye al anterior al terminar, de modo que un fallo de red o del disco a mitad deja los modelos previos utilizables. La excepción es un fichero que baja completo pero no coincide con su hash fijado (`checksum_mismatch`): esa comprobación ocurre después de sustituir la copia previa, y el modelo se descarta para que el siguiente intento lo descargue de nuevo. Después se **podan** las revisiones propias obsoletas. En la carpeta de modelos **exclusiva** la poda retira además todo repo `models--*` que la versión ya no fija, con su carpeta de `.locks`.
 6. **Cierre y envelope `--json`**: separador y cierre por stderr, y con `--json` el envelope por stdout.
 
 La traducción es **obligatoria**: `setup` siempre provisiona `opus-mt-es-en` y `opus-mt-en-es`, que son modelos CTranslate2 int8 ya convertidos y publicados, sin pasos locales de conversión. Cada uno se lee directo del snapshot de HuggingFace y se valida por presencia de sus cinco ficheros (`config.json`, `model.bin`, `shared_vocabulary.json`, `source.spm`, `target.spm`), todos con tamaño mayor que cero.
@@ -51,20 +51,20 @@ Cada modelo se fija por **commit hash** de HuggingFace, así que un push upstrea
 
 Todos los modelos se provisionan siempre: no hay selección opcional.
 
-**Tamaño.** El tamaño de cada descarga es el `approx_bytes` de su `ModelPin` en [`MODEL_REVISIONS`](../../../crates/avi-shared/src/paths.rs). El tamaño se escribe en escala decimal y con un decimal separado por coma. El párrafo de apertura anuncia el total de la selección completa, en dos líneas fijas que caben en cualquier terminal; la segunda es la misma frase del tamaño que cierra el párrafo de la purga:
+**Tamaño.** El tamaño de cada descarga es el `approx_bytes` de su `ModelPin` en [`MODEL_REVISIONS`](../../../crates/avi-shared/src/paths.rs). El tamaño se escribe en escala decimal y con un decimal separado por coma. El párrafo de apertura anuncia el total de la selección completa, en dos líneas fijas que caben en cualquier terminal; la segunda es la misma frase del tamaño que cierra el párrafo de la re-descarga:
 
 ```
 Esta aplicación necesita 5 modelos de IA que colaboran en distintas funciones;
 en total suman unos X,Y GB de espacio en disco.
 ```
 
-Solo cuando algo ya existe en disco, una línea más indica lo pendiente: `Falta 1 de ellos, unos X,Y GB.` o `Faltan 2 de ellos, unos X,Y GB.`. La pregunta de confirmación es `¿Deseas continuar con la descarga?` (o `¿Deseas continuar?` con `--force-update`, que muestra en su lugar el párrafo único de la purga).
+Solo cuando algo ya existe en disco, una línea más indica lo pendiente: `Falta 1 de ellos, unos X,Y GB.` o `Faltan 2 de ellos, unos X,Y GB.`. La pregunta de confirmación es `¿Deseas continuar con la descarga?` (o `¿Deseas continuar?` con `--force-update`, que muestra en su lugar el párrafo único de la re-descarga).
 
-**Progreso.** Cada modelo pendiente es una etapa numerada `downloading` cuya fila lleva el nombre del modelo desde que se abre y hasta que termina, falla o se interrumpe (y con `--force-update` la etapa `purging` va antes, como `[1/N]`). Con una terminal suficientemente ancha, las etapas `downloading` se pintan como una tabla viva (ver «Tabla de descarga»); en el resto de modos, la fila de la etapa en curso (`●`) es `[n/N] ● <modelo>  <duración> · descargando · <porcentaje> % · <hecho>/<total> · <velocidad>/s`: el porcentaje y el tamaño siguen los bytes recibidos por la red y la velocidad es la de los últimos 3 s. Al terminar, la etapa pasa a `✓` con su duración y la nota `<tamaño> · <velocidad>/s`, con la velocidad media de toda la descarga. Si falla, la etapa queda en `✗ <modelo>`; si se interrumpe con Ctrl+C, en `✗ <modelo>  <duración> · interrumpido`. Sin terminal no hay fila viva: cada etapa se anuncia una vez como `[n/N] ● <modelo> · descargando` y, si dura más, deja un latido cada 10 s con el mismo detalle de la fila viva. Con `--json`, cada etapa lleva el nombre del modelo en `name`. Las muestras de la sección «Muestras de salida» recogen ambas formas.
+**Progreso.** Cada modelo pendiente es una etapa numerada `downloading` cuya fila lleva el nombre del modelo desde que se abre y hasta que termina, falla o se interrumpe (y con `--force-update` y el daemon en marcha la etapa `stopping` va antes, como `[1/N]`). Con una terminal suficientemente ancha, las etapas `downloading` se pintan como una tabla viva (ver «Tabla de descarga»); en el resto de modos, la fila de la etapa en curso (`●`) es `[n/N] ● <modelo>  <duración> · descargando · <porcentaje> % · <hecho>/<total> · <velocidad>/s`: el porcentaje y el tamaño siguen los bytes recibidos por la red y la velocidad es la de los últimos 3 s. Al terminar, la etapa pasa a `✓` con su duración y la nota `<tamaño> · <velocidad>/s`, con la velocidad media de toda la descarga. Si falla, la etapa queda en `✗ <modelo>`; si se interrumpe con Ctrl+C, en `✗ <modelo>  <duración> · interrumpido`. Sin terminal no hay fila viva: cada etapa se anuncia una vez como `[n/N] ● <modelo> · descargando` y, si dura más, deja un latido cada 10 s con el mismo detalle de la fila viva. Con `--json`, cada etapa lleva el nombre del modelo en `name`. Las muestras de la sección «Muestras de salida» recogen ambas formas.
 
 El cierre es `✓ Setup completado en <duración> · N modelos, <tamaño> de espacio en disco`, donde `<tamaño>` es la suma de los tamaños fijados (`approx_bytes`) de los modelos descargados en esa ejecución —no los bytes de red ni la caché—, por lo que es determinista. Con todo ya descargado, `setup` escribe el párrafo de apertura y a continuación `✓ Los N modelos ya estaban descargados.`, sin tabla, sin pregunta y sin etapas. El cierre lo escribe el comando (`setup` o `self install`), no la provisión.
 
-**Tabla de descarga.** En una terminal, las etapas `downloading` de los modelos se pintan como un único bloque que se repinta en el sitio, con marco redondeado (`╭╮╰╯│├┼┤┬┴`) y siete columnas: `N°`, `MODELO`, `ESTADO`, `PROGRESO`, `VELOCIDAD`, `TIEMPO` y `DESCARGA`. Los encabezados y las celdas del cuerpo van centrados salvo `MODELO`, que va a la izquierda en ambos. Una celda sin dato se muestra como `—`. `ESTADO` es `-` (pendiente), `…` (en curso), `✓` (terminado) o `✗` (fallido). `PROGRESO` es solo el porcentaje; `DESCARGA` es `<hecho> / <total>` mientras descarga y el tamaño final al terminar. No hay estimación del tiempo restante. `N°` es el número `n/N` que la etapa de ese modelo tiene en el recorrido, el mismo de sus líneas de etapa: de `1/5` a `5/5`, o de `2/6` a `6/6` con `--force-update`, porque el borrado ocupa el primer paso. Con el catálogo actual la tabla mide 98 columnas (79 más el nombre de modelo más largo, de 19) y se muestra cuando la terminal tiene al menos 99 columnas. Una línea en blanco la separa de la pregunta y otra del cierre, y su borde inferior hace de separador: tras la tabla el cierre no lleva la regla de 50 `─`.
+**Tabla de descarga.** En una terminal, las etapas `downloading` de los modelos se pintan como un único bloque que se repinta en el sitio, con marco redondeado (`╭╮╰╯│├┼┤┬┴`) y siete columnas: `N°`, `MODELO`, `ESTADO`, `PROGRESO`, `VELOCIDAD`, `TIEMPO` y `DESCARGA`. Los encabezados y las celdas del cuerpo van centrados salvo `MODELO`, que va a la izquierda en ambos. Una celda sin dato se muestra como `—`. `ESTADO` es `-` (pendiente), `…` (en curso), `✓` (terminado) o `✗` (fallido). `PROGRESO` es solo el porcentaje; `DESCARGA` es `<hecho> / <total>` mientras descarga y el tamaño final al terminar. No hay estimación del tiempo restante. `N°` es el número `n/N` que la etapa de ese modelo tiene en el recorrido, el mismo de sus líneas de etapa: de `1/5` a `5/5`, o de `2/6` a `6/6` cuando `--force-update` detiene antes el daemon, porque la parada ocupa el primer paso. Con el catálogo actual la tabla mide 98 columnas (79 más el nombre de modelo más largo, de 19) y se muestra cuando la terminal tiene al menos 99 columnas. Una línea en blanco la separa de la pregunta y otra del cierre, y su borde inferior hace de separador: tras la tabla el cierre no lleva la regla de 50 `─`.
 
 Entre 66 y 98 columnas se muestra una forma compacta de una línea por modelo con `n/N <modelo> <estado> <porcentaje> <velocidad> <tiempo> <descarga>`, y el nombre se recorta con `…` cuando hace falta; esta forma no lleva líneas en blanco y el cierre conserva la regla de 50 `─`. Con una terminal más estrecha, con más de 20 modelos, sin terminal, con `AVI_NO_PROGRESS` o cuando la salida va anidada (el proceso hijo que lanza `self update`), cada modelo es una fila propia, tal como se describe arriba. La tabla no se produce en `speech denoise`. El ancho se lee de la terminal: en Unix con `TIOCGWINSZ`, con 80 columnas si no se puede consultar, y en Windows de la consola.
 
@@ -82,7 +82,7 @@ El espacio en disco coincide con la descarga: `hf-hub` publica cada archivo de `
 ## Integridad e idempotencia
 
 - `is_provisioned(name)` valida no solo la existencia del snapshot sino también los ficheros críticos con `size > 0`, lo que evita una caché truncada que pasa `.exists()` y revienta al cargar.
-- `ModelStore::ensure_downloaded(name, observer)` valida y hace rollback de snapshot y blobs ante una descarga parcial; el progreso lo entrega a `observer` sin dibujar nada.
+- `ModelStore::ensure_downloaded(name, force, observer)` valida y hace rollback de snapshot y blobs ante una descarga parcial; con `force` vuelve a descargar sobre la copia existente aunque el modelo ya esté. El progreso lo entrega a `observer` sin dibujar nada.
 - `Pending::is_empty()` es la condición de idempotencia: si no hay nada pendiente, no se descarga nada y no se pregunta el tamaño.
 
 ---
@@ -115,7 +115,7 @@ Cuando `setup` se invoca **directamente**, en cambio, sí es un error: un fallo 
 
 `setup` poda las revisiones propias obsoletas tras provisionar —lo que pide [`setup` en el ciclo de vida](../../specs/LIFECYCLE.md#87-setup-en-el-ciclo-de-vida)—, porque la necesita una actualización, no una instalación.
 
-La selección es siempre la tabla de pines completa: no hay modelos opcionales, así que no se persiste ninguna selección. Tras el reemplazo, el `setup` de la versión nueva provisiona los modelos cuyo pin cambió y poda las revisiones propias obsoletas (`selection`/`purge`), y en una raíz compartida poda solo los repos fijados y sus bloqueos. **En la carpeta de modelos exclusiva**, que es de la aplicación y solo contiene modelos fijados, la poda borra además todo directorio `models--*` que no corresponda a ningún pin de la tabla y su carpeta en `.locks`: un modelo que una versión deja de fijar se retira en el siguiente `setup`, que también encadenan `self install` y `self update`. No toca `xet`, el resto de `.locks` ni entradas que no empiecen por `models--`. **En una caché compartida** solo se podan las revisiones de los repos fijados y sus bloqueos. La confirmación de tamaño y `called_from_lifecycle` siguen vigentes y la idempotencia se conserva.
+La selección es siempre la tabla de pines completa: no hay modelos opcionales, así que no se persiste ninguna selección. Tras el reemplazo, el `setup` de la versión nueva provisiona los modelos cuyo pin cambió y poda las revisiones propias obsoletas, y en una raíz compartida poda solo los repos fijados y sus bloqueos. **En la carpeta de modelos exclusiva**, que es de la aplicación y solo contiene modelos fijados, la poda borra además todo directorio `models--*` que no corresponda a ningún pin de la tabla y su carpeta en `.locks`: un modelo que una versión deja de fijar se retira en el siguiente `setup`, que también encadenan `self install` y `self update`. No toca `xet`, el resto de `.locks` ni entradas que no empiecen por `models--`. **En una caché compartida** solo se podan las revisiones de los repos fijados y sus bloqueos. La poda no pregunta por su cuenta y la idempotencia se conserva.
 
 ---
 
@@ -123,12 +123,12 @@ La selección es siempre la tabla de pines completa: no hay modelos opcionales, 
 
 | Clave | Tipo | Significado |
 |---|---|---|
-| `status` | string | `"completed"`; `"already_provisioned"` si los modelos ya estaban todos descargados; o `"cancelled"` si el usuario cancela la confirmación (exit 0, `models_provisioned` vacío y nada purgado ni descargado) |
+| `status` | string | `"completed"`; `"already_provisioned"` si los modelos ya estaban todos descargados; o `"cancelled"` si el usuario cancela la confirmación (exit 0, `models_provisioned` vacío, sin detener el daemon y sin descargar nada) |
 | `models_provisioned` | array de strings | Los modelos de la selección disponibles tras la ejecución |
 | `context` | objeto | `models` (número de modelos de la selección) y `force_update` |
 | `total_ms`, `stages`, `warnings` | número, array, array | Las claves comunes del envelope; solo cuando hay etapas: `already_provisioned` no las lleva y `cancelled` lleva `stages: []` |
 
-No hay clave `language`. La cabecera, las etapas, la purga, los avisos y el cierre van a stderr, igual con y sin `--json`, reservando stdout para el JSON; `schema_version` lo inyecta el emisor ([las dos versiones de esquema](../CONTRACT.md#las-dos-versiones-de-esquema)).
+No hay clave `language`. La cabecera, las etapas, los avisos y el cierre van a stderr, igual con y sin `--json`, reservando stdout para el JSON; `schema_version` lo inyecta el emisor ([las dos versiones de esquema](../CONTRACT.md#las-dos-versiones-de-esquema)).
 
 ---
 
@@ -136,14 +136,15 @@ No hay clave `language`. La cabecera, las etapas, la purga, los avisos y el cier
 
 | Situación | `reason` | Código |
 |---|---|---|
-| `--force-update` sin terminal y sin `--yes`: la purga destructiva exige confirmación | `confirmation_required` | 2 |
+| `--force-update` sin terminal y sin `--yes`: la re-descarga destructiva exige confirmación | `confirmation_required` | 2 |
+| `--force-update` con un daemon que no se deja detener (no se descarga nada) | `daemon_stop_failed` | 16 |
 | No se pudo inicializar el registro de voces | `voice_store_init_failed` | 1 |
 | Fallo de transporte al descargar un snapshot: sin red, 5xx o límite de peticiones tras los reintentos (invocación directa; reintentar puede resolverlo) | `network_error` | 20 |
 | Hugging Face rechaza el modelo fijado con 401, 403 o 404: el repositorio, la revisión o el archivo no existe o dejó de ser público (invocación directa; reintentar no lo resuelve) | `model_unavailable` | 1 |
 | Fallo de descarga, invocado desde `self install` | `setup_failed` (11) con la causa en `models_cause` (`model_unavailable`, `checksum_mismatch`, `io_error`, `network_error` o `download_failed`) | 11 |
 | El archivo descargado no coincide con su hash fijado (invocación directa; reintentar no lo resuelve) | `checksum_mismatch` | 21 |
 | Fallo del disco local al descargar (invocación directa; no es un fallo de red) | `io_error` | 1 |
-| Hay una operación de ciclo de vida en curso (invocación directa; no llega a ejecutarse) | `lifecycle_locked` | 17 |
+| Hay una operación de ciclo de vida en curso o, con `--force-update`, también un comando de uso (invocación directa; no llega a ejecutarse) | `lifecycle_locked` | 17 |
 
 ---
 
@@ -151,7 +152,7 @@ No hay clave `language`. La cabecera, las etapas, la purga, los avisos y el cier
 
 ```bash
 ai-voice-interconnector setup                          # descarga todos los modelos (idempotente)
-ai-voice-interconnector setup --force-update           # purga la selección y re-descarga (confirma en TTY)
+ai-voice-interconnector setup --force-update           # re-descarga la selección sobre la copia existente (confirma en TTY)
 ai-voice-interconnector setup --force-update --yes     # ídem, no interactivo
 ai-voice-interconnector --json setup                   # payload legible por máquina
 ```
@@ -323,19 +324,17 @@ Tras una descarga, cada etapa `downloading` lleva en `name` el nombre del modelo
 }
 ```
 
-**`--force-update` con la descarga fallida** (`ai-voice-interconnector setup --force-update --yes 2> setup.log`, sin red; sale con 20). La etapa `purging` termina y la primera `downloading` queda en `✗ <modelo>`; el `ERROR` intermedio es la traza de los reintentos del cliente de descarga:
+**`--force-update` con la descarga fallida** (`ai-voice-interconnector setup --force-update --yes 2> setup.log`, sin red y sin daemon en marcha; sale con 20). La primera `downloading` queda en `✗ <modelo>` y los modelos que ya había en disco siguen utilizables, porque no se borró nada antes; el `ERROR` intermedio es la traza de los reintentos del cliente de descarga:
 
 ```
 Setup · descarga forzada
 
-Se borrarán los 5 modelos descargados y se volverán a descargar;
+Se volverán a descargar los 5 modelos y se detendrá el daemon si está en marcha;
 en total suman unos 3,4 GB de espacio en disco.
-  [1/6] ● Borrando los modelos…
-  [1/6] ✓ Modelos borrados       0,3 s
-  [2/6] ● opus-mt-es-en · descargando
-  [2/6] ● opus-mt-es-en          10,1 s · descargando · 0 B · 0 B/s
-2026-05-12T10:30:00.000000Z ERROR hf_hub::retry: retry exhausted url=https://huggingface.co/api/models/CristianRojaas/opus-mt-es-en-ct2-int8/tree/6eabf2f7d9f92dd52e38fe95c9da29f219613c19?recursive=true max_attempts=5
-  [2/6] ✗ opus-mt-es-en          15,3 s
+  [1/5] ● opus-mt-es-en · descargando
+  [1/5] ● opus-mt-es-en        10,2 s · descargando · 0 B · 0 B/s
+2026-12-05T06:08:16.045986Z ERROR hf_hub::retry: retry exhausted url=https://huggingface.co/api/models/CristianRojaas/opus-mt-es-en-ct2-int8/tree/6eabf2f7d9f92dd52e38fe95c9da29f219613c19?recursive=true max_attempts=5
+  [1/5] ✗ opus-mt-es-en        15,7 s
 ──────────────────────────────────────────────────
 Error: opus-mt-es-en: HTTP request error: error sending request for url (https://huggingface.co/api/models/CristianRojaas/opus-mt-es-en-ct2-int8/tree/6eabf2f7d9f92dd52e38fe95c9da29f219613c19?recursive=true) (https://huggingface.co/api/models/CristianRojaas/opus-mt-es-en-ct2-int8/tree/6eabf2f7d9f92dd52e38fe95c9da29f219613c19?recursive=true).
 Solución: Comprueba la conexión a Internet y repite la orden.

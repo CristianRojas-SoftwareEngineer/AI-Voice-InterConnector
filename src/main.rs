@@ -1024,10 +1024,10 @@ enum Commands {
     },
     /// Provisiona el runtime: chequeos + descarga de modelos
     Setup {
-        /// Purga los snapshots pinneados y la cache xet, luego re-descarga desde cero
+        /// Vuelve a descargar todos los modelos sobre la copia existente; detiene el daemon si está en marcha
         #[arg(long)]
         force_update: bool,
-        /// No pedir confirmación en la purga destructiva de --force-update
+        /// No pedir la confirmación destructiva de --force-update
         #[arg(long, short)]
         yes: bool,
     },
@@ -1720,11 +1720,12 @@ fn stdout_write_failed(err: &std::io::Error) -> ! {
 /// daemon que los usa, y por eso toma el bloqueo de ciclo de vida compartido.
 /// No lo toman los de solo diagnóstico (`daemon status`, `daemon stop`,
 /// `doctor` sin `--repair`), las simulaciones ni las operaciones de ciclo de
-/// vida, que toman el exclusivo por su cuenta.
+/// vida, que toman el exclusivo por su cuenta. `setup --force-update` es una de
+/// ellas: reescribe la caché que leen el daemon y los comandos de uso.
 fn takes_usage_lock(command: &Option<Commands>) -> bool {
     match command {
         Some(Commands::Translate { .. } | Commands::Voice { .. } | Commands::Speech { .. }) => true,
-        Some(Commands::Setup { .. }) => true,
+        Some(Commands::Setup { force_update, .. }) => !force_update,
         Some(Commands::Daemon { action }) => matches!(
             action,
             DaemonCommands::Start { .. } | DaemonCommands::Restart | DaemonCommands::Serve { .. }
@@ -5223,9 +5224,10 @@ fn setup_header(force_update: bool, nothing_pending: bool) -> &'static str {
 
 /// `setup`: delega en el motor y compone el envelope `--json`.
 ///
-/// Todo el cuerpo —la purga por plan y la idempotencia por presencia del snapshot—
-/// vive en `lifecycle::setup`. Aquí solo queda la prosa y el envelope, porque el parseo
-/// de la CLI y el emisor no están en ese crate.
+/// Todo el cuerpo —la idempotencia por presencia del snapshot y, con
+/// `--force-update`, el bloqueo exclusivo, la parada del daemon y la re-descarga—
+/// vive en `lifecycle::setup`. Aquí solo queda la prosa y el envelope, porque el
+/// parseo de la CLI y el emisor no están en ese crate.
 ///
 /// Si el usuario rechaza la confirmación, el motor no toca el disco: en modo
 /// texto no se imprime nada más (el motor ya pintó el «Cancelado.» tras el
@@ -5254,10 +5256,18 @@ async fn handle_setup(json_mode: bool, force_update: bool, yes: bool) -> Result<
     // La línea en blanco que separa el título de la explicación la escribe la
     // propia cabecera.
 
-    let options = lifecycle::setup::Options::user(force_update, yes);
-    let outcome = lifecycle::setup::run(&model_store, &options)
-        .await
-        .map_err(lifecycle_error_to_cli)?;
+    let options = lifecycle::setup::Options {
+        force_update,
+        assume_yes: yes,
+    };
+    let outcome = lifecycle::setup::run(
+        &model_store,
+        &options,
+        &lifecycle::setup::HubProvisioner,
+        &ProductProcesses,
+    )
+    .await
+    .map_err(lifecycle_error_to_cli)?;
 
     // En texto no queda nada por escribir: la librería, dueña del indicador,
     // pinta el cierre (o la cancelación) por stderr.
@@ -8261,6 +8271,21 @@ mod tests {
         assert_eq!(setup_header(true, false), "Setup · descarga forzada");
     }
 
+    /// `setup` es un comando de uso, que coexiste con el daemon; con
+    /// `--force-update` es una operación de ciclo de vida y no toma el bloqueo
+    /// compartido, porque tomará el exclusivo.
+    #[test]
+    fn setup_force_update_is_not_a_usage_command() {
+        let setup = |force_update| {
+            Some(Commands::Setup {
+                force_update,
+                yes: true,
+            })
+        };
+        assert!(takes_usage_lock(&setup(false)));
+        assert!(!takes_usage_lock(&setup(true)));
+    }
+
     /// Ctrl+C solo mata el daemon que lanzó este proceso: sin PID en memoria,
     /// o con el propio, no mata nada.
     #[test]
@@ -9856,7 +9881,6 @@ mod tests {
             &stage::LOCKS,
             &stage::CLEANING,
             &stage::REPAIRING,
-            &stage::PURGING,
         ];
         for stage in all {
             assert!(

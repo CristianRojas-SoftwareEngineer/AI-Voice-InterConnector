@@ -79,11 +79,11 @@ Las revisiones están pineadas por commit hash en `MODEL_REVISIONS`
 
 ```bash
 ai-voice-interconnector setup                        # descarga los 5 modelos (idempotente)
-ai-voice-interconnector setup --force-update         # purga los snapshots pinneados + xet y re-descarga
+ai-voice-interconnector setup --force-update         # re-descarga los 5 modelos sobre la copia existente
 ai-voice-interconnector setup --force-update --yes   # ídem, sin confirmación interactiva
 ```
 
-**Qué esperar:** todo sale por stderr con la estructura de [Salida en la terminal](#salida-en-la-terminal): la cabecera (`Setup · descarga de modelos`, `Setup · descarga forzada` con `--force-update` y `Setup` cuando no falta nada), un párrafo que dice cuántos modelos necesita la aplicación y cuánto espacio en disco suman (con una línea de lo que falta cuando algunos ya están descargados), la pregunta `¿Deseas continuar con la descarga? [S/n]` y, con `--force-update`, la etapa `Borrando los modelos…` antes de las descargas. En una terminal de al menos 99 columnas, las descargas se pintan como una tabla que se repinta en el sitio, con una fila por modelo y las columnas `N°`, `MODELO`, `ESTADO`, `PROGRESO`, `VELOCIDAD`, `TIEMPO` y `DESCARGA`; entre 66 y 98 columnas se muestra una forma compacta de una línea por modelo. En una terminal más estrecha, sin terminal o con `AVI_NO_PROGRESS`, cada modelo que falta es una fila con su nombre desde que empieza: con terminal, la fila viva muestra el porcentaje, el tamaño descargado y la velocidad de los últimos 3 s, y al terminar deja la nota `<tamaño> · <velocidad>/s`; sin terminal, la fila se anuncia una vez y deja un latido cada 10 s con lo descargado hasta ese momento. No hay barras ni tiempo restante. El cierre suma el espacio en disco de los modelos descargados. Ejemplo con stderr redirigido a un archivo (`setup --yes 2> log`), con los cinco modelos por descargar:
+**Qué esperar:** todo sale por stderr con la estructura de [Salida en la terminal](#salida-en-la-terminal): la cabecera (`Setup · descarga de modelos`, `Setup · descarga forzada` con `--force-update` y `Setup` cuando no falta nada), un párrafo que dice cuántos modelos necesita la aplicación y cuánto espacio en disco suman (con una línea de lo que falta cuando algunos ya están descargados), la pregunta `¿Deseas continuar con la descarga? [S/n]` y, con `--force-update` y el daemon en marcha, la etapa `Deteniendo el daemon…` antes de las descargas. `--force-update` no borra nada antes: si la descarga falla por la red o el disco, los modelos que ya tenías siguen sirviendo. Detiene el daemon y no lo reinicia, y si hay otra orden en curso termina con `lifecycle_locked` (17) sin tocar nada. En una terminal de al menos 99 columnas, las descargas se pintan como una tabla que se repinta en el sitio, con una fila por modelo y las columnas `N°`, `MODELO`, `ESTADO`, `PROGRESO`, `VELOCIDAD`, `TIEMPO` y `DESCARGA`; entre 66 y 98 columnas se muestra una forma compacta de una línea por modelo. En una terminal más estrecha, sin terminal o con `AVI_NO_PROGRESS`, cada modelo que falta es una fila con su nombre desde que empieza: con terminal, la fila viva muestra el porcentaje, el tamaño descargado y la velocidad de los últimos 3 s, y al terminar deja la nota `<tamaño> · <velocidad>/s`; sin terminal, la fila se anuncia una vez y deja un latido cada 10 s con lo descargado hasta ese momento. No hay barras ni tiempo restante. El cierre suma el espacio en disco de los modelos descargados. Ejemplo con stderr redirigido a un archivo (`setup --yes 2> log`), con los cinco modelos por descargar:
 
 ```
 Setup · descarga de modelos
@@ -131,7 +131,7 @@ basta reintentar con `setup`; si Hugging Face rechaza un modelo fijado
 (`model_unavailable`), reintentar no lo resuelve y hace falta una versión que vuelva a
 fijarlo. Un disco lleno sale como `io_error` (1) y un hash que no coincide como
 `checksum_mismatch` (21): reintentar no arregla ninguno de los dos. `setup` no requiere cuenta: descarga sin credenciales e ignora `HF_TOKEN`,
-`HF_TOKEN_PATH` y el token guardado. Pide una sola confirmación antes de actuar: con `--force-update` es destructiva (anuncia que se borrarán los modelos descargados y el tamaño de la selección completa, y pregunta `¿Deseas continuar? [s/N]`; sin terminal exige `--yes`) y sin él solo informa el tamaño y pregunta `¿Deseas continuar con la descarga? [S/n]`; si la cancelas no se purga ni se descarga nada y, tras el separador, solo aparece `Cancelado.` (o `Cancelado; no se ha borrado nada.` con `--force-update`). La limpieza
+`HF_TOKEN_PATH` y el token guardado. Pide una sola confirmación antes de actuar: con `--force-update` es destructiva (anuncia que se volverán a descargar los modelos, que se detendrá el daemon si está en marcha y el tamaño de la selección completa, y pregunta `¿Deseas continuar? [s/N]`; sin terminal exige `--yes`) y sin él solo informa el tamaño y pregunta `¿Deseas continuar con la descarga? [S/n]`; si la cancelas no se detiene el daemon ni se descarga nada y, tras el separador, solo aparece `Cancelado.` (o `Cancelado; no se ha borrado nada.` con `--force-update`). La limpieza
 posterior corresponde a `cleanup` (datos) o `self uninstall` (además programa y PATH).
 
 > **Importante**: hasta que los modelos estén provisionados, `speech say` y `daemon start`
@@ -351,7 +351,7 @@ Con comprobaciones fallidas, el `Error:` y su `Solución:` salen por stderr tamb
 
 | Clave | Tipo | Significado |
 |-------|------|-------------|
-| `status` | string | `"completed"`, `"already_provisioned"` (los modelos ya estaban descargados: sin etapas) o `"cancelled"` si cancelas la confirmación (exit 0, `models_provisioned` vacío, nada purgado ni descargado; `stages: []`) |
+| `status` | string | `"completed"`, `"already_provisioned"` (los modelos ya estaban descargados: sin etapas) o `"cancelled"` si cancelas la confirmación (exit 0, `models_provisioned` vacío, nada descargado; `stages: []`) |
 | `models_provisioned` | array de strings | Los 5 modelos (`opus-mt-*`, `parakeet-tdt-v3`, `qwen3-tts-0.6b-base`, `dpdfnet8`) |
 
 `context` lleva `models` (cuántos modelos tiene la selección) y `force_update`.

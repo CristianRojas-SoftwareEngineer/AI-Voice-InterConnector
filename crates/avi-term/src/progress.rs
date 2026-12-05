@@ -2457,12 +2457,13 @@ mod tests {
         report::declare_items(&stage::DOWNLOADING, &names);
     }
 
-    /// Con un recorrido que antepone el borrado a las cinco descargas, las filas
-    /// de la tabla llevan el mismo `n/N` que sus líneas de etapa: de `2/6` a `6/6`.
+    /// Con un recorrido que antepone la parada del daemon a las cinco descargas,
+    /// las filas de la tabla llevan el mismo `n/N` que sus líneas de etapa: de
+    /// `2/6` a `6/6`.
     #[test]
     fn rows_follow_the_numbering_of_the_declared_journey() {
         let _g = report::test_guard();
-        let mut stages = vec![&stage::PURGING];
+        let mut stages = vec![&stage::STOPPING];
         stages.extend(std::iter::repeat_n(&stage::DOWNLOADING, 5));
         report::declare(Pipeline::new(vec![PhaseSpec {
             id: "models",

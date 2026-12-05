@@ -946,7 +946,7 @@ mod tests {
         declare(Pipeline::new(vec![PhaseSpec {
             id: "setup",
             title: "Preparación",
-            stages: vec![&stage::PURGING, &stage::DOWNLOADING, &stage::DOWNLOADING],
+            stages: vec![&stage::STOPPING, &stage::DOWNLOADING, &stage::DOWNLOADING],
         }]));
         let names = ["parakeet-tdt-v3", "qwen3-tts-0.6b-base"].map(String::from);
         declare_items(&stage::DOWNLOADING, &names);

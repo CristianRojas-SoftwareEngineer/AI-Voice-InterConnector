@@ -893,8 +893,9 @@ pub async fn install(
     };
 
     // ── `setup` en el mismo proceso, salvo `--no-setup` ──────────────
-    // El bloqueo exclusivo se retiene hasta aquí: `setup` descarga y purga modelos, y
-    // ningún comando de uso ni otra operación puede cruzarse con esa escritura. Las
+    // El bloqueo exclusivo se retiene hasta aquí: `setup` escribe en la caché de
+    // modelos, y ningún comando de uso ni otra operación puede cruzarse con esa
+    // escritura. Las
     // descargas son etapas del mismo indicador, que se cierra después.
     let models = if options.no_setup {
         ModelsState::Skipped
@@ -1155,7 +1156,8 @@ async fn provision(provisioner: &impl setup::Provisioner, progress: &PhaseProgre
             }
         }
     };
-    match setup::provision(&store, provisioner, progress).await {
+    // La instalación solo descarga lo que falta: nunca fuerza la re-descarga.
+    match setup::provision(&store, provisioner, progress, false).await {
         Ok(done) => match done.stats {
             None => ModelsState::AlreadyProvisioned,
             Some(stats) => ModelsState::Provisioned {

@@ -188,12 +188,13 @@ y exige que `doctor` integral termine con exit code 0 desde una terminal nueva.
 Si el estado es dudoso o quedan restos, repara mediante el producto:
 
 ```bash
-cargo run -q -- setup --force-update --yes   # purga snapshots y caché xet, y re-descarga
+cargo run -q -- setup --force-update --yes   # re-descarga todos los modelos sobre la copia existente
 ```
 
 Un `setup` normal repara un snapshot al que le faltan ficheros del contrato —un
-pin sin sus pesos no cuenta como provisionado—; `--force-update` es la opción
-para descartar todo el estado de modelos y empezar de nuevo.
+pin sin sus pesos no cuenta como provisionado—; `--force-update` vuelve a
+descargar todos los modelos aunque estén presentes, con el daemon detenido, y
+si la descarga falla por la red deja los que había.
 
 `bootstrap --models` puede informar que falta `sccache` en el paso `doctor`; sin
 `--system`, es una recomendación informativa. La condición de éxito es código 0

@@ -15,8 +15,10 @@ const BODY: &[u8] = b"{\"modelo\": \"de prueba\"}";
 
 /// Atiende conexiones indefinidamente: responde a `HEAD` solo con cabeceras y a
 /// `GET` con el cuerpo, ambos con los metadatos que `hf-hub` exige para una
-/// descarga no-xet (`ETag`, `x-repo-commit` y `Content-Length`).
-async fn serve_model_file() -> String {
+/// descarga no-xet (`ETag`, `x-repo-commit` y `Content-Length`). Con
+/// `truncated`, el `GET` anuncia el cuerpo entero pero envía solo la mitad y
+/// cierra: es un corte de red a mitad de la descarga.
+async fn serve_model_file(truncated: bool) -> String {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
         .await
         .expect("se puede enlazar el servidor local de la prueba");
@@ -48,12 +50,41 @@ async fn serve_model_file() -> String {
                 );
                 let _ = conn.write_all(head.as_bytes()).await;
                 if !is_head {
-                    let _ = conn.write_all(BODY).await;
+                    let sent = if truncated {
+                        &BODY[..BODY.len() / 2]
+                    } else {
+                        BODY
+                    };
+                    let _ = conn.write_all(sent).await;
                 }
             });
         }
     });
     format!("http://{addr}")
+}
+
+/// Descarga `config.json` de `owner/model` contra `endpoint` sobre la caché
+/// `cache`, con el cliente de producción; `force` la repite aunque esté en caché.
+async fn download(
+    endpoint: &str,
+    cache: &std::path::Path,
+    force: bool,
+) -> Result<std::path::PathBuf, hf_hub::HFError> {
+    let client = avi_store::hub_client_builder(
+        avi_store::download_http_client().expect("el cliente HTTP de descargas se construye"),
+    )
+    .endpoint(endpoint)
+    .cache_dir(cache)
+    .build()
+    .expect("el cliente se construye con endpoint y caché explícitos");
+    client
+        .model("owner", "model")
+        .download_file()
+        .filename("config.json")
+        .revision("main")
+        .force_download(force)
+        .send()
+        .await
 }
 
 /// El puntero de `snapshots/` y el blob de `blobs/` deben ser el mismo archivo:
@@ -62,7 +93,7 @@ async fn serve_model_file() -> String {
 /// disco.
 #[tokio::test(flavor = "current_thread")]
 async fn pointer_and_blob_are_the_same_file() {
-    let endpoint = serve_model_file().await;
+    let endpoint = serve_model_file(false).await;
     // Caché con dueño: se borra al salir, también si una aserción falla.
     let cache_guard = tempfile::Builder::new()
         .prefix("avi_store_hf_layout_")
@@ -70,19 +101,7 @@ async fn pointer_and_blob_are_the_same_file() {
         .expect("directorio temporal de la caché");
     let cache = cache_guard.path().to_path_buf();
 
-    let client = avi_store::hub_client_builder(
-        avi_store::download_http_client().expect("el cliente HTTP de descargas se construye"),
-    )
-    .endpoint(endpoint)
-    .cache_dir(&cache)
-    .build()
-    .expect("el cliente se construye con endpoint y caché explícitos");
-    let pointer = client
-        .model("owner", "model")
-        .download_file()
-        .filename("config.json")
-        .revision("main")
-        .send()
+    let pointer = download(&endpoint, &cache, false)
         .await
         .expect("la descarga contra el servidor local termina");
 
@@ -96,5 +115,36 @@ async fn pointer_and_blob_are_the_same_file() {
     assert!(
         same_file::is_same_file(&pointer, &blob).expect("puntero y blob son comparables"),
         "el puntero debe ser el mismo archivo que el blob, no una copia"
+    );
+}
+
+/// Una descarga forzada que se corta a mitad del cuerpo falla sin tocar la copia
+/// previa: `hf-hub` escribe en `.incomplete` y solo renombra al terminar. Es la
+/// garantía en la que descansa `setup --force-update`, que vuelve a descargar
+/// sobre los modelos existentes en lugar de borrarlos antes.
+#[tokio::test(flavor = "current_thread")]
+async fn forced_download_cut_midway_keeps_the_previous_file() {
+    let cache_guard = tempfile::Builder::new()
+        .prefix("avi_store_hf_forced_")
+        .tempdir()
+        .expect("directorio temporal de la caché");
+    let cache = cache_guard.path().to_path_buf();
+
+    let pointer = download(&serve_model_file(false).await, &cache, false)
+        .await
+        .expect("la primera descarga termina");
+    let cut = download(&serve_model_file(true).await, &cache, true).await;
+    assert!(cut.is_err(), "la descarga forzada cortada debe fallar");
+
+    let blob = cache.join("models--owner--model").join("blobs").join(ETAG);
+    assert_eq!(
+        std::fs::read(&blob).expect("el blob sigue"),
+        BODY,
+        "el blob previo queda intacto"
+    );
+    assert_eq!(
+        std::fs::read(&pointer).expect("el puntero sigue"),
+        BODY,
+        "el puntero previo queda intacto"
     );
 }

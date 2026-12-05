@@ -8,7 +8,7 @@
 //! ejecutan también tras escribir el recibo.
 //!
 //! Reúne la selección de modelos, la idempotencia por presencia del snapshot y
-//! la purga de `--force-update`.
+//! la re-descarga de `--force-update`.
 //!
 //! **La selección es siempre la tabla de pines completa**: todos los modelos,
 //! incluido el Base de clonado, forman parte de la instalación. No hay modelos
@@ -23,11 +23,12 @@
 //! hay nada que hacer aquí para cumplirlo, y no se toca: si se fijara también desde
 //! el motor, habría dos sitios decidiendo lo mismo.
 //!
-//! **La purga de `--force-update` pasa por el plan de borrado de modelos**, no por
-//! las purgas ad hoc del binario. `setup` y
-//! `cleanup --model` obedecen las mismas reglas de propiedad —nunca se borra en una
-//! raíz compartida más que lo atribuible a la aplicación— y la misma confirmación
-//! destructiva.
+//! **`--force-update` repara sin borrar antes.** Vuelve a descargar cada modelo de
+//! la selección sobre la copia existente: cada fichero se escribe aparte y solo
+//! sustituye al anterior al terminar, así que un corte de red o de disco deja los
+//! modelos previos utilizables. Como reescribe la caché que el daemon y los
+//! comandos de uso leen, es una operación de ciclo de vida: toma el bloqueo
+//! exclusivo y detiene el daemon antes de descargar, igual que `cleanup`.
 
 use crate::progress::{
     bytes_per_second, download_detail, ModelTransfer, ProvisionStats, SpeedWindow,
@@ -50,26 +51,13 @@ const LIVE_REFRESH: Duration = Duration::from_millis(250);
 /// (`--json`) se queda en el binario, que es quien parsea la CLI.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Options {
-    /// `--force-update`: purga los modelos seleccionados y los vuelve a
-    /// provisionar. Es una operación destructiva y por eso pide su propia
-    /// confirmación.
+    /// `--force-update`: vuelve a descargar todos los modelos de la selección
+    /// sobre la copia existente, con el daemon detenido. Sustituye los modelos en
+    /// disco y por eso pide una confirmación destructiva.
     pub force_update: bool,
-    /// `--yes`: omite la confirmación de la purga y la del tamaño pendiente.
+    /// `--yes`: omite la confirmación destructiva de `--force-update` y la del
+    /// tamaño pendiente.
     pub assume_yes: bool,
-    /// La invocó `self install` o `self update` **después de su propio resumen**:
-    /// La regla dice que entonces no vuelve a preguntar por el tamaño pendiente.
-    pub called_from_lifecycle: bool,
-}
-
-impl Options {
-    /// Opciones de una invocación directa de `setup` por el usuario.
-    pub fn user(force_update: bool, assume_yes: bool) -> Self {
-        Self {
-            force_update,
-            assume_yes,
-            called_from_lifecycle: false,
-        }
-    }
 }
 
 /// Plan de lo que falta provisionar. Alimenta el resumen previo y la
@@ -126,55 +114,6 @@ pub fn pending(store: &avi_store::ModelStore) -> Pending {
     out
 }
 
-/// Ejecuta la purga de `--force-update` por el **plan de borrado de modelos**, de
-/// modo que la operación obedezca las mismas reglas de propiedad que
-/// `cleanup --model`.
-///
-/// Devuelve lo que se borró de verdad. Un repo ausente no se reporta: `cleanup`
-/// tampoco lo hace, y distinguirlos convertiría un `--force-update` normal en una
-/// lista de errores.
-pub fn purge(store: &avi_store::ModelStore) -> PurgeOutcome {
-    let mut outcome = PurgeOutcome::default();
-    for name in selection() {
-        match store.remove_hf_snapshot(name) {
-            Ok(true) => outcome.snapshots.push(name.to_string()),
-            Ok(false) => {}
-            Err(e) => outcome.failures.push((name.to_string(), e.to_string())),
-        }
-    }
-    // `xet` y los locks solo se tocan en la raíz exclusiva, que es exactamente lo
-    // que `remove_xet_cache` y `remove_hf_locks` ya garantizan. La purga
-    // no reimplementa esa regla: la usa.
-    match avi_store::ModelStore::remove_xet_cache() {
-        Ok(true) => outcome.xet = true,
-        Ok(false) => {}
-        Err(e) => outcome.failures.push(("xet".to_string(), e.to_string())),
-    }
-    if let Err(e) = avi_store::ModelStore::remove_hf_locks() {
-        outcome.failures.push((".locks".to_string(), e.to_string()));
-    }
-    outcome
-}
-
-/// Qué borró la purga.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct PurgeOutcome {
-    /// Repos cuyos snapshots se borraron de verdad.
-    pub snapshots: Vec<String>,
-    /// La caché `xet` se borró. `false` en raíz compartida, donde está prohibido.
-    pub xet: bool,
-    /// Lo que no se pudo borrar, con su motivo.
-    pub failures: Vec<(String, String)>,
-}
-
-impl PurgeOutcome {
-    /// `true` si no hubo ningún fallo. Un `--force-update` con fallos no es un
-    /// error de la operación —el resto se provisiona igual— pero sí se informa.
-    pub fn is_clean(&self) -> bool {
-        self.failures.is_empty()
-    }
-}
-
 /// Qué podó la poda de revisiones obsoletas.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct PruneOutcome {
@@ -203,8 +142,7 @@ impl PruneOutcome {
 /// atribuibles a la aplicación; nunca `xet`, `.locks` ni repos de otras herramientas.
 /// Idempotente: una segunda pasada no encuentra nada que borrar.
 ///
-/// La confirmación de tamaño y `called_from_lifecycle` siguen vigentes: la
-/// poda no pregunta por su cuenta, corre tras un éxito ya confirmado.
+/// La poda no pregunta por su cuenta: corre tras un éxito ya confirmado.
 ///
 /// Falla si la raíz de modelos no se puede resolver.
 pub fn prune_obsolete() -> std::io::Result<PruneOutcome> {
@@ -348,8 +286,14 @@ pub fn retry_advice(cause_reason: &str) -> &'static str {
 #[allow(async_fn_in_trait)]
 pub trait Provisioner {
     /// Descarga el modelo `name` al almacén y le cuenta el progreso a `observer`.
-    async fn download(&self, name: &str, observer: Arc<dyn TransferObserver>)
-        -> anyhow::Result<()>;
+    /// Con `force` lo vuelve a descargar sobre la copia existente aunque ya esté
+    /// provisionado.
+    async fn download(
+        &self,
+        name: &str,
+        force: bool,
+        observer: Arc<dyn TransferObserver>,
+    ) -> anyhow::Result<()>;
 }
 
 /// Implementación de producción: `ModelStore::ensure_downloaded`.
@@ -359,9 +303,10 @@ impl Provisioner for HubProvisioner {
     async fn download(
         &self,
         name: &str,
+        force: bool,
         observer: Arc<dyn TransferObserver>,
     ) -> anyhow::Result<()> {
-        avi_store::ModelStore::ensure_downloaded(name, observer)
+        avi_store::ModelStore::ensure_downloaded(name, force, observer)
             .await
             .map(|_| ())
     }
@@ -387,7 +332,8 @@ pub enum ProvisionError {
 }
 
 /// Provisión compartida por `setup` y `self install`: descarga la selección no
-/// provisionada. No confirma nada ni escribe la selección.
+/// provisionada o, con `force`, la selección completa sobre la copia existente.
+/// No confirma nada ni escribe la selección.
 ///
 /// Es el único punto que conoce la selección pendiente, así que es quien
 /// entrega a `progress` la tabla de descargas, con el tamaño esperado de cada
@@ -403,12 +349,13 @@ pub async fn provision(
     store: &avi_store::ModelStore,
     provisioner: &impl Provisioner,
     progress: &PhaseProgress,
+    force: bool,
 ) -> Result<Provisioned, ProvisionError> {
     let names = selection();
     let pending: Vec<&str> = names
         .iter()
         .copied()
-        .filter(|name| !store.is_provisioned(name))
+        .filter(|name| force || !store.is_provisioned(name))
         .collect();
     let mut out = Provisioned {
         provisioned: names.iter().map(|name| name.to_string()).collect(),
@@ -440,8 +387,11 @@ pub async fn provision(
         let transfer = Arc::new(ModelTransfer::new());
         let model_started = Instant::now();
         let mut window = SpeedWindow::new(DOWNLOAD_SPEED_WINDOW);
-        let download =
-            provisioner.download(name, Arc::clone(&transfer) as Arc<dyn TransferObserver>);
+        let download = provisioner.download(
+            name,
+            force,
+            Arc::clone(&transfer) as Arc<dyn TransferObserver>,
+        );
         tokio::pin!(download);
         // Mientras espera, refresca el detalle de la fila (con terminal) o deja el
         // latido del núcleo con el porcentaje (sin ella).
@@ -500,8 +450,6 @@ pub async fn provision(
 /// Desenlace de `setup`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Outcome {
-    /// Qué borró la purga de `--force-update`. Vacío si no se pidió.
-    pub purge: PurgeOutcome,
     /// Revisiones obsoletas podadas tras el éxito. Vacío si no
     /// había ninguna fuera del pin vigente.
     pub pruned: PruneOutcome,
@@ -520,7 +468,6 @@ pub struct Outcome {
 impl Default for Outcome {
     fn default() -> Self {
         Self {
-            purge: PurgeOutcome::default(),
             pruned: PruneOutcome::default(),
             provisioned: Vec::new(),
             downloaded: 0,
@@ -529,28 +476,50 @@ impl Default for Outcome {
     }
 }
 
-/// Ejecuta `setup` con la secuencia plan, confirmación única, purga, descarga y
-/// poda.
+/// Ejecuta `setup` con la secuencia plan, confirmación única, descarga y poda; con
+/// `--force-update`, además, bloqueo exclusivo al empezar y parada del daemon tras
+/// confirmar.
 ///
-/// Es el punto de entrada que el binario cablea. La descarga vive en
-/// [`provision`], compartida con `self install`; `run` añade el plan, el
-/// recorrido declarado, la confirmación, la purga y la poda. El binario escribe
-/// antes la cabecera y después el envelope `--json`, porque el parseo de la CLI
-/// y el emisor no viven en este crate.
+/// Es el punto de entrada que el binario cablea, con el descargador y el control
+/// de procesos de producción. La descarga vive en [`provision`], compartida con
+/// `self install`; `run` añade el plan, el recorrido declarado, la confirmación,
+/// la parada del daemon y la poda. El binario escribe antes la cabecera y después
+/// el envelope `--json`, porque el parseo de la CLI y el emisor no viven en este
+/// crate.
 ///
 /// El plan es la selección completa con `--force-update` y lo pendiente sin él.
 /// Sin `--force-update` y sin nada pendiente no hay recorrido ni pregunta: poda,
 /// escribe `✓ Los N modelos ya estaban descargados.` y devuelve
 /// `already_provisioned`. En otro caso declara una fase `Modelos` (la etapa
-/// `purging` con `--force-update` y una etapa `downloading` por modelo del plan) y
-/// una sola confirmación, fuera del reloj, cubre purga y descarga. Si se rechaza,
-/// pinta el cierre de cancelación y devuelve un [`Outcome`] `cancelled` sin
-/// purgar, descargar ni podar nada.
-pub async fn run(store: &avi_store::ModelStore, options: &Options) -> anyhow::Result<Outcome> {
+/// `stopping` si `--force-update` encuentra el daemon activo y una etapa
+/// `downloading` por modelo del plan) y una sola confirmación, fuera del reloj,
+/// cubre la operación. Si se rechaza, pinta el cierre de cancelación y devuelve un
+/// [`Outcome`] `cancelled` sin parar el daemon, descargar ni podar nada.
+///
+/// Con `--force-update` falla con `lifecycle_locked` si otra operación o un
+/// comando de uso retiene el bloqueo, y con `daemon_stop_failed` si el daemon no
+/// se detiene; en ambos casos antes de descargar nada.
+pub async fn run(
+    store: &avi_store::ModelStore,
+    options: &Options,
+    provisioner: &impl Provisioner,
+    control: &dyn crate::daemon_stop::ProcessControl,
+) -> anyhow::Result<Outcome> {
     let mut outcome = Outcome::default();
 
-    // 1. Plan: con `--force-update` es la selección completa (se purga y se
-    //    vuelve a bajar todo); sin él, solo lo pendiente.
+    // 1. Exclusividad de `--force-update`: reescribe la caché que leen el daemon y
+    //    los comandos de uso, así que toma el bloqueo exclusivo antes de mirar
+    //    nada y lo retiene hasta terminar. Sin `--force-update`, el binario ya
+    //    tomó el compartido.
+    let _lock = if options.force_update {
+        let program_dir = crate::channel::registered_program_dir()?;
+        Some(crate::lock::acquire_exclusive(&program_dir)?)
+    } else {
+        None
+    };
+
+    // 2. Plan: con `--force-update` es la selección completa (se vuelve a bajar
+    //    todo sobre la copia existente); sin él, solo lo pendiente.
     let plan = if options.force_update {
         Pending {
             models: selection().into_iter().map(String::from).collect(),
@@ -559,7 +528,7 @@ pub async fn run(store: &avi_store::ModelStore, options: &Options) -> anyhow::Re
         pending(store)
     };
 
-    // 2. Nada que descargar y sin purga: no hay recorrido ni pregunta.
+    // 3. Nada que descargar sin `--force-update`: no hay recorrido ni pregunta.
     if !options.force_update && plan.is_empty() {
         outcome.provisioned = selection().into_iter().map(String::from).collect();
         outcome.pruned = prune_obsolete()?;
@@ -579,11 +548,24 @@ pub async fn run(store: &avi_store::ModelStore, options: &Options) -> anyhow::Re
         return Ok(outcome);
     }
 
-    // 3. Recorrido de una fase con N fijo: la purga (si se pide) y una descarga
-    //    por modelo del plan.
+    // 4. Recorrido de una fase con N fijo: la parada del daemon (solo con
+    //    `--force-update` y un daemon activo, que se mira antes de declarar) y una
+    //    descarga por modelo del plan.
+    let daemon_data_dir = if options.force_update {
+        Some(crate::data_dir()?)
+    } else {
+        None
+    };
+    let daemon_active = match &daemon_data_dir {
+        Some(data_dir) => {
+            crate::daemon_stop::is_active(data_dir, &crate::daemon_stop::default_addr(), control)
+                .await
+        }
+        None => false,
+    };
     let mut stages: Vec<&'static stage::Stage> = Vec::new();
-    if options.force_update {
-        stages.push(&stage::PURGING);
+    if daemon_active {
+        stages.push(&stage::STOPPING);
     }
     stages.extend(std::iter::repeat_n(&stage::DOWNLOADING, plan.models.len()));
     let stage_count = stages.len();
@@ -594,9 +576,9 @@ pub async fn run(store: &avi_store::ModelStore, options: &Options) -> anyhow::Re
     }]));
     avi_term::report::declare_items(&stage::DOWNLOADING, &plan.models);
 
-    // 4. Confirmación única, antes de tocar el disco: rechazarla no deja nada
-    //    purgado ni descargado.
-    if let Some(kind) = confirm_plan(&plan, options.force_update, options)? {
+    // 5. Confirmación única, antes de tocar el disco: rechazarla no detiene el
+    //    daemon ni descarga nada.
+    if let Some(kind) = confirm_plan(&plan, options)? {
         avi_term::line::special_closing(kind.cancelled_closing());
         outcome.status = "cancelled";
         return Ok(outcome);
@@ -608,18 +590,31 @@ pub async fn run(store: &avi_store::ModelStore, options: &Options) -> anyhow::Re
         PhaseProgress::new()
     };
 
-    // 5. Purga de `--force-update`, que ya está confirmada.
-    if options.force_update {
-        progress.phase(&stage::PURGING);
-        outcome.purge = purge(store);
-        progress.end_stage();
-        for (name, reason) in &outcome.purge.failures {
-            avi_term::line::warn(format!("No se pudo purgar {name}: {reason}"));
+    // 6. Parada del daemon de `--force-update`, ya confirmada: si no se detiene,
+    //    `daemon_stop_failed` y no se descarga nada. No se reinicia al terminar.
+    if let Some(data_dir) = &daemon_data_dir {
+        if daemon_active {
+            progress.phase(&stage::STOPPING);
+        }
+        let daemon =
+            crate::daemon_stop::stop(data_dir, &crate::daemon_stop::default_addr(), control).await;
+        if let Err(failure) = crate::daemon_stop::require_stopped(&daemon) {
+            progress.fail();
+            return Err(failure.into());
+        }
+        if daemon_active {
+            progress.end_stage();
+        }
+        if daemon.was_running {
+            avi_term::line::warn(
+                "El daemon estaba en marcha y se detuvo; vuelve a iniciarlo con \
+                 `ai-voice-interconnector daemon start`",
+            );
         }
     }
 
-    // 6. Provisión compartida (descarga según el estado real).
-    let provisioned = match provision(store, &HubProvisioner, &progress).await {
+    // 7. Provisión compartida: lo pendiente o, con `--force-update`, todo.
+    let provisioned = match provision(store, provisioner, &progress, options.force_update).await {
         Ok(provisioned) => provisioned,
         Err(ProvisionError::Download { name, cause }) => {
             progress.fail();
@@ -629,7 +624,7 @@ pub async fn run(store: &avi_store::ModelStore, options: &Options) -> anyhow::Re
     outcome.provisioned = provisioned.provisioned;
     outcome.downloaded = provisioned.downloaded.len();
 
-    // 7. Poda tras éxito: las revisiones fuera del pin vigente.
+    // 8. Poda tras éxito: las revisiones fuera del pin vigente.
     //    Un fallo aquí no invalida lo provisionado: se informa y se sigue.
     outcome.pruned = match prune_obsolete() {
         Ok(pruned) => pruned,
@@ -640,7 +635,7 @@ pub async fn run(store: &avi_store::ModelStore, options: &Options) -> anyhow::Re
     };
     warn_prune_failures(&outcome.pruned);
 
-    // 8. Cierre común.
+    // 9. Cierre común.
     progress.finish(
         "Setup completado",
         &[closing_detail(&provisioned.downloaded)],
@@ -668,7 +663,7 @@ fn full_selection() -> Pending {
 }
 
 /// Frase del espacio en disco que suma la selección completa. Cierra el párrafo
-/// de apertura y el de borrado, que dicen lo mismo del tamaño.
+/// de apertura y el de la re-descarga, que dicen lo mismo del tamaño.
 fn total_size_sentence() -> String {
     format!(
         "en total suman unos {} de espacio en disco.",
@@ -719,35 +714,29 @@ fn closing_detail(downloaded: &[String]) -> String {
 /// Compone la confirmación única de `setup` a partir del plan. Devuelve `None`
 /// cuando no hay nada que preguntar y, si no, el tipo de confirmación con su resumen.
 ///
-/// - Con purga la confirmación es destructiva, la lleva un único párrafo y se
-///   pregunta siempre (también desde el ciclo de vida), porque borra datos.
-/// - Sin purga es no destructiva: sin terminal procede, y no se pregunta si el
-///   plan no descarga nada o si la invoca `self install`/`self update` tras su
-///   propio resumen (`called_from_lifecycle`). Su resumen es el párrafo de
-///   apertura y, si falta solo una parte de la selección, la línea de lo que falta.
-/// - En la confirmación destructiva el párrafo omite la cláusula del tamaño en los
-///   mismos dos casos (plan sin tamaño o invocación desde el ciclo de vida).
+/// - Con `--force-update` (`forced`) la confirmación es destructiva y se pregunta
+///   siempre, porque sustituye los modelos en disco y detiene el daemon. La lleva
+///   un único párrafo: la re-descarga con la parada y el espacio total.
+/// - Sin `--force-update` es no destructiva: sin terminal procede, y no se
+///   pregunta si el plan no descarga nada. Su resumen es el párrafo de apertura y,
+///   si falta solo una parte de la selección, la línea de lo que falta.
 fn confirmation_summary(
     plan: &Pending,
-    purges: bool,
-    options: &Options,
+    forced: bool,
 ) -> Option<(crate::confirm::Kind, Vec<String>)> {
-    let announces_download = !options.called_from_lifecycle && plan.estimated_bytes() != 0;
-    if !purges && !announces_download {
-        return None;
-    }
     let all = full_selection();
-    if purges {
-        let erase = format!(
-            "Se borrarán los {} modelos descargados y se volverán a descargar",
-            all.models.len()
-        );
-        let paragraph = if announces_download {
-            vec![format!("{erase};"), total_size_sentence()]
-        } else {
-            vec![format!("{erase}.")]
-        };
+    if forced {
+        let paragraph = vec![
+            format!(
+                "Se volverán a descargar los {} modelos y se detendrá el daemon si está en marcha;",
+                all.models.len()
+            ),
+            total_size_sentence(),
+        ];
         return Some((crate::confirm::Kind::Destructive, paragraph));
+    }
+    if plan.estimated_bytes() == 0 {
+        return None;
     }
     let mut summary = opening_paragraph();
     if plan.models.len() < all.models.len() {
@@ -760,15 +749,11 @@ fn confirmation_summary(
 /// `None` si se puede proceder y `Some(tipo)` si el usuario dijo que no, que la
 /// tabla de `reason` no cuenta como error; el tipo decide el texto de la
 /// cancelación.
-fn confirm_plan(
-    plan: &Pending,
-    purges: bool,
-    options: &Options,
-) -> anyhow::Result<Option<crate::confirm::Kind>> {
-    let Some((kind, summary)) = confirmation_summary(plan, purges, options) else {
+fn confirm_plan(plan: &Pending, options: &Options) -> anyhow::Result<Option<crate::confirm::Kind>> {
+    let Some((kind, summary)) = confirmation_summary(plan, options.force_update) else {
         return Ok(None);
     };
-    let question = if purges {
+    let question = if options.force_update {
         "¿Deseas continuar?"
     } else {
         "¿Deseas continuar con la descarga?"
@@ -926,6 +911,7 @@ pub(crate) mod tests {
         async fn download(
             &self,
             name: &str,
+            _force: bool,
             observer: Arc<dyn TransferObserver>,
         ) -> anyhow::Result<()> {
             let (repo, revision) = avi_store::ModelStore::revision_of(name)
@@ -951,14 +937,24 @@ pub(crate) mod tests {
         let runtime = test_runtime();
 
         let first = runtime
-            .block_on(provision(&store, &FakeProvisioner, &PhaseProgress::new()))
+            .block_on(provision(
+                &store,
+                &FakeProvisioner,
+                &PhaseProgress::new(),
+                false,
+            ))
             .expect("la provisión simulada se completa");
         assert_eq!(first.downloaded.len(), selection().len());
         let stats = first.stats.expect("hubo descarga, hay estadísticas");
         assert!(stats.bytes > 0, "{stats:?}");
 
         let second = runtime
-            .block_on(provision(&store, &FakeProvisioner, &PhaseProgress::new()))
+            .block_on(provision(
+                &store,
+                &FakeProvisioner,
+                &PhaseProgress::new(),
+                false,
+            ))
             .expect("la segunda pasada se completa");
         assert!(second.downloaded.is_empty());
         assert_eq!(second.provisioned.len(), selection().len());
@@ -966,10 +962,11 @@ pub(crate) mod tests {
     }
 
     /// Runtime de las pruebas de provisión: la espera de cada descarga usa un
-    /// temporizador, así que necesita el controlador de tiempo.
+    /// temporizador y la sonda del daemon de `--force-update` abre conexiones, así
+    /// que necesita los controladores de tiempo y de E/S.
     pub(crate) fn test_runtime() -> tokio::runtime::Runtime {
         tokio::runtime::Builder::new_current_thread()
-            .enable_time()
+            .enable_all()
             .build()
             .expect("runtime de la prueba")
     }
@@ -983,12 +980,13 @@ pub(crate) mod tests {
         async fn download(
             &self,
             name: &str,
+            force: bool,
             observer: Arc<dyn TransferObserver>,
         ) -> anyhow::Result<()> {
             if name == self.failing {
                 anyhow::bail!("sin red");
             }
-            FakeProvisioner.download(name, observer).await
+            FakeProvisioner.download(name, force, observer).await
         }
     }
 
@@ -1013,7 +1011,7 @@ pub(crate) mod tests {
 
         let progress = PhaseProgress::new();
         runtime
-            .block_on(provision(&store, &FakeProvisioner, &progress))
+            .block_on(provision(&store, &FakeProvisioner, &progress, false))
             .expect("la provisión simulada se completa");
         progress.close();
         let stages = avi_term::report::snapshot().stages;
@@ -1036,6 +1034,7 @@ pub(crate) mod tests {
         async fn download(
             &self,
             name: &str,
+            force: bool,
             observer: Arc<dyn TransferObserver>,
         ) -> anyhow::Result<()> {
             let stages = avi_term::report::snapshot().stages;
@@ -1044,7 +1043,7 @@ pub(crate) mod tests {
                 .lock()
                 .unwrap()
                 .push((last.item.clone(), last.end));
-            FakeProvisioner.download(name, observer).await
+            FakeProvisioner.download(name, force, observer).await
         }
     }
 
@@ -1064,7 +1063,7 @@ pub(crate) mod tests {
 
         let progress = PhaseProgress::new();
         runtime
-            .block_on(provision(&store, &provisioner, &progress))
+            .block_on(provision(&store, &provisioner, &progress, false))
             .expect("la provisión simulada se completa");
         progress.close();
         let seen = provisioner.seen.lock().unwrap();
@@ -1091,6 +1090,7 @@ pub(crate) mod tests {
                 failing: pending_names[1],
             },
             &progress,
+            false,
         ));
         assert!(matches!(result, Err(ProvisionError::Download { .. })));
         progress.fail();
@@ -1157,8 +1157,7 @@ pub(crate) mod tests {
     #[test]
     fn clean_install_confirms_with_the_opening_paragraph_only() {
         let (kind, summary) =
-            confirmation_summary(&full_selection(), false, &Options::user(false, false))
-                .expect("hay descarga que anunciar");
+            confirmation_summary(&full_selection(), false).expect("hay descarga que anunciar");
         assert_eq!(kind, crate::confirm::Kind::NonDestructive);
         assert_eq!(summary, opening_paragraph());
     }
@@ -1167,11 +1166,10 @@ pub(crate) mod tests {
     /// que falta, con el verbo en singular o plural según cuántos son y su tamaño.
     #[test]
     fn partial_install_adds_the_missing_line() {
-        let options = Options::user(false, false);
         let one = Pending {
             models: vec![CLONING_MODEL.to_string()],
         };
-        let (_, summary) = confirmation_summary(&one, false, &options).expect("hay descarga");
+        let (_, summary) = confirmation_summary(&one, false).expect("hay descarga");
         assert_eq!(
             summary,
             [
@@ -1188,61 +1186,33 @@ pub(crate) mod tests {
         let two = Pending {
             models: vec!["opus-mt-es-en".to_string(), "opus-mt-en-es".to_string()],
         };
-        let (_, summary) = confirmation_summary(&two, false, &options).expect("hay descarga");
+        let (_, summary) = confirmation_summary(&two, false).expect("hay descarga");
         assert_eq!(summary[2], "Faltan 2 de ellos, unos 165,1 MB.");
     }
 
-    /// Sin nada pendiente o desde el ciclo de vida no se pregunta.
+    /// Sin nada pendiente no se pregunta.
     #[test]
     fn plain_setup_does_not_ask_without_an_announced_download() {
-        let one = Pending {
-            models: vec![CLONING_MODEL.to_string()],
-        };
-        let options = Options::user(false, false);
-        assert!(confirmation_summary(&Pending::default(), false, &options).is_none());
-        let lifecycle = Options {
-            called_from_lifecycle: true,
-            ..options
-        };
-        assert!(confirmation_summary(&one, false, &lifecycle).is_none());
+        assert!(confirmation_summary(&Pending::default(), false).is_none());
     }
 
     /// Con `--force-update` la confirmación es una sola, destructiva, y su
-    /// resumen es un único párrafo con el número de modelos y el espacio total,
-    /// cuya segunda línea es la misma frase del tamaño que cierra la apertura.
+    /// resumen es un único párrafo con la re-descarga, la parada del daemon y el
+    /// espacio total, cuya segunda línea es la misma frase del tamaño que cierra
+    /// la apertura.
     #[test]
     fn force_update_composes_one_destructive_paragraph() {
-        let (kind, summary) =
-            confirmation_summary(&full_selection(), true, &Options::user(true, false))
-                .expect("el borrado siempre se confirma");
+        let (kind, summary) = confirmation_summary(&full_selection(), true)
+            .expect("la re-descarga siempre se confirma");
         assert_eq!(kind, crate::confirm::Kind::Destructive);
         assert_eq!(
             summary,
             [
-                "Se borrarán los 5 modelos descargados y se volverán a descargar;",
+                "Se volverán a descargar los 5 modelos y se detendrá el daemon si está en marcha;",
                 "en total suman unos 3,4 GB de espacio en disco.",
             ]
         );
         assert_eq!(summary[1], opening_paragraph()[1]);
-    }
-
-    /// Desde el ciclo de vida el borrado se sigue confirmando, pero el párrafo
-    /// omite la cláusula del tamaño, que `self install`/`self update` ya
-    /// mostraron en su resumen.
-    #[test]
-    fn lifecycle_force_update_drops_the_size_clause() {
-        let options = Options {
-            force_update: true,
-            called_from_lifecycle: true,
-            ..Options::default()
-        };
-        let (kind, summary) = confirmation_summary(&full_selection(), true, &options)
-            .expect("el borrado siempre se confirma");
-        assert_eq!(kind, crate::confirm::Kind::Destructive);
-        assert_eq!(
-            summary,
-            vec!["Se borrarán los 5 modelos descargados y se volverán a descargar.".to_string()]
-        );
     }
 
     /// El detalle del cierre cuenta los modelos descargados y suma sus pines, no
@@ -1342,30 +1312,249 @@ pub(crate) mod tests {
         );
     }
 
-    /// La purga de `--force-update` borra la selección entera, el modelo Base de
-    /// clonado incluido.
+    /// Sandbox completo de `run`: caché, datos e instalación bajo un directorio
+    /// de pruebas, y el daemon apuntado a un puerto donde no escucha nadie, de modo
+    /// que ni el bloqueo ni la parada alcanzan los de quien ejecuta la prueba. Al
+    /// soltarse retira las variables que fijó además de la caché.
+    struct RunSandbox {
+        root: crate::test_support::Scratch,
+        _guard: MutexGuard<'static, ()>,
+    }
+
+    impl RunSandbox {
+        fn new(tag: &str) -> Self {
+            let (guard, root) = cache_relocated(tag);
+            std::env::set_var("AVI_DATA_DIR", root.join("data"));
+            std::env::set_var("AVI_INSTALL_DIR", root.join("install"));
+            let port = crate::test_support::dead_port();
+            let port = port.rsplit(':').next().expect("la dirección lleva puerto");
+            std::env::set_var("AVI_DAEMON_PORT", port);
+            Self {
+                root,
+                _guard: guard,
+            }
+        }
+
+        fn data_dir(&self) -> PathBuf {
+            self.root.join("data")
+        }
+    }
+
+    impl Drop for RunSandbox {
+        fn drop(&mut self) {
+            for var in ["AVI_DATA_DIR", "AVI_INSTALL_DIR", "AVI_DAEMON_PORT"] {
+                std::env::remove_var(var);
+            }
+        }
+    }
+
+    /// Provisionador que anota cada llamada —modelo, si se forzó y si el modelo
+    /// seguía provisionado en ese momento— y comprueba, si se le da un daemon, que
+    /// ya no vive cuando empieza a descargar.
+    struct RecordingProvisioner<'a> {
+        calls: std::sync::Mutex<Vec<(String, bool, bool)>>,
+        daemon: Option<(&'a crate::test_support::Observed, u32)>,
+    }
+
+    impl<'a> RecordingProvisioner<'a> {
+        fn new(daemon: Option<(&'a crate::test_support::Observed, u32)>) -> Self {
+            Self {
+                calls: std::sync::Mutex::new(Vec::new()),
+                daemon,
+            }
+        }
+    }
+
+    impl Provisioner for RecordingProvisioner<'_> {
+        async fn download(
+            &self,
+            name: &str,
+            force: bool,
+            observer: Arc<dyn TransferObserver>,
+        ) -> anyhow::Result<()> {
+            if let Some((control, pid)) = self.daemon {
+                assert!(
+                    !control.is_alive(pid),
+                    "el daemon sigue vivo al descargar {name}"
+                );
+            }
+            let present = avi_store::ModelStore::new().unwrap().is_provisioned(name);
+            self.calls
+                .lock()
+                .unwrap()
+                .push((name.to_string(), force, present));
+            FakeProvisioner.download(name, force, observer).await
+        }
+    }
+
+    /// Opciones de `--force-update --yes`.
+    fn forced() -> Options {
+        Options {
+            force_update: true,
+            assume_yes: true,
+        }
+    }
+
+    /// Siembra la selección completa en la caché de la prueba.
+    fn seed_all() {
+        seed_all_except(&[]);
+    }
+
+    /// `reason` de contrato del error de `run`.
+    fn reason_of(error: &anyhow::Error) -> &'static str {
+        error
+            .downcast_ref::<LifecycleError>()
+            .expect("el error es de contrato")
+            .reason
+    }
+
+    /// Con `--force-update` se vuelven a descargar todos los modelos aunque ya
+    /// estén, y ninguno se borra antes: cada uno sigue en disco cuando empieza su
+    /// descarga, que es lo que deja la copia previa si la descarga falla.
     #[test]
-    fn force_update_purges_the_whole_selection() {
-        let (_guard, _root) = cache_relocated("setup-purge");
+    fn force_update_redownloads_every_model_without_deleting_any() {
+        let _registry = avi_term::report::test_guard();
+        let _sandbox = RunSandbox::new("setup-force-redownload");
+        seed_all();
         let store = avi_store::ModelStore::new().unwrap();
+        let provisioner = RecordingProvisioner::new(None);
+        let nobody = crate::test_support::Observed::new(&[], &[]);
 
-        fake_snapshot(
-            "Qwen--Qwen3-TTS-12Hz-0.6B-Base",
-            "5d83992436eae1d760afd27aff78a71d676296fc",
-        );
-        let clone_dir = crate::models_cache_dir()
-            .unwrap()
-            .join("models--Qwen--Qwen3-TTS-12Hz-0.6B-Base");
-        assert!(clone_dir.exists(), "el snapshot del modelo de clonado está");
+        let outcome = test_runtime()
+            .block_on(run(&store, &forced(), &provisioner, &nobody))
+            .expect("la re-descarga simulada se completa");
+        assert_eq!(outcome.status, "completed");
+        let calls = provisioner.calls.lock().unwrap();
+        let names: Vec<&str> = calls.iter().map(|(name, _, _)| name.as_str()).collect();
+        assert_eq!(names, selection(), "se descarga la selección completa");
+        for (name, force, present) in calls.iter() {
+            assert!(*force, "{name} se descarga forzado");
+            assert!(*present, "{name} seguía en disco al empezar su descarga");
+        }
+    }
 
-        let outcome = purge(&store);
+    /// Con `--force-update` y un comando de uso en curso, que retiene el bloqueo
+    /// compartido, `run` falla con `lifecycle_locked` sin descargar nada.
+    #[test]
+    fn force_update_fails_with_lifecycle_locked_under_a_shared_lock() {
+        let _registry = avi_term::report::test_guard();
+        let _sandbox = RunSandbox::new("setup-force-locked");
+        seed_all();
+        let store = avi_store::ModelStore::new().unwrap();
+        let program_dir = crate::channel::registered_program_dir().unwrap();
+        let _usage = crate::lock::acquire_shared(&program_dir).expect("el uso toma su bloqueo");
+        let provisioner = RecordingProvisioner::new(None);
+        let nobody = crate::test_support::Observed::new(&[], &[]);
+
+        let error = test_runtime()
+            .block_on(run(&store, &forced(), &provisioner, &nobody))
+            .expect_err("el bloqueo exclusivo no se puede tomar");
+        assert_eq!(reason_of(&error), "lifecycle_locked");
+        assert!(provisioner.calls.lock().unwrap().is_empty());
+    }
+
+    /// Con `--force-update` y el daemon en marcha, la parada es una etapa del
+    /// recorrido y ocurre antes de la primera descarga.
+    #[test]
+    fn force_update_stops_the_daemon_before_downloading() {
+        let _registry = avi_term::report::test_guard();
+        let sandbox = RunSandbox::new("setup-force-stops");
+        seed_all();
+        let pid = 424_242;
+        let identity = crate::test_support::identity_of("111", "daemon.exe");
+        crate::test_support::set_pid_file(
+            &sandbox.data_dir(),
+            pid,
+            &crate::test_support::dead_port(),
+            0,
+            identity.clone(),
+        )
+        .unwrap();
+        let control = crate::test_support::Observed::new(&[pid], &[(pid, identity)]);
+        let store = avi_store::ModelStore::new().unwrap();
+        let provisioner = RecordingProvisioner::new(Some((&control, pid)));
+
+        test_runtime()
+            .block_on(run(&store, &forced(), &provisioner, &control))
+            .expect("la re-descarga con el daemon parado se completa");
         assert!(
-            outcome.snapshots.contains(&CLONING_MODEL.to_string()),
-            "el modelo de clonado se purga: {:?}",
-            outcome.snapshots
+            control.killed.load(std::sync::atomic::Ordering::Relaxed) > 0,
+            "el daemon se detuvo"
         );
-        assert!(!clone_dir.exists(), "y su snapshot desaparece de verdad");
-        assert!(outcome.is_clean(), "no hubo fallos: {:?}", outcome.failures);
+        assert_eq!(provisioner.calls.lock().unwrap().len(), selection().len());
+        let stages = avi_term::report::snapshot().stages;
+        assert_eq!(stages[0].label, "stopping", "{stages:?}");
+    }
+
+    /// Con `--force-update` y un daemon que no se deja detener, `run` falla con
+    /// `daemon_stop_failed` sin descargar nada.
+    #[test]
+    fn force_update_without_a_stoppable_daemon_fails_without_downloading() {
+        let _registry = avi_term::report::test_guard();
+        let sandbox = RunSandbox::new("setup-force-unstoppable");
+        seed_all();
+        let pid = 424_243;
+        let identity = crate::test_support::identity_of("111", "daemon.exe");
+        crate::test_support::set_pid_file(
+            &sandbox.data_dir(),
+            pid,
+            &crate::test_support::dead_port(),
+            0,
+            identity.clone(),
+        )
+        .unwrap();
+        let control = crate::test_support::Alive {
+            pid,
+            identity: Some(identity),
+        };
+        let store = avi_store::ModelStore::new().unwrap();
+        let provisioner = RecordingProvisioner::new(None);
+
+        let error = test_runtime()
+            .block_on(run(&store, &forced(), &provisioner, &control))
+            .expect_err("el daemon no se detiene");
+        assert_eq!(reason_of(&error), "daemon_stop_failed");
+        assert!(provisioner.calls.lock().unwrap().is_empty());
+    }
+
+    /// Sin `--force-update`, `setup` coexiste con el daemon: no lo detiene ni
+    /// declara la etapa de parada, aunque descargue.
+    #[test]
+    fn setup_without_force_update_ignores_the_daemon() {
+        let _registry = avi_term::report::test_guard();
+        let sandbox = RunSandbox::new("setup-plain-daemon");
+        seed_all_except(&[MODEL_REVISIONS[0].name]);
+        let pid = 424_244;
+        let identity = crate::test_support::identity_of("111", "daemon.exe");
+        crate::test_support::set_pid_file(
+            &sandbox.data_dir(),
+            pid,
+            &crate::test_support::dead_port(),
+            0,
+            identity.clone(),
+        )
+        .unwrap();
+        let control = crate::test_support::Observed::new(&[pid], &[(pid, identity)]);
+        let store = avi_store::ModelStore::new().unwrap();
+        let provisioner = RecordingProvisioner::new(None);
+        let options = Options {
+            force_update: false,
+            assume_yes: true,
+        };
+
+        test_runtime()
+            .block_on(run(&store, &options, &provisioner, &control))
+            .expect("la descarga pendiente se completa");
+        assert_eq!(control.killed.load(std::sync::atomic::Ordering::Relaxed), 0);
+        assert!(control.is_alive(pid), "el daemon sigue en marcha");
+        let calls = provisioner.calls.lock().unwrap();
+        assert_eq!(calls.len(), 1, "solo se descarga lo pendiente");
+        assert!(!calls[0].1, "sin forzar");
+        let stages = avi_term::report::snapshot().stages;
+        assert!(
+            stages.iter().all(|stage| stage.label != "stopping"),
+            "{stages:?}"
+        );
     }
 
     /// Con toda la selección provisionada, `run` se completa sin red y sin
@@ -1380,9 +1569,14 @@ pub(crate) mod tests {
                 .expect("todo repo pinneado tiene revisión");
             fake_snapshot(&repo.replace('/', "--"), revision);
         }
+        let options = Options {
+            force_update: false,
+            assume_yes: true,
+        };
+        let nobody = crate::test_support::Observed::new(&[], &[]);
 
         let outcome = test_runtime()
-            .block_on(run(&store, &Options::user(false, true)))
+            .block_on(run(&store, &options, &FakeProvisioner, &nobody))
             .expect("el setup sin red se completa");
         assert_eq!(outcome.provisioned.len(), selection().len());
         assert_eq!(outcome.status, "already_provisioned");
