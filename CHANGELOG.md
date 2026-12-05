@@ -214,7 +214,7 @@ y el proyecto adhiere a [Versionado Semántico](https://semver.org/lang/es/).
 - `docs/CI.md`, `CONTRIBUTING.md` y `docs/RELEASING.md` asignan cada combinación de SO y features a un único entorno, declaran que las pruebas de Windows dependen de cortar en Windows y que las pruebas `unix` con `full` no las compila ningún entorno, y describen las dos verificaciones de assets como pasos de `publish-release`.
 - `voice clone --help`, `USAGE.md` y `docs/specs/VOICE_CLONING.md` enlazan al aviso de uso ético y responsable del README.
 - `docs/CLI/CONTRACT.md` declara que stdout se escribe en UTF-8 y da la receta para capturarlo desde PowerShell (`[Console]::OutputEncoding = [System.Text.Encoding]::UTF8`) y cmd (`chcp 65001`), sin la cual los acentos del JSON capturado llegan corrompidos.
-- El informe de preparación para release pasa a `Resuelto` en los hallazgos corregidos.
+- Se retira el informe de preparación para release, ya cerrado, y el método de esa revisión pasa a `docs/PRODUCTION-READINESS.md`; los informes que genere en adelante se escriben en `docs/reviews/`.
 
 ### Interno
 

@@ -5,7 +5,7 @@ description: Release-readiness preset for the audit skill — the ten fixed prod
 # Preset — Production readiness (release lens)
 
 <!-- <user_communication> -->
-Ask, confirm, and respond to the user in **Spanish** (native Spanish-speaking audience). Keep this artifact's instructions in **English** for token efficiency. Canonical policy: `<language_policy>` in the global `artifact-structuring` skill. Keep identifiers, paths, and flags in their original form.
+Ask, confirm, and respond to the user in **Spanish** (native Spanish-speaking audience). Keep this artifact's instructions in **English** for token efficiency. Canonical policy: `<language_use_rules>` in the global `language-use-rules` skill. Keep identifiers, paths, and flags in their original form.
 <!-- </user_communication> -->
 
 <!-- <overview> -->
@@ -25,8 +25,8 @@ Do not rely on remembered file lists, test counts, or commit hashes from any pri
 
 1. `AGENTS.md` for the authoritative work policy (language, surgical changes, versioning) — use it to interpret conventions rather than hardcoding rules here.
 2. The docs it points to: `README.md`, `USAGE.md`, `docs/GOAL.md` (note whether its acceptance criteria mark themselves as pending end-to-end validation), `docs/DESIGN.md`, `docs/BUILD.md`, `docs/CLI/CONTRACT.md` (normative CLI contract: commands, flags, exit codes, `--json` payloads), `docs/MANUAL-VALIDATION.md` (manual E2E procedure).
-3. `src/main.rs` in full (the single binary entry point: `clap` parsing, `handle_*` dispatch, daemon/direct routing) plus `crates/*` (`avi-core` exit codes and JSON emitter, `avi-tts`, `avi-stt`, `avi-translation`, `avi-store`, `avi-daemon`, `avi-lifecycle`, `avi-audio`, `avi-shared`, `avi-process`, `xtask`).
-4. `packaging/bootstrap/` (`install.sh`, `install.ps1` — the only code that runs before the binary exists), `packaging/bundle-manifest.json`, `packaging/pins.json`, `crates/xtask/src/` (`doctor`, `bootstrap`, `package`, `install`, `clean`, `licenses`, `release`).
+3. `src/main.rs` in full (the single binary entry point: `clap` parsing, `handle_*` dispatch, daemon/direct routing) plus `crates/*` (`avi-core` exit codes and JSON emitter, `avi-tts`, `avi-stt`, `avi-translation`, `avi-store`, `avi-daemon`, `avi-lifecycle`, `avi-audio`, `avi-shared`, `avi-process`, `avi-term`, `denoise`, `xtask`).
+4. `packaging/bootstrap/` (`install.sh`, `install.ps1` — the only code that runs before the binary exists), `packaging/bundle-manifest.json`, `packaging/pins.json`, `crates/xtask/src/` (`doctor`, `bootstrap`, `package`, `install`, `clean`, `notices`, `deps`, `gates`, `cut`).
 5. `.circleci/config.yml`, `Cargo.toml`, `Cargo.lock`, `rust-toolchain.toml`.
 6. `tests/` in full (`cli_golden.rs`, `self_install_contract.rs`, `contract_conformance.rs`, `bootstrap/`) — map which modules/branches have coverage and which do not; get the actual current test count from the suite, never from memory. Check `cargo xtask` gates (`doctor`, `language`, `comments`, `pins`, `features`, `licenses --check`).
 7. `LICENSE`, `THIRD-PARTY-LICENSES.md`, `SOURCE-OFFER.md`, `crates/avi-store/assets/`.
@@ -74,5 +74,5 @@ Close the report with:
 - (b) the **release gate**: the minimal list of S4 + S3 findings that must be resolved before releasing;
 - (c) a justified **global maturity recommendation** (listo / listo-con-reservas / no listo).
 
-**Persistence** follows the global `audit` skill `<persistence>`: write to `docs/PRODUCTION-READINESS-AUDIT.md`, prefixed with the audit date and the current commit short hash (`git rev-parse --short HEAD`) so successive runs are comparable. If the file already exists, keep the previous run under a `## Auditorías anteriores` section (collapsed/summarized) rather than discarding it, so severity trends across releases stay visible. This preset does not change the closing gate: the `audit` skill still ends at its routing gate (verify more / proceed to `create-plan` / stop) — this remains a diagnostic, never a plan.
+**Persistence** follows the global `audit` skill `<persistence>`: write to `docs/reviews/RELEASE-READINESS.md`, prefixed with the audit date and the current commit short hash (`git rev-parse --short HEAD`) so the run is tied to the state it audited. The report carries no history of prior runs: the owner removes it once every finding is closed. This preset does not change the closing gate: the `audit` skill still ends at its routing gate (verify more / proceed to `create-plan` / stop) — this remains a diagnostic, never a plan.
 <!-- </format_and_gate> -->
