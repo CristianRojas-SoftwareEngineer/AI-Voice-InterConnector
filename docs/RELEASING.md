@@ -272,7 +272,8 @@ Antes del commit, revisa el diff, en especial el CHANGELOG: la fecha debe
 aparecer en `## [X.Y.Z] — AAAA-MM-DD`, el índice debe apuntar al ancla de GitHub
 y debe existir el enlace de comparación con el tag anterior. No vuelvas a
 ejecutar `fmt`, `clippy`, la suite ni `cargo xtask changelog --check` después del
-corte: las tres primeras ya corrieron dentro del comando, y la última exige que
+corte: las tres primeras ya corrieron dentro del comando, junto con la
+comprobación de disponibilidad de las descargas externas, y la última exige que
 `[No publicado]` haya desaparecido, condición que solo se cumple en el tag.
 
 Para reproducir un fallo de la puerta sin cortar versión, ejecuta

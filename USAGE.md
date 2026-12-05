@@ -1580,7 +1580,7 @@ Daemon · 127.0.0.1:8765
 ✓ Daemon listo en 7,6 s · pid 7320
 ```
 
-Si el plazo del calentamiento vence o el calentamiento falla, el daemon sigue en marcha: la etapa queda `○ Calentando el motor… · <motivo>` con un `⚠` debajo (igual con y sin `--json`) y el cierre es `✓ Daemon en marcha en <total> · pid N`; `daemon status` dice cuándo está listo. Si había un daemon residual degradado, antes aparece la etapa `Deteniendo el daemon…` con su `⚠`. Con un daemon sano, `daemon start` no toca nada, no tiene etapas y `--json` devuelve `already_running`:
+Si el plazo del calentamiento vence o el calentamiento falla, el daemon sigue en marcha: la etapa queda `○ Calentando el motor… · <motivo>` con un `⚠` debajo (igual con y sin `--json`) y el cierre es `✓ Daemon en marcha en <total> · pid N`; `daemon status` dice cuándo está listo. Si había un daemon residual degradado (algo que no responde, algo que responde sin registro, un residente sin daemon o un `daemon.pid` ilegible), antes aparece la etapa `Deteniendo el daemon…` con su `⚠` y el motivo concreto. Con un daemon sano, `daemon start` no toca nada, no tiene etapas y `--json` devuelve `already_running`:
 
 ```
 Daemon · 127.0.0.1:8765

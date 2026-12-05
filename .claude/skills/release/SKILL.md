@@ -65,6 +65,7 @@ If curation is missing, complete it and **commit it** before the cut. The own `c
 - there are no commits since the last tag;
 - the version is not greater than the last tag or is not canonical `X.Y.Z`;
 - the `## [No publicado]` section is missing, repeated or keeps `<!-- TODO: curar -->`;
+- an external download of the packaging or the source offer does not respond: the first and cheapest gate checks every one with a `HEAD` request, so a build withdrawn by its provider is caught here and not with the tag already pushed;
 - the inventory or the notices of `THIRD-PARTY-LICENSES.md` are not in sync with the distributed dependencies (they are regenerated with `cargo xtask licenses`);
 - the code does not pass `cargo fmt --all --check`;
 - `cargo clippy --all-targets -- -D warnings` or its `--features full` variant reports warnings;
