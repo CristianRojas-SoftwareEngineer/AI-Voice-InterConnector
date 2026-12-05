@@ -159,9 +159,12 @@ y el proyecto adhiere a [Versionado Semántico](https://semver.org/lang/es/).
 - `cargo xtask cut` comprueba con una petición `HEAD`, como primera puerta, que siguen disponibles todas las descargas externas del empaquetado y de la oferta de fuentes (FFmpeg y sus fuentes, ONNX Runtime y el motor con su archivo de fuentes), y falla antes de escribir nada con la lista de las que no responden.
 - `doctor` informa los modelos presentes cuyo contenido no coincide con el que el Hub asignó en `models.corrupt` y en la comprobación nueva `models_intact`, cuya indicación es `setup --force-update`; ya no se cuentan como ausentes.
 - `setup` y `self install` comprueban, antes de transferir nada, que el volumen de modelos tenga espacio para lo pendiente; si no cabe salen con `io_error` y un mensaje que nombra el volumen, el espacio necesario y el disponible.
+- `doctor` incluye, en los binarios con `native-denoise`, la comprobación `ffmpeg` (etiqueta «FFmpeg»): localiza el FFmpeg empaquetado junto al ejecutable y exige la versión 6 o superior. Si pasa, el detalle es la línea de versión y la ruta; si falla, el motivo, con la indicación de reinstalar el paquete. Un FFmpeg ausente o antiguo deja de descubrirse solo al ejecutar `speech denoise`.
 
 ### Cambios incompatibles
 
+- Los códigos de salida de `speech denoise` salen de la tabla común a partir del `reason`, igual que en el resto de comandos: una ruta de entrada que no existe sale con `audio_not_found` (3) en vez de `invalid_audio` (2), y un lote en el que falta el modelo sale con 4 (`model_missing`) en vez de 1. Con archivos fallidos, el lote sale con el código del `reason` de su error representativo: el primer fallo que no sea de entrada (código 2) o, si todos lo son, el primero. Toda cancelación sale con 130.
+- `speech denoise` deja de aceptar `--version` y `-V`, que escribía texto plano también con `--json`: sale con `usage_error` (2). La versión de FFmpeg la informa la comprobación `ffmpeg` de `doctor`.
 - Un argumento que no es UTF-8 válido deja de terminar en pánico (exit 101) y sale con `usage_error` (2) y un único envelope; con `--json` el pre-análisis se hace con `args_os()` comparando bytes. Los tipos de `clap` `InvalidUtf8`, `TooFewValues` y `Io` entran en el contrato: el primero y el tercero con `usage_error`/`io_error` según su `ErrorKind`.
 - Un fallo de escritura a stdout sale con `io_error` (1) y un aviso por stderr en los tres sistemas operativos, en vez de terminar en pánico o morir por señal en Unix: `voice list | head -1` ya no muere en silencio.
 - Los fallos de descarga se clasifican de forma positiva: el rechazo del Hub sale como `model_unavailable`, un hash distinto como `checksum_mismatch` (21), un fallo de E/S como `io_error` (1), el transporte como `network_error` (20) y el residuo como `download_failed` (1), que es un `reason` nuevo. `network_error` queda reservado al transporte o al servidor.
@@ -193,6 +196,9 @@ y el proyecto adhiere a [Versionado Semántico](https://semver.org/lang/es/).
 - El mensaje de error del directorio de usuario nombra el remedio que corresponde a la plataforma (`HOME` en Unix, el perfil del usuario en Windows) y no una variable que en Windows no consulta.
 - Un modelo corrupto ya no pasa por instalado: tras cada descarga, y en `doctor` y `speech denoise`, cada fichero de cada modelo se compara con el nombre de su blob en la caché de HuggingFace (el hash que el Hub asignó al contenido), no solo el de DPDFNet; un fichero que no coincide sale con `checksum_mismatch`. La lista de ficheros de cada modelo es un campo obligatorio de su pin.
 - El CLI ya no deja la consola de Windows en la página de códigos 65001 al salir: el arranque solo activa las secuencias ANSI, porque la consola se escribe y se lee en UTF-16 y las tildes salen bien sin cambiarla.
+- `daemon status` sale con 0 cuando el cuerpo de `/health` no llega a tiempo o no es JSON, en vez de con `daemon_unreachable` (5) o `daemon_error` (1): lo trata como un `GET` fallido, así que un daemon propio registrado sale como `degraded: "unresponsive"`. Solo un error de entorno previo a la consulta lo hace salir con 1.
+- `--duration 0` se rechaza en el parser con `usage_error` (2), antes de abrir el micrófono, en `speech transcribe` y `speech dub` igual que en `voice clone`; antes llegaba a la captura.
+- Los mensajes de un FFmpeg integrado no admitido piden reinstalar el paquete, que trae el FFmpeg verificado, en vez de instalarlo con winget, brew o apt, que el producto no usa.
 
 ### Cambiado
 
@@ -215,6 +221,8 @@ y el proyecto adhiere a [Versionado Semántico](https://semver.org/lang/es/).
 - `voice clone --help`, `USAGE.md` y `docs/specs/VOICE_CLONING.md` enlazan al aviso de uso ético y responsable del README.
 - `docs/CLI/CONTRACT.md` declara que stdout se escribe en UTF-8 y da la receta para capturarlo desde PowerShell (`[Console]::OutputEncoding = [System.Text.Encoding]::UTF8`) y cmd (`chcp 65001`), sin la cual los acentos del JSON capturado llegan corrompidos.
 - Se retira el informe de preparación para release, ya cerrado, y el método de esa revisión pasa a `docs/PRODUCTION-READINESS.md`; los informes que genere en adelante se escriben en `docs/reviews/`.
+- `docs/CLI/CONTRACT.md` y `docs/CLI/commands/DAEMON.md` declaran `--json` global, aceptado también por `daemon serve`, que solo emite el envelope de error de un fallo previo a quedar en servicio; una prueba unitaria recorre el parser real y exige `--json` en cada subcomando hoja.
+- `USAGE.md` lista `--denoise` en `speech transcribe` y `speech dub`, y `--word-timestamps` en `speech transcribe`, y su tabla de variables de entorno añade `AVI_INSTALL_DIR`, `AVI_BIN_DIR`, `AVI_CACHE_DIR` y `AVI_DOWNLOAD_BASE_URL`; una prueba de conformidad exige que toda variable `AVI_*` del código esté en esa tabla o en una lista explícita de variables internas.
 
 ### Interno
 

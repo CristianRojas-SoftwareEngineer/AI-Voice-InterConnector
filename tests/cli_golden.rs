@@ -1781,6 +1781,62 @@ fn transcribe_invalid_wav_exits_2() {
 // corre en TTY y no es ejercitable por esta suite (todas las invocaciones
 // fijan stdin a `Stdio::null()`, garantía de no-TTY).
 
+/// `--mic --duration 0` lo rechaza el parser con `usage_error` (2) antes de
+/// abrir el micrófono, y el mensaje nombra `--duration`.
+fn assert_zero_duration_is_usage_error(args: &[&str]) {
+    let (code, actual) = run_json(args);
+    assert_eq!(code, 2, "{actual}");
+    assert_eq!(actual["reason"], "usage_error", "{actual}");
+    assert!(
+        actual["error"]
+            .as_str()
+            .is_some_and(|e| e.contains("--duration")),
+        "{actual}"
+    );
+}
+
+#[test]
+fn voice_clone_mic_zero_duration_is_usage_error() {
+    assert_zero_duration_is_usage_error(&[
+        "--json",
+        "voice",
+        "clone",
+        "--name",
+        "x",
+        "--mic",
+        "--duration",
+        "0",
+    ]);
+}
+
+#[test]
+fn speech_transcribe_mic_zero_duration_is_usage_error() {
+    assert_zero_duration_is_usage_error(&[
+        "--json",
+        "speech",
+        "transcribe",
+        "--mic",
+        "--duration",
+        "0",
+        "--source-language",
+        "es",
+    ]);
+}
+
+#[test]
+fn speech_dub_mic_zero_duration_is_usage_error() {
+    assert_zero_duration_is_usage_error(&[
+        "--json",
+        "speech",
+        "dub",
+        "--mic",
+        "--duration",
+        "0",
+        "--source-language",
+        "es",
+    ]);
+}
+
 /// `transcribe --mic` sin `--duration` sin TTY sale con `ExitCode::InvalidInput` (2) sin iniciar ninguna captura.
 #[test]
 fn speech_transcribe_mic_without_duration_no_tty_exits_2() {
@@ -3469,6 +3525,42 @@ fn doctor_json_emits_exactly_one_object_even_on_failure() {
         code, 1,
         "unmanaged no convierte doctor en gate parcial: {value}"
     );
+}
+
+/// Con `native-denoise`, `doctor --json` incluye la comprobación `ffmpeg` del
+/// FFmpeg empaquetado en `checks`, con su detalle. Sin FFmpeg junto al binario
+/// de prueba falla y el detalle nombra la ruta buscada; con él pasa e informa
+/// la línea de versión.
+#[cfg(feature = "native-denoise")]
+#[test]
+fn doctor_reports_bundled_ffmpeg_check() {
+    let (_sandbox, envs) = sandbox_unique_state("doctorffmpeg");
+    let envs: Vec<(&str, &str)> = envs.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
+    let (_code, value) = run_json_env(&["--json", "doctor"], &envs);
+    let check = value["checks"]
+        .as_array()
+        .expect("checks es un array")
+        .iter()
+        .find(|check| check["name"] == "ffmpeg")
+        .unwrap_or_else(|| panic!("falta la comprobación ffmpeg: {value}"))
+        .clone();
+    let detail = check["detail"].as_str().expect("detalle de texto");
+    if check["ok"] == Value::Bool(true) {
+        assert!(detail.contains("ffmpeg version"), "{check}");
+    } else {
+        assert!(
+            detail.contains("FFmpeg") || detail.contains("ffmpeg"),
+            "{check}"
+        );
+        assert!(
+            value["failed"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|name| name == "ffmpeg"),
+            "{value}"
+        );
+    }
 }
 
 /// Con los modelos íntegros `doctor` no marca `models_intact`; al alterar el
@@ -8255,6 +8347,22 @@ mod tts {
         assert!(actual.get("pid").is_none(), "{actual}");
     }
 
+    /// Un daemon propio cuyo `/health` responde con un cuerpo que no es JSON
+    /// cuenta como «no responde», igual que un `GET` fallido: `status` sigue
+    /// siendo una consulta que sale con 0 y lo marca `unresponsive`.
+    #[test]
+    fn daemon_status_treats_non_json_health_as_unresponsive() {
+        let inst = IsolatedInstance::new("status_non_json_health");
+        let daemon = ForeignProcess::spawn();
+        let port = spawn_health_responder("esto no es JSON");
+        seed_pidfile_as_ours(&inst.dir, &daemon, &format!("127.0.0.1:{port}"));
+
+        let (code, actual) = run_json_env(&["--json", "daemon", "status"], &inst.contract_args());
+        assert_eq!(code, 0, "{actual}");
+        assert_eq!(actual["daemon"], "stopped", "{actual}");
+        assert_eq!(actual["degraded"], "unresponsive", "{actual}");
+    }
+
     /// Algo que responde a `/health` en la dirección del daemon sin un daemon
     /// propio registrado no es el daemon: `status` lo informa como `unregistered`.
     #[test]
@@ -9362,6 +9470,17 @@ fn speech_denoise_validation_error_is_a_single_json_envelope() {
             .is_some_and(|e| e.contains("--dry-blend")),
         "{envelope}"
     );
+}
+
+/// `speech denoise` no acepta `--version`: la versión de FFmpeg la informa
+/// `doctor`, así que el flag es un error de uso con `--json` como cualquier
+/// otro.
+#[cfg(feature = "native-denoise")]
+#[test]
+fn speech_denoise_rejects_version_flag() {
+    let (code, envelope) = run_json(&["--json", "speech", "denoise", "--version"]);
+    assert_eq!(code, 2, "{envelope}");
+    assert_eq!(envelope["reason"], "usage_error", "{envelope}");
 }
 
 /// La ejecución real limpia el WAV de tres segundos con DPDFNet y emite un único envelope.

@@ -666,6 +666,16 @@ fn validate_temperature(temperature: Option<f32>) -> Result<(), CliError> {
     Ok(())
 }
 
+/// Parser de `--duration`: segundos enteros mayores que cero. Rechaza el 0 en
+/// el parser, antes de abrir el micrófono, igual en todos los comandos.
+fn positive_secs(value: &str) -> Result<u64, String> {
+    match value.parse::<u64>() {
+        Ok(0) => Err("debe ser mayor que cero".to_string()),
+        Ok(secs) => Ok(secs),
+        Err(_) => Err("debe ser un número entero de segundos".to_string()),
+    }
+}
+
 #[derive(Parser)]
 #[command(name = APP_NAME, version = VERSION, about)]
 struct Cli {
@@ -1148,7 +1158,7 @@ enum VoiceCommands {
         #[arg(long, group = "clone_input")]
         mic: bool,
         /// Duración fija en segundos (1–30); solo con --mic
-        #[arg(long, conflicts_with = "speech_reference")]
+        #[arg(long, conflicts_with = "speech_reference", value_parser = positive_secs)]
         duration: Option<u64>,
         /// Sobrescribir una voz existente con el mismo nombre (borra también sus audios sintetizados)
         #[arg(short, long)]
@@ -1198,8 +1208,8 @@ enum SpeechCommands {
         /// Transcribir desde el micrófono (mutuamente excluyente con --audio)
         #[arg(long)]
         mic: bool,
-        /// Duración fija de grabación en segundos; solo válido con --mic
-        #[arg(long, conflicts_with = "audio")]
+        /// Duración fija de grabación en segundos (mayor que cero); solo válido con --mic
+        #[arg(long, conflicts_with = "audio", value_parser = positive_secs)]
         duration: Option<u64>,
         /// Idioma hablado en el audio
         #[arg(long, value_parser = ["es", "en"])]
@@ -1287,8 +1297,8 @@ enum SpeechCommands {
         /// Capturar desde el micrófono (mutuamente excluyente con --audio)
         #[arg(long)]
         mic: bool,
-        /// Duración fija de grabación en segundos; solo válido con --mic
-        #[arg(long, conflicts_with = "audio")]
+        /// Duración fija de grabación en segundos (mayor que cero); solo válido con --mic
+        #[arg(long, conflicts_with = "audio", value_parser = positive_secs)]
         duration: Option<u64>,
         #[command(flatten)]
         routing: Routing,
@@ -1953,7 +1963,8 @@ fn handle_denoise(json_mode: bool, args: denoise::cli::Cli) -> Result<Outcome, C
         BatchOutcome::Done => Ok(Outcome::Done),
         // El lote ya dejó la etapa en curso como interrumpida y borró sus
         // temporales: aquí se pinta la interrupción y se emite su envelope.
-        BatchOutcome::Cancelled if cancel_flag.load(std::sync::atomic::Ordering::SeqCst) => {
+        // La cancelación solo nace de la bandera de Ctrl+C y sale con 130.
+        BatchOutcome::Cancelled => {
             let untouched = !avi_term::report::snapshot().has_permanent_stage();
             avi_term::line::special_closing(if untouched {
                 avi_term::line::SpecialClosing::NothingModified
@@ -1977,22 +1988,9 @@ fn handle_denoise(json_mode: bool, args: denoise::cli::Cli) -> Result<Outcome, C
             }
             Ok(Outcome::Verdict(ExitCode::Interrupted.code()))
         }
-        // Una cancelación sin la bandera de Ctrl+C sale con su código 3.
-        BatchOutcome::Cancelled => {
-            let err = denoise::errors::E::ECancelled.to_cli_error();
-            print_error_text(&err);
-            if json_mode {
-                emit_raw_json(json!({
-                    "error": error_envelope_text(&err),
-                    "reason": err.reason,
-                }));
-            }
-            Ok(Outcome::Verdict(3))
-        }
         // El lote ya escribió su estructura por stderr: aquí va el error en
         // texto y, con `--json`, su envelope con el resultado por archivo.
         BatchOutcome::Failed {
-            code,
             error,
             files,
             summary,
@@ -2006,7 +2004,7 @@ fn handle_denoise(json_mode: bool, args: denoise::cli::Cli) -> Result<Outcome, C
                     "summary": summary,
                 }));
             }
-            Ok(Outcome::Verdict(code))
+            Ok(Outcome::Verdict(error.code.code()))
         }
     }
 }
@@ -2361,13 +2359,6 @@ async fn handle_voice(json_mode: bool, action: VoiceCommands) -> Result<(), CliE
                     }
                 }
                 if mic {
-                    if duration == Some(0) {
-                        return Err(CliError::new(
-                            ExitCode::InvalidInput,
-                            "usage_error",
-                            "--duration debe ser mayor que cero.",
-                        ));
-                    }
                     if duration.is_some_and(|secs| secs > avi_core::MAX_CLONE_REFERENCE_SECS) {
                         return Err(CliError::new(
                             ExitCode::InvalidInput,
@@ -5191,8 +5182,10 @@ async fn handle_daemon(
             // (la misma de `start`), cuyo rechazo es inmediato sin daemon; solo
             // si responde se pide el cuerpo de GET /health, que aporta motor y
             // warmup. El éxito de ese GET es el sondeo con el que `observe`
-            // clasifica: un daemon que muere entre la sonda y el GET cuenta como
-            // «no responde». Siempre exit 0.
+            // clasifica: un daemon que muere entre la sonda y el GET, o cuyo
+            // cuerpo no llega a tiempo o no es JSON, cuenta como «no responde».
+            // Sale con 0 salvo por un error de entorno previo a la consulta: no
+            // poder resolver el directorio de datos o construir el cliente HTTP.
             let data_dir = effective_data_dir()?;
             let client = daemon_client()?;
             let client_addr = lifecycle::daemon_stop::resolve_client_addr(&data_dir);
@@ -5205,27 +5198,13 @@ async fn handle_daemon(
                 )
                 .await
                 {
-                    Ok(Ok(resp)) if resp.status().is_success() => Some(
-                        tokio::time::timeout(
-                            std::time::Duration::from_millis(800),
-                            resp.json::<Value>(),
-                        )
-                        .await
-                        .map_err(|_| {
-                            CliError::new(
-                                ExitCode::DaemonUnreachable,
-                                "daemon_unreachable",
-                                format!("El daemon en {} no respondió a tiempo.", client_addr),
-                            )
-                        })?
-                        .map_err(|e| {
-                            CliError::new(
-                                ExitCode::Error,
-                                "daemon_error",
-                                format!("Respuesta de /health no es JSON: {}", e),
-                            )
-                        })?,
-                    ),
+                    Ok(Ok(resp)) if resp.status().is_success() => tokio::time::timeout(
+                        std::time::Duration::from_millis(800),
+                        resp.json::<Value>(),
+                    )
+                    .await
+                    .ok()
+                    .and_then(Result::ok),
                     _ => None,
                 }
             };
@@ -6220,6 +6199,8 @@ fn handle_doctor(json_mode: bool, repair: bool) -> Result<Outcome, CliError> {
     let report = lifecycle::doctor::report(&env, &exe, VERSION);
     #[cfg(feature = "native-stt")]
     let report = with_onnx_runtime_check(report);
+    #[cfg(feature = "native-denoise")]
+    let report = with_ffmpeg_check(report);
     let failed = report.is_failure();
 
     if json_mode {
@@ -6278,6 +6259,7 @@ fn doctor_check_label(name: &str) -> &str {
         "models_provisioned" => "Modelos",
         "models_intact" => "Modelos íntegros",
         "onnx_runtime" => "ONNX Runtime",
+        "ffmpeg" => "FFmpeg",
         other => other,
     }
 }
@@ -6289,6 +6271,7 @@ fn doctor_check_hint(name: &str) -> Option<&'static str> {
         "models_provisioned" => Some("ejecuta `ai-voice-interconnector setup`"),
         "models_intact" => Some("ejecuta `ai-voice-interconnector setup --force-update`"),
         "pending_artifacts" => Some("ejecuta `ai-voice-interconnector doctor --repair`"),
+        "ffmpeg" => Some("reinstala el paquete con el instalador de una línea"),
         _ => None,
     }
 }
@@ -6349,6 +6332,22 @@ fn with_onnx_runtime_check(mut report: lifecycle::doctor::Report) -> lifecycle::
             format!("ONNX Runtime cargada desde {}", path.display()),
         ),
         Err(e) => report.push_check("onnx_runtime", false, e.to_string()),
+    }
+    report
+}
+
+/// Añade al reporte de `doctor` la comprobación `ffmpeg`: localiza el FFmpeg
+/// que trae el paquete junto al ejecutable y exige la versión mínima. Si pasa,
+/// informa la línea de versión y la ruta; si falla, el motivo.
+#[cfg(feature = "native-denoise")]
+fn with_ffmpeg_check(mut report: lifecycle::doctor::Report) -> lifecycle::doctor::Report {
+    let checked = denoise::ffmpeg_io::find_bundled_ffmpeg()
+        .and_then(|path| denoise::ffmpeg_io::verify_ffmpeg(&path).map(|version| (version, path)));
+    match checked {
+        Ok((version, path)) => {
+            report.push_check("ffmpeg", true, format!("{version} en {}", path.display()))
+        }
+        Err(e) => report.push_check("ffmpeg", false, e.to_string()),
     }
     report
 }
@@ -9009,6 +9008,31 @@ mod tests {
         assert_eq!(err.code, ExitCode::NotFound);
         assert_eq!(err.reason, "voice_not_found");
         assert!(err.message.contains("nadie"), "{}", err.message);
+    }
+
+    /// `--json` es global: el parser real, ya construido, lo propaga a cada
+    /// subcomando hoja, `daemon serve` incluido. La prueba recorre el árbol
+    /// entero y nombra la ruta de la hoja que no lo exponga.
+    #[test]
+    fn every_leaf_subcommand_accepts_json() {
+        fn leaves_without_json(cmd: &clap::Command, path: &str, missing: &mut Vec<String>) {
+            let mut subcommands = cmd.get_subcommands().peekable();
+            if subcommands.peek().is_none() {
+                if !cmd.get_arguments().any(|arg| arg.get_id() == "json") {
+                    missing.push(path.to_string());
+                }
+                return;
+            }
+            for sub in subcommands {
+                leaves_without_json(sub, &format!("{path} {}", sub.get_name()), missing);
+            }
+        }
+
+        let mut cmd = localize_command(Cli::command());
+        cmd.build();
+        let mut missing = Vec::new();
+        leaves_without_json(&cmd, cmd.get_name(), &mut missing);
+        assert!(missing.is_empty(), "subcomandos sin --json: {missing:?}");
     }
 
     /// Cada tipo de rechazo de clap decide su `reason` y un mensaje en español;

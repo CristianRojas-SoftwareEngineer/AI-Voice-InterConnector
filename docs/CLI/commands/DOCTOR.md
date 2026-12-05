@@ -42,7 +42,7 @@ ai-voice-interconnector doctor [--repair] [--json]
 
 ## Los chequeos
 
-`checks` y `failed` son el veredicto, y `failed` no está vacío si y solo si hay algún `ok: false`. `onnx_runtime` solo aparece en los builds con `native-stt`:
+`checks` y `failed` son el veredicto, y `failed` no está vacío si y solo si hay algún `ok: false`. `onnx_runtime` solo aparece en los builds con `native-stt`, y `ffmpeg` solo en los builds con `native-denoise`:
 
 | `name` | Falla cuando | Qué mira |
 |---|---|---|
@@ -53,6 +53,7 @@ ai-voice-interconnector doctor [--repair] [--json]
 | `models_provisioned` | Falta algún repo de la selección, el modelo Base de clonado incluido | Integridad mínima definida por `avi_store::ModelStore`, incluidos los ficheros críticos del pin |
 | `models_intact` | Algún modelo presente tiene un fichero cuyo contenido no coincide con el nombre de su blob en la caché de HuggingFace (el detalle lista los `corruptos`) | `avi_store::ModelStore::verify_integrity`: hashea cada fichero del pin y exige un blob con ese sha256 (ficheros LFS) o sha1 de git (el resto). Lee los modelos enteros, así que es lo único lento del diagnóstico |
 | `onnx_runtime` | La librería de ONNX Runtime del directorio real del programa (o la de `ORT_DYLIB_PATH`) no existe o no carga; el detalle nombra la ruta buscada | Solo en binarios con STT (`native-stt`): carga la librería, sin modelos |
+| `ffmpeg` | El FFmpeg que trae el paquete no está junto al ejecutable, no se puede ejecutar, o la primera línea de `ffmpeg -version` declara una versión anterior a la 6 o ninguna reconocible; el detalle nombra la ruta buscada o lo que encontró | Solo en binarios con `native-denoise`: localiza el FFmpeg empaquetado (nunca el del `PATH`) y exige la versión mínima. Si pasa, el detalle es la línea de versión y la ruta |
 
 **El modelo Base de clonado no tiene un chequeo propio.** `qwen3-tts-0.6b-base` es un modelo obligatorio como los demás: su ausencia aparece en `models.missing` y hace fallar `models_provisioned`, y un fichero alterado aparece en `models.corrupt` y hace fallar `models_intact`.
 
@@ -68,7 +69,7 @@ Este es el punto donde el contrato es más estricto y donde el comportamiento se
 - Si algún chequeo falla, el código de salida es **1** y **no se adjunta el objeto `error` detrás**. Es una **salida por veredicto** (`Outcome::Verdict`), no un error: el comando corrió sin error y su resultado es negativo.
 - Devolver `Err(CliError)` desde aquí haría que `main` escribiera un segundo objeto `error` detrás del reporte y el envelope sería ilegible, que es exactamente el defecto que «cada invocación emite exactamente un objeto JSON» prohíbe.
 
-Sin `--json`, todas las comprobaciones salen por stdout, bajo la cabecera `Diagnóstico:`, una por línea: `  ✓ <etiqueta>: <detalle>` si pasa y `  ✗ <etiqueta>: <detalle> → <indicación>` si falla. Las etiquetas están en español (`Recibo de instalación`, `Comando en el PATH`, `PATH sin duplicados`, `Restos pendientes`, `Modelos`, `Modelos íntegros`, `ONNX Runtime`) y los identificadores internos (`install_receipt`, `path_resolves`…) solo salen en `--json`. La indicación de una comprobación fallida lleva la orden concreta: ``ejecuta `ai-voice-interconnector setup` `` para los modelos ausentes, ``ejecuta `ai-voice-interconnector setup --force-update` `` para los corruptos y ``ejecuta `ai-voice-interconnector doctor --repair` `` para los restos pendientes. No hay una línea «Pista» aparte.
+Sin `--json`, todas las comprobaciones salen por stdout, bajo la cabecera `Diagnóstico:`, una por línea: `  ✓ <etiqueta>: <detalle>` si pasa y `  ✗ <etiqueta>: <detalle> → <indicación>` si falla. Las etiquetas están en español (`Recibo de instalación`, `Comando en el PATH`, `PATH sin duplicados`, `Restos pendientes`, `Modelos`, `Modelos íntegros`, `ONNX Runtime`, `FFmpeg`) y los identificadores internos (`install_receipt`, `path_resolves`…) solo salen en `--json`. La indicación de una comprobación fallida lleva la orden concreta: ``ejecuta `ai-voice-interconnector setup` `` para los modelos ausentes, ``ejecuta `ai-voice-interconnector setup --force-update` `` para los corruptos, ``ejecuta `ai-voice-interconnector doctor --repair` `` para los restos pendientes y `reinstala el paquete con el instalador de una línea` para un FFmpeg ausente o no admitido. No hay una línea «Pista» aparte.
 
 El veredicto sale por **stderr** en los dos modos, y `--json` solo cambia stdout. Sin fallos escribe `✓ Diagnóstico sin problemas.` (solo sin `--repair`). Con fallos escribe `Error: N comprobaciones fallan.` seguido de `Solución:`, que reúne las órdenes de las comprobaciones fallidas que tienen indicación (sin repetirlas y en el orden del informe), por ejemplo ``Solución: Ejecuta `ai-voice-interconnector doctor --repair`; ejecuta `ai-voice-interconnector setup`.``; si ninguna trae orden, la solución es `Revisa las comprobaciones marcadas con ✗ en el diagnóstico.`. En `--json` stdout lleva solo el reporte, y en los dos modos el comando sale con 1.
 
@@ -116,7 +117,8 @@ El veredicto sale por **stderr** en los dos modos, y `--json` solo cambia stdout
     "size_bytes": 0
   },
   "checks": [
-    { "name": "install_receipt", "ok": true, "detail": "recibo válido en …" }
+    { "name": "install_receipt", "ok": true, "detail": "recibo válido en …" },
+    { "name": "ffmpeg", "ok": true, "detail": "ffmpeg version 9.0.2-… en <directorio-de-programa>/ffmpeg.exe" }
   ],
   "failed": []
 }
@@ -165,6 +167,7 @@ Diagnóstico:
   ✗ Modelos: faltan: opus-mt-es-en, opus-mt-en-es, parakeet-tdt-v3, dpdfnet8, qwen3-tts-0.6b-base → ejecuta `ai-voice-interconnector setup`
   ✓ Modelos íntegros: los modelos provisionados coinciden con sus blobs
   ✓ ONNX Runtime: ONNX Runtime cargada desde %LOCALAPPDATA%\Programs\ai-voice-interconnector\onnxruntime.dll
+  ✓ FFmpeg: ffmpeg version 9.0.2-essentials_build-www.gyan.dev Copyright (c) 2000-2026 the FFmpeg developers en %LOCALAPPDATA%\Programs\ai-voice-interconnector\ffmpeg.exe
 Error: 3 comprobaciones fallan.
 Solución: Ejecuta `ai-voice-interconnector setup`.
 ```
@@ -208,6 +211,11 @@ Solución: Ejecuta `ai-voice-interconnector setup`.
     {
       "detail": "ONNX Runtime cargada desde %LOCALAPPDATA%\\Programs\\ai-voice-interconnector\\onnxruntime.dll",
       "name": "onnx_runtime",
+      "ok": true
+    },
+    {
+      "detail": "ffmpeg version 9.0.2-essentials_build-www.gyan.dev Copyright (c) 2000-2026 the FFmpeg developers en %LOCALAPPDATA%\\Programs\\ai-voice-interconnector\\ffmpeg.exe",
+      "name": "ffmpeg",
       "ok": true
     }
   ],
@@ -291,6 +299,7 @@ Diagnóstico:
   ✗ Modelos: faltan: opus-mt-es-en, opus-mt-en-es, parakeet-tdt-v3, dpdfnet8, qwen3-tts-0.6b-base → ejecuta `ai-voice-interconnector setup`
   ✓ Modelos íntegros: los modelos provisionados coinciden con sus blobs
   ✓ ONNX Runtime: ONNX Runtime cargada desde %LOCALAPPDATA%\Programs\ai-voice-interconnector\onnxruntime.dll
+  ✓ FFmpeg: ffmpeg version 9.0.2-essentials_build-www.gyan.dev Copyright (c) 2000-2026 the FFmpeg developers en %LOCALAPPDATA%\Programs\ai-voice-interconnector\ffmpeg.exe
 ──────────────────────────────────────────────────
 Error: 3 comprobaciones fallan.
 Solución: Ejecuta `ai-voice-interconnector setup`.
@@ -335,6 +344,11 @@ Solución: Ejecuta `ai-voice-interconnector setup`.
     {
       "detail": "ONNX Runtime cargada desde %LOCALAPPDATA%\\Programs\\ai-voice-interconnector\\onnxruntime.dll",
       "name": "onnx_runtime",
+      "ok": true
+    },
+    {
+      "detail": "ffmpeg version 9.0.2-essentials_build-www.gyan.dev Copyright (c) 2000-2026 the FFmpeg developers en %LOCALAPPDATA%\\Programs\\ai-voice-interconnector\\ffmpeg.exe",
+      "name": "ffmpeg",
       "ok": true
     }
   ],

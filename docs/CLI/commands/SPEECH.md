@@ -101,7 +101,7 @@ Limpia archivos locales de audio o la pista de audio de archivos de vídeo; la i
 ai-voice-interconnector [--json] speech denoise <entrada>... [opciones]
 ```
 
-Requiere el feature `native-denoise` (incluido en `full`), el modelo DPDFNet provisionado con `ai-voice-interconnector setup` y el FFmpeg verificado del paquete AVI. No busca FFmpeg en `PATH`. El binario integrado debe declarar versión 6 o superior en la primera línea de `ffmpeg -version`, con o sin el prefijo de `git describe` que anteponen los builds de Linux; una versión anterior, o una línea que no declare ninguna, se rechaza con un error que nombra lo que encontró, y `--version` añade la línea de FFmpeg cuando esta se reconoce e informa `ffmpeg missing` cuando no.
+Requiere el feature `native-denoise` (incluido en `full`), el modelo DPDFNet provisionado con `ai-voice-interconnector setup` y el FFmpeg verificado del paquete AVI. No busca FFmpeg en `PATH`. El binario integrado debe declarar versión 6 o superior en la primera línea de `ffmpeg -version`, con o sin el prefijo de `git describe` que anteponen los builds de Linux; una versión anterior, o una línea que no declare ninguna, se rechaza con un error que nombra lo que encontró y pide reinstalar el paquete. La comprobación `ffmpeg` de [`doctor`](DOCTOR.md) informa la línea de versión y la ruta del FFmpeg integrado.
 
 | Opción | Función |
 |---|---|
@@ -123,15 +123,15 @@ Requiere el feature `native-denoise` (incluido en `full`), el modelo DPDFNet pro
 
 El orden de resolución es defaults → preset → flags individuales. `studio` aplica solo a exportación de archivos; no altera audio de entrada de transcripción, doblaje o clonado. Para vídeo, se produce MP4 con el primer stream de vídeo copiado y audio limpio AAC; los formatos de audio siguen la matriz admitida por el pipeline del crate `denoise`. No se amplía la matriz de contenedores ni códecs.
 
-Con Ctrl+C el proceso termina con el código de interrupción 130; el pipeline elimina temporales y no publica una salida parcial. **Límite verificado:** la señal se atiende al cerrar, no interrumpe el DSP en curso: en las corridas medidas con el paquete instalado el archivo se completó y publicó antes de salir con 130. Los códigos de fallo conservan la paridad con el motor de origen: entrada inválida, destino ya existente o entrada sin audio devuelven 2; ORT no disponible, FFmpeg ausente o fallido y error de E/S devuelven 1; el modelo DPDFNet ausente devuelve 4 (`model_missing`); entrada ausente devuelve 3. La cancelación pedida por la biblioteca devuelve 3. En lotes, los resultados individuales conservan los estados `ok`/`skipped`/`failed`; el código final refleja si el lote completó o tuvo fallos.
+Con Ctrl+C el proceso termina con el código de interrupción 130; el pipeline elimina temporales y no publica una salida parcial. **Límite verificado:** la señal se atiende al cerrar, no interrumpe el DSP en curso: en las corridas medidas con el paquete instalado el archivo se completó y publicó antes de salir con 130. Cada código de fallo es el que la tabla común de la CLI asigna al `reason` del error, igual que en el resto de comandos: entrada inválida, destino ya existente o entrada sin audio devuelven 2; una ruta de entrada que no existe devuelve 3 (`audio_not_found`), como en `transcribe` y `dub`; el modelo DPDFNet ausente devuelve 4 (`model_missing`); ORT no disponible, FFmpeg ausente o fallido y error de E/S devuelven 1. Toda cancelación sale con 130 (`interrupted`). En lotes, los resultados individuales conservan los estados `ok`/`skipped`/`failed`, y el lote sale con el código del `reason` de su error representativo: el primer fallo que no sea de la clase de entrada (código 2) o, si todos lo son, el primero. Así, un lote en el que falta el modelo sale con 4.
 
-Cada error se construye como un error común de la CLI, con un único mapeo de error a `reason`: entrada inválida o sin audio es `invalid_audio`, destino ya existente es `output_exists`, el modelo ausente es `model_missing`, el error de E/S es `io_error` y el resto `denoise_failed`. Los errores de validación previos al lote (un bitrate fuera de rango o incompatible con el códec, `--dry-blend`, `--pause-gate-db`, `--target-lufs`, un prefijo o sufijo inválido, entradas que no existen o ffmpeg ausente) salen como un único error `Error:` más `Solución:` en texto, o como un único envelope `{error, reason}` con `--json`; los de uso son `usage_error` (2). Si el lote falla en algún archivo, el envelope de error lleva además `files`, `summary`, `context`, `stages` (los archivos fallidos con `failed: true`) y `warnings`, y el comando sale con el código del lote.
+Cada error se construye como un error común de la CLI, con un único mapeo de error a `reason`: entrada inválida o sin audio es `invalid_audio`, una ruta de entrada inexistente es `audio_not_found`, destino ya existente es `output_exists`, el modelo ausente es `model_missing`, el error de E/S es `io_error` y el resto `denoise_failed`. Los errores de validación previos al lote (un bitrate fuera de rango o incompatible con el códec, `--dry-blend`, `--pause-gate-db`, `--target-lufs`, un prefijo o sufijo inválido, entradas que no existen o ffmpeg ausente) salen como un único error `Error:` más `Solución:` en texto, o como un único envelope `{error, reason}` con `--json`; los de uso son `usage_error` (2). Si el lote falla en algún archivo, el envelope de error lleva además `files`, `summary`, `context`, `stages` (los archivos fallidos con `failed: true`) y `warnings`, y el comando sale con el código del lote.
 
 **Salida en texto.**
 
 - stderr abre con la cabecera `Eliminación de ruido · N archivos` y muestra una fila por archivo, con el nombre del archivo desde que se abre y su avance en el detalle: `[i/n] ● <nombre>  <duración> · eliminando el ruido · <porcentaje> %`. Cada archivo terminado deja `[i/n] ✓ <nombre>  <duración> · <tamaño de la salida>`; uno omitido, `[i/n] ○ <nombre>` seguido del hueco de la duración y de ` · ya existe la salida`; y uno fallido, `[i/n] ✗ <nombre>  <duración>` con el mensaje como aviso `⚠` debajo. Sin terminal, cada archivo escribe `[i/n] ● <nombre> · eliminando el ruido` una vez y un latido cada 10 s. Es igual con y sin `--json`.
 - stdout lleva la ruta completa de cada archivo generado, una por línea, como resultado `│` (con etiqueta fuera de la terminal).
-- El cierre es `✓ Eliminación de ruido completada en <total> · N archivos limpios`, más `, N omitidos` si los hay. Si algún archivo falló, el comando escribe `Error: No se pudo limpiar N de M archivos.` y sale con el peor código del lote; con `--json` no se escribe un segundo documento.
+- El cierre es `✓ Eliminación de ruido completada en <total> · N archivos limpios`, más `, N omitidos` si los hay. Si algún archivo falló, el comando escribe `Error: No se pudo limpiar N de M archivos.` y sale con el código de su error representativo; con `--json` no se escribe un segundo documento.
 - `--dry-run` escribe por stderr la cabecera `Eliminación de ruido · N archivos` y por stdout el plan, `<entrada> → <salida> (<se procesaría | se sobrescribiría | se omitiría | fallaría: ya existe la salida>)` por archivo, sin etapas, y cierra con `✓ Simulación completada · no se ha borrado nada`. Con `--json` emite el envelope `planned` con `files`, `summary` y `context`.
 - `--verbose` añade líneas de detalle atenuadas por stderr, y una salida duplicada se avisa con `Aviso:`. Los decimales llevan coma y no queda texto en inglés ni línea `Summary:`.
 
@@ -149,7 +149,7 @@ ai-voice-interconnector speech transcribe (--audio <archivo.wav> | --mic) [--dur
 |---|---|---|---|
 | `--audio` | string | — | Ruta del WAV a transcribir. Forma con `--mic` un grupo obligatorio y excluyente |
 | `--mic` | flag | `false` | Captura desde el micrófono en vez de leer un archivo |
-| `--duration` | u64 | — | Duración fija de grabación en segundos. Solo válido con `--mic` (el parser lo declara incompatible con `--audio`): con `--audio` sale con exit 2 `usage_error` |
+| `--duration` | u64 | — | Duración fija de grabación en segundos, mayor que cero (el parser rechaza el 0 con exit 2 `usage_error`). Solo válido con `--mic` (el parser lo declara incompatible con `--audio`): con `--audio` sale con exit 2 `usage_error` |
 | `--source-language` | `es`\|`en` | — | Obligatorio. Idioma hablado en el audio |
 | `--denoise` | flag | `false` | Limpia el audio antes de transcribir; requiere `native-denoise` y el modelo DPDFNet provisionado |
 | `--word-timestamps` | flag | `false` | Añade `words: [{word, start_sec, end_sec}]` al contrato `--json` y al evento `result` del daemon. Cada entrada es una palabra con su inicio y fin en segundos; los motores sin alineación devuelven una lista vacía |
@@ -444,7 +444,7 @@ reproduce. Informa la transcripción y el texto sintetizado (ver «Contrato
 | `--target-language` | `es`\|`en` | `es` | Idioma/modelo de síntesis; dispara traducción si difiere del origen |
 | `--temperature` | f32 | producción (`0.45`, la del motor) | Override de muestreo |
 | `--mic` | flag | `false` | Captura desde micrófono. Mutuamente excluyente con `--audio` |
-| `--duration` | u64 | — | Duración fija de grabación; solo válido con `--mic` (el parser lo declara incompatible con `--audio`) |
+| `--duration` | u64 | — | Duración fija de grabación, mayor que cero (el parser rechaza el 0 con exit 2 `usage_error`); solo válido con `--mic` (el parser lo declara incompatible con `--audio`) |
 | `--denoise` | flag | `false` | Limpia el audio antes de doblar; en ruta local alimenta el PCM limpio a STT, y en daemon transmite WAV limpio. Requiere `native-denoise` y DPDFNet provisionado |
 | `--daemon` / `--no-daemon` | flag | — | Despacho tri-modal; mutuamente excluyentes |
 
@@ -675,7 +675,7 @@ Las esperas de la síntesis no son etapas propias, sino detalles de la fila de s
 
 | Reason | Exit | Origen |
 |---|---|---|
-| `usage_error` | 2 | `--skip-existing` con `--force` o con `--play`, falta `--audio`/`--mic`, `--audio` y `--mic` a la vez, `--duration` sin `--mic`, `--mic` sin `--duration` y sin TTY, `--temperature` fuera de rango, `--daemon` junto a `--no-daemon`, `--daemon`/`--no-daemon` en un subcomando que no los declara (`list`/`play`/`remove`) |
+| `usage_error` | 2 | `--skip-existing` con `--force` o con `--play`, falta `--audio`/`--mic`, `--audio` y `--mic` a la vez, `--duration` sin `--mic`, `--duration 0`, `--mic` sin `--duration` y sin TTY, `--temperature` fuera de rango, `--daemon` junto a `--no-daemon`, `--daemon`/`--no-daemon` en un subcomando que no los declara (`list`/`play`/`remove`) |
 | `empty_text` | 2 | Texto a sintetizar vacío |
 | `empty_transcript` | 2 | La transcripción (`transcribe`) o el doblaje (`dub`), directos o por el daemon, no reconocieron voz: la transcripción resultante está vacía |
 | `text_too_long` | 2 | El texto a sintetizar (o el traducido en `dub`) supera `MAX_TEXT_LENGTH` caracteres Unicode ([`limits.rs`](../../../crates/avi-core/src/limits.rs)) |
@@ -684,7 +684,7 @@ Las esperas de la síntesis no son etapas propias, sino detalles de la fila de s
 | `empty_audio` | 2 | La captura de micrófono (`--mic` de transcribe y dub) terminó sin ninguna muestra |
 | `invalid_voice_name` | 2 | El nombre de voz está vacío, tiene caracteres fuera de `[A-Za-z0-9._-]` o es `.` o `..` (todos los subcomandos que toman `--voice`) |
 | `invalid_identifier` | 2 | La etiqueta está vacía, tiene caracteres fuera de `[A-Za-z0-9._-]` o es `.` o `..` (`synthesize`, `play` y `remove`) |
-| `audio_not_found` | 3 | `--audio` en `transcribe` o `dub` apunta a un archivo inexistente |
+| `audio_not_found` | 3 | `--audio` en `transcribe` o `dub` apunta a un archivo inexistente, o una entrada de `denoise` no existe |
 | `voice_not_found` | 3 | La voz indicada no existe en `VoiceStore` (todos los subcomandos que toman `--voice`) |
 | `speech_not_found` | 3 | `play`/`remove` sobre una etiqueta inexistente de una voz que existe |
 | `no_input_device` | 3 | `--mic` de transcribe y dub sin dispositivo de entrada predeterminado en el sistema |

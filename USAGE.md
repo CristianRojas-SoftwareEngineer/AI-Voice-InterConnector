@@ -294,8 +294,10 @@ Además de las claves comunes, `context` lleva `addr` (y, en `start` y `restart`
 | `was_running` | boolean | Solo en `stop`: el veredicto del motor sobre si había daemon antes de parar |
 | `daemon_fully_stopped` | boolean | Solo en `stop`: el veredicto completo de la verificación a nivel de sistema (sin respuesta, sin PID vivo y sin residente vivo) |
 
-`daemon serve` (servidor en primer plano) no tiene `--json`: su contrato es el
-stream NDJSON de `/synthesize`, no un payload de una sola línea.
+`daemon serve` (servidor en primer plano) acepta `--json`, pero no tiene payload
+de éxito: una vez en servicio no escribe nada en stdout, y solo emite el envelope
+de error si falla antes de quedar en servicio. Su contrato de datos es el stream
+NDJSON de `/synthesize`.
 
 **Ayuda `--json`** (`--help`, `-h` o el programa sin subcomando) — la ayuda es
 una respuesta válida y sale como payload, no como texto.
@@ -480,7 +482,9 @@ Diagnóstico:
   ✓ PATH sin duplicados: sin entradas duplicadas en el PATH
   ✓ Restos pendientes: sin residuos de operaciones anteriores
   ✗ Modelos: faltan: opus-mt-es-en, opus-mt-en-es, parakeet-tdt-v3, dpdfnet8, qwen3-tts-0.6b-base → ejecuta `ai-voice-interconnector setup`
+  ✓ Modelos íntegros: los modelos provisionados coinciden con sus blobs
   ✓ ONNX Runtime: ONNX Runtime cargada desde %LOCALAPPDATA%\Programs\ai-voice-interconnector\onnxruntime.dll
+  ✓ FFmpeg: ffmpeg version 9.0.2-essentials_build-www.gyan.dev Copyright (c) 2000-2026 the FFmpeg developers en %LOCALAPPDATA%\Programs\ai-voice-interconnector\ffmpeg.exe
 Error: 3 comprobaciones fallan.
 Solución: Ejecuta `ai-voice-interconnector setup`.
 ```
@@ -957,8 +961,10 @@ Si el audio no contiene voz reconocible, el comando sale con código 2 y
 **Opciones:**
 - `--audio`: Ruta del archivo WAV a transcribir (mutuamente excluyente con `--mic`; uno de los dos es requerido)
 - `--mic`: Transcribe desde el micrófono en vez de un archivo (mutuamente excluyente con `--audio`; uno de los dos es requerido)
-- `--duration N`: Duración fija de grabación en segundos; solo válido junto a `--mic`
+- `--duration N`: Duración fija de grabación en segundos, mayor que cero (el 0 sale con exit **2**, `usage_error`); solo válido junto a `--mic`
 - `--source-language` (requerido): Idioma hablado en el audio (`es` o `en`)
+- `--denoise`: Limpia el audio antes de transcribir; requiere `native-denoise` y el modelo DPDFNet provisionado
+- `--word-timestamps`: Añade `words: [{word, start_sec, end_sec}]` al envelope `--json`
 - `--daemon` / `--no-daemon`: igual que en `speech say` (despacho de tres modos; la captura del audio siempre ocurre en el cliente)
 - `--json`: Emite `{"status": "transcribed", "text", "source_language"}` y las claves comunes
 
@@ -991,7 +997,7 @@ ai-voice-interconnector speech denoise entrada.mp4
 ai-voice-interconnector speech denoise voz.wav --preset default --json
 ```
 
-`studio` es el preset por omisión; `--preset default` selecciona el perfil sin normalización. El modelo DPDFNet debe estar provisionado con `setup`; FFmpeg se resuelve desde el paquete de AVI, sin fallback a `PATH`: el binario integrado debe declarar versión 6 o superior, con o sin el prefijo de `git describe` de los builds de Linux. El flag global `--json` emite un único envelope por stdout, sin excepción de formato: `status` `completed` (o `planned` con `--dry-run`), `files` (un objeto por archivo con `input`, `output`, `status` y `message`), `summary` (`ok`, `skipped` y `failed`) y las claves comunes, con una etapa `denoising` por archivo, que lleva el nombre del archivo en `name`. Si algún archivo falla, el envelope es el de error (`error`, `reason`, `files`, `summary` y las claves comunes, con las etapas fallidas marcadas `failed: true`) y el comando sale con el código del lote; una validación previa al lote que falla emite el envelope `{error, reason}` habitual. En texto, abre con `Eliminación de ruido · N archivos`, muestra por stderr una etapa numerada por archivo, con su nombre en la fila, escribe la ruta de cada archivo generado como resultado `│` y cierra con `✓ Eliminación de ruido completada en <total> · N archivos limpios`:
+`studio` es el preset por omisión; `--preset default` selecciona el perfil sin normalización. El modelo DPDFNet debe estar provisionado con `setup`; FFmpeg se resuelve desde el paquete de AVI, sin fallback a `PATH`: el binario integrado debe declarar versión 6 o superior, con o sin el prefijo de `git describe` de los builds de Linux. El flag global `--json` emite un único envelope por stdout, sin excepción de formato: `status` `completed` (o `planned` con `--dry-run`), `files` (un objeto por archivo con `input`, `output`, `status` y `message`), `summary` (`ok`, `skipped` y `failed`) y las claves comunes, con una etapa `denoising` por archivo, que lleva el nombre del archivo en `name`. Si algún archivo falla, el envelope es el de error (`error`, `reason`, `files`, `summary` y las claves comunes, con las etapas fallidas marcadas `failed: true`) y el comando sale con el código del `reason` de su error representativo (el primer fallo que no sea de entrada o, si todos lo son, el primero); una validación previa al lote que falla emite el envelope `{error, reason}` habitual. En texto, abre con `Eliminación de ruido · N archivos`, muestra por stderr una etapa numerada por archivo, con su nombre en la fila, escribe la ruta de cada archivo generado como resultado `│` y cierra con `✓ Eliminación de ruido completada en <total> · N archivos limpios`:
 
 ```
 Eliminación de ruido · 2 archivos
@@ -1015,7 +1021,7 @@ C:\Users\usuario\Audio\clip8.wav → C:\Users\usuario\Audio\limpios\clip8_denois
 ✓ Simulación completada · no se ha borrado nada
 ```
 
-Con `--json`, la simulación emite un envelope `planned` con `files` (cada uno con `status` `dry-run`), `summary` y `context`, sin etapas. Las duraciones son orientativas. Un modelo ausente sale con exit **4** (`model_missing`) y un archivo sin audio con exit **2** (`invalid_audio`). Para opciones de lote, colisiones, formatos y límites, consulta la [referencia completa](docs/CLI/commands/SPEECH.md#speech-denoise).
+Con `--json`, la simulación emite un envelope `planned` con `files` (cada uno con `status` `dry-run`), `summary` y `context`, sin etapas. Las duraciones son orientativas. Un modelo ausente sale con exit **4** (`model_missing`), una ruta de entrada que no existe con exit **3** (`audio_not_found`) y un archivo sin audio con exit **2** (`invalid_audio`). Para opciones de lote, colisiones, formatos y límites, consulta la [referencia completa](docs/CLI/commands/SPEECH.md#speech-denoise).
 
 ---
 
@@ -1118,11 +1124,12 @@ Las duraciones son orientativas.
 **Opciones:**
 - `--audio, -a`: Ruta del archivo WAV hablado (mutuamente excluyente con `--mic`; exactamente una de las dos es requerida)
 - `--mic`: Graba desde el micrófono (mutuamente excluyente con `--audio`; exactamente una de las dos es requerida)
-- `--duration N`: Duración fija de grabación en segundos; solo válido con `--mic`
+- `--duration N`: Duración fija de grabación en segundos, mayor que cero (el 0 sale con exit **2**, `usage_error`); solo válido con `--mic`
 - `--source-language` (requerido): Idioma hablado en el audio (`es` o `en`)
 - `--target-language`: Idioma/modelo de síntesis (`es` o `en`; default `es`; si difiere del origen, se traduce antes de sintetizar)
 - `--temperature`: Override del muestreo (`0 < t <= 2.0`; sin el flag se usa la temperatura de producción)
 - `--voice, -v`: Nombre de la voz (default: `default`)
+- `--denoise`: Limpia el audio antes de doblar; en ruta local alimenta el PCM limpio a STT, y en daemon transmite WAV limpio. Requiere `native-denoise` y DPDFNet provisionado
 - `--daemon` / `--no-daemon`: aplican a la transcripción y a la síntesis
 
 `--duration` sin `--mic` sale con exit **2**, y `--mic` sin `--duration` en
@@ -1770,6 +1777,10 @@ Estas variables ajustan el comportamiento de la CLI. Todas son opcionales.
 | `AVI_PUSH_TO_TALK_MAX_SECS` | Techo de seguridad de la grabación push-to-talk, en segundos (default 300). Al alcanzarlo, la grabación se detiene y se devuelve lo grabado con exit 0. |
 | `AVI_DAEMON_PORT` | Puerto en el que escucha el daemon. `0` elige un puerto efímero. |
 | `AVI_DATA_DIR` | Directorio de datos de la instancia, para aislar varios equipos en la misma máquina. Una variable de ruta, dirección o URL con bytes no UTF-8 sale con `usage_error` (2) y su nombre; no se ignora en silencio. |
+| `AVI_INSTALL_DIR` | Directorio de programa: dónde se instala el ejecutable con sus recursos. La instalación registra el valor efectivo en el recibo, así que la actualización y la desinstalación operan sobre la misma ubicación aunque la variable ya no esté definida. |
+| `AVI_BIN_DIR` | Directorio del enlace que pone el comando en el PATH (solo Unix). Se registra en el recibo igual que `AVI_INSTALL_DIR`. |
+| `AVI_CACHE_DIR` | Contenedor de caché: los modelos van a `$AVI_CACHE_DIR/models` y los temporales a `$AVI_CACHE_DIR/tmp`. |
+| `AVI_DOWNLOAD_BASE_URL` | Base de descarga de releases que usan `self install` y `self update`, para espejos y redes aisladas. |
 | `RUST_LOG` | Filtro de trazas (`info`, `debug`, …). Sin ella, la CLI muestra `warn` y superiores. |
 
 ## Solución de problemas

@@ -12,10 +12,14 @@
 //! lo antepone) y `FakeProvider` sin red/modelo.
 
 use clap::Parser;
-use denoise::cli::{expand_inputs, resolve_outputs, run_dry_run, Cli, ResolvedItem};
+use denoise::cli::{
+    expand_inputs, process_batch, resolve_outputs, run_dry_run, BatchOutcome, BatchParams, Cli,
+    ResolvedItem,
+};
 use denoise::errors::E;
 use denoise::ffmpeg_io::{find_ffmpeg, probe, StreamKind};
 use denoise::models::{FakeProvider, ModelsProvider};
+use denoise::preset::AudioBitrate;
 use std::fs::{self, File};
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -73,20 +77,26 @@ fn test_invalid_input_error() {
     File::create(&zero_file).unwrap();
     let res_zero = probe(&ffmpeg, &zero_file);
     assert!(res_zero.is_err());
-    assert_eq!(res_zero.unwrap_err().exit_code(), 2);
+    let zero_error = res_zero.unwrap_err().to_cli_error();
+    assert_eq!(zero_error.reason, "invalid_audio");
+    assert_eq!(zero_error.code.code(), 2);
 
-    // 2. Ruta inexistente
+    // 2. Ruta inexistente: `audio_not_found` con código 3, como en `transcribe` y `dub`.
     let non_existent = tmp_dir.join("missing.mp4");
     let res_missing = expand_inputs(&[non_existent], false, None, "_denoised", false, &tmp_dir);
     assert!(res_missing.is_err());
-    assert_eq!(res_missing.unwrap_err().exit_code(), 2);
+    let missing_error = res_missing.unwrap_err().to_cli_error();
+    assert_eq!(missing_error.reason, "audio_not_found");
+    assert_eq!(missing_error.code.code(), 3);
 
     // 3. Extensión no soportada
     let unsupported = tmp_dir.join("document.pdf");
     File::create(&unsupported).unwrap();
     let res_unsupp = expand_inputs(&[unsupported], false, None, "_denoised", false, &tmp_dir);
     assert!(res_unsupp.is_err());
-    assert_eq!(res_unsupp.unwrap_err().exit_code(), 2);
+    let unsupported_error = res_unsupp.unwrap_err().to_cli_error();
+    assert_eq!(unsupported_error.reason, "invalid_audio");
+    assert_eq!(unsupported_error.code.code(), 2);
 
     // 4. Archivo corrupto (sin streams de medios) con extensión soportada
     let corrupt = tmp_dir.join("corrupt.mp4");
@@ -154,13 +164,75 @@ fn test_model_missing() {
     let res = provider.ensure_models();
     assert!(res.is_err());
     let err = res.unwrap_err();
-    assert_eq!(err.exit_code(), 1);
+    let cli_error = err.to_cli_error();
+    assert_eq!(cli_error.reason, "model_missing");
+    assert_eq!(cli_error.code.code(), 4);
     match err {
         E::EModelMissing(msg) => {
             assert!(msg.contains("Modelo no encontrado"));
         }
         _ => panic!("Esperado EModelMissing"),
     }
+}
+
+/// En lote, el error representativo es el primero que no es de la clase de
+/// entrada: un archivo corrupto (`invalid_audio`, 2) seguido de uno válido sin
+/// modelo (`model_missing`, 4) sale con el `reason` y el código del modelo.
+#[test]
+fn test_batch_exit_code_follows_the_representative_reason() {
+    let ffmpeg = get_real_ffmpeg();
+    let tmp_dir = std::env::temp_dir().join("denoise_err_batch_code");
+    let _ = fs::remove_dir_all(&tmp_dir);
+    fs::create_dir_all(&tmp_dir).unwrap();
+
+    let corrupt = tmp_dir.join("a_corrupt.wav");
+    fs::write(&corrupt, b"esto no es un contenedor de medios").unwrap();
+    let valid = tmp_dir.join("b_valid.wav");
+    let status = Command::new(&ffmpeg)
+        .args(["-y", "-v", "error", "-f", "lavfi", "-i"])
+        .arg("sine=frequency=440:sample_rate=48000:duration=1")
+        .arg(&valid)
+        .status()
+        .expect("Generar WAV válido");
+    assert!(status.success());
+
+    let items: Vec<ResolvedItem> = [&corrupt, &valid]
+        .into_iter()
+        .map(|input| ResolvedItem {
+            input: input.clone(),
+            output: tmp_dir.join(format!(
+                "{}_out.wav",
+                input.file_stem().unwrap().to_string_lossy()
+            )),
+            is_duplicate_adjusted: false,
+        })
+        .collect();
+    let provider = FakeProvider::failing_missing();
+    let params = BatchParams {
+        ffmpeg: &ffmpeg,
+        models_provider: &provider,
+        audio_bitrate: AudioBitrate::Auto,
+        dry_blend: 0.0,
+        pause_gate_db: -25.0,
+        highpass: false,
+        stereo: false,
+        target_lufs: None,
+        overwrite: false,
+        skip_existing: false,
+        json_mode: false,
+        verbose: false,
+        cancel_flag: None,
+    };
+    match process_batch(&items, &params) {
+        BatchOutcome::Failed { error, summary, .. } => {
+            assert_eq!(error.reason, "model_missing");
+            assert_eq!(error.code.code(), 4);
+            assert_eq!(summary.failed, 2);
+        }
+        outcome => panic!("Esperado BatchOutcome::Failed, obtenido: {:?}", outcome),
+    }
+
+    let _ = fs::remove_dir_all(&tmp_dir);
 }
 
 #[test]
@@ -275,7 +347,7 @@ fn test_output_name_lot_multi_error() {
     ];
     let err =
         resolve_outputs(&inputs, Some("final"), None, None, None, false, cwd, false).unwrap_err();
-    assert_eq!(err.exit_code(), 2);
+    assert_eq!(err.to_cli_error().code.code(), 2);
     match err {
         E::EInvalidInput(_) => {}
         _ => panic!("Esperado EInvalidInput"),
@@ -288,7 +360,7 @@ fn test_output_name_self_reference_error() {
     let input = PathBuf::from("/workspace/a.mp4");
     let err =
         resolve_outputs(&[input], Some("a.mp4"), None, None, None, false, cwd, false).unwrap_err();
-    assert_eq!(err.exit_code(), 2);
+    assert_eq!(err.to_cli_error().code.code(), 2);
     match err {
         E::EInvalidInput(_) => {}
         _ => panic!("Esperado EInvalidInput"),
@@ -301,7 +373,7 @@ fn test_io_error() {
     let res = provider.ensure_models();
     assert!(res.is_err());
     let err = res.unwrap_err();
-    assert_eq!(err.exit_code(), 1);
+    assert_eq!(err.to_cli_error().code.code(), 1);
     match err {
         E::EIo(_) => {}
         _ => panic!("Esperado EIo"),

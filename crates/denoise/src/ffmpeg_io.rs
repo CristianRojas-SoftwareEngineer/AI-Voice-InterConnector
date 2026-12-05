@@ -119,11 +119,11 @@ pub fn verify_ffmpeg(ffmpeg: &Path) -> Result<String, E> {
     match version_major(first_line) {
         Some(major) if major >= MIN_FFMPEG_MAJOR => Ok(first_line.to_string()),
         Some(major) => Err(E::EFfmpegNotFound(format!(
-            "ffmpeg versión {} no soportada (se requiere versión 6+). Instala ffmpeg 6+ vía winget/brew/apt.",
+            "ffmpeg versión {} no soportada (se requiere versión 6+). Reinstala ai-voice-interconnector para recuperar el FFmpeg verificado del paquete.",
             major
         ))),
         None => Err(E::EFfmpegNotFound(format!(
-            "No se pudo determinar versión de ffmpeg (se requiere 6+): {}. Instala ffmpeg 6+ vía winget/brew/apt.",
+            "No se pudo determinar versión de ffmpeg (se requiere 6+): {}. Reinstala ai-voice-interconnector para recuperar el FFmpeg verificado del paquete.",
             first_line
         ))),
     }

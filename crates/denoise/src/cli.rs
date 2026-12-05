@@ -30,7 +30,7 @@ pub const AUDIO_EXTENSIONS: &[&str] = &["wav", "mp3", "m4a", "aac", "flac", "ogg
 #[derive(clap::Args, Debug, Clone)]
 pub struct Cli {
     /// Rutas de entrada (archivos o directorios)
-    #[arg(required_unless_present = "version", num_args = 1..)]
+    #[arg(required = true, num_args = 1..)]
     pub input: Vec<PathBuf>,
 
     /// Nombre del archivo de salida (solo si lote == 1 archivo)
@@ -106,10 +106,6 @@ pub struct Cli {
     /// Salida detallada de depuración a stderr
     #[arg(long = "verbose")]
     pub verbose: bool,
-
-    /// Imprimir versión detallada (denoise + modelo DPDFNet + ffmpeg)
-    #[arg(short = 'V', long = "version", action = clap::ArgAction::SetTrue)]
-    pub version: bool,
 }
 
 /// Representa un item planificado para procesar.
@@ -152,20 +148,18 @@ pub struct BatchSummary {
 /// Resultado de ejecutar la CLI de archivos.
 #[derive(Debug)]
 pub enum BatchOutcome {
-    /// El lote terminó sin fallos, o se mostró la versión. El lote ya emitió
-    /// su envelope con `--json`.
+    /// El lote terminó sin fallos. El lote ya emitió su envelope con `--json`.
     Done,
     /// La cancelación cooperativa detuvo el lote. La etapa del archivo en
     /// curso queda marcada como interrumpida en el registro, sin pintar: el
     /// llamador pinta la interrupción y emite el envelope de error.
     Cancelled,
-    /// El lote terminó con fallos. `code` es el peor código de salida del
-    /// lote y `error` el error que lo resume, con el `reason` del primer
-    /// fallo de ese código. `files` y `summary` son el resultado por archivo y
-    /// el resumen: el llamador los añade al envelope de error y escribe el
-    /// error en texto.
+    /// El lote terminó con fallos. `error` resume el lote con el `reason` del
+    /// fallo representativo y el código que la tabla común asigna a ese
+    /// `reason`, que es el código de salida. `files` y `summary` son el
+    /// resultado por archivo y el resumen: el llamador los añade al envelope
+    /// de error y escribe el error en texto.
     Failed {
-        code: i32,
         error: CliError,
         files: Vec<FileReport>,
         summary: BatchSummary,
@@ -328,7 +322,7 @@ pub fn expand_inputs(
                 collected.push(norm_input);
             }
         } else {
-            return Err(E::EInvalidInput(format!(
+            return Err(E::EInputNotFound(format!(
                 "La ruta de entrada {} no existe.",
                 input.display()
             )));
@@ -617,13 +611,6 @@ pub fn run_dry_run(
     Ok(())
 }
 
-/// Imprime la versión: `denoise 1.0.0 + modelo DPDFNet + ffmpeg <ver>`.
-pub fn print_version(ffmpeg_version: Option<&str>) {
-    let pkg_ver = env!("CARGO_PKG_VERSION");
-    let ff_str = ffmpeg_version.unwrap_or("ffmpeg missing");
-    line::write_out_line(&format!("denoise {pkg_ver} + modelo DPDFNet + {ff_str}"));
-}
-
 /// Ejecuta la CLI de archivos. El llamador decide cómo resolver ffmpeg; el
 /// subcomando de AVI solo usa el ejecutable integrado. `studio_default` activa
 /// la receta `studio` cuando no se pasa `--preset` (contrato del subcomando
@@ -643,15 +630,6 @@ pub fn execute<F>(
 where
     F: Fn() -> Result<PathBuf, E>,
 {
-    // Imprimir la versión si se pasa --version o -V.
-    if cli.version {
-        let ff_ver = resolve_ffmpeg()
-            .ok()
-            .and_then(|bin| verify_ffmpeg(&bin).ok());
-        print_version(ff_ver.as_deref());
-        return Ok(BatchOutcome::Done);
-    }
-
     // Resolver parámetros de empaquetado/post-procesamiento con precedencia:
     // defaults → preset → flags individuales.
     let egress = resolve_egress_params_with(&cli, studio_default);
@@ -857,10 +835,12 @@ fn file_label(path: &Path) -> String {
         .unwrap_or_else(|| path.display().to_string())
 }
 
-/// Procesa un lote de elementos resueltos en orden. El código de salida más
-/// grave del lote (en `BatchOutcome::Failed`) es 1 (fallo de ffmpeg, modelo o
-/// E/S) sobre 2 (entrada, destino o ausencia de audio); la cancelación (3)
-/// prevalece sobre ambos.
+/// Procesa un lote de elementos resueltos en orden. Si hay fallos, el lote se
+/// resume con un error representativo: el primero que no sea de la clase de
+/// entrada (código 2) o, si todos lo son, el primero. El código de salida (en
+/// `BatchOutcome::Failed`) es el que la tabla común asigna a su `reason`. La
+/// cancelación prevalece sobre cualquier fallo y sale como
+/// `BatchOutcome::Cancelled`.
 ///
 /// Abre un único indicador para todo el lote, con y sin `--json`: una etapa
 /// por archivo, anclada a su nombre desde que se abre, que deja
@@ -874,10 +854,9 @@ fn file_label(path: &Path) -> String {
 pub fn process_batch(items: &[ResolvedItem], params: &BatchParams) -> BatchOutcome {
     let mut summary = BatchSummary::default();
     let mut files: Vec<FileReport> = Vec::with_capacity(items.len());
-    let mut worst_exit_code = 0;
-    // Primer fallo de cada código: el resumen del lote usa el del peor.
-    let mut first_failure_1: Option<CliError> = None;
-    let mut first_failure_2: Option<CliError> = None;
+    // Fallo que resume el lote: el primero que no es de la clase de entrada
+    // o, si todos lo son, el primero.
+    let mut representative: Option<CliError> = None;
     let total_items = items.len();
 
     // Una etapa por archivo, en una sola fase sin título.
@@ -987,23 +966,21 @@ pub fn process_batch(items: &[ResolvedItem], params: &BatchParams) -> BatchOutco
             Err(e) => {
                 summary.failed += 1;
 
-                let code = e.exit_code();
-                if code == 3 {
+                if matches!(e, E::ECancelled) {
                     // La cancelación deja la etapa como interrumpida; quien
                     // llama pinta `✗ <archivo> · interrumpido` y el cierre.
                     progress.interrupt();
                     return BatchOutcome::Cancelled;
                 }
-                if code == 1 || (code == 2 && worst_exit_code != 1) {
-                    worst_exit_code = code;
-                }
-                let slot = if code == 1 {
-                    &mut first_failure_1
-                } else {
-                    &mut first_failure_2
-                };
-                if slot.is_none() {
-                    *slot = Some(e.to_cli_error());
+                // Un fallo que no es de entrada desplaza a uno de entrada, nunca
+                // a otro que tampoco lo es.
+                let cli_error = e.to_cli_error();
+                let replaces = representative.as_ref().is_none_or(|current| {
+                    current.code == ExitCode::InvalidInput
+                        && cli_error.code != ExitCode::InvalidInput
+                });
+                if replaces {
+                    representative = Some(cli_error);
                 }
 
                 files.push(FileReport {
@@ -1020,33 +997,20 @@ pub fn process_batch(items: &[ResolvedItem], params: &BatchParams) -> BatchOutco
         }
     }
 
-    if worst_exit_code != 0 {
-        let first = if worst_exit_code == 1 {
-            first_failure_1
-        } else {
-            first_failure_2
-        };
+    if let Some(representative) = representative {
         let mut error = CliError::new(
-            if worst_exit_code == 1 {
-                ExitCode::Error
-            } else {
-                ExitCode::InvalidInput
-            },
-            first
-                .as_ref()
-                .map_or("denoise_failed", |first| first.reason.as_str())
-                .to_string(),
+            ExitCode::from_reason(&representative.reason),
+            representative.reason,
             format!(
                 "No se pudo limpiar {} de {}.",
                 summary.failed,
                 fmt::count(total_items as u64, "archivo", "archivos")
             ),
         );
-        error.detail = first.and_then(|first| first.detail);
+        error.detail = representative.detail;
         // El indicador termina sin cierre: el error va detrás del separador.
         progress.close();
         return BatchOutcome::Failed {
-            code: worst_exit_code,
             error,
             files,
             summary,

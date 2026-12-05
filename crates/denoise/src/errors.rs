@@ -4,14 +4,12 @@
 // Copyright (c) 2026 Cristián Rojas Arredondo.
 // SPDX-License-Identifier: MPL-2.0
 
-//! Módulo `errors.rs` — enum `E_*` + `exit_code()`, testeable puro sin I/O.
-//! Cada variante nombra la clase de fallo y fija su código de salida: 2 para
-//! entrada, destino o ausencia de audio; 1 para ffmpeg, modelo, runtime ONNX o
-//! E/S; 3 para cancelación; 0 solo cuando no hubo fallo.
-//!
-//! También es el único sitio que traduce cada variante a su `reason` del
+//! Módulo `errors.rs` — enum `E_*`, testeable puro sin I/O.
+//! Cada variante nombra la clase de fallo y la traduce a su `reason` del
 //! contrato de la CLI (`reason()`) y a un `CliError` (`to_cli_error()`), que
-//! comparten la raíz, el daemon y `speech denoise`.
+//! comparten la raíz, el daemon y `speech denoise`. El código de salida no se
+//! fija aquí: sale siempre de la tabla común a partir del `reason`, también
+//! en lote.
 
 use avi_core::exit_codes::{CliError, ExitCode};
 use thiserror::Error;
@@ -20,6 +18,9 @@ use thiserror::Error;
 pub enum E {
     #[error("{0}")]
     EInvalidInput(String),
+    /// Una ruta de entrada que no existe.
+    #[error("{0}")]
+    EInputNotFound(String),
     /// Lleva la ruta del archivo de salida que ya existe.
     #[error("Ya existe el archivo de salida {0}.")]
     EOutputExists(String),
@@ -41,28 +42,13 @@ pub enum E {
 }
 
 impl E {
-    /// Código de salida asociado al error.
-    /// ECancelled → 3
-    /// EInvalidInput / EOutputExists / ENoAudio → 2
-    /// EFfmpegNotFound / EModelMissing / EOnnxRuntimeUnavailable / EFfmpegFailed / EIo → 1
-    pub fn exit_code(&self) -> i32 {
-        match self {
-            E::ECancelled => 3,
-            E::EInvalidInput(_) | E::EOutputExists(_) | E::ENoAudio => 2,
-            E::EFfmpegNotFound(_)
-            | E::EModelMissing(_)
-            | E::EOnnxRuntimeUnavailable(_)
-            | E::EFfmpegFailed(_)
-            | E::EIo(_) => 1,
-        }
-    }
-
     /// `reason` del contrato de la CLI para este error. La cancelación no pasa
     /// por aquí en la práctica (la gestiona la ruta de cancelación del lote);
     /// si llegara, cae en `denoise_failed`.
     pub fn reason(&self) -> &'static str {
         match self {
             E::EModelMissing(_) => "model_missing",
+            E::EInputNotFound(_) => "audio_not_found",
             E::EInvalidInput(_) | E::ENoAudio => "invalid_audio",
             E::EOutputExists(_) => "output_exists",
             E::EIo(_) => "io_error",
@@ -83,9 +69,9 @@ impl E {
     }
 
     /// Error de la CLI equivalente: su `reason` es el de `reason()` y su código
-    /// el que el contrato asigna a ese `reason` (2 para entrada y destino, 4
-    /// para el modelo ausente y 1 para el resto). El código de salida de un
-    /// lote de `speech denoise` no sale de aquí sino de `exit_code()`.
+    /// el que la tabla común asigna a ese `reason` (2 para entrada y destino, 3
+    /// para la entrada inexistente, 4 para el modelo ausente y 1 para el
+    /// resto). Es la única fuente del código de salida de `speech denoise`.
     pub fn to_cli_error(&self) -> CliError {
         let reason = self.reason();
         let error = CliError::new(ExitCode::from_reason(reason), reason, self.to_string());
@@ -99,13 +85,16 @@ impl E {
 #[cfg(test)]
 mod tests {
     use super::E;
+    use avi_core::exit_codes::ExitCode;
 
-    /// Tabla de mapeo de cada variante a su `reason` y su código de salida.
+    /// Tabla de mapeo de cada variante a su `reason`; el código de su
+    /// `CliError` es siempre el que la tabla común asigna a ese `reason`.
     #[test]
     fn every_variant_maps_to_its_reason_and_exit_code() {
         let io = || E::EIo(std::io::Error::other("fallo"));
         let table: Vec<(E, &str, i32)> = vec![
-            (E::EModelMissing("x".into()), "model_missing", 1),
+            (E::EModelMissing("x".into()), "model_missing", 4),
+            (E::EInputNotFound("x".into()), "audio_not_found", 3),
             (E::EInvalidInput("x".into()), "invalid_audio", 2),
             (E::ENoAudio, "invalid_audio", 2),
             (E::EOutputExists("x".into()), "output_exists", 2),
@@ -113,16 +102,22 @@ mod tests {
             (E::EFfmpegNotFound("x".into()), "denoise_failed", 1),
             (E::EOnnxRuntimeUnavailable("x".into()), "denoise_failed", 1),
             (E::EFfmpegFailed("x".into()), "denoise_failed", 1),
-            (E::ECancelled, "denoise_failed", 3),
+            (E::ECancelled, "denoise_failed", 1),
         ];
         for (error, reason, code) in table {
             assert_eq!(error.reason(), reason, "{error:?}");
-            assert_eq!(error.exit_code(), code, "{error:?}");
+            let cli_error = error.to_cli_error();
+            assert_eq!(
+                cli_error.code.code(),
+                ExitCode::from_reason(reason).code(),
+                "{error:?}"
+            );
+            assert_eq!(cli_error.code.code(), code, "{error:?}");
         }
     }
 
-    /// El `CliError` conserva el código del lote y manda el error del sistema
-    /// al detalle, no al mensaje.
+    /// El `CliError` toma el código de su `reason` y manda el error del
+    /// sistema al detalle, no al mensaje.
     #[test]
     fn cli_error_keeps_the_batch_code_and_moves_library_text_to_detail() {
         let invalid = E::EInvalidInput("Archivo no encontrado: a.wav".into()).to_cli_error();
