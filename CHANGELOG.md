@@ -151,7 +151,7 @@ y el proyecto adhiere a [Versionado Semántico](https://semver.org/lang/es/).
 
 ### Añadido
 
-- `speech transcribe --word-timestamps` añade `words: [{word, startSec, endSec}]` al payload `--json` y al evento `result` del daemon; el motor Parakeet reconstruye las palabras desde los tokens SentencePiece y los frames del encoder. Las marcas permiten alinear texto y audio para subtítulos, resaltados, búsqueda o análisis; los motores sin alineación devuelven una lista vacía.
+- `speech transcribe --word-timestamps` añade `words: [{word, start_sec, end_sec}]` al payload `--json` y al evento `result` del daemon; el motor Parakeet reconstruye las palabras desde los tokens SentencePiece y los frames del encoder. Las marcas permiten alinear texto y audio para subtítulos, resaltados, búsqueda o análisis; los motores sin alineación devuelven una lista vacía.
 
 ### Cambios incompatibles
 

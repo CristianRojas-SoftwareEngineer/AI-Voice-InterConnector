@@ -422,6 +422,7 @@ async fn transcribe_contract_state_rejects_inference() {
 
 /// `word_timestamps` es un booleano opcional: un valor no booleano es un error
 /// de entrada antes de abrir el stream, igual que `denoise`.
+#[cfg(feature = "native-stt")]
 #[tokio::test]
 async fn transcribe_non_boolean_word_timestamps_is_usage_error() {
     let audio = base64::engine::general_purpose::STANDARD.encode([0u8, 0u8]);

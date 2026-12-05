@@ -155,7 +155,7 @@ Subsistema `crates/avi-translation` que traduce `es<->en` antes de la síntesis 
 
 Subsistema `crates/avi-stt` que transcribe WAV vía `speech transcribe` (audio→texto). Usa `ParakeetEngine` vía `ort` `load-dynamic` (ONNX Runtime 1.28.0) con 4 artefactos acotados (`encoder-model.int8.onnx`, `decoder_joint-model.int8.onnx`, `nemo128.onnx`, `vocab.txt`), incluido por defecto (setup base).
 
-Con `--word-timestamps`, el resultado conserva además `words: [{word, startSec, endSec}]`. El motor reconstruye las palabras a partir de los tokens SentencePiece (el separador `▁` marca el inicio de palabra) y de los frames del encoder TDT, expresando los tiempos en segundos desde el inicio del audio. El texto completo sigue siendo la salida principal; las marcas permiten alinear texto y audio para subtítulos, resaltados, búsqueda o análisis. Los motores sin alineación devuelven una lista vacía.
+Con `--word-timestamps`, el resultado conserva además `words: [{word, start_sec, end_sec}]`. El motor reconstruye las palabras a partir de los tokens SentencePiece (el separador `▁` marca el inicio de palabra) y de los frames del encoder TDT, expresando los tiempos en segundos desde el inicio del audio. El texto completo sigue siendo la salida principal; las marcas permiten alinear texto y audio para subtítulos, resaltados, búsqueda o análisis. Los motores sin alineación devuelven una lista vacía.
 
 ## Limpieza de audio y vídeo por CLI
 

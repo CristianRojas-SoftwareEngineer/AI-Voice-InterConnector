@@ -16,12 +16,12 @@ pub struct WordTimestamp {
 }
 
 impl WordTimestamp {
-    /// Serializa la marca temporal de palabra al contrato JSON (`word`, `startSec`, `endSec`).
+    /// Serializa la marca temporal de palabra al contrato JSON (`word`, `start_sec`, `end_sec`).
     pub fn to_json(&self) -> serde_json::Value {
         serde_json::json!({
             "word": self.word,
-            "startSec": self.start_sec,
-            "endSec": self.end_sec,
+            "start_sec": self.start_sec,
+            "end_sec": self.end_sec,
         })
     }
 }

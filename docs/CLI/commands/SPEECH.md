@@ -152,7 +152,7 @@ ai-voice-interconnector speech transcribe (--audio <archivo.wav> | --mic) [--dur
 | `--duration` | u64 | — | Duración fija de grabación en segundos. Solo válido con `--mic` (el parser lo declara incompatible con `--audio`): con `--audio` sale con exit 2 `usage_error` |
 | `--source-language` | `es`\|`en` | — | Obligatorio. Idioma hablado en el audio |
 | `--denoise` | flag | `false` | Limpia el audio antes de transcribir; requiere `native-denoise` y el modelo DPDFNet provisionado |
-| `--word-timestamps` | flag | `false` | Añade `words: [{word, startSec, endSec}]` al contrato `--json` y al evento `result` del daemon. Cada entrada es una palabra con su inicio y fin en segundos; los motores sin alineación devuelven una lista vacía |
+| `--word-timestamps` | flag | `false` | Añade `words: [{word, start_sec, end_sec}]` al contrato `--json` y al evento `result` del daemon. Cada entrada es una palabra con su inicio y fin en segundos; los motores sin alineación devuelven una lista vacía |
 | `--daemon` / `--no-daemon` | flag | — | Despacho tri-modal; mutuamente excluyentes |
 
 El parser exige exactamente uno de `--audio` o `--mic` y rechaza
@@ -221,7 +221,7 @@ detalle de `--json`.
   "status": "transcribed",
   "text": "<texto transcrito>",
   "source_language": "<valor de --source-language>",
-  "words": [{ "word": "<palabra>", "startSec": 0.0, "endSec": 0.4 }]
+  "words": [{ "word": "<palabra>", "start_sec": 0.0, "end_sec": 0.4 }]
 }
 ```
 

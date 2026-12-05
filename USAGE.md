@@ -935,7 +935,7 @@ Con stdout redirigido a un archivo, el archivo recibe `Transcripción: <texto>` 
 }
 ```
 
-Con `--word-timestamps`, el envelope incluye además `words`: una lista ordenada de `{word, startSec, endSec}` en segundos desde el inicio del audio. Los motores sin alineación devuelven `[]`. Las marcas permiten alinear texto y audio para subtítulos, resaltados, búsqueda o análisis.
+Con `--word-timestamps`, el envelope incluye además `words`: una lista ordenada de `{word, start_sec, end_sec}` en segundos desde el inicio del audio. Los motores sin alineación devuelven `[]`. Las marcas permiten alinear texto y audio para subtítulos, resaltados, búsqueda o análisis.
 
 Las duraciones son orientativas. Con `--mic`, la etapa de captura muestra por stderr `● Grabando…  <t> · máximo m:ss · <medidor>`
 (con el `●` en rojo) y, en push-to-talk, ` · Enter para detener`; sin terminal

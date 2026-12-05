@@ -11766,8 +11766,8 @@ fn transcribe_daemon_with_word_timestamps_emits_words_in_json() {
             "text": "Hola mundo",
             "source_language": "es",
             "words": [
-                { "word": "Hola", "startSec": 0.0, "endSec": 0.4 },
-                { "word": "mundo", "startSec": 0.4, "endSec": 0.9 }
+                { "word": "Hola", "start_sec": 0.0, "end_sec": 0.4 },
+                { "word": "mundo", "start_sec": 0.4, "end_sec": 0.9 }
             ]
         }),
     ];
@@ -11784,7 +11784,7 @@ fn transcribe_daemon_with_word_timestamps_emits_words_in_json() {
     assert_eq!(actual["source_language"], "es");
     assert_eq!(actual["words"].as_array().map(|a| a.len()), Some(2));
     assert_eq!(actual["words"][0]["word"], "Hola");
-    assert_eq!(actual["words"][1]["endSec"], 0.9);
+    assert_eq!(actual["words"][1]["end_sec"], 0.9);
 }
 
 /// Sin `--word-timestamps`, el envelope no incluye `words` aunque el daemon los
@@ -11799,7 +11799,7 @@ fn transcribe_daemon_without_word_timestamps_omits_words() {
             "text": "Hola mundo",
             "source_language": "es",
             "words": [
-                { "word": "Hola", "startSec": 0.0, "endSec": 0.4 }
+                { "word": "Hola", "start_sec": 0.0, "end_sec": 0.4 }
             ]
         }),
     ];
@@ -11852,7 +11852,7 @@ fn transcribe_daemon_word_timestamps_malformed_is_daemon_error() {
             "event": "result",
             "text": "Hola mundo",
             "source_language": "es",
-            "words": [{ "word": "Hola", "startSec": 0.0 }]
+            "words": [{ "word": "Hola", "start_sec": 0.0 }]
         }),
     ];
     let (code, stdout, stderr) = transcribe_against_fake_daemon_with(

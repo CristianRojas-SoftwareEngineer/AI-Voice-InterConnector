@@ -1198,7 +1198,7 @@ enum SpeechCommands {
         #[cfg(feature = "native-denoise")]
         #[arg(long)]
         denoise: bool,
-        /// Incluir marcas de tiempo por palabra (`word`, `startSec`, `endSec`) en la salida JSON.
+        /// Incluir marcas de tiempo por palabra (`word`, `start_sec`, `end_sec`) en la salida JSON.
         #[arg(long)]
         word_timestamps: bool,
         #[command(flatten)]
@@ -7066,13 +7066,16 @@ async fn route_to_daemon(mode: DaemonMode) -> Result<bool, CliError> {
     }
 }
 
-/// POST /transcribe al daemon: codifica PCM i16 LE 16 kHz mono a base64, consume
-/// el stream NDJSON (`started` → limpieza opcional → `transcribe` → `result`) y
-/// devuelve el texto transcrito; el handler emite el envelope local.
+/// Error de un `result` cuyas marcas por palabra incumplen el contrato del daemon.
 fn words_protocol_error(message: &str) -> CliError {
     CliError::new(ExitCode::Error, "daemon_error", message)
 }
 
+/// POST /transcribe al daemon: codifica PCM i16 LE 16 kHz mono a base64, consume
+/// el stream NDJSON (`started` → limpieza opcional → `transcribe` → `result`) y
+/// devuelve el texto transcrito y, con `word_timestamps`, las marcas por palabra;
+/// el handler emite el envelope local.
+#[allow(clippy::too_many_arguments)]
 async fn transcribe_via_daemon(
     client: &reqwest::Client,
     audio: Option<&str>,
@@ -7158,16 +7161,16 @@ async fn transcribe_via_daemon(
                         words_protocol_error("El daemon devolvió una palabra sin texto válido.")
                     })?;
                 let start_sec = item
-                    .get("startSec")
+                    .get("start_sec")
                     .and_then(|value| value.as_f64())
                     .ok_or_else(|| {
-                        words_protocol_error("El daemon devolvió una marca sin 'startSec' válido.")
+                        words_protocol_error("El daemon devolvió una marca sin 'start_sec' válido.")
                     })?;
                 let end_sec = item
-                    .get("endSec")
+                    .get("end_sec")
                     .and_then(|value| value.as_f64())
                     .ok_or_else(|| {
-                        words_protocol_error("El daemon devolvió una marca sin 'endSec' válido.")
+                        words_protocol_error("El daemon devolvió una marca sin 'end_sec' válido.")
                     })?;
                 if !start_sec.is_finite()
                     || !end_sec.is_finite()
