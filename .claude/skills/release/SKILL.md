@@ -67,7 +67,7 @@ If curation is missing, complete it and **commit it** before the cut. The own `c
 - the `## [No publicado]` section is missing, repeated or keeps `<!-- TODO: curar -->`;
 - the inventory or the notices of `THIRD-PARTY-LICENSES.md` are not in sync with the distributed dependencies (they are regenerated with `cargo xtask licenses`);
 - the code does not pass `cargo fmt --all --check`;
-- `cargo clippy --all-targets -- -D warnings` reports warnings;
+- `cargo clippy --all-targets -- -D warnings` or its `--features full` variant reports warnings;
 - `cargo nextest` is missing or its version does not match the pin in `packaging/pins.json`;
 - the resource test gate fails: the last and slowest one, which also runs the tests marked `#[ignore]` (models, engine, real installation) with `nextest`. It requires the models provisioned with `cargo xtask bootstrap --models --yes`; the gate re-ensures ONNX Runtime and FFmpeg with the same function as `bootstrap`, so after it it downloads nothing.
 
@@ -166,13 +166,9 @@ curl -s -H "Circle-Token: $CIRCLE_TOKEN" \
 # The build-all workflow of that pipeline must finish in success
 curl -s -H "Circle-Token: $CIRCLE_TOKEN" \
   https://circleci.com/api/v2/pipeline/{pipeline-id}/workflow | jq '.items[] | {name, status}'
-
-# Published Release: contrast the assets JSON against the deterministic contract
-gh release view vX.Y.Z --json tagName,assets > actual.json
-cargo xtask release-assets --check actual.json --version X.Y.Z
 ```
 
-Select by exact `vcs.tag` and by the tagged revision; `.items[0]` may be the attempt of a different tag or a `main` pipeline. The subcommand contrasts the published set against the contract of the thirteen assets that `crates/xtask` derives from the pins and fails with a non-zero code naming each missing, extra or repeated one: one asset more or less is a failure, not a partial success.
+Select by exact `vcs.tag` and by the tagged revision; `.items[0]` may be the attempt of a different tag or a `main` pipeline. The `publish-release` job verifies the thirteen assets twice with `cargo xtask release-assets`: the `artifacts/` directory before `gh release create` (`--dir`) and the published Release afterwards (`--check` on the `gh release view` JSON). It fails with a non-zero code naming each missing, extra or repeated asset, and a failure of either check stops `publish-metadata`. Confirm that `publish-release` finished in success; do not repeat the check by hand.
 
 Failure recovery:
 
@@ -204,6 +200,6 @@ The release closes an already validated work cycle, so emptying `target/` here r
 - Do these files have the same `X.Y.Z` version: `src/main.rs` (`const VERSION`), `Cargo.toml`, `Cargo.lock`, `tests/golden/cli_version.json`, `SOURCE-OFFER.md` and `CHANGELOG.md`?
 - Does `CHANGELOG.md` have `## [X.Y.Z] — AAAA-MM-DD` without `TODO: curar`, with its index entry pointing to the GitHub anchor and with the `compare` link?
 - Did `cargo xtask cut` finish with code 0 and did `git diff --name-only` return exactly the six files?
-- Was `main` pushed, was the tag pushed, did `build-all` finish in success and did `cargo xtask release-assets --check` accept the Release's asset set?
+- Was `main` pushed, was the tag pushed, did `build-all` finish in success, including the `publish-release` job that verifies the Release's thirteen assets before and after publishing?
 - Was `target/` removed via `cargo xtask clean --repo --yes` after verifying the Release and was it checked that no `target.removal-failed.log` remains?
 <!-- </verification> -->

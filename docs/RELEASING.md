@@ -224,7 +224,8 @@ orden:
 
 1. `cargo xtask licenses --check` (inventario y avisos de
    `THIRD-PARTY-LICENSES.md` en sincronía con las dependencias distribuidas).
-2. `cargo fmt --all --check` y `cargo clippy --all-targets -- -D warnings`.
+2. `cargo fmt --all --check` y `cargo clippy --all-targets -- -D warnings`, sin
+   features y con `--features full`.
 3. La puerta más lenta, en dos fases. Primero las pruebas ordinarias con
    `cargo nextest run --workspace --features full`, en paralelo y sin variables
    de recursos. Después solo las que requieren recursos, con
@@ -292,15 +293,11 @@ sigue el workflow `build-all` de ese pipeline:
 curl -s -H "Circle-Token: $CIRCLE_TOKEN"   https://circleci.com/api/v2/project/gh/CristianRojas-SoftwareEngineer/AI-Voice-InterConnector/pipeline   | jq '[.items[] | select(.vcs.tag == "vX.Y.Z") | {id, vcs}]'
 
 curl -s -H "Circle-Token: $CIRCLE_TOKEN"   https://circleci.com/api/v2/pipeline/{pipeline-id}/workflow | jq '.items[] | {name, status}'
-
-gh release view vX.Y.Z --json tagName,assets > actual.json
-cargo xtask release-assets --check actual.json --version X.Y.Z
 ```
 
 Selecciona por `vcs.tag` exacto y por la revisión etiquetada: el primer pipeline
-puede ser el intento de otro tag o uno de `main`. El subcomando acepta el Release
-solo si publica exactamente el conjunto de assets del contrato que `crates/xtask`
-deriva de los pines; un asset de más o de menos es un fallo, no un éxito parcial.
+puede ser el intento de otro tag o uno de `main`. Que `build-all` termine en éxito
+implica que `publish-release` verificó los trece assets, antes y después de publicar.
 
 Recuperación:
 
@@ -330,6 +327,7 @@ en `.circleci/config.yml`. Con el tag publicado, ejecuta sin intervención:
    | Puerta | Qué comprueba |
    |---|---|
    | `test-shared-process` | Modo `cargo test` con instrumentación LLVM y lcov; todas las pruebas de un binario en un mismo proceso |
+   | `test-macos` | Suite del workspace sin features en macOS con `cargo nextest`, que compila y prueba el código exclusivo de macOS |
    | `test-bootstrap-linux`, `test-bootstrap-windows`, `test-bootstrap-macos` | Suites de `tests/bootstrap/`: bats contra `openssl s_server` y Pester contra `Serve.ps1` |
    | `validate-policy` | El commit etiquetado sigue cumpliendo lo que el corte validó: todo archivo propio lleva la cabecera MPL-2.0 (`headers --check`), los comentarios cumplen su política (`comments --check`) y `CHANGELOG.md` tiene la sección `[X.Y.Z]`, su entrada del índice/ancla y su enlace de comparación, sin `TODO: curar` ni `[No publicado]` (`changelog --check`). No aprovisiona el motor ni descarga recursos |
 
@@ -355,24 +353,27 @@ en `.circleci/config.yml`. Con el tag publicado, ejecuta sin intervención:
 
 3. **`publish-release`** (imagen con Rust) estampa la versión en ambos
    bootstrap, descarga y verifica las fuentes de FFmpeg
-   (`cargo xtask ffmpeg --sources`), genera los checksums y publica las notas
-   extraídas del CHANGELOG con el pie de fuentes que genera
-   `cargo xtask source-offer --notes` (MPL-2.0 §3.2).
+   (`cargo xtask ffmpeg --sources`), genera los checksums, verifica los trece
+   assets de `artifacts/` (`cargo xtask release-assets --dir artifacts`) antes de
+   publicar, publica las notas extraídas del CHANGELOG con el pie de fuentes que
+   genera `cargo xtask source-offer --notes` (MPL-2.0 §3.2) y vuelve a verificar
+   los trece assets del Release publicado (`gh release view` y
+   `cargo xtask release-assets --check`). Si la primera verificación falla, no
+   se publica nada; si falla la segunda, el job falla y `publish-metadata` no se
+   ejecuta, así que el Cask no apunta a un Release defectuoso.
 4. **`publish-metadata`** obtiene los checksums, actualiza el Cask de Homebrew y
    lo empuja al tap. Si el Cask no cambió, no empuja nada.
 
 ## 3. Verificación post-publicación
 
-```bash
-gh release view vX.Y.Z --json tagName,assets > actual.json
-cargo xtask release-assets --check actual.json --version X.Y.Z
-```
-
-El subcomando contrasta el conjunto de assets publicados contra el contrato de
-los trece assets que `crates/xtask` deriva de los pines y de las funciones que
-empaquetan: falla con código distinto de cero y nombra cada asset esperado que
-falte, cada asset publicado que sobre y cada nombre repetido. La red y la
-autenticación quedan en `gh`; el código no las incorpora.
+El contrato de los trece assets lo comprueba `publish-release`, antes y después
+de publicar. `cargo xtask release-assets` contrasta el conjunto de assets contra
+el contrato que `crates/xtask` deriva de los pines y de las funciones que
+empaquetan, ya sea desde un directorio (`--dir`) o desde el JSON de
+`gh release view --json tagName,assets` (`--check`): falla con código distinto
+de cero y nombra cada asset esperado que falte, cada asset que sobre y cada
+nombre repetido. La red y la autenticación quedan en `gh`; el código no las
+incorpora. Confirma que el job `publish-release` terminó en éxito.
 
 Verifica además que el Release `vX.Y.Z` esté publicado y marcado como *latest*:
 

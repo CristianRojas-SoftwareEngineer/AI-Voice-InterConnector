@@ -49,7 +49,7 @@ For each dimension below, the guiding double question is: (a) what is **verifiab
 
 6. **End-to-end install/uninstall UX.** Per OS, walk the full path new-user → download → install → provision → first `say` → uninstall, flagging every step where a user can get stranded without guidance. Include version upgrades (`self update` over a previous install per OS — do the model and user voices survive?).
 
-7. **Test quality and coverage.** Which critical modules/branches lack coverage (historically hard-to-test modules, daemon error paths, `xtask` failure branches), which tests are fragile (network-, timing-, or platform-dependent), and whether CI actually exercises the platforms it claims to support (do `test-linux`/`test-windows`/`test-macos` run the same suite? what goes unexercised on each OS?).
+7. **Test quality and coverage.** Which critical modules/branches lack coverage (historically hard-to-test modules, daemon error paths, `xtask` failure branches), which tests are fragile (network-, timing-, or platform-dependent), and whether CI actually exercises the platforms it claims to support (which CI job or local gate runs the suite on each OS, with which features? what goes unexercised on each OS?).
 
 8. **Documentation as a product.** Accuracy (every command, flag, and output documented vs. actual implementation in `src/main.rs`), completeness for both audiences (end user in USAGE.md/README, programmatic integrator, packager in BUILD.md), and release-governance gaps: CHANGELOG (`## [No publicado]` discipline), versioning policy, contribution guide, bug report template, support channel.
 

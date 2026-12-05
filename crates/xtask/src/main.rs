@@ -521,11 +521,15 @@ enum Commands {
         #[arg(long, value_name = "DIR", conflicts_with = "dest")]
         sources: Option<PathBuf>,
     },
-    /// Verifica que el Release de una versión publique exactamente los trece assets del contrato, contrastando el JSON descargado aparte con `gh release view --json assets` (sin red ni autenticación en el código)
+    /// Verifica que un Release tenga exactamente los trece assets del contrato, contrastando el JSON descargado aparte con `gh release view --json assets` o el directorio de artefactos que se va a publicar (sin red ni autenticación en el código)
+    #[command(group(clap::ArgGroup::new("input").required(true).args(["check", "dir"])))]
     ReleaseAssets {
         /// Ruta del JSON de assets descargado con `gh release view --json assets`
         #[arg(long, value_name = "FILE")]
-        check: PathBuf,
+        check: Option<PathBuf>,
+        /// Directorio de artefactos que se va a publicar: cuenta cada archivo regular como asset
+        #[arg(long, value_name = "DIR")]
+        dir: Option<PathBuf>,
         /// Versión del Release
         #[arg(long, value_name = "X.Y.Z")]
         version: String,
@@ -633,9 +637,11 @@ fn main() -> Result<()> {
         Commands::Ffmpeg { dest, sources } => {
             package::run_ffmpeg(dest.as_deref(), sources.as_deref())?
         }
-        Commands::ReleaseAssets { check, version } => {
-            run_release_assets(&check, version.trim())?
-        }
+        Commands::ReleaseAssets {
+            check,
+            dir,
+            version,
+        } => run_release_assets(check.as_deref(), dir.as_deref(), version.trim())?,
         Commands::ResourceGate => {
             pins::ensure_nextest()?;
             gates::check_resource_tests_gate()?
@@ -772,8 +778,8 @@ fn run_release_assets_with(
     read_json: &dyn Fn() -> Result<String>,
 ) -> Result<()> {
     let json = read_json()?;
-    let value: serde_json::Value = serde_json::from_str(&json)
-        .map_err(|e| anyhow!("el JSON de assets no es válido: {e}"))?;
+    let value: serde_json::Value =
+        serde_json::from_str(&json).map_err(|e| anyhow!("el JSON de assets no es válido: {e}"))?;
     let actual: Vec<String> = value
         .get("assets")
         .and_then(|assets| assets.as_array())
@@ -786,15 +792,36 @@ fn run_release_assets_with(
     compare_release_assets(expected, &actual)
 }
 
+/// Nombres de los archivos regulares de `dir`, ordenados: el conjunto de assets que
+/// se subiría al Release. Los subdirectorios no cuentan como asset.
+fn dir_release_assets(dir: &Path) -> Result<Vec<String>> {
+    let entries =
+        std::fs::read_dir(dir).map_err(|e| anyhow!("no se pudo leer {}: {e}", dir.display()))?;
+    let mut names = Vec::new();
+    for entry in entries {
+        let entry = entry.map_err(|e| anyhow!("no se pudo leer {}: {e}", dir.display()))?;
+        if entry.file_type()?.is_file() {
+            names.push(entry.file_name().to_string_lossy().into_owned());
+        }
+    }
+    names.sort();
+    Ok(names)
+}
+
 /// Punto de entrada del subcomando `release-assets`: deriva el contrato de los
-/// pines y lee del disco el JSON descargado con `gh`.
-fn run_release_assets(check: &Path, version: &str) -> Result<()> {
+/// pines y lo contrasta con el JSON descargado con `gh` o con los archivos del
+/// directorio de artefactos. clap garantiza que llega exactamente una entrada.
+fn run_release_assets(check: Option<&Path>, dir: Option<&Path>, version: &str) -> Result<()> {
     let pins = doctor::load_pins(Path::new("."))?;
     let expected = expected_release_assets(&pins, version);
-    run_release_assets_with(&expected, &|| {
-        std::fs::read_to_string(check)
-            .map_err(|e| anyhow!("no se pudo leer {}: {e}", check.display()))
-    })
+    match (check, dir) {
+        (Some(check), None) => run_release_assets_with(&expected, &|| {
+            std::fs::read_to_string(check)
+                .map_err(|e| anyhow!("no se pudo leer {}: {e}", check.display()))
+        }),
+        (None, Some(dir)) => compare_release_assets(&expected, &dir_release_assets(dir)?),
+        _ => unreachable!("clap exige exactamente una de --check y --dir"),
+    }
 }
 
 /// Lista Markdown de enlaces a los assets del release de `version`.
@@ -1450,7 +1477,9 @@ fn license_family(expr: &str) -> Option<&'static str> {
         | "(MIT OR Apache-2.0) AND Unicode-3.0"
         | "CC0-1.0 OR MIT-0 OR Apache-2.0"
         | "0BSD OR MIT OR Apache-2.0"
-        | "ISC AND (Apache-2.0 OR ISC) AND Apache-2.0 AND MIT AND BSD-3-Clause AND (Apache-2.0 OR ISC OR MIT) AND (Apache-2.0 OR ISC OR MIT-0)" => "MIT",
+        | "ISC AND (Apache-2.0 OR ISC) AND Apache-2.0 AND MIT AND BSD-3-Clause AND (Apache-2.0 OR ISC OR MIT) AND (Apache-2.0 OR ISC OR MIT-0)" => {
+            "MIT"
+        }
         "Apache-2.0"
         | "Apache-2.0 AND ISC"
         | "Apache-2.0 OR BSL-1.0"
@@ -1871,6 +1900,56 @@ mod tests {
         }
     }
 
+    /// El único código exclusivo de macOS que se prueba lo ejecuta `test-macos`: la
+    /// suite del workspace con nextest, sin features (el código con `full` lo prueba
+    /// el corte local) y con `--locked`. Sin `--features`, el job no arrastra la
+    /// compilación C++ de `full`.
+    #[test]
+    fn test_macos_runs_featureless_locked_nextest() {
+        let cfg = read_ci_config();
+        let job = ci_job_block(&cfg, "test-macos");
+        let run = job
+            .lines()
+            .find(|l| l.contains("cargo nextest run"))
+            .expect("test-macos ejecuta cargo nextest run");
+        assert!(run.contains("--workspace"), "{run}");
+        assert!(run.contains("--locked"), "{run}");
+        assert!(run.contains("--no-fail-fast"), "{run}");
+        assert!(!run.contains("--features"), "{run}");
+        assert!(job.contains("os: macos") && job.contains("variant: test"));
+        assert!(job.contains("<< pipeline.parameters.nextest_pin >>"));
+    }
+
+    /// `publish-release` verifica los trece assets dos veces: el directorio
+    /// `artifacts/` antes de `gh release create` (punto irreversible) y el Release
+    /// publicado después. Sin la primera, un asset ausente se publicaría; sin la
+    /// segunda, `publish-metadata` actualizaría el Cask hacia un Release defectuoso.
+    #[test]
+    fn test_publish_release_verifies_assets_before_and_after_publishing() {
+        let cfg = read_ci_config();
+        let release = ci_job_block(&cfg, "publish-release");
+        let before = release
+            .find("xtask release-assets --dir artifacts --version \"${CIRCLE_TAG#v}\"")
+            .expect("publish-release verifica artifacts/ con --dir");
+        let create = release
+            .find("gh release create")
+            .expect("publish-release publica con gh release create");
+        let view = release
+            .find("gh release view \"$CIRCLE_TAG\" --json tagName,assets")
+            .expect("publish-release descarga el JSON del Release publicado");
+        let after = release
+            .find("xtask release-assets --check")
+            .expect("publish-release verifica el Release publicado con --check");
+        assert!(
+            before < create,
+            "la verificación de artifacts/ debe ir antes de gh release create"
+        );
+        assert!(
+            create < view && view < after,
+            "la verificación del Release publicado debe ir después de gh release create"
+        );
+    }
+
     /// El Release publica exactamente trece assets: cuatro bundles, los dos
     /// bootstrap, `SHA256SUMS.txt`, las dos fuentes de FFmpeg y una configuración
     /// de build por triple. La lista se deriva de los pines y de las funciones
@@ -1930,6 +2009,60 @@ mod tests {
         let json = format!("{{\"assets\":[{}]}}", names.join(","));
         let read = || -> Result<String> { Ok(json.clone()) };
         run_release_assets_with(&expected, &read).unwrap();
+    }
+
+    /// Crea un directorio temporal con un archivo vacío por nombre.
+    fn assets_dir(names: &[String]) -> tempfile::TempDir {
+        let guard = tempfile::Builder::new()
+            .prefix("xtask-assets-")
+            .tempdir()
+            .unwrap();
+        for name in names {
+            std::fs::write(guard.path().join(name), b"").unwrap();
+        }
+        guard
+    }
+
+    /// Un directorio con exactamente los trece nombres del contrato se acepta.
+    #[test]
+    fn release_assets_dir_accepts_exact_contract() {
+        let pins = repo_pins();
+        let expected = expected_release_assets(&pins, "9.9.9");
+        let guard = assets_dir(&expected);
+        let actual = dir_release_assets(guard.path()).unwrap();
+        compare_release_assets(&expected, &actual).unwrap();
+    }
+
+    /// Un directorio al que le falta un asset falla y lo nombra.
+    #[test]
+    fn release_assets_dir_rejects_missing_asset() {
+        let pins = repo_pins();
+        let expected = expected_release_assets(&pins, "9.9.9");
+        let guard = assets_dir(&expected[1..]);
+        let actual = dir_release_assets(guard.path()).unwrap();
+        let msg = format!(
+            "{}",
+            compare_release_assets(&expected, &actual).unwrap_err()
+        );
+        assert!(msg.contains("faltan"), "{msg}");
+        assert!(msg.contains(&expected[0]), "{msg}");
+    }
+
+    /// Un directorio con un archivo sobrante falla y lo nombra.
+    #[test]
+    fn release_assets_dir_rejects_extra_file() {
+        let pins = repo_pins();
+        let expected = expected_release_assets(&pins, "9.9.9");
+        let mut names = expected.clone();
+        names.push("sobrante.bin".to_string());
+        let guard = assets_dir(&names);
+        let actual = dir_release_assets(guard.path()).unwrap();
+        let msg = format!(
+            "{}",
+            compare_release_assets(&expected, &actual).unwrap_err()
+        );
+        assert!(msg.contains("inesperados"), "{msg}");
+        assert!(msg.contains("sobrante.bin"), "{msg}");
     }
 
     /// La comparación nombra cada asset esperado que falta.
@@ -2003,6 +2136,7 @@ mod tests {
         assert!(
             expected.iter().any(|n| n.starts_with("test-"))
                 && expected.contains(&"test-shared-process")
+                && expected.contains(&"test-macos")
                 && expected.contains(&"validate-policy")
                 && expected
                     .iter()
@@ -2147,6 +2281,7 @@ mod tests {
         let builds = &["name: Compilar y empaquetar bundle con xtask package"][..];
         let jobs = [
             ("test-shared-process", tests),
+            ("test-macos", tests),
             ("build-windows-x64", builds),
             ("build-linux-x64", builds),
             ("build-linux-arm64", builds),
@@ -2535,7 +2670,7 @@ mod tests {
     #[test]
     fn test_pipeline_heterogeneous_and_weekly_sccache() {
         let cfg = read_ci_config();
-        // Modelo vigente: test-linux, test-windows, test-macos, test-shared-process y build-* usan
+        // Modelo vigente: test-macos, test-shared-process y build-* usan
         // cargo_restore_caches (registry + caché de target/) y sccache autoconsistente por
         // variante (cada job pesado restaura y guarda su propio blob). Los jobs pequeños
         // (validate-policy, publish-release y publish-metadata) usan la variante xtask de la
@@ -3000,7 +3135,7 @@ mod tests {
                 "{job} debe ejecutar cache_root antes de su primera caché"
             );
         }
-        assert_eq!(jobs_with_cache, 11, "se esperaban los 11 jobs con caché");
+        assert_eq!(jobs_with_cache, 12, "se esperaban los 12 jobs con caché");
         assert!(
             cfg.contains("printf '%s\\n%s\\n' \"$HOME\" \"$(pwd)\" > .cache-root"),
             ".cache-root debe registrar HOME y el directorio de trabajo"

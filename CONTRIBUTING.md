@@ -105,10 +105,10 @@ cargo xtask source-offer --check
 cargo xtask licenses --check
 ```
 
-La validación local del release es proporcional al riesgo: `fmt` + política para docs/config; `fmt` + `clippy` + `test --all` para código; `resource-gate` para TTS/daemon/instalación/packaging. La skill `release` hace el preflight y elige el comando según el diff.
+La validación local del release la ejecuta `cargo xtask cut` una sola vez y con la matriz completa: licencias, `fmt`, `clippy`, las pruebas ordinarias y las de recursos. No hay clasificación por riesgo y la skill `release` no repite sus puertas; `cargo xtask resource-gate` solo reproduce la puerta de recursos.
 
 - Añade tests para todo comportamiento nuevo o corregido (`#[test]` en el crate correspondiente).
-- La suite se ejecuta en CI en **Linux**, **Windows** y **macOS** nativos (`test-linux`/`test-windows`/`test-macos`); evita supuestos de un SO.
+- La suite se ejecuta en tres entornos: el corte local (`cargo xtask cut`) en el SO del mantenedor, hoy Windows y con `--features full`; `test-shared-process` en Linux y `test-macos` en macOS, ambos sin features y solo en tags. Evita supuestos de un SO.
 - Verificación rápida de sintaxis Rust: `cargo check --all`.
 - Las pruebas pesadas de inferencia TTS se serializan con el file-lock `lock_tts()` de `tests/cli_golden.rs`: cada residente ocupa varios GB de RAM, y quitar o debilitar el lock para paralelizar arriesga un OOM del runner. Que un test de esa serie parezca detenido más de 60 s es espera en cola y no un cuelgue: no se le añaden reintentos ni timeouts. El razonamiento completo está en los comentarios de `lock_tts()` en ese archivo.
 - Las pruebas con recursos (`#[ignore = "requiere …"]`) no se omiten ni aprovisionan por su cuenta: con `--ignored` fallan con un mensaje que nombra el comando que aprovisiona lo que falta. La prueba de Denoise CLI requiere DPDFNet y FFmpeg incluido junto al binario; la de doblaje local con `--denoise` requiere además Parakeet y los recursos TTS. No descargan modelos, porque el runner de CI no tiene el motor ni los pesos locales y la descarga costaría gigabytes en cada corrida sin aportar cobertura. `cargo xtask cut` las ejecuta antes de escribir ningún archivo, y `cargo xtask resource-gate` las ejecuta igual sin cortar versión: ambos aseguran ONNX Runtime y FFmpeg fijados, colocan FFmpeg junto al binario de prueba y lo anteponen al `PATH`, de modo que solo exigen los modelos y el motor aprovisionados.
@@ -123,7 +123,7 @@ cargo llvm-cov --workspace --locked --lcov --output-path lcov.info
 cargo llvm-cov --workspace --locked --summary-only
 ```
 
-No hay gate de porcentaje aún; el job valida que la instrumentación no rompa la suite. Además es la única ejecución del CI con el arnés de `cargo test`, con las pruebas de un binario como hilos del mismo proceso, igual que `cargo test` en local; las puertas `test-linux`, `test-windows` y `test-macos` usan `cargo nextest run --all`, con un proceso por prueba.
+No hay gate de porcentaje aún; el job valida que la instrumentación no rompa la suite. Además es la única ejecución del CI con el arnés de `cargo test`, con las pruebas de un binario como hilos del mismo proceso, igual que `cargo test` en local; `test-macos` y el corte local usan `cargo nextest run`, con un proceso por prueba.
 
 ### Smoke-tests de instaladores
 
@@ -182,7 +182,7 @@ El empaquetado de distribución lo hace `cargo xtask package` en los jobs de bui
 
 - **Idioma**: identificadores de código en inglés; comentarios, documentación, mensajes de commit y textos de usuario en **español**, con ortografía correcta.
 - **Comentarios**: explican el *porqué*, no el *qué*; sigue la densidad del código circundante.
-- **Formato/clippy**: `cargo fmt --all` y `cargo clippy --all-targets` deben pasar sin diff ni warnings nuevos. `cargo xtask cut` lo verifica (`cargo fmt --all --check` y `cargo clippy --all-targets -- -D warnings`) y aborta el corte si no se cumple.
+- **Formato/clippy**: `cargo fmt --all` y `cargo clippy --all-targets` deben pasar sin diff ni warnings nuevos. `cargo xtask cut` lo verifica (`cargo fmt --all --check` y `cargo clippy --all-targets -- -D warnings`, sin features y con `--features full`) y aborta el corte si no se cumple.
 - **Commits**: mensajes descriptivos en español, prefijo de tipo cuando aplique (`feat:`, `fix:`, `docs:`, `refactor:`, `test:`, `build:`), en imperativo.
 
 ## Flujo de Pull Request

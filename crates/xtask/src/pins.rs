@@ -433,7 +433,7 @@ mod tests {
     }
 
     /// Executor de Windows de fixture con la versión del pin.
-    const FIXTURE_WINDOWS_EXECUTOR: &str = "  test-windows:\n    executor:\n      name: win/server-2022\n      version: << pipeline.parameters.windows_image_pin >>\n";
+    const FIXTURE_WINDOWS_EXECUTOR: &str = "  build-windows-x64:\n    executor:\n      name: win/server-2022\n      version: << pipeline.parameters.windows_image_pin >>\n";
 
     /// Canal de fixture que copia el pin de Rust.
     fn fixture_toolchain() -> String {
@@ -639,7 +639,7 @@ mod tests {
     fn windows_executor_without_pinned_image_is_rejected() {
         let short = fixture_config().replace(
             FIXTURE_WINDOWS_EXECUTOR,
-            "  test-windows:\n    executor: win/server-2022\n",
+            "  build-windows-x64:\n    executor: win/server-2022\n",
         );
         let errors = check_text(&fixture_pins(), &short, &fixture_toolchain());
         assert!(

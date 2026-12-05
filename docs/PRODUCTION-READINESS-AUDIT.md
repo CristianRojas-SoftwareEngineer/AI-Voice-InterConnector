@@ -4,7 +4,7 @@ Auditoría del 2026-12-04 sobre el commit `4b6cd47d` (última versión publicada
 
 ## Resumen ejecutivo
 
-El proyecto tiene una base sólida: contrato de salida estable, ciclo de vida transaccional, verificación SHA-256 de los binarios externos y humo post-build por plataforma. Pero no está listo para publicar mientras siga abierto un hallazgo S3: el instalador no configura el `PATH` en macOS con zsh (ni en fish ni en bash con `~/.bash_profile`), así que tras instalar el comando no existe en una terminal nueva. El resto son debilidades de CI, robustez ante fallos del entorno y cumplimiento, ninguna crítica. Diez hallazgos no esconden ninguna decisión de diseño y tienen una única corrección estructural (los marcados «No» en el índice; S1-03 depende además de la decisión de S2-08); el resto exige elegir entre alternativas reales.
+El proyecto tiene una base sólida: contrato de salida estable, ciclo de vida transaccional, verificación SHA-256 de los binarios externos y humo post-build por plataforma. El único hallazgo S3, que el instalador no configuraba el `PATH` en macOS con zsh (ni en fish ni en bash con `~/.bash_profile`), ya está resuelto. Quedan debilidades de robustez ante fallos del entorno, de seguridad y de cumplimiento, ninguna crítica. Diez hallazgos no esconden ninguna decisión de diseño y tienen una única corrección estructural (los marcados «No» en el índice; S1-03 depende además de la decisión de S2-08); el resto exige elegir entre alternativas reales.
 
 Conteo por severidad (filas del índice, con los hallazgos mixtos divididos en partes): 0 S4, 1 S3, 13 S2, 19 S1, 2 S0.
 
@@ -15,9 +15,9 @@ Alcance y límites: la investigación fue de solo lectura, sin ejecutar `cargo`,
 | ID | Título | Severidad | Prioridad | Área/plataforma | Decisión requerida | Estado |
 |----|--------|-----------|-----------|-----------------|--------------------|--------|
 | S3-01 | El instalador no configura el `PATH` en zsh, fish ni en bash con `~/.bash_profile` | S3 — Alto | P0 | Instalación, macOS/Linux | Sí | Resuelto |
-| S2-01 | La suite Rust solo corre en Linux x86_64 y solo al empujar un tag | S2 — Medio | P1 | CI, Windows/macOS | Sí | Pendiente |
-| S2-02 | Las pruebas no activan las features `full` que se distribuyen | S2 — Medio | P1 | CI | Sí | Pendiente |
-| S2-03 | El contrato de 13 assets del Release no se verifica en CI | S2 — Medio | P1 | Publicación | Sí | Pendiente |
+| S2-01 | La suite Rust solo corre en Linux x86_64 y solo al empujar un tag | S2 — Medio | P1 | CI, Windows/macOS | Sí | Resuelto |
+| S2-02 | Las pruebas no activan las features `full` que se distribuyen | S2 — Medio | P1 | CI | Sí | Resuelto |
+| S2-03 | El contrato de 13 assets del Release no se verifica en CI | S2 — Medio | P1 | Publicación | Sí | Resuelto |
 | S2-04 | Salidas con código 101 y errores de `clap` fuera del contrato | S2 — Medio | P1 | CLI, todas | No | Resuelto |
 | S2-05 | `self update` descarga el bundle con un plazo total de 30 s | S2 — Medio | P1 | Actualización | No | Resuelto |
 | S2-06a | Los fallos de descarga se clasifican por descarte y salen como `network_error` | S2 — Medio | P1 | `setup`, `self` | No | En progreso |
@@ -27,7 +27,7 @@ Alcance y límites: la investigación fue de solo lectura, sin ejecutar `cargo`,
 | S2-08 | `setup --force-update` purga los modelos antes de descargar | S2 — Medio | P2 | `setup` | Sí | Pendiente |
 | S2-09 | El daemon no valida `Host` ni `Origin` | S2 — Medio | P2 | Daemon | Sí | Resuelto |
 | S2-10 | Herramientas de CI descargadas sin hash | S2 — Medio | P2 | Cadena de suministro | Sí | Pendiente |
-| S2-11 | Artefactos sin firmar ni notarizar | S2 — Medio | P2 | Distribución | Sí | En progreso |
+| S2-11 | Artefactos sin firmar ni notarizar | S2 — Medio | P2 | Distribución | Sí | Resuelto |
 | S1-01 | SIGTERM no se maneja en la CLI | S1 — Bajo | P3 | CLI, Unix | Sí | Pendiente |
 | S1-02 | `CHANGELOG.md` sin sección `## [No publicado]` | S1 — Bajo | P2 | Gobernanza | No | Resuelto |
 | S1-03 | `setup --force-update` toma el lock compartido con el daemon activo | S1 — Bajo | P3 | `setup` | No | Pendiente |
@@ -105,8 +105,9 @@ Alcance y límites: la investigación fue de solo lectura, sin ejecutar `cargo`,
 **7. Calidad y cobertura de pruebas.** [LISTO] en disciplina, no en alcance:
 - `tests/test_classes.rs` prohíbe tres patrones concretos de omisión silenciosa en las fuentes Rust: el aviso `skip:` por stderr, `#[ignore]` sin «requiere» y `return` injustificado en puertas `require_*` (`:14-20`, `:306-336`); no detecta otras formas de omitir una prueba.
 - `crates/xtask/src/cut.rs:882-932` cubre la recuperación ante escritura parcial (`cut_recovers_after_partial_write`, `cut_recovery_preserves_external_edits` y `cut_recovery_restores_when_everything_is_original`).
-- El contrato de 13 assets lo verifican pruebas unitarias (`crates/xtask/src/main.rs:1874-1971`); la comparación con el Release publicado es manual (`release-assets --check`), no un gate de CI (S2-03).
-- Abiertos: S2-01, S2-02, S1-08.
+- El contrato de 13 assets lo verifican pruebas unitarias y `publish-release`, que lo comprueba sobre `artifacts/` antes de publicar y sobre el Release publicado después.
+- El código exclusivo de macOS lo compila y prueba `test-macos`, y `clippy` con `--features full` lo ejecuta el corte.
+- Abiertos: S1-08.
 
 **8. Documentación como producto.** [LISTO] parcial:
 - No hay enlaces relativos rotos en README, USAGE, CONTRIBUTING, SECURITY, `docs/*.md` ni `docs/CLI/**` (solo se comprobaron los enlaces relativos, no anclas ni URLs).
@@ -129,8 +130,8 @@ Alcance y límites: la investigación fue de solo lectura, sin ejecutar `cargo`,
 - Todas las imágenes Docker están fijadas por digest (`config.yml:895`, `:992`, `:1038`, `:1362`, `:1463`, `:1766`, `:1865`); los executors macOS y Windows se fijan por versión de imagen, no por digest.
 - SHA-256 verificado para ONNX Runtime, FFmpeg, qwen-tts-engine y las fuentes de FFmpeg (`package.rs:448-458`, `:834`, `:1086`, `:1132`, `:348`); un bundle en caché con marcador igual al pin se reutiliza sin volver a hashearse (`:501`, `:859`, `:878`).
 - Humo post-build por plataforma (`config.yml:850-879`, `:1309-1338`) y portabilidad en glibc 2.28 solo en Linux (`:1680-1754`); los humos de sandbox usan `--no-setup --no-modify-path`, así que no ejercitan modelos ni síntesis.
-- `publish-release` exige los 13 jobs previos (`config.yml:2092-2105`).
-- Abiertos: S2-03, S2-10, S2-11, S1-10, S1-11.
+- `publish-release` exige los 14 jobs previos, incluido `test-macos`.
+- Abiertos: S2-10, S1-10, S1-11.
 
 ## Hallazgos por severidad
 
@@ -162,15 +163,14 @@ Alcance y límites: la investigación fue de solo lectura, sin ejecutar `cargo`,
 - **Área/plataforma**: CI; Windows y macOS
 - **Evidencia**: `.circleci/config.yml:885-971` (`test-shared-process`, único job de pruebas Rust, `cimg/rust` en Linux x86_64, con `cargo llvm-cov --workspace` sin features en `:955`), `:888` (comentario «Corre solo en Linux x86_64: no depende del SO, duplicarlo triplicaría coste»), `:1963-1968` y los `branches: ignore /.*/` de `:1976` en adelante (`build-all` solo en tags, sin workflow de rama ni PR). `test-bootstrap-windows` (`:1050`) y `test-bootstrap-macos` (`:1121`) ejecutan solo Pester y bats. La suite completa con `--features full` solo corre en `cargo xtask cut` (`crates/xtask/src/gates.rs:22-27`, `:106-110`; `crates/xtask/src/cut.rs:535`), en el equipo del mantenedor (`docs/CI.md:61-62` documenta la suite completa de Windows como local). Hay 286 atributos externos `#[cfg(windows|unix|target_os)]` en código propio (146 `cfg(windows)`, 69 `cfg(unix)` y 30 `cfg(not(windows))`; recuento propio). Pruebas solo de Windows que ningún job de CI ejecuta: `crates/avi-process/tests/cleaner_windows.rs:7`, `crates/avi-lifecycle/tests/windows_path.rs:21` y la rama Windows de `crates/xtask/src/test_registry.rs:32`, `:90` y `:144-154`.
 - **Confianza**: Alta en el estado actual. El recuento de bloques `cfg` es propio. El coste de los runners es hipótesis: el repositorio no lo cuantifica.
-- **Causa**: los jobs `test-linux`, `test-windows` y `test-macos` que describía un diseño anterior (`CHANGELOG.md:184`) ya no existen; queda una sola suite Rust en Linux sin features y el resto vive en el corte local. La justificación del comentario («no depende del SO») no se sostiene con 286 bloques `cfg` por SO. La documentación sigue describiendo las tres suites: `CONTRIBUTING.md:111` y `.circleci/config.yml:81-82` y `:97`.
-- **Impacto**: una regresión en las ramas Windows o macOS (rutas, `PATH`, registro, limpieza de procesos) pasa la CI. El corte local solo cubre el SO del mantenedor y ningún entorno ejecuta la suite Rust en macOS. Los binarios se publican habiendo pasado compilación, auditoría de dependencias, `--version` y el humo de `self install`.
-- **Corrección(es) propuesta(s)**: decisión del propietario, con coste:
-  - A: añadir `test-windows` y `test-macos` a `build-all`, con la fase ordinaria, `--features full` y el `nextest_pin`. Pros: cierra Windows y macOS en el workflow existente. Contras: revierte el diseño que retiró esos jobs, los runners de Windows y de macOS (`m4pro.medium`, `config.yml:1128`) tienen un coste que el repositorio no cuantifica y, sin modelos ni motor, solo cubre la fase ordinaria.
-  - B: un workflow en ramas o PR solo en Linux. Pros: detecta antes del tag. Contras: rompe el principio documentado «`build-all` solo en tags» y no cubre Windows ni macOS.
-  - C: mantener el estado actual y declararlo riesgo aceptado, como ya se hace con ARM64 en `docs/CI.md:77`. Pros: sin coste. Contras: deja el hueco abierto y exige corregir la documentación obsoleta.
-  - En cualquier caso, retirar las descripciones de las tres suites (`CONTRIBUTING.md:111`, `.circleci/config.yml:81-82` y `:97`). Todo job nuevo de CI requiere aprobación explícita.
-- **Comprobaciones**: instancias hermanas: la documentación y la configuración que aún describen las tres suites (`CONTRIBUTING.md:111`, `.circleci/config.yml:81-82` y `:97`) y las demás puertas solo locales (`fmt` y `clippy` en `gates.rs`, `licenses --check`, S1-11). La ausencia de un umbral de cobertura es una decisión de diseño declarada (`.circleci/config.yml:889`, «Sin gate de % por diseño»; `lcov.info` se guarda en `:954-967`), no un defecto: no se propone ningún umbral. Decisión oculta: A, B o C y su coste.
-- **Decisión requerida**: Sí — elegir entre A, B y C y fijar el coste de CI aceptable.
+- **Causa**: los jobs `test-linux`, `test-windows` y `test-macos` que describía un diseño anterior ya no existían; quedaba una sola suite Rust en Linux sin features y el resto vivía en el corte local. La justificación del comentario («no depende del SO») no se sostenía con 286 bloques `cfg` por SO, y la documentación seguía describiendo las tres suites.
+- **Impacto**: una regresión en las ramas Windows o macOS (rutas, `PATH`, registro, limpieza de procesos) pasaba la CI. El corte local solo cubre el SO del mantenedor y ningún entorno ejecutaba la suite Rust en macOS.
+- **Corrección aplicada**: se eligió una combinación de las alternativas propuestas, con un único job nuevo.
+  - `test-macos` ejecuta en cada tag la suite del workspace sin features con `nextest` y es requisito de `publish-release`, de modo que el código exclusivo de macOS se compila y se prueba antes de publicar.
+  - Windows queda cubierto por el corte local, que ahora imprime al terminar el SO en el que ejecutó las pruebas; `docs/CI.md` declara esa dependencia como riesgo aceptado, junto con el de ARM64.
+  - Se retiraron las descripciones de las tres suites de `CONTRIBUTING.md`, de `.circleci/config.yml` y de `docs/CI.md`.
+- **Comprobaciones**: instancias hermanas corregidas: la documentación y los parámetros de la configuración que describían las tres suites, y la puerta de calidad local, que se trata en S2-02. La ausencia de un umbral de cobertura es una decisión de diseño declarada, no un defecto: no se propone ningún umbral. Queda pendiente confirmar en el siguiente tag la primera ejecución de `test-macos` y su tiempo frente a la ruta crítica.
+- **Decisión requerida**: No — resuelta con `test-macos` y el corte local como dueño de Windows.
 - **Prioridad**: P1
 
 #### S2-02 — Las pruebas no activan las features `full` que se distribuyen
@@ -178,17 +178,11 @@ Alcance y límites: la investigación fue de solo lectura, sin ejecutar `cargo`,
 - **Área/plataforma**: CI
 - **Evidencia**: `Cargo.toml:59-68` (features nativas apagadas por defecto; `full` las encadena), `.circleci/config.yml:955` (`cargo llvm-cov --workspace` sin `--features full`) y `:906-909` (la suite de CI no instala paquetes de sistema porque con las features nativas apagadas no compila los stacks C++), `crates/xtask/src/package.rs:1287-1293` (los cuatro builds de distribución usan `--features full`), `crates/xtask/src/gates.rs:51` (`cargo clippy --all-targets -- -D warnings`, también sin `--features full`) y `:133-153` (las dos fases de pruebas del corte local sí usan `--features full`), `docs/CI.md:61-62` (la suite completa de Windows con `full` es local). Hay 84 atributos `#[ignore]` (recuento propio; la cifra anterior de 96 era un recuento de texto que incluía comentarios), repartidos en `tests/cli_golden.rs` (45), `crates/avi-daemon/tests/golden.rs` (18), `avi-translation` (6), `avi-tts` (3), `avi-stt` (3), `denoise` (7), `src/main.rs` (1) y `crates/avi-stt/tests/benchmark_latency.rs` (1). Las líneas que mencionan `feature = "native-…"` son 64 en `crates/avi-daemon/src/lib.rs`, 41 en `src/main.rs`, 40 en `tests/cli_golden.rs`, 29 en `crates/avi-daemon/tests/golden.rs`, 22 en `avi-translation` y 9 en `avi-stt`.
 - **Confianza**: Alta. Los recuentos son propios. Que `full` compile en la imagen `cimg/rust` sin un toolchain C++ adicional es hipótesis.
-- **Causa**: `full` es el único conjunto que se distribuye, pero ningún job de CI lo compila en modo prueba ni lo lintea: la suite de CI corre sin features por diseño. Solo `cargo xtask cut` ejecuta pruebas con `full`, en un SO, y su `clippy` tampoco lo incluye.
-- **Impacto**: un error de compilación o de lint en el código nativo, o de `cfg(test)` bajo esas features, se descubre en los cuatro builds de release, que corren tras empujar el tag y compilan código de producción sin pruebas. El corte local lo cubre solo en un SO y sin `clippy`. La cobertura que CI reporta del daemon excluye las pruebas con `--features full`. `cargo xtask resource-gate` y el corte ejecutan la matriz completa, pero son manuales y no condicionan el tag; `resource-gate` no aprovisiona los modelos, que son una precondición manual.
-- **Corrección(es) propuesta(s)**: decisión del propietario sobre qué parte de `full` entra en CI y a qué coste:
-  - A (Recomendada): `clippy --all-targets --features full` y compilación de las pruebas en `test-shared-process` o en `build-linux-x64`, que ya tiene su caché `full` y su imagen manylinux. Pros: es barato y no exige un job nuevo. Contras: añade pasos a un job existente y no ejecuta las pruebas.
-  - B: la fase ordinaria con `nextest --features full` en Linux. Pros: cubre las pruebas sin recursos en el modo que se distribuye. Contras: compila CTranslate2, oneDNN y SentencePiece (coste en frío) y la imagen `cimg/rust` podría necesitar un toolchain C++ (hipótesis).
-  - C: `resource-gate` como condición del tag. Pros: cubre también las pruebas con recursos. Contras: exige unos 3,37 GB de modelos (`crates/avi-lifecycle/src/setup.rs:1052`) y el motor en CI, o un atestado de que el corte local pasó, y revierte el diseño con centinela que ya se retiró (`CHANGELOG.md:184`).
-  - D: mantenerlo local y documentarlo. Pros: sin coste. Contras: deja el hueco abierto.
-  - Independiente de la decisión: `check_code_quality_gate` (`gates.rs:51`) no lintea el código nativo ni siquiera en el corte local.
-  - Todo job o paso nuevo de CI requiere aprobación explícita.
-- **Comprobaciones**: instancias hermanas: el `clippy` local sin `--features full` (`gates.rs:51`) y las puertas solo locales de S2-01 y S1-11. Decisión oculta: qué parte de `full` entra en CI y su coste.
-- **Decisión requerida**: Sí — elegir entre A, B, C y D.
+- **Causa**: `full` es el único conjunto que se distribuye, pero ningún job de CI lo compilaba en modo prueba ni lo lintaba: la suite de CI corre sin features por diseño. Solo `cargo xtask cut` ejecuta pruebas con `full`, en un SO, y su `clippy` tampoco lo incluía.
+- **Impacto**: un error de lint en el código nativo bajo esas features solo se habría descubierto en los cuatro builds de release, que corren tras empujar el tag y compilan código de producción sin pruebas.
+- **Corrección aplicada**: la alternativa D con una mejora local. `full` sigue siendo del corte local, que ya lo prueba, y `check_code_quality_gate` ejecuta ahora `clippy --all-targets` sin features y con `--features full`, con una función pura por variante y su prueba. La primera ejecución destapó solo deriva de formato en 12 archivos y ningún aviso de `clippy`, y se corrigió. No se añadió ningún job de CI con `full`, para no arrastrar la compilación C++ a la ruta del tag.
+- **Comprobaciones**: instancias hermanas: las puertas solo locales de S2-01 y S1-11. Queda como divergencia aceptada, declarada en `docs/CI.md`, que las pruebas bajo `cfg(unix)` que además requieren `full` no las compila ningún entorno.
+- **Decisión requerida**: No — resuelta; `full` queda en el corte local con `clippy` incluido.
 - **Prioridad**: P1
 
 #### S2-03 — El contrato de 13 assets del Release no se verifica en CI
@@ -196,15 +190,11 @@ Alcance y límites: la investigación fue de solo lectura, sin ejecutar `cargo`,
 - **Área/plataforma**: publicación
 - **Evidencia**: `crates/xtask/src/main.rs:692-707` (`expected_release_assets`) y `:713-766` (`compare_release_assets`), con pruebas en `:1874-1971`; `.circleci/config.yml:1851-1855` (`publish-release` ejecuta `gh release create` con `artifacts/ai-voice-interconnector-* artifacts/ffmpeg-* artifacts/install.sh artifacts/install.ps1 artifacts/SHA256SUMS.txt`). `release-assets` no aparece en `.circleci/config.yml` (comprobado con búsqueda: 0 coincidencias) y sí en `docs/RELEASING.md:297` y `:368`, como paso manual. El principio de publicar sin borrador está en `docs/DISTRIBUTION.md:117-120` y `docs/RELEASING.md:8`.
 - **Confianza**: Alta
-- **Causa**: la comprobación determinista del conjunto exacto de assets es un paso manual posterior a la publicación, no un paso de la pipeline, y `gh release create` publica directamente sin borrador.
-- **Impacto**: si falta un `ffmpeg-*buildconf` o una fuente, el Release se publica sin ese asset y nada lo detecta. Mientras tanto `install.sh` resuelve `releases/latest`. `publish-metadata` genera el Cask a partir de `SHA256SUMS.txt`, que solo lista lo recolectado. Es una obligación de cumplimiento (fuentes GPL) y de instalación.
-- **Corrección(es) propuesta(s)**: decisión sobre el orden de la verificación, porque una comprobación posterior a la publicación deja el Release público e incompleto si falla.
-  - A: crear el Release como borrador, comprobar los assets que GitHub guarda realmente con `gh release view --json assets` y `release-assets --check`, y publicar con `gh release edit --draft=false`. Pros: verifica lo que GitHub tiene y nada queda público incompleto. Contras: contradice el principio documentado de publicar sin borrador y la prueba de texto de `crates/xtask/src/main.rs:1856-1860`, y obliga a cambiar `docs/RELEASING.md`.
-  - B (Recomendada): comprobar el directorio `artifacts/` antes de `gh release create` y repetir la comprobación sobre el Release publicado. Pros: respeta «sin borrador» y detiene el proceso antes del punto irreversible. Contras: `release-assets` hoy compara contra un JSON de GitHub, así que hay que hacerlo aceptar un directorio o generar ese JSON, y la comprobación previa no valida lo que GitHub guarda finalmente.
-  - C: solo la comprobación posterior a la publicación. Pros: es la más barata. Contras: deja una ventana pública con el Release incompleto.
-  - En cualquier caso, el paso manual de `docs/RELEASING.md:297` y `:368` y de la skill `release` pasa a ser «confirmar que el job pasó».
-- **Comprobaciones**: instancias hermanas: el mismo patrón de contrato en `xtask` con comprobación manual está en `docs/RELEASING.md:297` y `:368` y en `.claude/skills/release/SKILL.md:172` y `:207`; los globs de `gh release create` hacen indetectable un asset ausente dentro del glob. Decisión oculta: el orden de la verificación (A, B o C).
-- **Decisión requerida**: Sí — elegir entre A, B y C.
+- **Causa**: la comprobación determinista del conjunto exacto de assets era un paso manual posterior a la publicación, no un paso de la pipeline, y `gh release create` publica directamente sin borrador.
+- **Impacto**: si faltaba un `ffmpeg-*buildconf` o una fuente, el Release se publicaba sin ese asset y nada lo detectaba, mientras `install.sh` resuelve `releases/latest` y `publish-metadata` genera el Cask a partir de `SHA256SUMS.txt`, que solo lista lo recolectado. Es una obligación de cumplimiento (fuentes GPL) y de instalación.
+- **Corrección aplicada**: la alternativa B. `release-assets` acepta `--dir` además de `--check`, y `publish-release` verifica los trece assets de `artifacts/` antes de `gh release create` y los del Release publicado después. Si falla la segunda verificación, el job falla y `publish-metadata`, que depende de él, no actualiza el Cask. Una prueba de contrato fija las dos verificaciones y su orden. Se respeta «sin borrador». La comprobación previa no valida lo que GitHub guarda finalmente, y de eso se encarga la posterior.
+- **Comprobaciones**: instancias hermanas corregidas: `docs/RELEASING.md` y la skill `release` describen la comprobación como una confirmación de que `publish-release` pasó. Queda pendiente confirmar en el siguiente tag la primera ejecución de las dos verificaciones.
+- **Decisión requerida**: No — resuelta con la alternativa B.
 - **Prioridad**: P1
 
 #### S2-04 — Salidas con código 101 y errores de `clap` fuera del contrato
@@ -356,8 +346,9 @@ Alcance y límites: la investigación fue de solo lectura, sin ejecutar `cargo`,
      - B (Recomendada): diferir, con la documentación corregida. Pros: sin coste y coherente con `GOAL.md`. Contras: la descarga por navegador sigue advirtiendo.
      - C: añadir un `postflight` al Cask que quite la cuarentena. Pros: cubre Homebrew. Contras: modifica el Cask del tap y la política de Homebrew sobre `xattr` puede restringirlo (hipótesis externa).
      - D: atestaciones o hashes firmados del build como canal de integridad independiente. Pros: no depende de la misma cuenta. Contras: es un artefacto nuevo de CI, requiere aprobación y no sustituye la firma de código.
-- **Comprobaciones**: instancias hermanas: `docs/specs/LIFECYCLE.md` y `docs/DISTRIBUTION.md` repiten la afirmación sobre el Cask; el instalador de Windows no limpia la marca de la web (`quarantine.rs:246`) y si `self install` copia con la API estándar los flujos alternativos de datos viajan con el archivo (hipótesis no verificada). Decisión oculta: A, B, C o D.
-- **Decisión requerida**: Sí — elegir entre A, B, C y D.
+- **Corrección aplicada**: la alternativa B. La documentación que afirmaba que el Cask limpia la cuarentena se corrigió, `SECURITY.md` y `docs/DISTRIBUTION.md` declaran los canales sin cubrir (descarga por navegador y Cask) y la firma queda diferida de forma deliberada.
+- **Comprobaciones**: instancias hermanas: `docs/specs/LIFECYCLE.md` y `docs/DISTRIBUTION.md` repetían la afirmación sobre el Cask; el instalador de Windows no limpia la marca de la web (`quarantine.rs:246`) y si `self install` copia con la API estándar los flujos alternativos de datos viajan con el archivo (hipótesis no verificada).
+- **Decisión requerida**: No — resuelta: la firma se difiere y la documentación está corregida.
 - **Prioridad**: P2
 
 ### S1 — Bajos
@@ -504,7 +495,7 @@ Alcance y límites: la investigación fue de solo lectura, sin ejecutar `cargo`,
   - B: subir el mínimo declarado al nivel que Server 2022 verifica realmente. Pros: la afirmación pasa a ser verificable. Contras: es una decisión de producto y excluye usuarios.
   - C: declararlo como no verificado en el README, junto con S1-15. Pros: es honesto y no cuesta nada. Contras: no elimina la brecha.
   - Una imagen antigua no es una opción verificada: que CircleCI solo ofrezca Server 2019 y 2022 es hipótesis, y Server 2019 es la build 1809, anterior a 1903, así que tampoco probaría el suelo.
-- **Comprobaciones**: instancia hermana: la descripción de `windows_image_pin` (`config.yml:97`) menciona un job `test-windows` que no existe. Decisión oculta: A, B o C.
+- **Comprobaciones**: instancia hermana: la descripción de `windows_image_pin` mencionaba un job `test-windows` que no existe, y se corrigió para nombrar los jobs que la usan. Decisión oculta: A, B o C.
 - **Decisión requerida**: Sí — elegir entre A, B y C.
 - **Prioridad**: P3
 
@@ -660,10 +651,10 @@ Alcance y límites: la investigación fue de solo lectura, sin ejecutar `cargo`,
 - **Fase 1: puerta de release (P0).** Vacía: S3-01 quedó resuelto.
 - **Fase 2: robustez del contrato y de la publicación (P1).**
   - Sin decisión, de corrección mecánica: S2-06a (clasificación positiva de los fallos de descarga), pendiente solo del brazo de xet.
-  - Con decisión: S2-03 (orden de la verificación de los 13 assets), y S2-01 y S2-02 (ampliar la CI). Estas dos son decisiones de coste y conviene tomarlas antes del siguiente tag.
+  - S2-01, S2-02 y S2-03 quedaron resueltos: queda pendiente confirmar en el siguiente tag la primera ejecución de `test-macos` y de las verificaciones de `publish-release`.
 - **Fase 3: modelos, seguridad y cumplimiento (P2).**
   - S2-08 primero: su decisión condiciona S1-03, S1-06, el umbral de S2-06b y la vía de reparación de S2-07. Después S2-07, S2-06b y S2-06c.
-  - Seguridad y cadena de suministro: S2-10 y S2-11 (de S2-11 solo se resolvió la parte documental; falta la firma, diferida).
+  - Seguridad y cadena de suministro: S2-10. S2-11 quedó resuelto por la decisión de diferir la firma, con la documentación corregida.
   - Cumplimiento y gobernanza: S1-12.
 - **Fase 4: deuda residual (P3).**
   - Mecánicos de bajo esfuerzo: S1-03 una vez decidida S2-08.
@@ -677,14 +668,14 @@ Ninguno: S3-01 quedó resuelto. No hay hallazgos S4.
 
 ## Recomendación global de madurez
 
-**Listo con reservas**: la puerta de release está vacía desde que S3-01 quedó resuelto, y falta confirmar su efecto con un humo en macOS. Las reservas son las debilidades de CI de S2-01 y S2-02 (macOS se publica sin ninguna ejecución de la suite Rust, Windows solo la pasa en el corte local del mantenedor y ninguna plataforma la pasa en CI con `--features full`) y la falta de comprobación de los 13 assets (S2-03). Tampoco hay validación de extremo a extremo de Linux y macOS por parte del propietario (S1-15).
+**Listo con reservas**: la puerta de release está vacía desde que S3-01 quedó resuelto, y falta confirmar su efecto con un humo en macOS. Las debilidades de CI de S2-01, S2-02 y S2-03 quedaron resueltas con `test-macos`, `clippy` con `--features full` en el corte y la verificación de los 13 assets en `publish-release`; sus primeras ejecuciones están pendientes del siguiente tag. Queda como divergencia aceptada que las pruebas `unix` con `full` no las compila ningún entorno, y que las de Windows dependen de cortar en Windows. Tampoco hay validación de extremo a extremo de Linux y macOS por parte del propietario (S1-15).
 
 ## Confirmación en CI
 
 Hallazgos ya probados por lectura de código cuyo efecto en ejecución se confirmará cuando exista el job correspondiente:
 
-- **S2-01 y S2-02**: la primera ejecución de la suite Rust en macOS y en Windows, y con `--features full`, confirmará si hay ramas rotas que hoy solo el corte local ve (en Windows) o que ningún entorno ve (en macOS).
-- **S2-03**: una comprobación `release-assets` sobre el Release publicado confirmará el conjunto exacto de 13 assets.
+- **S2-01 y S2-02**: la primera ejecución de `test-macos` en el próximo tag (resultado y tiempo frente a la ruta crítica) confirmará si hay ramas de macOS rotas que ningún entorno compilaba.
+- **S2-03**: la primera ejecución de las dos verificaciones de `publish-release` en el próximo tag confirmará el conjunto exacto de 13 assets antes y después de publicar.
 - **S3-01**: un humo en macOS que ejecute el instalador y abra una shell zsh nueva confirmará que el comando queda en el `PATH`.
 - **S2-06a**: una prueba con un error de disco dentro de la descarga por xet confirmará si su causa es accesible recorriendo `source()`; el brazo de xet es lo único que queda abierto.
 

@@ -165,9 +165,9 @@ no declara más librerías que las del sistema base:
   llamado `avi_alsa_fn_<función>` que el enlazador conserva solo si el binario
   la alcanza, de modo que la tabla de símbolos del binario enlazado la define.
   Se genera con `cargo xtask alsa-symbols --binary <binario Linux>` y se exige
-  la igualdad exacta con `--check` en `test-linux` (binario de pruebas) y en la
-  auditoría de `cargo xtask package` (binario que se publica, en x86_64 y
-  arm64), allí donde cargo dice que `alsa-sys` está en el grafo del target.
+  la igualdad exacta con `--check` en la auditoría de `cargo xtask package`
+  (binario que se publica, en x86_64 y arm64), allí donde cargo dice que
+  `alsa-sys` está en el grafo del target.
   Sin ALSA, o con una ALSA a la que le
   falte alguna de esas funciones, el binario arranca y solo `devices` y las
   órdenes que reproducen o capturan audio fallan, con un error que nombra la
@@ -393,11 +393,11 @@ antes de publicar el artefacto, ejecuta en este orden:
    que ejecuta también `qwen_tts --self-test` del motor instalado y de la que
    depende la publicación; ver [RELEASING.md](RELEASING.md#2-automático-lo-que-hace-el-ci).
 
-Los cuatro jobs de prueba aprovisionan ese mismo FFmpeg antes de su suite, con
-`cargo xtask ffmpeg`: el pipeline no declara versión, URL ni hash, así que no
-puede divergir de `packaging/pins.json`, y `test-windows` ejecuta la suite sobre
-el target MSVC que el paquete distribuye. `ffmpeg-bundle/` se cachea por triple
-en los cuatro jobs de prueba y en los cuatro builds, con una clave que depende
+Los dos jobs de prueba con FFmpeg (`test-shared-process` y `test-macos`)
+aprovisionan ese mismo FFmpeg antes de su suite, con `cargo xtask ffmpeg`: el
+pipeline no declara versión, URL ni hash, así que no puede divergir de
+`packaging/pins.json`. `ffmpeg-bundle/` se cachea por triple en esos dos jobs
+y en los cuatro builds, con una clave que depende
 de `packaging/pins.json` y, como toda clave de caché, de las rutas del job
 (CircleCI restaura en la ruta absoluta guardada): se restaura antes de su
 primer uso y se guarda después.

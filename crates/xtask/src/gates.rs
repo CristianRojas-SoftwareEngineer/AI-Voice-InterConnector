@@ -35,9 +35,22 @@ pub(crate) fn check_licenses_gate() -> Result<()> {
     diff_licenses_doc(&current, &inventory, &notices).map_err(|msg| anyhow!(msg))
 }
 
-/// Gate de calidad de código: `cargo fmt --all --check` y
-/// `cargo clippy --all-targets -- -D warnings`, con la salida heredada para que
-/// el diff o los avisos queden visibles.
+/// Argumentos de `cargo` para `clippy`: sin features y, con `full`, con las
+/// features completas, que es el conjunto que se distribuye y que el mismo corte
+/// prueba. Sin la segunda variante, el código bajo `#[cfg(feature = ...)]` no se
+/// lintearía en ningún sitio.
+pub(crate) fn clippy_args(full: bool) -> Vec<&'static str> {
+    let mut args = vec!["clippy", "--all-targets"];
+    if full {
+        args.extend(["--features", "full"]);
+    }
+    args.extend(["--locked", "--", "-D", "warnings"]);
+    args
+}
+
+/// Gate de calidad de código: `cargo fmt --all --check` y `cargo clippy` sin
+/// features y con `--features full`, con la salida heredada para que el diff o
+/// los avisos queden visibles.
 pub(crate) fn check_code_quality_gate() -> Result<()> {
     let fmt_status = std::process::Command::new("cargo")
         .args(["fmt", "--all", "--check"])
@@ -47,13 +60,16 @@ pub(crate) fn check_code_quality_gate() -> Result<()> {
             "código sin formatear: ejecuta `cargo fmt --all` y commitea el resultado antes de cortar"
         );
     }
-    let clippy_status = std::process::Command::new("cargo")
-        .args(["clippy", "--all-targets", "--locked", "--", "-D", "warnings"])
-        .status()?;
-    if !clippy_status.success() {
-        anyhow::bail!(
-            "clippy reporta avisos: corrígelos y commitea antes de cortar (`cargo clippy --all-targets -- -D warnings`)"
-        );
+    for (full, variant) in [(false, "sin features"), (true, "con `--features full`")] {
+        let status = std::process::Command::new("cargo")
+            .args(clippy_args(full))
+            .status()?;
+        if !status.success() {
+            anyhow::bail!(
+                "clippy {variant} reporta avisos: corrígelos y commitea antes de cortar (`cargo {}`)",
+                clippy_args(full).join(" ")
+            );
+        }
     }
     Ok(())
 }
@@ -131,7 +147,14 @@ pub(crate) fn check_resource_tests_gate() -> Result<()> {
 /// concurrencia no agota ningún presupuesto de síntesis porque ninguna prueba de
 /// esta fase sintetiza voz.
 pub(crate) fn ordinary_harness_args() -> [&'static str; 6] {
-    ["nextest", "run", "--workspace", "--features", "full", "--locked"]
+    [
+        "nextest",
+        "run",
+        "--workspace",
+        "--features",
+        "full",
+        "--locked",
+    ]
 }
 
 /// Programa y argumentos de la segunda fase: solo las pruebas ignoradas, con
@@ -194,13 +217,50 @@ pub(crate) fn resource_gate_command(
 mod tests {
     use super::*;
 
+    /// La puerta de calidad lintea con `clippy` sin features y con `full`, ambas
+    /// con `--locked` y avisos como error.
+    #[test]
+    fn quality_gate_runs_clippy_without_features_and_with_full() {
+        assert_eq!(
+            clippy_args(false),
+            vec![
+                "clippy",
+                "--all-targets",
+                "--locked",
+                "--",
+                "-D",
+                "warnings"
+            ]
+        );
+        assert_eq!(
+            clippy_args(true),
+            vec![
+                "clippy",
+                "--all-targets",
+                "--features",
+                "full",
+                "--locked",
+                "--",
+                "-D",
+                "warnings"
+            ]
+        );
+    }
+
     /// La fase ordinaria corre con `nextest` en paralelo y con las features
     /// completas; no pide las pruebas ignoradas, que pertenecen a la otra fase.
     #[test]
     fn resource_gate_ordinary_phase_uses_nextest_with_full_features() {
         assert_eq!(
             ordinary_harness_args().to_vec(),
-            vec!["nextest", "run", "--workspace", "--features", "full", "--locked"]
+            vec![
+                "nextest",
+                "run",
+                "--workspace",
+                "--features",
+                "full",
+                "--locked"
+            ]
         );
         assert!(
             !resource_harness_args().contains(&"--run-ignored"),
@@ -341,14 +401,20 @@ mod tests {
                 // `cargo nextest --version` solo consulta el arnés instalado: no
                 // resuelve dependencias y no necesita `--locked`.
                 let resolves = [
-                    "build", "clippy", "nextest\", \"run", "test\", \"--workspace", "metadata",
+                    "build",
+                    "clippy",
+                    "nextest\", \"run",
+                    "test\", \"--workspace",
+                    "metadata",
                     "fetch",
                 ]
                 .iter()
                 .any(|sub| window.contains(sub));
+                // Los argumentos de `clippy` vienen de `clippy_args`, cuya prueba
+                // fija `--locked` en ambas variantes.
                 if resolves {
                     assert!(
-                        window.contains("\"--locked\""),
+                        window.contains("\"--locked\"") || window.contains("clippy_args("),
                         "{}:{} invoca cargo sin --locked: {window}",
                         path.display(),
                         index + 1

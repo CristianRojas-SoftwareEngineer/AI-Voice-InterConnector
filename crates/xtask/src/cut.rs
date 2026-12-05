@@ -564,12 +564,27 @@ pub(crate) fn run_with_deps(
         version,
         plan.files.len()
     );
+    println!("{}", tests_os_line(std::env::consts::OS));
     Ok(())
+}
+
+/// Línea final del corte: nombra el SO del host, el único en el que se
+/// ejecutaron las pruebas, para que la cobertura de ese SO sea visible.
+fn tests_os_line(os: &str) -> String {
+    format!("las pruebas se ejecutaron en {os}")
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// La línea final nombra el SO recibido y dice que en él corrieron las pruebas.
+    #[test]
+    fn tests_os_line_names_the_host_os() {
+        let line = tests_os_line("windows");
+        assert!(line.contains("windows"), "{line}");
+        assert!(line.contains("pruebas"), "{line}");
+    }
 
     /// Raíz del repositorio, resuelta desde el manifiesto del crate.
     fn repo_root() -> PathBuf {

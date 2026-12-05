@@ -27,5 +27,4 @@ no declara `libasound.so.2` como dependencia y compilar no exige sus cabeceras:
 `src/required_symbols.rs` es un fichero generado. `cargo xtask alsa-symbols
 --binary <binario Linux>` lo regenera desde la tabla de símbolos del binario
 enlazado, y con `--check` falla si no coincide exactamente. La comprobación
-corre en el job `test-linux` (binario de pruebas) y en la auditoría de
-`cargo xtask package` (binario que se publica).
+corre en la auditoría de `cargo xtask package` (binario que se publica).

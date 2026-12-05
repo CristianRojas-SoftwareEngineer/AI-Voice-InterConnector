@@ -28,7 +28,7 @@ Este documento explica **por qué** el pipeline de CircleCI tiene la forma que t
 
 ### Por qué el release es un solo pipeline
 
-La publicación es irreversible, así que debe estar condicionada a los tests por una dependencia real, no por confianza. CircleCI no encadena pipelines distintas: un job solo puede depender de otro dentro del mismo workflow. La única forma de que los tests **bloqueen** el release es tenerlos en el grafo de `requires:` de la publicación, es decir, en el mismo pipeline (`build-all`, disparado solo por tags `v*`). Las puertas (`test-shared-process`, `validate-policy` y las suites de bootstrap) son `requires:` de `publish-release`, junto con los builds y las verificaciones de portabilidad. Los builds nativos no consumen nada de las puertas, así que no las esperan: corren en paralelo con ellas y la ruta crítica deja de sumar la suite más lenta al build más lento.
+La publicación es irreversible, así que debe estar condicionada a los tests por una dependencia real, no por confianza. CircleCI no encadena pipelines distintas: un job solo puede depender de otro dentro del mismo workflow. La única forma de que los tests **bloqueen** el release es tenerlos en el grafo de `requires:` de la publicación, es decir, en el mismo pipeline (`build-all`, disparado solo por tags `v*`). Las puertas (`test-shared-process`, `test-macos`, `validate-policy` y las suites de bootstrap) son `requires:` de `publish-release`, junto con los builds y las verificaciones de portabilidad. Los builds nativos no consumen nada de las puertas, así que no las esperan: corren en paralelo con ellas y la ruta crítica deja de sumar la suite más lenta al build más lento.
 
 `build-all` es el único workflow: corre solo en tags `v*` y reúne las puertas, los 4 builds, las 4 verificaciones de portabilidad y la publicación. La validación local de `cargo xtask cut` es la puerta previa al tag; no hay gate remoto.
 
@@ -40,16 +40,18 @@ El repo es trunk-based sobre `main`, sin ramas de larga vida. La validación loc
 
 Las puertas de test y los builds responden a **ejes distintos**:
 
-- Los tests son **por familia de SO** y validan lógica específica de cada una (en Windows, el lanzamiento con lista explícita de handles, el borrado diferido, `PATH` en HKCU y WASAPI; en macOS, CoreAudio y la cuarentena de Gatekeeper; en Linux y macOS, `setsid`, señales e identidad de proceso por `/proc` y `proc_pidinfo`; en Linux, ALSA).
+- Los tests son **por familia de SO** y validan lógica específica de cada una (en Windows, el lanzamiento con lista explícita de handles, el borrado diferido, `PATH` en HKCU y WASAPI; en macOS, CoreAudio y la cuarentena de Gatekeeper; en Linux y macOS, `setsid`, señales e identidad de proceso por `/proc` y `proc_pidinfo`; en Linux, ALSA). Cada SO tiene un dueño: Linux lo cubre `test-shared-process`, macOS lo cubre `test-macos` y Windows lo cubre el corte local.
 - Los builds son **por target de distribución**, y Linux publica dos arquitecturas.
 
-Son ejes ortogonales (SO × target). El runner de `test-linux` es x86_64 porque es el executor Docker más barato y rápido; la suite es independiente de la arquitectura y mockea el motor, así que basta la más barata.
+Son ejes ortogonales (SO × target). El runner de `test-shared-process` es x86_64 porque es el executor Docker más barato y rápido; la suite es independiente de la arquitectura y mockea el motor, así que basta la más barata.
+
+Las pruebas de Windows dependen de que el corte se haga en Windows: ningún job de CI las ejecuta. `cargo xtask cut` no exige un SO, e imprime al terminar en cuál ejecutó las pruebas; un corte desde otro SO deja Windows sin cobertura, y esa línea lo hace visible.
 
 ### Modos de ejecución de la suite
 
 La misma suite corre en dos modos, y cada uno destapa fallos distintos:
 
-- El job `test-shared-process` usa `cargo nextest run --all --no-fail-fast`: **un proceso por prueba**, así que ninguna prueba comparte estado de proceso con otra, y una corrida roja reporta todos los fallos en vez de abortar en el primero.
+- El job `test-macos` usa `cargo nextest run --workspace --locked --no-fail-fast` sin features: **un proceso por prueba**, así que ninguna prueba comparte estado de proceso con otra, y una corrida roja reporta todos los fallos en vez de abortar en el primero. Corre sin `full` para no arrastrar la compilación C++, y sin él compila el código exclusivo de macOS que ningún otro job compila.
 - `test-shared-process` usa `cargo llvm-cov --workspace`, con el arnés de `cargo test`: **todas las pruebas de un binario son hilos del mismo proceso**. Es la única ejecución del CI que cubre ese modo. Destapa lo que el aislamiento por proceso oculta, como un descriptor que un hijo lanzado por otra prueba hereda hasta su `exec`. Por eso `test-shared-process` no se pasa a nextest.
 
 La puerta local que ejecuta `cargo xtask cut` corre en dos fases sobre la matriz completa. La primera lanza las pruebas ordinarias con `cargo nextest run --workspace --features full --locked`, que aísla una prueba por proceso, y sin variables de recursos. La segunda lanza solo las que requieren recursos —`--ignored`— con el arnés de `cargo test` y `--test-threads 1`: comparten el motor y en paralelo agotan el presupuesto de síntesis, y `nextest` arrancaría el motor una vez por prueba. Antes de la primera fase, el corte comprueba que el `cargo-nextest` instalado coincide con el pin de `packaging/pins.json` y aborta con la orden de instalación exacta si no coincide.
@@ -61,18 +63,27 @@ La tabla siguiente asigna cada combinación de ejecución a un único entorno. E
 | Suite completa Windows `--features full`, pruebas ordinarias | Local, `cargo xtask cut` | `cargo nextest run --workspace --features full --locked` |
 | Suite completa Windows `--features full`, pruebas `#[ignore]` | Local, `cargo xtask cut` | `cargo test --workspace --features full --locked -- --ignored --test-threads 1` |
 | Workspace Linux sin features, proceso compartido y cobertura | CI, `build-all` | `test-shared-process` (`cargo llvm-cov --workspace --lcov`) |
+| Workspace macOS sin features, un proceso por prueba | CI, `build-all` | `test-macos` (`cargo nextest run --workspace --locked --no-fail-fast`) |
 | Instaladores Linux | CI, `build-all` | `test-bootstrap-linux` (bats) |
 | Instaladores Windows | CI, `build-all` | `test-bootstrap-windows` (Pester) |
 | Instaladores macOS | CI, `build-all` | `test-bootstrap-macos` (bats) |
 | Portabilidad de bundles Linux x64 | CI, `build-all` | `verify-portability-x64-alma8`, `verify-portability-x64-debian` |
 | Portabilidad de bundles Linux arm64 | CI, `build-all` | `verify-portability-arm64-alma8`, `verify-portability-arm64-debian` |
-| `fmt` y `clippy` | Local, `cargo xtask cut` | `cargo fmt --all --check`; `cargo clippy --all-targets --locked -- -D warnings` |
+| `fmt` | Local, `cargo xtask cut` | `cargo fmt --all --check` |
+| `clippy` sin features y con `full` | Local, `cargo xtask cut` | `cargo clippy --all-targets --locked -- -D warnings`; `cargo clippy --all-targets --features full --locked -- -D warnings` |
+| Los 13 assets del Release, antes y después de publicar | CI, `build-all` | `publish-release` (`xtask release-assets --dir artifacts` antes de `gh release create`; `--check` sobre `gh release view` después) |
 | Licencias y `SOURCE-OFFER.md` | Local, `cargo xtask cut` antes de escribir | `check_licenses_gate`; `check_source_offer` |
 | `language`, `comments`, `headers`, `pins`, `features` | Local, hook `pre-commit`; CI repite `pins` y `features` en las suites y los builds, y `comments` y `headers` en `validate-policy` | hook; `validate_pins`, `validate_features`, `validate-policy` |
 | `CHANGELOG` de la versión | Local, `cut`, y CI | `validate_changelog_text`; `cargo xtask changelog --check` |
 | Builds, empaquetado y publicación | CI, `build-all` | `build-*`, `publish-release`, `publish-metadata` |
 
 La puerta local no se reduce a `--ignored`: las 9 pruebas de binarios exclusivos de Windows y los bloques `cfg(windows)` y `cfg(feature)` no están ignorados y CI no los compila. Reducir la puerta a las ignoradas los dejaría sin entorno.
+
+Si `publish-release` falla en cualquiera de las dos verificaciones de assets, el job falla y `publish-metadata`, que depende de él, no se ejecuta: el Cask no se actualiza hacia un Release defectuoso.
+
+### Divergencia aceptada: pruebas `unix` con `full`
+
+Las pruebas bajo `cfg(unix)` que además requieren `--features full` no las compila ningún entorno: el corte local corre en Windows, `test-shared-process` y `test-macos` corren sin features, y `full` solo se compila en los builds, que no ejecutan pruebas. Es una divergencia aceptada: compilar `full` en Linux y macOS para probarlas añadiría la compilación C++ de cada SO a la ruta de cada release.
 
 ### Hueco de cobertura de ARM64
 
@@ -102,13 +113,13 @@ Intervienen dos mecanismos independientes. Distinguirlos explica por qué un cam
 
 Un cambio en el código fuente no invalida ninguna caché y siempre se compila; su costo es solo el de recompilar los crates afectados. Lo que alarga el pipeline es un cambio de clave de la caché de `target/` (dependencias reales o parche vendorizado), porque entonces `target/` parte vacío y las dependencias externas se recompilan con la ayuda de `sccache`.
 
-El `variant` de la clave (`shared`, `full`, `xtask`) separa conjuntos de features distintos y el `os` separa los targets: sin ellos, jobs distintos compartirían una entrada incompatible. La variante `xtask` es la de los jobs pequeños que solo ejecutan `cargo xtask` (`validate-policy`, que la guarda, y `publish-release` y `publish-metadata`, que la restauran): con ella `xtask` solo recompila los crates propios, y esos jobs no restauran `sccache`. La variante `shared` añade el pin de `cargo-llvm-cov` a su clave; la caché `toolchain` acepta un `extra` vacío por defecto y `test-shared-process` lo usa para incluir ese pin. `validate-policy` además restaura, descarga y guarda registry.
+El `variant` de la clave (`test`, la de `test-macos`; `shared`, `full`, `xtask`) separa conjuntos de features distintos y el `os` separa los targets: sin ellos, jobs distintos compartirían una entrada incompatible. La variante `xtask` es la de los jobs pequeños que solo ejecutan `cargo xtask` (`validate-policy`, que la guarda, y `publish-release` y `publish-metadata`, que la restauran): con ella `xtask` solo recompila los crates propios, y esos jobs no restauran `sccache`. La variante `shared` añade el pin de `cargo-llvm-cov` a su clave; la caché `toolchain` acepta un `extra` vacío por defecto y `test-shared-process` lo usa para incluir ese pin. `validate-policy` además restaura, descarga y guarda registry.
 
 Los jobs bootstrap también cachean: `install_bats` guarda `~/.local` con la clave `bats-v1-…` en Linux y macOS, y `test-bootstrap-windows` guarda el módulo Pester con `pester-v1-…`. En los cuatro builds, los tres `save_cache` de ort, ffmpeg y engine van al final del job con `when: on_success`: un fallo de compilación no guarda un bundle incompleto y el reintento reutiliza el bundle si la corrida anterior tuvo éxito.
 
 ### Raíz del job en la clave
 
-CircleCI restaura cada caché en la ruta absoluta desde la que se guardó, así que una clave solo es correcta si determina esa ruta. Los ejecutores no comparten raíz. En Linux x86_64, `test-linux`, `test-shared-process` y los jobs pequeños usan `cimg/rust` como usuario `circleci` (`/home/circleci/project`), y `build-linux-x64` usa manylinux como root (`/root/project`). Con una clave común, el acierto de uno se extraería donde el otro no lo busca, y el job volvería a descargar o compilar aunque la caché acertara. Ocurrió en v0.41.1: `build-linux-x64` restauraba el FFmpeg y el registry que había guardado `test-linux`, se extraían en `/home/circleci` y el job descargaba FFmpeg de nuevo.
+CircleCI restaura cada caché en la ruta absoluta desde la que se guardó, así que una clave solo es correcta si determina esa ruta. Los ejecutores no comparten raíz. En Linux x86_64, `test-shared-process` y los jobs pequeños usan `cimg/rust` como usuario `circleci` (`/home/circleci/project`), y `build-linux-x64` usa manylinux como root (`/root/project`). Con una clave común, el acierto de uno se extraería donde el otro no lo busca, y el job volvería a descargar o compilar aunque la caché acertara. Ocurrió en v0.41.1: `build-linux-x64` restauraba el FFmpeg y el registry que había guardado un job `cimg/rust`, se extraían en `/home/circleci` y el job descargaba FFmpeg de nuevo.
 
 La regla es uniforme y no depende de qué familias coinciden hoy entre ejecutores. Cada job con cachés ejecuta el command `cache_root` tras `checkout`, que escribe `.cache-root` con `HOME` y el directorio de trabajo. Toda clave de caché lleva su checksum justo tras el prefijo `familia-vN-`, también los prefijos de restauración por los que restauran `sccache` y el registry. Solo comparten entrada los jobs con las mismas rutas, y una familia nueva queda cubierta sin pensar en ello. La vigila `test_every_cache_key_is_scoped_to_job_root`, que recorre todas las claves del config y exige `cache_root` antes de la primera caché de cada job, incluidas las que se restauran a través de un command.
 
@@ -147,10 +158,9 @@ Se usa git y no `find | sort` porque en el executor de Windows `sort` resuelve a
 - **Entorno de MSVC**: Ninja no carga `INCLUDE`/`LIB` por sí mismo (el generador Visual Studio sí), así que el paso localiza Visual Studio con `vswhere`, importa `vcvars64.bat` y solo después antepone Ninja y `.cargo\bin` al `PATH`.
 - **`CC`/`CXX` con la ruta absoluta de `cl.exe`**: el crate `cc` solo usa `RUSTC_WRAPPER` como wrapper en MSVC cuando el compilador es la ruta de un ejecutable existente.
 
-Por eso en Windows el C de `cc` solo se cachea en `build-windows-x64`. `test-windows` no importa `vcvars64` ni fija `CC`/`CXX`: los build scripts de `cc` (`aws-lc-sys`, `blake3`) vigilan esas variables y las de MSVC, y sus pasos de `xtask` compilan sin ellas, así que importarlas solo en la suite recompilaría toda la cadena de `cc` dos veces por corrida. Con un único entorno en el job, `cc` y `rustc` localizan la toolchain por sí mismos; solo se pierde `sccache` para ese C cuando `target/` parte vacío.
+Por eso en Windows el C de `cc` solo se cachea en `build-windows-x64`. Los demás jobs de Windows no importan `vcvars64` ni fijan `CC`/`CXX`: los build scripts de `cc` (`aws-lc-sys`, `blake3`) vigilan esas variables y las de MSVC, y sus pasos de `xtask` compilan sin ellas, así que importarlas solo en un paso recompilaría toda la cadena de `cc` dos veces por corrida. Con un único entorno en el job, `cc` y `rustc` localizan la toolchain por sí mismos; solo se pierde `sccache` para ese C cuando `target/` parte vacío.
 
-`CARGO_INCREMENTAL=0` está en el `environment:` de cada job que usa cargo, porque `sccache` no cachea compilaciones incrementales y el estado incremental no debe viajar en la caché de `target/`; lo vigila `test_cargo_jobs_disable_incremental_at_job_level`. En `test-windows`, `RUSTFLAGS` también vive ahí: entra en el fingerprint de cargo y reemplaza los `rustflags` del target de `.cargo/config.toml` en todo el job, de modo que las puertas y la suite comparten flags y `target/`. Como el reemplazo es completo, repite `+crt-static` para que las pruebas enlacen el CRT estático igual que el binario de release; `rust-lld` solo acelera el enlace.
-
+`CARGO_INCREMENTAL=0` está en el `environment:` de cada job que usa cargo, porque `sccache` no cachea compilaciones incrementales y el estado incremental no debe viajar en la caché de `target/`; lo vigila `test_cargo_jobs_disable_incremental_at_job_level`.
 El parche `vendor/cmake-*` fija `CMAKE_<LANG>_FLAGS_RELEASE` con los flags que calcula el crate `cc` (runtime estático `/MT`) más `/O2 /Ob2 /DNDEBUG`, tanto sin generador explícito como con Ninja. La rama de Ninja es necesaria porque los proyectos con la política CMP0091 en OLD (oneDNN) heredarían `/MD` del valor por defecto de CMake mientras Rust enlaza con `/MT`, y el enlace fallaría con `LNK2038`. Así, los objetos C++ de Windows se compilan con los mismos flags de optimización y runtime que con Visual Studio.
 
 El mismo parche fija `CMAKE_INSTALL_LIBDIR=lib` salvo que el llamador lo defina: en distribuciones tipo RHEL de 64 bits (la imagen `manylinux_2_28`), `GNUInstallDirs` instala las librerías en `lib64`, y los build scripts que solo buscan en `<out>/lib` (`onednn-src`) no las encontrarían.

@@ -152,6 +152,8 @@ y el proyecto adhiere a [Versionado Semántico](https://semver.org/lang/es/).
 ### Añadido
 
 - `speech transcribe --word-timestamps` añade `words: [{word, start_sec, end_sec}]` al payload `--json` y al evento `result` del daemon; el motor Parakeet reconstruye las palabras desde los tokens SentencePiece y los frames del encoder. Las marcas permiten alinear texto y audio para subtítulos, resaltados, búsqueda o análisis; los motores sin alineación devuelven una lista vacía.
+- El workflow `build-all` incluye el job `test-macos`, que compila y prueba en macOS la suite del workspace sin features con `cargo nextest`, y `publish-release` lo exige: el código exclusivo de macOS deja de publicarse sin ninguna ejecución de pruebas.
+- `cargo xtask release-assets --dir <DIR>` verifica el directorio de artefactos contra el contrato de los trece assets; `--dir` y `--check` son excluyentes y uno es obligatorio.
 
 ### Cambios incompatibles
 
@@ -180,6 +182,8 @@ y el proyecto adhiere a [Versionado Semántico](https://semver.org/lang/es/).
 ### Cambiado
 
 - La validación E2E del README declara qué está validado y qué depende de feedback de usuarios.
+- La puerta de calidad de `cargo xtask cut` ejecuta `clippy` sin features y con `--features full`, y el corte informa al terminar del SO en el que ejecutó las pruebas.
+- `--check` de `release-assets` pasa a ser opcional: `publish-release` verifica los trece assets de `artifacts/` antes de `gh release create` y los del Release publicado después; si falla alguna, `publish-metadata` no actualiza el Cask.
 
 ### Documentación
 
@@ -187,6 +191,7 @@ y el proyecto adhiere a [Versionado Semántico](https://semver.org/lang/es/).
 - La documentación de `speech transcribe` describe el flag `--word-timestamps`, el campo `words` y su validación manual.
 - Ningún documento afirma ya que el Cask de Homebrew quita la cuarentena: no lo hace, y `SECURITY.md` y `docs/DISTRIBUTION.md` declaran los canales sin cubrir (descarga por navegador y Cask) mientras la firma siga diferida.
 - `NOTICE` declara `assets/audios/Voice Sampler.wav` como grabación propia del autor y se retira el logo del borrador, obsoleto.
+- `docs/CI.md`, `CONTRIBUTING.md` y `docs/RELEASING.md` asignan cada combinación de SO y features a un único entorno, declaran que las pruebas de Windows dependen de cortar en Windows y que las pruebas `unix` con `full` no las compila ningún entorno, y describen las dos verificaciones de assets como pasos de `publish-release`.
 - `voice clone --help`, `USAGE.md` y `docs/specs/VOICE_CLONING.md` enlazan al aviso de uso ético y responsable del README.
 - El informe de preparación para release pasa a `Resuelto` en los hallazgos corregidos.
 

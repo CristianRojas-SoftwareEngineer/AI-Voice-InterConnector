@@ -78,10 +78,9 @@ parameters:
     type: string
     default: "0.9.148"
     description: >
-      Versión de cargo-nextest con la que las tres suites Rust ejecutan sus
-      pruebas (Linux, Windows y macOS). Se instala desde el asset oficial del
-      release en $HOME/.cargo/bin y el paso aborta si `cargo-nextest
-      --version` no coincide: mismo runner en los tres SO, sin cargo install.
+      Versión de cargo-nextest con la que `test-macos` ejecuta la suite. Se
+      instala desde el asset oficial del release en $HOME/.cargo/bin y el paso
+      aborta si `cargo-nextest --version` no coincide: sin cargo install.
   llvm_cov_pin:
     type: string
     default: "0.9.2"
@@ -95,7 +94,7 @@ parameters:
     default: "2026.10.1"
     description: >
       Versión de la imagen windows-server-2022-gui de los jobs de Windows
-      (test-windows, test-bootstrap-windows y build-windows-x64). Fija el
+      (test-bootstrap-windows y build-windows-x64). Fija el
       compilador MSVC y su redist, del que salen las DLL de VC++ del paquete;
       subirla es un cambio deliberado de este pin.
 
@@ -180,7 +179,7 @@ commands:
             echo "Raíz de las cachés: $(tr '\n' ' ' < .cache-root)"
   cargo_restore_caches:
     description: Restaura caché de registry/git y de target/ (clave exacta, sin fallback)
-    # `variant` discrimina el feature set del target/ (test featureless, full con
+    # `variant` discrimina el feature set del target/ (test, el de test-macos sin features; full con
     # C++, shared instrumentado, xtask solo la herramienta de desarrollo): sin él, jobs de distinta variante colisionan en una
     # clave inmutable (first-write-wins) y se envenenan mutuamente. El registry
     # (cargo-v2-…) NO lleva variante: es independiente del feature set.
@@ -265,8 +264,8 @@ commands:
     description: Guarda target/ — la clave es inmutable, solo se escribe si aún no existe
     # `variant` debe coincidir con el pasado a cargo_restore_caches en el mismo job.
     # `os` debe coincidir también: target/ es OS-específico.
-    # Usado por test-shared-process (variant shared), validate-policy (variant xtask)
-    # y build-* (variant full). build-* combina sccache (Rust por contenido) + target
+    # Usado por test-shared-process (variant shared), test-macos (variant test),
+    # validate-policy (variant xtask) y build-* (variant full). build-* combina sccache (Rust por contenido) + target
     # (C++ OUT_DIR de ct2rs/oneDNN): el bump de VERSION en el crate raíz ya
     # invalida su propio fingerprint de cargo (mtime del checkout + `-C metadata`
     # derivado de la versión del paquete) sin necesidad de limpiarlo a mano, y
@@ -590,7 +589,7 @@ commands:
             echo "[STEP] Instalar Rust - FIN"
 
   # Instalación de Rust vía rustup en Windows, idempotente por caché de
-  # toolchain. Compartido por test-bootstrap-windows y build-windows-x64 (bloques idénticos).
+  # toolchain. Lo usa build-windows-x64.
   install_rust_windows:
     description: Instala Rust << pipeline.parameters.rust_pin >> vía rustup en Windows (idempotente por caché)
     steps:
@@ -628,7 +627,7 @@ commands:
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
             Write-Host "[STEP] Instalar Rust << pipeline.parameters.rust_pin >> vía rustup - FIN"
   # Instalación de Rust vía rustup en macOS, idempotente por caché de toolchain.
-  # Compartido por test-bootstrap-macos y build-darwin-arm64 (idénticos salvo el
+  # Compartido por test-macos y build-darwin-arm64 (idénticos salvo el
   # `no_output_timeout: 10m` explícito del build, igual al default de CircleCI,
   # que se omite aquí).
   install_rust_macos:
@@ -654,7 +653,7 @@ commands:
             rustc --version
             echo "[STEP] Instalar Rust << pipeline.parameters.rust_pin >> vía rustup - FIN"
   # Aprovisionamiento del FFmpeg fijado, compartido por los jobs de prueba Unix
-  # (test-bootstrap-linux, test-shared-process y test-bootstrap-macos). `cargo xtask ffmpeg` lee versión, URL y
+  # (test-shared-process y test-macos). `cargo xtask ffmpeg` lee versión, URL y
   # SHA-256 de packaging/pins.json —fuente única—, verifica el hash, extrae el
   # ejecutable y le pasa el humo de versión y de los seis codificadores de la
   # matriz de egresión. El pipeline no declara nada propio de FFmpeg: no puede
@@ -681,7 +680,7 @@ commands:
             printf '%s\n' "$ffmpeg_version" | head -1
             echo "[STEP] Aprovisionar FFmpeg - FIN"
   # Aprovisionamiento del FFmpeg fijado en Windows. No hay $BASH_ENV: el PATH
-  # publicado vale para este paso, y el paso de la suite de test-windows
+  # publicado vale para este paso, y el paso de compilación de build-windows-x64
   # recompone el suyo. `xtask` solo compila Rust puro (ningún crate con C), así
   # que basta anteponer `~\.cargo\bin` para que `cargo` resuelva el toolchain
   # MSVC que fija `rust_pin`: rustc localiza el `link.exe` del MSVC instalado sin
@@ -734,7 +733,7 @@ commands:
           when: on_success
   # Precarga de dependencias al registry (todos los SO): `shell: bash` existe en
   # los tres executors (nativo Linux/macOS, Git-bash en Windows) y `validate_pins`
-  # ya lo usa en Windows, así que un solo command cubre los 8 usos.
+  # ya lo usa en Windows, así que un solo command cubre todos los usos.
   cargo_fetch:
     description: Descarga todas las dependencias al registry (cargo fetch --locked)
     steps:
@@ -885,8 +884,9 @@ jobs:
   test-shared-process:
     # Job del modo `cargo test` (arnés de proceso compartido): todas las pruebas
     # de un binario como hilos del mismo proceso.
-    # Corre solo en Linux x86_64: no depende del SO, duplicarlo triplicaría coste
-    # sin señal nueva. Genera lcov.info y resumen por líneas. Sin gate de % por diseño — solo valida
+    # Corre solo en Linux x86_64 y sin features: cubre el código de Linux; macOS lo
+    # cubre test-macos y Windows el corte local. Genera lcov.info y resumen por
+    # líneas. Sin gate de % por diseño — solo valida
     # que la instrumentación no rompa la suite.
     # Es, a propósito, la única ejecución del CI con el arnés de `cargo test`
     # frente a la puerta local de pruebas, que usa `nextest` y fija los recursos.
@@ -969,6 +969,80 @@ jobs:
           os: linux
           variant: shared
           extra: "-llvm-cov-<< pipeline.parameters.llvm_cov_pin >>"
+
+  # ──────────────────────────────────────────────────────────────
+  # Gate Rust en macOS — suite del workspace sin features
+  # ──────────────────────────────────────────────────────────────
+  test-macos:
+    # Único job que compila y prueba en macOS el código exclusivo de ese SO
+    # (cuarentena, CoreAudio, rutas POSIX): `build-darwin-arm64` solo compila el
+    # binario release y el resto del CI prueba en Linux. Corre sin features, como
+    # espejo de `test-shared-process`, para no arrastrar la compilación C++ de
+    # `full`; el código con `full` lo prueba el corte local. Corre solo en tags v*,
+    # en paralelo con los builds, y es requisito de publish-release.
+    # Usa `nextest` (proceso por prueba), como la puerta local del corte.
+    macos:
+      xcode: "26.4.0"
+    resource_class: m4pro.medium
+    environment:
+      # Sin estado incremental: sccache no lo cachea y no debe viajar en la caché de target/.
+      CARGO_INCREMENTAL: "0"
+    steps:
+      - checkout
+      - cache_root
+      - toolchain_restore_cache:
+          os: macos
+      - install_rust_macos
+      - toolchain_save_cache:
+          os: macos
+      - cargo_restore_caches:
+          os: macos
+          variant: test
+      - cargo_fetch
+      - cargo_save_registry
+      - sccache_restore_cache:
+          os: macos
+          variant: test
+      - sccache_setup_unix
+      - validate_pins
+      - validate_features
+      - ffmpeg_restore_cache:
+          triple: aarch64-apple-darwin
+      - provision_ffmpeg_unix
+      - ffmpeg_save_cache:
+          triple: aarch64-apple-darwin
+      - run:
+          name: Instalar cargo-nextest (pineado << pipeline.parameters.nextest_pin >>)
+          command: |
+            echo "[STEP] Instalar cargo-nextest (pineado << pipeline.parameters.nextest_pin >>) - INICIO"
+            set -euo pipefail
+            pin="<< pipeline.parameters.nextest_pin >>"
+            curl -LsSf "https://github.com/nextest-rs/nextest/releases/download/cargo-nextest-${pin}/cargo-nextest-${pin}-universal-apple-darwin.tar.gz" -o /tmp/nextest.tar.gz
+            mkdir -p "$HOME/.cargo/bin" && tar zxf /tmp/nextest.tar.gz -C "$HOME/.cargo/bin"
+            got="$("$HOME/.cargo/bin/cargo-nextest" --version | head -1 | awk '{print $2}')"
+            if [ "$got" != "$pin" ]; then echo "nextest: $got != $pin" >&2; exit 1; fi
+            echo "[STEP] Instalar cargo-nextest (pineado << pipeline.parameters.nextest_pin >>) - FIN"
+      # `--no-fail-fast`: una corrida roja reporta los fallos de todos los
+      # binarios, no solo el primero.
+      - run:
+          name: Ejecutar suite con nextest
+          command: |
+            echo "[STEP] Ejecutar suite con nextest - INICIO"
+            set -euo pipefail
+            export PATH="$HOME/.cargo/bin:$PATH"
+            cargo nextest run --workspace --locked --no-fail-fast
+            echo "[STEP] Ejecutar suite con nextest - FIN"
+      - run:
+          name: Estadísticas de sccache (hit-rate)
+          command: |
+            export PATH="$HOME/.cargo/bin:$PATH"
+            sccache --show-stats
+      - sccache_save_cache:
+          os: macos
+          variant: test
+      - cargo_save_target:
+          os: macos
+          variant: test
 
   # ──────────────────────────────────────────────────────────────
   # ──────────────────────────────────────────────────────────────
@@ -1820,6 +1894,13 @@ jobs:
             ls -lh ai-voice-interconnector-* ffmpeg-* install.sh install.ps1 SHA256SUMS.txt
             echo "[STEP] Generar SHA256SUMS.txt - FIN"
       - run:
+          name: Verificar los 13 assets antes de publicar
+          command: |
+            echo "[STEP] Verificar los 13 assets antes de publicar - INICIO"
+            set -euo pipefail
+            cargo --quiet xtask release-assets --dir artifacts --version "${CIRCLE_TAG#v}"
+            echo "[STEP] Verificar los 13 assets antes de publicar - FIN"
+      - run:
           name: Extraer notas de release desde CHANGELOG
           command: |
             echo "[STEP] Extraer notas de release desde CHANGELOG - INICIO"
@@ -1854,6 +1935,14 @@ jobs:
               --title "$CIRCLE_TAG" \
               --notes-file notes.md
             echo "[STEP] Publicar GitHub Release - FIN"
+      - run:
+          name: Verificar los 13 assets del Release publicado
+          command: |
+            echo "[STEP] Verificar los 13 assets del Release publicado - INICIO"
+            set -euo pipefail
+            gh release view "$CIRCLE_TAG" --json tagName,assets > release-assets.json
+            cargo --quiet xtask release-assets --check release-assets.json --version "${CIRCLE_TAG#v}"
+            echo "[STEP] Verificar los 13 assets del Release publicado - FIN"
 
   publish-metadata:
     # Actualiza el Cask de Homebrew tras cada Release (solo macOS). Requiere
@@ -1981,6 +2070,12 @@ workflows:
               only: /^v.*/
             branches:
               ignore: /.*/
+      - test-macos:
+          filters:
+            tags:
+              only: /^v.*/
+            branches:
+              ignore: /.*/
       - test-bootstrap-linux:
           filters:
             tags:
@@ -2091,6 +2186,7 @@ workflows:
           # fallido no impide compilar, pero sí publicar.
           requires:
             - test-shared-process
+            - test-macos
             - test-bootstrap-linux
             - test-bootstrap-windows
             - test-bootstrap-macos
@@ -2104,6 +2200,9 @@ workflows:
             - verify-portability-arm64-alma8
             - verify-portability-arm64-debian
       - publish-metadata:
+          # Depende de las dos verificaciones de los 13 assets (antes y después de
+          # publicar) a través de `publish-release`: si alguna falla, el Cask no se
+          # actualiza hacia un Release defectuoso.
           context:
             - github-release
             - homebrew-tap
