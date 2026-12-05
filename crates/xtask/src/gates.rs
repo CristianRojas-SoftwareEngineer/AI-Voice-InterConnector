@@ -4,8 +4,9 @@
 // Copyright (c) 2026 Cristián Rojas Arredondo.
 // SPDX-License-Identifier: MPL-2.0
 
-//! Puertas locales del corte y de la publicación: licencias, calidad de código y
-//! suite con recursos fijados. El conjunto vive aquí, y no en la raíz del crate,
+//! Puertas locales del corte y de la publicación: disponibilidad de las descargas
+//! externas, licencias, calidad de código y suite con recursos fijados. El
+//! conjunto vive aquí, y no en la raíz del crate,
 //! porque es el único sitio que ejecuta la suite completa: aislar el arnés en un
 //! módulo deja el cambio de runner en un diff de una línea y hace verificable la
 //! huella de cualquier medición que dependa de este archivo.
@@ -16,14 +17,45 @@ use std::path::PathBuf;
 use crate::{diff_licenses_doc, doctor, package, render_licenses_regions, LICENSES_DOC};
 
 /// Ejecuta el conjunto interno de puertas una vez cada una y en este orden:
-/// licencias, calidad de código y pruebas con recursos. Es el único camino que
-/// ejecuta las tres, y lo consumen el corte, la etapa de corte de la publicación
-/// y el recorte de un tag publicado.
+/// disponibilidad de las descargas externas, licencias, calidad de código y
+/// pruebas con recursos. Es el único camino que ejecuta las cuatro, y lo
+/// consumen el corte, la etapa de corte de la publicación y el recorte de un tag
+/// publicado. La primera es la más barata y la que más sentido tiene antes de
+/// etiquetar: un origen retirado se descubre aquí y no en la CI del tag.
 pub(crate) fn run_gate_set() -> Result<()> {
+    check_download_sources_gate()?;
     check_licenses_gate()?;
     check_code_quality_gate()?;
     check_resource_tests_gate()?;
     Ok(())
+}
+
+/// Gate de disponibilidad: comprueba con una petición `HEAD` cada descarga externa
+/// que consume el empaquetado o que promete la oferta de fuentes
+/// (`package::external_download_urls`). Es de solo lectura sobre orígenes públicos.
+pub(crate) fn check_download_sources_gate() -> Result<()> {
+    let pins = doctor::load_pins(&std::env::current_dir()?)?;
+    let urls = package::external_download_urls(&pins)?;
+    check_download_sources(&urls, &package::probe_https)
+}
+
+/// Recorre todas las `urls` con `probe` y falla con la lista completa de las que
+/// no responden, no solo con la primera: quien corta ve de una vez qué orígenes
+/// hay que sustituir. Separada de la E/S para probarla sin red.
+fn check_download_sources(urls: &[String], probe: &dyn Fn(&str) -> Result<()>) -> Result<()> {
+    let failures: Vec<String> = urls
+        .iter()
+        .filter_map(|url| probe(url).err().map(|e| format!("- {url}: {e:#}")))
+        .collect();
+    if failures.is_empty() {
+        return Ok(());
+    }
+    anyhow::bail!(
+        "{} de {} descargas externas no están disponibles y no se ha modificado nada: sustituye el origen o corrige el pin antes de cortar\n{}",
+        failures.len(),
+        urls.len(),
+        failures.join("\n")
+    )
 }
 
 /// Gate de licencias: falla con el diff si las regiones de inventario o de avisos de
@@ -216,6 +248,42 @@ pub(crate) fn resource_gate_command(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// La puerta de disponibilidad nombra todas las descargas que no responden y
+    /// no se detiene en la primera.
+    #[test]
+    fn download_sources_gate_lists_every_unavailable_url() {
+        let urls: Vec<String> = [
+            "https://a.example/x",
+            "https://b.example/y",
+            "https://c.example/z",
+        ]
+        .iter()
+        .map(|url| url.to_string())
+        .collect();
+        let probe = |url: &str| -> Result<()> {
+            if url.contains("b.example") || url.contains("c.example") {
+                anyhow::bail!("HTTP 404");
+            }
+            Ok(())
+        };
+
+        let error = check_download_sources(&urls, &probe)
+            .unwrap_err()
+            .to_string();
+
+        assert!(error.starts_with("2 de 3 descargas externas no están disponibles"));
+        assert!(error.contains("- https://b.example/y: HTTP 404"), "{error}");
+        assert!(error.contains("- https://c.example/z: HTTP 404"), "{error}");
+        assert!(!error.contains("a.example"), "{error}");
+    }
+
+    /// Con todas las descargas disponibles la puerta pasa.
+    #[test]
+    fn download_sources_gate_passes_when_all_respond() {
+        let urls = vec!["https://a.example/x".to_string()];
+        assert!(check_download_sources(&urls, &|_| Ok(())).is_ok());
+    }
 
     /// La puerta de calidad lintea con `clippy` sin features y con `full`, ambas
     /// con `--locked` y avisos como error.

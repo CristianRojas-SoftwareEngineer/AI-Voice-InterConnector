@@ -7791,12 +7791,63 @@ mod tts {
             .find("  [1/3] ✓ Daemon detenido  ")
             .unwrap_or_else(|| panic!("falta la etapa de parada: {stderr}"));
         let warning = stderr
-            .find("⚠ El daemon que estaba en marcha no respondía bien")
+            .find("⚠ Quedaban restos del daemon")
             .unwrap_or_else(|| panic!("falta el aviso de degradado: {stderr}"));
         assert!(stop < warning, "el aviso va bajo la parada: {stderr}");
         assert!(
             stderr.contains("\n  [2/3] ✗ Iniciando el daemon…  "),
             "{stderr}"
+        );
+    }
+
+    /// Un `daemon.pid` ilegible sin nada vivo que lo respalde no bloquea
+    /// `daemon start`: lo para bajo la etapa `stopping`, avisa con el motivo,
+    /// borra el fichero y sigue con el arranque; el puerto ocupado lo hace fallar
+    /// después con `port_in_use`, sin cargar modelos.
+    #[test]
+    fn daemon_start_retires_an_invalid_pidfile() {
+        let mut inst = IsolatedInstance::new("start_retires_invalid_pidfile");
+        seed_pinned_models(&inst.cache_dir(), &["qwen3-tts-0.6b-base"]);
+        std::fs::write(inst.dir.join("daemon.pid"), "{ no es json")
+            .expect("sembrar un daemon.pid ilegible");
+        let _holder = occupy_instance_port(&mut inst);
+        let envs = owned_contract_envs(&inst);
+        let envs: Vec<(&str, &str)> = envs.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
+
+        let (code, _stdout, stderr) = run_capture(&["daemon", "start"], &envs);
+
+        assert_eq!(code, 6, "{stderr}");
+        let stop = stderr
+            .find("  [1/3] ✓ Daemon detenido  ")
+            .unwrap_or_else(|| panic!("falta la etapa de parada: {stderr}"));
+        let warning = stderr
+            .find("⚠ Quedaban restos del daemon (daemon.pid no es válido y no hay un daemon que lo respalde)")
+            .unwrap_or_else(|| panic!("falta el aviso del pidfile inválido: {stderr}"));
+        assert!(stop < warning, "el aviso va bajo la parada: {stderr}");
+        assert!(
+            !inst.dir.join("daemon.pid").exists(),
+            "la parada retira el pidfile inválido"
+        );
+    }
+
+    /// `daemon status` con un `daemon.pid` ilegible y nada vivo informa
+    /// `stopped` con `degraded: invalid_pidfile`, sin retirar el fichero: ese
+    /// resto lo reclama `daemon start`.
+    #[test]
+    fn daemon_status_reports_an_invalid_pidfile() {
+        let inst = IsolatedInstance::new("status_invalid_pidfile");
+        std::fs::write(inst.dir.join("daemon.pid"), "{ no es json")
+            .expect("sembrar un daemon.pid ilegible");
+
+        let (code, actual) = run_json_env(&["--json", "daemon", "status"], &inst.contract_args());
+
+        assert_eq!(code, 0, "{actual}");
+        assert_eq!(actual["daemon"], "stopped", "{actual}");
+        assert_eq!(actual["degraded"], "invalid_pidfile", "{actual}");
+        assert!(actual.get("pid").is_none(), "{actual}");
+        assert!(
+            inst.dir.join("daemon.pid").exists(),
+            "`status` informa y no retira nada"
         );
     }
 

@@ -3,7 +3,9 @@
 `ai-voice-interconnector` publica sus releases de forma **automática**. Al pushear un
 tag `v*`, CircleCI ejecuta el pipeline `build-all`:
 
-1. Corre las puertas: tests, cobertura, instaladores, licencias y CHANGELOG.
+1. Corre las puertas: tests, cobertura, instaladores y la política del commit
+   etiquetado (comentarios, cabeceras de licencia y CHANGELOG). El inventario de
+   licencias y la oferta de fuentes los valida el corte local, antes del tag.
 2. Compila los 4 artefactos nativos.
 3. Publica el GitHub Release directamente sobre el tag, sin borrador, con los
    artefactos y `SHA256SUMS.txt`.
@@ -223,11 +225,17 @@ vez y ningún `<!-- TODO: curar -->`); y la coherencia de los cinco portadores d
 versión. Solo si todo es válido ejecuta las puertas, una vez cada una y en este
 orden:
 
-1. `cargo xtask licenses --check` (inventario y avisos de
+1. La disponibilidad de las descargas externas: una petición `HEAD` a cada una
+   de las que consume el empaquetado o promete la oferta de fuentes (los
+   binarios de FFmpeg de los cuatro targets y sus fuentes, el paquete de ONNX
+   Runtime y el motor de los cuatro targets con su archivo de fuentes). Si un
+   proveedor retiró un build, el corte falla aquí, con la lista de las que no
+   responden, antes de escribir nada y no con el tag ya empujado.
+2. `cargo xtask licenses --check` (inventario y avisos de
    `THIRD-PARTY-LICENSES.md` en sincronía con las dependencias distribuidas).
-2. `cargo fmt --all --check` y `cargo clippy --all-targets -- -D warnings`, sin
+3. `cargo fmt --all --check` y `cargo clippy --all-targets -- -D warnings`, sin
    features y con `--features full`.
-3. La puerta más lenta, en dos fases. Primero las pruebas ordinarias con
+4. La puerta más lenta, en dos fases. Primero las pruebas ordinarias con
    `cargo nextest run --workspace --features full`, en paralelo y sin variables
    de recursos. Después solo las que requieren recursos, con
    `cargo test --workspace --features full -- --ignored --test-threads 1`: en

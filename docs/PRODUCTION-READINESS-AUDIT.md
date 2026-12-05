@@ -22,7 +22,7 @@ Alcance y límites: la investigación fue de solo lectura, sin ejecutar `cargo`,
 | S2-05 | `self update` descarga el bundle con un plazo total de 30 s | S2 — Medio | P1 | Actualización | No | Resuelto |
 | S2-06a | Los fallos de descarga se clasifican por descarte y salen como `network_error` | S2 — Medio | P1 | `setup`, `self` | No | Resuelto |
 | S2-06b | No se comprueba el espacio libre antes de descargar | S2 — Medio | P2 | `setup`, `self` | Sí | Pendiente |
-| S2-06c | El contrato no distingue «sin espacio» de «sin permisos» | S2 — Medio | P2 | `setup`, `self` | Sí | Pendiente |
+| S2-06c | El contrato no distingue «sin espacio» de «sin permisos» | S2 — Medio | P2 | `setup`, `self` | Sí | Resuelto |
 | S2-07 | La integridad de los modelos se reduce a «tamaño mayor que 0» | S2 — Medio | P2 | Modelos | Sí | Pendiente |
 | S2-08 | `setup --force-update` purga los modelos antes de descargar | S2 — Medio | P2 | `setup` | Sí | Resuelto |
 | S2-09 | El daemon no valida `Host` ni `Origin` | S2 — Medio | P2 | Daemon | Sí | Resuelto |
@@ -32,22 +32,22 @@ Alcance y límites: la investigación fue de solo lectura, sin ejecutar `cargo`,
 | S1-02 | `CHANGELOG.md` sin sección `## [No publicado]` | S1 — Bajo | P2 | Gobernanza | No | Resuelto |
 | S1-03 | `setup --force-update` toma el lock compartido con el daemon activo | S1 — Bajo | P3 | `setup` | No | Resuelto |
 | S1-04a | La sonda del daemon acepta cualquier respuesta 2xx | S1 — Bajo | P3 | Daemon | No | Resuelto |
-| S1-04b | Un pidfile ilegible aborta el arranque del daemon | S1 — Bajo | P3 | Daemon | Sí | Pendiente |
-| S1-04c | El daemon no recicla los modelos cargados | S1 — Bajo | P3 | Daemon | Sí | Pendiente |
+| S1-04b | Un pidfile ilegible aborta el arranque del daemon | S1 — Bajo | P3 | Daemon | Sí | Resuelto |
+| S1-04c | El daemon no recicla los modelos cargados | S1 — Bajo | P3 | Daemon | Sí | Resuelto |
 | S1-04d | La espera de síntesis del daemon no tiene tope | S1 — Bajo | P3 | Daemon | Sí | Pendiente |
 | S1-05 | `speech`: el guardado de una locución no es atómico | S1 — Bajo | P3 | `speech` | No | Resuelto |
 | S1-06 | La descarga de modelos no se reanuda (función no implementada) | S1 — Bajo | P3 | `setup` | Sí | Pendiente |
 | S1-07 | `install.sh` culpa a glibc cuando `/tmp` está montado `noexec` | S1 — Bajo | P3 | Instalación, Linux | No | Resuelto |
-| S1-08 | El mínimo de Windows 10 1903 nunca se ejecuta en CI | S1 — Bajo | P3 | CI, Windows | Sí | Pendiente |
+| S1-08 | El mínimo de Windows 10 1903 nunca se ejecuta en CI | S1 — Bajo | P3 | CI, Windows | Sí | Resuelto |
 | S1-09 | El empaquetado compila sin `--locked` | S1 — Bajo | P3 | Build | No | Resuelto |
-| S1-10 | El FFmpeg de macOS viene de una URL de tercero no inmutable | S1 — Bajo | P3 | Cadena de suministro | Sí | Pendiente |
-| S1-11 | `licenses --check` y `source-offer --check` no corren en CI | S1 — Bajo | P3 | Cumplimiento | Sí | Pendiente |
+| S1-10 | El FFmpeg de macOS viene de una URL de tercero no inmutable | S1 — Bajo | P3 | Cadena de suministro | Sí | Resuelto |
+| S1-11 | `licenses --check` y `source-offer --check` no corren en CI | S1 — Bajo | P3 | Cumplimiento | Sí | Resuelto |
 | S1-12 | La oferta de fuentes GPL de FFmpeg en Windows y macOS es débil | S1 — Bajo | P2 | Licencias | Sí | Pendiente |
 | S1-13 | `Voice Sampler.wav` sin procedencia ni licencia documentadas | S1 — Bajo | P3 | Licencias | Sí | Resuelto |
 | S1-14 | El aviso de uso responsable de la clonación solo está en el README | S1 — Bajo | P3 | Documentación | Sí | Resuelto |
 | S1-15 | El README no declara que Linux y macOS no están validados de extremo a extremo | S1 — Bajo | P3 | Documentación | No | Resuelto |
 | S1-16 | Cuatro lecturas del directorio de usuario y `AVI_INSTALL_DIR` sin recordar | S1 — Bajo | P3 | Instalación | Sí | Pendiente |
-| S0-01 | Sin canal de soporte distinto de los issues | S0 — Informativo | P3 | Gobernanza | Sí | Pendiente |
+| S0-01 | Sin canal de soporte distinto de los issues | S0 — Informativo | P3 | Gobernanza | Sí | Resuelto |
 | S0-02 | `init_console` y `enable_vt` cambian el estado de la consola de Windows sin restaurarlo | S0 — Informativo | P3 | Windows | Sí | Pendiente |
 
 ## Veredicto por dimensión
@@ -75,7 +75,7 @@ Alcance y límites: la investigación fue de solo lectura, sin ejecutar `cargo`,
 - Dos barreras impiden dos daemons a la vez: el `bind` del puerto (`lib.rs:2882`), que solo actúa con el mismo puerto, y `register_daemon` → `ensure_no_live_peer`, que rechaza el arranque si `daemon.pid` registra a otro daemon vivo (`lib.rs:2947-2953`; `crates/avi-daemon/src/registry.rs:56-109`). El bloqueo de ciclo de vida es compartido entre comandos de uso y no excluye a un segundo daemon: protege frente a `install`, `update`, `uninstall` y `cleanup`.
 - La síntesis se serializa con `synthesis_lock` (`lib.rs:80`, `:524`) y se cancela de forma cooperativa al desconectarse el cliente (`CancelOnDrop`, `:415-421`, `:559`); el hilo de trabajo termina por su cuenta (`:474-476`).
 - Los comandos de uso toman el lock compartido y `cleanup`, `uninstall`, `install`, `self update`, `doctor --repair` y `setup --force-update` el exclusivo (`src/main.rs:1549-1560`, `:1725-1735`, `crates/avi-lifecycle/src/cleanup.rs:767`, `crates/avi-lifecycle/src/setup.rs:514`). No toman lock `daemon status`, `daemon stop`, `doctor` sin `--repair`, `version`, `devices` ni los `--dry-run`.
-- Abiertos: S1-04b, S1-04c, S1-04d.
+- Abiertos: S1-04d.
 
 **4. Modelos y estado en disco.** [LISTO]:
 - Los cinco modelos se fijan por revisión de 40 caracteres hexadecimales (`crates/avi-shared/src/paths.rs:240-293`); el código propio no valida su longitud, la valida el `hf-hub` vendorizado (`vendor/hf-hub-1.0.0/src/cache/storage.rs:114`).
@@ -93,7 +93,7 @@ Alcance y límites: la investigación fue de solo lectura, sin ejecutar `cargo`,
 - Se respeta `XDG_CACHE_HOME` para la caché (`crates/avi-shared/src/paths.rs:68-75`, `:479-490`) y `XDG_DATA_HOME` para los datos en Linux, a través de `directories` (`:113-129`). El directorio de programa y el del enlace quedan fijos en `~/.local/opt` y `~/.local/bin` (`:155`, `:192`).
 - El mínimo real de glibc es **2.28, no 2.35**: se compila en `manylinux_2_28` (`.circleci/config.yml:1357-1362`, `:1460-1463`) y `cargo xtask package` audita todos los ELF contra los techos `GLIBC_2.28` y `GLIBCXX_3.4.21` (`crates/xtask/src/deps.rs:255-317`, `crates/xtask/src/package.rs:1661`, `packaging/bundle-manifest.json:49`, `:69`); las familias `CXXABI_` y `GCC_` no tienen techo. `docs/audit/production-readiness.md:48` todavía dice «glibc ≥ 2.35».
 - Apple Silicon se detecta con `sysctl -n hw.optional.arm64` y Intel se rechaza (`packaging/bootstrap/install.sh:140-146`); si `sysctl` falla, cae al mensaje de «Mac Intel no soportado» (`:141`), un diagnóstico erróneo.
-- Abiertos: S1-08, S1-16.
+- Abiertos: S1-16.
 
 **6. UX de instalación y desinstalación de extremo a extremo.** [LISTO] parcial:
 - El instalador comprueba el checksum por nombre exacto (`install.sh:185-198`, `install.ps1:259-265`); es integridad, no autenticidad, porque `SHA256SUMS.txt` viene del mismo Release (`install.sh:182`).
@@ -107,14 +107,14 @@ Alcance y límites: la investigación fue de solo lectura, sin ejecutar `cargo`,
 - `crates/xtask/src/cut.rs:882-932` cubre la recuperación ante escritura parcial (`cut_recovers_after_partial_write`, `cut_recovery_preserves_external_edits` y `cut_recovery_restores_when_everything_is_original`).
 - El contrato de 13 assets lo verifican pruebas unitarias y `publish-release`, que lo comprueba sobre `artifacts/` antes de publicar y sobre el Release publicado después.
 - El código exclusivo de macOS lo compila y prueba `test-macos`, y `clippy` con `--features full` lo ejecuta el corte.
-- Abiertos: S1-08.
+- Abiertos: ninguno.
 
 **8. Documentación como producto.** [LISTO] parcial:
 - No hay enlaces relativos rotos en README, USAGE, CONTRIBUTING, SECURITY, `docs/*.md` ni `docs/CLI/**` (solo se comprobaron los enlaces relativos, no anclas ni URLs).
 - Los flags de `self` coinciden con `clap` (`docs/CLI/commands/SELF.md:17-19`, `src/main.rs:1043-1090`); de `cleanup` (`docs/CLI/commands/CLEANUP.md:18-21`) solo se compararon `--all` y `--dry-run` (`src/main.rs:1009-1021`).
 - `docs/GOAL.md` declara sus criterios pendientes con honestidad.
 - Existen plantillas de issue, `SECURITY.md` y `CONTRIBUTING.md`.
-- Abiertos: S0-01. Contraste exhaustivo con `clap` pendiente.
+- Abiertos: ninguno. Contraste exhaustivo con `clap` pendiente.
 
 **9. Licencias y cumplimiento.** [LISTO] con reservas:
 - `LICENSE` (MPL-2.0) y `NOTICE` son coherentes.
@@ -122,7 +122,7 @@ Alcance y límites: la investigación fue de solo lectura, sin ejecutar `cargo`,
 - Los avisos de ONNX Runtime se verifican contra `packaging/notices/` (`package.rs:583-668`).
 - Las fuentes GPL de FFmpeg se descargan con SHA-256 y se publican como assets (`package.rs:308-348`; `.circleci/config.yml:1808` para la descarga verificada y `:1852-1853` para la publicación; `SOURCE-OFFER.md:27-52`). La cobertura por plataforma es S1-12.
 - El aviso de uso responsable existe (`README.md:31-40`).
-- Abiertos: S1-11, S1-12.
+- Abiertos: S1-12.
 
 **10. Cadena de suministro y CI.** [LISTO] en lo central:
 - `Cargo.lock` está versionado y `cargo fetch --locked` (`.circleci/config.yml:738-748`) falla si el lockfile está desactualizado; la compilación posterior no repite `--locked` (`crates/xtask/src/package.rs:1285-1298`, S1-09).
@@ -131,7 +131,7 @@ Alcance y límites: la investigación fue de solo lectura, sin ejecutar `cargo`,
 - SHA-256 verificado para ONNX Runtime, FFmpeg, qwen-tts-engine y las fuentes de FFmpeg (`package.rs:448-458`, `:834`, `:1086`, `:1132`, `:348`); un bundle en caché con marcador igual al pin se reutiliza sin volver a hashearse (`:501`, `:859`, `:878`).
 - Humo post-build por plataforma (`config.yml:850-879`, `:1309-1338`) y portabilidad en glibc 2.28 solo en Linux (`:1680-1754`); los humos de sandbox usan `--no-setup --no-modify-path`, así que no ejercitan modelos ni síntesis.
 - `publish-release` exige los 14 jobs previos, incluido `test-macos`.
-- Abiertos: S2-10, S1-10, S1-11.
+- Abiertos: S2-10.
 
 ## Hallazgos por severidad
 
@@ -265,12 +265,10 @@ Alcance y límites: la investigación fue de solo lectura, sin ejecutar `cargo`,
 - **Confianza**: Alta
 - **Causa**: el contrato solo documenta `io_error` (código 1) para los fallos de E/S, sin separar el disco lleno de los permisos.
 - **Impacto**: un integrador no puede decidir por el código de salida si el remedio es liberar espacio o cambiar permisos.
-- **Corrección(es) propuesta(s)**:
-  - A (Recomendada): reutilizar `io_error` (código 1). Pros: ya está documentado y no cambia el contrato. Contras: no distingue disco lleno de permisos.
-  - B: un reason nuevo (por ejemplo `insufficient_space`) con el código 1. Pros: distingue la causa. Contras: amplía el contrato y exige entrada en `REASON_CODES` y `REASON_SOLUTIONS`.
-  - C: un reason y un código nuevos. Pros: el integrador distingue la causa por el código. Contras: exige una variante de `ExitCode` (hoy el último es el 24), las tablas de reasons y `docs/CLI/CONTRACT.md`.
+- **Corrección aplicada**: alternativa A, conservar `io_error` (código 1), sin reason ni código nuevos. `docs/CLI/CONTRACT.md` declara ahora que `io_error` cubre el disco lleno y la falta de permisos, con la causa del sistema operativo en el mensaje. No hay cambio de código: S2-06a ya mapea el fallo del disco local a `io_error` (`local_io_failure_maps_to_io_error`, `crates/avi-lifecycle/src/setup.rs`; `crates/avi-store/src/lib.rs:1915`).
+- **Decisión descartada**: un reason propio (B o C) quedaría parcial. El error de disco de xet llega como un `XetError` que conserva solo el texto del error de fondo (`crates/avi-store/src/lib.rs:1165-1171`), así que distinguir «lleno» de «sin permisos» exigiría comparar cadenas dependientes del sistema operativo y de su idioma, y las descargas por xet y las que no lo son se clasificarían distinto. Un reason propio solo tiene sentido con una comprobación de espacio previa a la descarga (S2-06b), que sí conoce la causa.
 - **Comprobaciones**: instancias hermanas: ninguna. Esta decisión fija el mapeo de S2-06a.
-- **Decisión requerida**: Sí — elegir entre A, B y C.
+- **Decisión requerida**: No — resuelta con la alternativa A, sin reason nuevo.
 - **Prioridad**: P2
 
 #### S2-07 — La integridad de los modelos se reduce a «tamaño mayor que 0»
@@ -310,13 +308,10 @@ Alcance y límites: la investigación fue de solo lectura, sin ejecutar `cargo`,
 - **Confianza**: Media. Que no hay validación es un hecho; la explotación desde un navegador depende de políticas del navegador (por ejemplo, restricciones sobre redes privadas) que no se probaron.
 - **Causa**: el router no tiene ninguna capa que valide `Host` u `Origin`, porque el endpoint asume que loopback equivale a confianza. `SECURITY.md:49-58` solo analiza a otros procesos locales y no a páginas web ni a DNS rebinding.
 - **Impacto**: `POST /shutdown` no tiene cuerpo ni extractor, así que una página web podría enviarlo como petición simple y apagar el daemon y el residente, con efecto de denegación de servicio sobre la narración. Las demás rutas usan `Json<Value>`, que exige `Content-Type: application/json` y, por tanto, preflight que sin cabeceras CORS el navegador bloquea (comportamiento de `axum`, no ejecutado aquí). Un ataque de DNS rebinding, sin validación de `Host`, dejaría la página en el mismo origen y podría llegar a las demás rutas, incluidas la síntesis y `/voices/clone` (hipótesis).
-- **Corrección(es) propuesta(s)**: decisión sobre el mecanismo:
-  - A (Recomendada): un middleware común en `build_router_with_state` que rechace las peticiones cuyo `Host` no sea `127.0.0.1:<puerto>` o `localhost:<puerto>` y las que traigan `Origin`, con un caso definido para un `Host` ausente (las pruebas de `crates/avi-daemon/tests` usan `oneshot` sin `Host` y habría que añadirlo). Pros: cierra DNS rebinding y las peticiones simples de navegador sin cambiar el protocolo ni `DAEMON_SCHEMA_VERSION`. Contras: no protege frente a otros procesos locales.
-  - B: un token en `daemon.pid`. Pros: protege también frente a otros procesos del mismo usuario. Contras: cambia el protocolo, obliga a subir `DAEMON_SCHEMA_VERSION` (`"8"`, `crates/avi-core/src/json_emitter.rs:34`), todos los clientes deben leerlo y revierte la decisión por escrito de `SECURITY.md:56-58`.
-  - C: ambos. Pros: cubre más. Contras: acumula los costes de B.
-  - En cualquier caso, actualizar `SECURITY.md`.
-- **Comprobaciones**: instancias hermanas: el motor residente de TTS escucha en un puerto efímero sin autenticación (`crates/avi-tts/src/lib.rs`); es un binario externo y no se corrige en este repositorio. Los clientes del propio proyecto afectados por un filtro de `Host` o un token son `daemon_stop` y el cliente `reqwest` de `src/main.rs`. Decisión oculta: A, B o C.
-- **Decisión requerida**: Sí — elegir entre A, B y C.
+- **Corrección aplicada** (commit `8db702fb`): alternativa A. `reject_foreign_origin` (`crates/avi-daemon/src/lib.rs:2627`) es una capa común delante de todas las rutas que responde `403` con `reason` `request_origin_rejected` (código 1) a toda petición sin cabecera `Host`, con un `Host` que no es `127.0.0.1`, `localhost` ni `[::1]` (con cualquier puerto: el router no conoce el suyo, y lo que cierra el DNS rebinding es que el nombre de un sitio ajeno no pase) o con cabecera `Origin`. Va dentro del sello `x-schema-version`, así que sus rechazos también llevan la cabecera. Sin cambio de protocolo ni de `DAEMON_SCHEMA_VERSION`. Pruebas: `loopback_hosts_are_recognised`, `foreign_host_is_rejected_with_403`, `request_with_origin_is_rejected`, `request_without_host_is_rejected`, `loopback_hosts_reach_the_handlers` y `shutdown_from_a_foreign_origin_does_not_stop_the_daemon` (`crates/avi-daemon/src/lib.rs:4445-4529`). `SECURITY.md` documenta la defensa y `docs/CLI/CONTRACT.md` y `docs/CLI/commands/DAEMON.md` el reason; la fila del código 1 del contrato lo lista.
+- **Decisión descartada**: un token en `daemon.pid` (B y C) cambiaría el protocolo y revertiría la decisión por escrito de `SECURITY.md`; la defensa frente a otros procesos locales sigue sin cubrirse y está aceptada en el modelo de amenaza.
+- **Comprobaciones**: instancias hermanas: el motor residente de TTS escucha en un puerto efímero sin autenticación (`crates/avi-tts/src/lib.rs`); es un binario externo y no se corrige en este repositorio. Los clientes del propio proyecto, `daemon_stop` y el cliente `reqwest` de `src/main.rs`, envían `Host` de loopback y nunca `Origin`.
+- **Decisión requerida**: No — resuelta con la alternativa A.
 - **Prioridad**: P2
 
 #### S2-10 — Herramientas de CI descargadas sin hash
@@ -412,9 +407,10 @@ Alcance y límites: la investigación fue de solo lectura, sin ejecutar `cargo`,
 - **Confianza**: Media
 - **Causa**: `observe` no tiene un estado para un pidfile descartado y lo ve como `Stopped`, así que `daemon start` no ejecuta la parada que ya sabe avisar, verificar y limpiar.
 - **Impacto**: un `daemon.pid` ilegible con el daemon muerto (por ejemplo, de un esquema antiguo) hace fallar `daemon start` hasta que el usuario lo borra a mano.
-- **Corrección(es) propuesta(s)**: clasificar el pidfile descartado como un estado degradado explícito que entre en la parada ya existente, con aviso y verificación. Tratarlo como ausente sería un fallback silencioso, que el proyecto prohíbe. Decisión: el nombre del nuevo valor de `Degradation`, que aparece como `degraded` en `daemon status --json` (valor aditivo del contrato, documentado en `docs/CLI/commands/DAEMON.md`); la alternativa es un error tipado en `start` que remita a `daemon stop`, sin valor nuevo pero con acción manual.
-- **Comprobaciones**: instancia hermana: `is_active` (`daemon_stop.rs:623-631`) usa `observe`, así que `cleanup` tampoco vería ese estado. `daemon serve` en primer plano seguirá abortando con un mensaje claro. Decisión oculta: el nombre del estado.
-- **Decisión requerida**: Sí — elegir el nombre del estado degradado o el error tipado en `start`.
+- **Corrección aplicada**: el pidfile descartado es un estado degradado explícito, `Degradation::InvalidPidfile` con código `invalid_pidfile` (valor aditivo de `degraded` en `daemon status --json`), y entra en la parada que ya existía. `observe` (`crates/avi-lifecycle/src/daemon_stop.rs`) lo devuelve cuando `observe_pid_file` da `Discarded` y no hay daemon propio vivo, ni respuesta, ni residente; así `daemon start`, `status`, `cleanup` y `setup --force-update` (vía `is_active`) lo ven. La parada avisa del descarte diciendo que el fichero se borra al verificar que no queda nada en marcha, y lo borra solo tras esa verificación. Un daemon propio vivo registrado en `daemon.ready` tiene precedencia: se clasifica por su respuesta (`Running` o `Unresponsive`) y el pidfile roto no lo oculta. Pruebas: `observe_invalid_pidfile_is_degraded`, `observe_prefers_the_ready_daemon_over_an_invalid_pidfile`, `is_active_is_true_with_an_invalid_pidfile`, `stop_removes_an_invalid_pidfile_without_a_live_daemon`, `status_body_maps_daemon_states` y `status_line_describes_warmup_in_spanish`; y de extremo a extremo `daemon_status_reports_an_invalid_pidfile` y `daemon_start_retires_an_invalid_pidfile`.
+- **Deuda de la misma clase corregida**: la línea de texto de `daemon status` decía «en marcha, pero no responde» para todo estado degradado mientras su JSON decía `stopped`; ahora dice «Daemon: detenido, con restos que retirará `daemon start`: <motivo>.». El aviso de `daemon start` («no respondía bien») pasa a «Quedaban restos del daemon (<motivo>); se retiran y se arranca de nuevo.».
+- **Comprobaciones**: instancia hermana: `is_active` usa `observe`, y por eso `cleanup` también ve el estado nuevo. `daemon serve` en primer plano sigue abortando con un mensaje claro (`ensure_no_live_peer`).
+- **Decisión requerida**: No — resuelta con el estado degradado `invalid_pidfile`.
 - **Prioridad**: P3
 
 #### S1-04c — El daemon no recicla los modelos cargados
@@ -424,9 +420,9 @@ Alcance y límites: la investigación fue de solo lectura, sin ejecutar `cargo`,
 - **Confianza**: Media. La ausencia es un hecho; el consumo real de RAM no se midió.
 - **Causa**: no hay una política de descarga o reciclado; es una función ausente, no un defecto del código existente.
 - **Impacto**: un daemon de larga vida mantiene en RAM los modelos cargados (Parakeet, CT2 y el residente Qwen). No hay evidencia de fuga, solo de que no hay techo ni reciclado.
-- **Corrección(es) propuesta(s)**: decisión, que incluye no hacer nada: ninguna política; descarga por inactividad; reinicio periódico. Hay que fijar un umbral de tiempo o de RAM, qué motores se descargan, el coste de arranque en frío y los nuevos valores de `warm` en `/health`. No hacer nada es legítimo hasta tener una medición de RAM.
-- **Comprobaciones**: instancias hermanas: ninguna. Decisión oculta: la política de reciclado o su ausencia.
-- **Decisión requerida**: Sí — elegir la política de reciclado o no hacer nada.
+- **Decisión tomada**: no fijar una política de reciclado. Sin una medición de RAM no hay umbral con el que diseñarla, y la descarga por inactividad añadiría arranques en frío y nuevos valores de `warm` en `/health` (un cambio de contrato). El daemon se arranca a voluntad y `daemon stop` libera la memoria; un daemon olvidado sigue reteniendo los modelos cargados, y esa es la consecuencia aceptada. Se reabre si una medición real muestra un consumo problemático.
+- **Comprobaciones**: instancias hermanas: ninguna.
+- **Decisión requerida**: No — resuelta sin política de reciclado, hasta tener una medición.
 - **Prioridad**: P3
 
 #### S1-04d — La espera de síntesis del daemon no tiene tope
@@ -489,13 +485,9 @@ Alcance y límites: la investigación fue de solo lectura, sin ejecutar `cargo`,
 - **Confianza**: Alta
 - **Causa**: ningún job usa una imagen cercana al mínimo declarado, y el suelo no lo fija el binario de AVI sino el manifiesto del motor: `packaging/bundle-manifest.json` no declara `min_os` para Windows.
 - **Impacto**: el mínimo de Windows es una afirmación sin ejecución ni auditoría. En macOS el mínimo se audita con `minos`, y en Linux se ejecuta en glibc 2.28.
-- **Corrección(es) propuesta(s)**: decisión entre:
-  - A (Recomendada): una auditoría estática del PE, con cabeceras e importaciones, al estilo de `minos` de macOS. Pros: es automatizable y no exige una imagen antigua. Contras: no prueba el comportamiento en ejecución y el suelo depende del manifiesto del motor.
-  - B: subir el mínimo declarado al nivel que Server 2022 verifica realmente. Pros: la afirmación pasa a ser verificable. Contras: es una decisión de producto y excluye usuarios.
-  - C: declararlo como no verificado en el README, junto con S1-15. Pros: es honesto y no cuesta nada. Contras: no elimina la brecha.
-  - Una imagen antigua no es una opción verificada: que CircleCI solo ofrezca Server 2019 y 2022 es hipótesis, y Server 2019 es la build 1809, anterior a 1903, así que tampoco probaría el suelo.
-- **Comprobaciones**: instancia hermana: la descripción de `windows_image_pin` mencionaba un job `test-windows` que no existe, y se corrigió para nombrar los jobs que la usan. Decisión oculta: A, B o C.
-- **Decisión requerida**: Sí — elegir entre A, B y C.
+- **Decisión tomada**: alternativa C, declararlo como no verificado. `README.md:50` ya dice que el mínimo declarado de Windows 10 1903 no se ha ejercitado y remite a `docs/GOAL.md`, con la misma nota que cubre Linux y macOS (S1-15). La auditoría estática del PE (A) no probaría el comportamiento en ejecución y el suelo lo fija el manifiesto del motor, que vive en otro repositorio; subir el mínimo (B) excluiría usuarios sin una razón de producto. Una imagen antigua no es una opción verificada: que CircleCI solo ofrezca Server 2019 y 2022 es hipótesis, y Server 2019 es la build 1809, anterior a 1903.
+- **Comprobaciones**: instancia hermana: la descripción de `windows_image_pin` mencionaba un job `test-windows` que no existe, y se corrigió para nombrar los jobs que la usan.
+- **Decisión requerida**: No — resuelta con la alternativa C; la brecha queda declarada, no eliminada.
 - **Prioridad**: P3
 
 #### S1-09 — El empaquetado compila sin `--locked`
@@ -517,13 +509,10 @@ Alcance y límites: la investigación fue de solo lectura, sin ejecutar `cargo`,
 - **Confianza**: Alta
 - **Causa**: el proveedor puede retirar el build y no hay copia propia. El SHA-256 de `pins.json` cubre la integridad; el riesgo es de disponibilidad.
 - **Impacto**: si el proveedor retira ese build, el empaquetado de macOS falla durante la ventana de release, con un 404 en la CI y no de forma silenciosa. No es un riesgo de integridad.
-- **Corrección(es) propuesta(s)**: decisión de política de dependencias externas:
-  - A: un espejo propio como asset. Pros: elimina la dependencia del proveedor. Contras: cambia el contrato de 13 assets o exige un release de herramientas aparte, y afecta a la oferta GPL (S1-12).
-  - B: la caché de CircleCI. Pros: sin hospedaje propio. Contras: no es durable.
-  - C (Recomendada): detección temprana con una comprobación HEAD de las URLs en `cut`, de modo que el fallo ocurra antes del tag. Pros: es barata y no hospeda nada. Contras: avisa pero no evita la pérdida del build.
-  - D: compilar FFmpeg propio y reproducible. Pros: control total de la fuente. Contras: coste de mantenimiento alto.
-- **Comprobaciones**: instancias hermanas: Windows (Gyan, `package.rs:276-278`) y Linux (BtbN, `:283`, `:290`) tienen el mismo riesgo; BtbN lo mitiga con la prueba del último día del mes (`package.rs:1952-1979`). Decisión oculta: la política de dependencias externas (A, B, C o D).
-- **Decisión requerida**: Sí — elegir entre A, B, C y D.
+- **Corrección aplicada**: alternativa C. `cargo xtask cut` ejecuta como primera puerta (`check_download_sources_gate`, `crates/xtask/src/gates.rs`) una petición `HEAD` (`probe_https`, `crates/xtask/src/package.rs`) a cada descarga externa del empaquetado y de la oferta de fuentes, y falla antes de escribir nada con la lista completa de las que no responden. Cubre la misma clase de riesgo en todos los orígenes, no solo el FFmpeg de macOS: los binarios de FFmpeg de los cuatro targets (Gyan, BtbN y Martin Riedl), sus dos fuentes, el paquete NuGet de ONNX Runtime y el motor de los cuatro targets con su archivo de fuentes. Las URLs salen de una única función, `external_download_urls`, que compone las mismas que usa el empaquetado (`ffmpeg_download`, `ffmpeg_sources`, `ort_nupkg_download`, `engine_download`); la URL del archivo de fuentes del motor, que estaba como literal en la plantilla de `SOURCE-OFFER.md`, ahora la construye `engine_source_download`. Pruebas: `external_download_urls_cover_every_pinned_artifact`, `engine_source_download_follows_the_pinned_version`, `download_sources_gate_lists_every_unavailable_url` y `download_sources_gate_passes_when_all_respond`.
+- **Límite declarado**: la puerta avisa pero no evita la pérdida del build; si un proveedor retira un build, hay que sustituir el origen o el pin antes de cortar. Un espejo propio (A) cambiaría el contrato de 13 assets y afectaría a S1-12; la caché de CircleCI (B) no es durable; compilar FFmpeg propio (D) tiene un coste de mantenimiento alto.
+- **Comprobaciones**: instancias hermanas: Windows (Gyan) y Linux (BtbN) tienen el mismo riesgo y quedan cubiertos por la misma puerta; BtbN lo mitiga además con la prueba del último día del mes (`btbn_tag_is_the_last_day_of_its_month`).
+- **Decisión requerida**: No — resuelta con la alternativa C.
 - **Prioridad**: P3
 
 #### S1-11 — `licenses --check` y `source-offer --check` no corren en CI
@@ -533,12 +522,10 @@ Alcance y límites: la investigación fue de solo lectura, sin ejecutar `cargo`,
 - **Confianza**: Alta
 - **Causa**: la ausencia es deliberada: `ab888d64` sustituyó el job de licencias por `validate-policy` y una prueba prohíbe esos checks ahí. Además, `licenses --check` necesita los bundles descargados, que no están en git.
 - **Impacto**: un cambio de `Cargo.lock` o de `packaging/notices/` que no pase por el corte local deja `THIRD-PARTY-LICENSES.md` desfasado hasta el siguiente corte.
-- **Corrección(es) propuesta(s)**: añadir los checks a `validate-policy` revierte una decisión explícita y no es mecánico. Decisión sobre dónde correrían:
-  - A (Recomendada): `source-offer --check` en `validate-policy`, que no necesita recursos, y `licenses --check` en `build-linux-x64`, que ya aprovisiona los bundles. Pros: cubre lo que cuesta poco. Contras: revierte parcialmente `ab888d64` y obliga a cambiar su prueba.
-  - B: un job nuevo con los bundles. Pros: aislamiento. Contras: más coste de CI y un artefacto nuevo.
-  - C: mantenerlos locales y documentarlo. Pros: sin cambios. Contras: deja el inventario sin vigilancia en la CI.
-- **Comprobaciones**: instancias hermanas: `fmt` y `clippy` (`gates.rs:42-59`) solo corren en el corte local, y `language --check` solo en el pre-commit (`.githooks/pre-commit:28`). `docs/RELEASING.md:6` lista «licencias» entre las puertas del pipeline, lo que es ambiguo: puede referirse a las cabeceras de licencia (`headers --check`, `config.yml:1014`) y no al inventario. Decisión oculta: revertir o no `ab888d64` y dónde correrían los checks.
-- **Decisión requerida**: Sí — elegir entre A, B y C.
+- **Decisión tomada**: no añadir los checks a la CI, porque el corte local ya es la puerta y repetirlos sobre el mismo commit no aporta una verificación nueva. `build-all` solo se ejecuta en tags `v*` (`.circleci/config.yml:2051-2057`), y antes de que exista el tag `cargo xtask cut` calcula en memoria `SOURCE-OFFER.md` (`crates/xtask/src/cut.rs:226-228`) y ejecuta `licenses --check` como puerta (`crates/xtask/src/gates.rs`, `run_gate_set`), con los bundles que la CI del tag no tiene en git. Se conserva la decisión de `ab888d64` y su prueba, que prohíbe esos checks en `validate-policy`. Queda un camino sin cubrir: un tag creado a mano sin pasar por `cut`, que la skill de release ya prohíbe.
+- **Corrección aplicada**: `docs/RELEASING.md` atribuía a la pipeline una puerta de «licencias» que no existe; ahora dice que la política del commit etiquetado son los comentarios, las cabeceras de licencia y el CHANGELOG, y que el inventario de licencias y la oferta de fuentes los valida el corte local. `docs/CI.md` ya describía esta frontera.
+- **Comprobaciones**: instancias hermanas: `fmt` y `clippy` solo corren en el corte local, y `language --check` solo en el pre-commit (`.githooks/pre-commit:28`), por la misma razón.
+- **Decisión requerida**: No — resuelta manteniendo los checks en el corte local.
 - **Prioridad**: P3
 
 #### S1-12 — La oferta de fuentes GPL de FFmpeg en Windows y macOS es débil
@@ -625,9 +612,9 @@ Alcance y límites: la investigación fue de solo lectura, sin ejecutar `cargo`,
 - **Confianza**: Alta
 - **Causa**: proyecto de un solo mantenedor, sin un plazo de respuesta definido.
 - **Impacto**: ninguno funcional.
-- **Corrección(es) propuesta(s)**: dos decisiones del propietario. Un plazo de respuesta numérico es un compromiso, no un detalle de implementación. Activar Discussions es un ajuste de la plataforma GitHub y no se resuelve con código del repositorio; una vez activado, basta añadir un enlace en `.github/ISSUE_TEMPLATE/config.yml`.
-- **Comprobaciones**: instancias hermanas: ninguna. Decisiones ocultas: el plazo de respuesta y la activación de Discussions.
-- **Decisión requerida**: Sí — fijar el plazo de respuesta y decidir si se activa Discussions.
+- **Decisión tomada**: los Issues siguen siendo el canal público, sin activar Discussions (`has_discussions` es `false` en el repositorio), y no se fija un plazo de respuesta numérico, porque sería un compromiso de un mantenedor único. `SECURITY.md` pasa de «un plazo razonable» a declarar que la respuesta es de mejor esfuerzo y que no se compromete un plazo.
+- **Comprobaciones**: instancias hermanas: ninguna.
+- **Decisión requerida**: No — resuelta sin Discussions y con una respuesta de mejor esfuerzo.
 - **Prioridad**: P3
 
 #### S0-02 — `init_console` y `enable_vt` cambian el estado de la consola de Windows sin restaurarlo
@@ -652,12 +639,13 @@ Alcance y límites: la investigación fue de solo lectura, sin ejecutar `cargo`,
   - S2-06a (clasificación positiva de los fallos de descarga) quedó resuelto, incluido el brazo de xet.
   - S2-01, S2-02 y S2-03 quedaron resueltos: queda pendiente confirmar en el siguiente tag la primera ejecución de `test-macos` y de las verificaciones de `publish-release`.
 - **Fase 3: modelos, seguridad y cumplimiento (P2).**
-  - S2-08 quedó resuelto con el reemplazo in situ, junto con S1-03. Siguen S2-07, que hereda la limitación ante `checksum_mismatch` de S2-08, S2-06b, cuyo umbral ya no necesita el pico de una purga, y S2-06c.
-  - Seguridad y cadena de suministro: S2-10. S2-11 quedó resuelto por la decisión de diferir la firma, con la documentación corregida.
+  - S2-08 quedó resuelto con el reemplazo in situ, junto con S1-03. Siguen S2-07, que hereda la limitación ante `checksum_mismatch` de S2-08, S2-06b, cuyo umbral ya no necesita el pico de una purga. S2-06c quedó resuelto conservando `io_error`; un reason propio solo tendría sentido con la comprobación de espacio previa de S2-06b.
+  - Seguridad y cadena de suministro: S2-10. S2-09 y S2-11 quedaron resueltos (el filtro de `Host` y `Origin` del daemon; la decisión de diferir la firma, con la documentación corregida).
   - Cumplimiento y gobernanza: S1-12.
 - **Fase 4: deuda residual (P3).**
-  - Mecánicos de bajo esfuerzo: ninguno; S1-03 quedó resuelto con S2-08.
-  - Con decisión: S1-01, S1-04b, S1-04c, S1-04d, S1-06, S1-08, S1-10, S1-11, S1-16, S0-01 y S0-02.
+  - Mecánicos de bajo esfuerzo: ninguno; S1-03 quedó resuelto con S2-08, y S1-04b y S1-10 con el estado `invalid_pidfile` y la puerta de disponibilidad del corte.
+  - Cerrados por decisión: S1-04c (sin política de reciclado), S1-08 (declarado como no verificado), S1-11 (lo cubre el corte) y S0-01 (Issues como canal, respuesta de mejor esfuerzo).
+  - Con decisión pendiente: S1-01, S1-04d, S1-06, S1-16 y S0-02.
 
 ## Puerta de release
 

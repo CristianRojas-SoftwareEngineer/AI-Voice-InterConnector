@@ -121,7 +121,7 @@ disponible en:
 
 - **Tag del repositorio:** <https://github.com/{engine_repo}/tree/v{engine_version}>
 - **Archivo de fuentes de la release:**
-  <https://github.com/{engine_repo}/releases/download/v{engine_version}/qwen-tts-engine-v{engine_version}-src.tar.gz>,
+  <{engine_source_url}>,
   con SHA-256 `{engine_source_sha256}` (fijado en `packaging/pins.json`)
 
 Su `LICENSE`, su `NOTICE` y su `THIRD-PARTY-LICENSES.md` se reproducen en
@@ -368,7 +368,7 @@ enum Commands {
         #[arg(long, value_name = "FILE")]
         binary: PathBuf,
     },
-    /// Prepara una versión en los seis archivos portadores sin tocar git: valida en memoria (versión, árbol, commits, curación y portadores), ejecuta las puertas del corte y escribe con registro recuperable
+    /// Prepara una versión en los seis archivos portadores sin tocar git: valida en memoria (versión, árbol, commits, curación y portadores), ejecuta las puertas del corte (disponibilidad de las descargas externas, licencias, calidad y pruebas con recursos) y escribe con registro recuperable
     Cut {
         #[arg(value_name = "X.Y.Z")]
         version: String,
@@ -891,6 +891,10 @@ fn render_source_offer(
         .replace("{ffmpeg_version}", &pins.ffmpeg)
         .replace("{ffmpeg_btbn_build}", package::FFMPEG_BTBN_BUILD)
         .replace("{ffmpeg_btbn_tag}", package::FFMPEG_BTBN_TAG)
+        .replace(
+            "{engine_source_url}",
+            &package::engine_source_download(&pins.qwen_tts_engine).1,
+        )
         .replace("{engine_version}", &pins.qwen_tts_engine)
         .replace("{engine_repo}", package::ENGINE_REPO)
         .replace(
@@ -3571,11 +3575,7 @@ mod tests {
             );
         }
         assert!(offer.contains("https://crates.io/crates/ejemplo-mpl/1.2.0"));
-        assert!(offer.contains(&format!(
-            "https://github.com/{}/releases/download/v{v}/qwen-tts-engine-v{v}-src.tar.gz",
-            package::ENGINE_REPO,
-            v = pins.qwen_tts_engine
-        )));
+        assert!(offer.contains(&package::engine_source_download(&pins.qwen_tts_engine).1));
         assert!(offer.contains(&pins.qwen_tts_engine_source_sha256));
         assert!(offer.contains(&format!("https://github.com/{GITHUB_REPO}/issues")));
         assert!(!offer.contains('{'), "marcador sin resolver en la oferta");

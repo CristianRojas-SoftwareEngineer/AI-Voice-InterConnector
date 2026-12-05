@@ -257,9 +257,10 @@ fn pinned_sha256<'a>(
 /// mes, y por eso solo se fija uno de fin de mes (ver [`FFMPEG_BTBN_TAG`]).
 /// GyanD y Martin Riedl no publican política de conservación, pero conservan
 /// todos sus builds de release (GyanD desde la 4.4, de abril de 2021; Martin
-/// Riedl desde la 5.0, de enero de 2022). Si alguno desapareciera, la descarga
-/// de la CI fallaría con un 404 y los paquetes ya instalados no se verían
-/// afectados.
+/// Riedl desde la 5.0, de enero de 2022). Si alguno desapareciera, el corte lo
+/// detectaría con un 404 antes de etiquetar (la puerta de disponibilidad
+/// comprueba esta URL con [`external_download_urls`]) y los paquetes ya
+/// instalados no se verían afectados.
 ///
 /// Windows se descarga del release que el propio autor del build publica en
 /// GitHub, no de su sitio de paquetes: ese sitio degrada las transferencias
@@ -316,6 +317,28 @@ pub(crate) fn ffmpeg_sources(version: &str) -> Vec<(String, String)> {
             format!("https://github.com/BtbN/FFmpeg-Builds/archive/{FFMPEG_BTBN_COMMIT}.tar.gz"),
         ),
     ]
+}
+
+/// URLs de todas las descargas externas que consume el empaquetado o que promete
+/// la oferta de fuentes, sin repetidas y ordenadas: los binarios de FFmpeg de
+/// cada triple fijado, sus fuentes, el paquete NuGet de ONNX Runtime, el motor de
+/// cada triple fijado y su archivo de fuentes. Todas salen de las mismas funciones
+/// que descargan, así que la puerta del corte que las comprueba no tiene una lista
+/// propia que pueda divergir.
+pub(crate) fn external_download_urls(pins: &Pins) -> Result<Vec<String>> {
+    let mut urls = Vec::new();
+    for triple in pins.ffmpeg_sha256.keys() {
+        urls.push(ffmpeg_download(triple, &pins.ffmpeg)?.1);
+    }
+    urls.extend(ffmpeg_sources(&pins.ffmpeg).into_iter().map(|(_, url)| url));
+    urls.push(ort_nupkg_download(&pins.ort).1);
+    for triple in pins.qwen_tts_engine_sha256.keys() {
+        urls.push(engine_download(triple, &pins.qwen_tts_engine)?.1);
+    }
+    urls.push(engine_source_download(&pins.qwen_tts_engine).1);
+    urls.sort();
+    urls.dedup();
+    Ok(urls)
 }
 
 /// Descarga cada asset de [`ffmpeg_sources`] a `out` verificando su SHA-256 fijado en
@@ -403,8 +426,22 @@ pub(crate) fn engine_download(triple: &str, version: &str) -> Result<(String, St
         "tar.gz"
     };
     let file = format!("qwen-tts-engine-v{version}-{engine}.{extension}");
-    let url = format!("https://github.com/{ENGINE_REPO}/releases/download/v{version}/{file}");
+    let url = engine_asset_url(version, &file);
     Ok((file, url))
+}
+
+/// Nombre y URL del archivo de fuentes que la release del motor publica para
+/// la versión: es el que `SOURCE-OFFER.md` ofrece y cuyo SHA-256 fija
+/// `qwen_tts_engine_source_sha256`.
+pub(crate) fn engine_source_download(version: &str) -> (String, String) {
+    let file = format!("qwen-tts-engine-v{version}-src.tar.gz");
+    let url = engine_asset_url(version, &file);
+    (file, url)
+}
+
+/// URL de un asset de la release `v{version}` del motor.
+fn engine_asset_url(version: &str, file: &str) -> String {
+    format!("https://github.com/{ENGINE_REPO}/releases/download/v{version}/{file}")
 }
 
 /// Nombre del archivo con la configuración de build de FFmpeg del triple.
@@ -528,19 +565,11 @@ fn powershell_single_quoted(text: &str) -> String {
 /// así que reescribirlo no compromete nada: o coincide con el pin, o el
 /// empaquetado falla.
 fn download_https(url: &str, dest: &Path) -> Result<()> {
-    let curl = std::process::Command::new("curl")
-        .args([
-            "--proto",
-            "=https",
-            "--tlsv1.2",
+    let dest_arg = dest.to_string_lossy().to_string();
+    https_request(
+        url,
+        &[
             "-fsSL",
-            "--connect-timeout",
-            "15",
-            "--retry",
-            "3",
-            "--retry-delay",
-            "2",
-            "--retry-connrefused",
             "--speed-limit",
             "1024",
             "--speed-time",
@@ -548,17 +577,70 @@ fn download_https(url: &str, dest: &Path) -> Result<()> {
             "--max-time",
             "600",
             "-o",
-            &dest.to_string_lossy(),
-            url,
-        ])
+            &dest_arg,
+        ],
+        &format!(
+            "Invoke-WebRequest -Uri '{}' -OutFile '{}' -UseBasicParsing",
+            powershell_single_quoted(url),
+            powershell_single_quoted(&dest_arg)
+        ),
+        "descargar",
+    )
+}
+
+/// Comprueba que `url` sigue disponible con una petición `HEAD`, sin transferir
+/// el cuerpo, con los mismos requisitos de TLS, redirecciones y reintentos que
+/// [`download_https`]. Un 404, un 5xx o un origen inalcanzable es un error: es
+/// lo que descubriría la descarga del empaquetado, pero antes de etiquetar.
+pub(crate) fn probe_https(url: &str) -> Result<()> {
+    let null_device = if cfg!(windows) { "NUL" } else { "/dev/null" };
+    https_request(
+        url,
+        &["-fsSIL", "--max-time", "60", "-o", null_device],
+        &format!(
+            "Invoke-WebRequest -Uri '{}' -Method Head -UseBasicParsing | Out-Null",
+            powershell_single_quoted(url)
+        ),
+        "comprobar",
+    )
+}
+
+/// Argumentos de `curl` comunes a toda petición HTTPS de `xtask`: solo `https`,
+/// TLS ≥ 1.2 y reintentos ante un error de conexión.
+const CURL_HTTPS_BASE: [&str; 10] = [
+    "--proto",
+    "=https",
+    "--tlsv1.2",
+    "--connect-timeout",
+    "15",
+    "--retry",
+    "3",
+    "--retry-delay",
+    "2",
+    "--retry-connrefused",
+];
+
+/// Lanza una petición HTTPS con `curl` (`CURL_HTTPS_BASE`, `curl_args` y la URL) y,
+/// solo en Windows y solo si `curl` no existe, con la orden de PowerShell
+/// `powershell_request`; cualquier otro fallo de `curl` se propaga. `verb` nombra
+/// la operación en los mensajes de error.
+fn https_request(
+    url: &str,
+    curl_args: &[&str],
+    powershell_request: &str,
+    verb: &str,
+) -> Result<()> {
+    let curl = std::process::Command::new("curl")
+        .args(CURL_HTTPS_BASE)
+        .args(curl_args)
+        .arg(url)
         .status();
     match curl {
         Ok(status) if status.success() => return Ok(()),
-        Ok(status) => bail!("curl falló al descargar {url}: {status}"),
+        Ok(status) => bail!("curl falló al {verb} {url}: {status}"),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound && cfg!(windows) => {}
-        Err(e) => bail!("no se pudo ejecutar curl para descargar {url}: {e}"),
+        Err(e) => bail!("no se pudo ejecutar curl para {verb} {url}: {e}"),
     }
-    let dest_arg = dest.to_string_lossy().to_string();
     let status = std::process::Command::new("powershell.exe")
         .args([
             "-NoProfile",
@@ -566,17 +648,15 @@ fn download_https(url: &str, dest: &Path) -> Result<()> {
             "-Command",
             &format!(
                 "[Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12; \
-                 Invoke-WebRequest -Uri '{}' -OutFile '{}' -UseBasicParsing",
-                powershell_single_quoted(url),
-                powershell_single_quoted(&dest_arg)
+                 {powershell_request}"
             ),
         ])
         .status()
-        .map_err(|e| anyhow::anyhow!("no se pudo descargar {url}: {e}"))?;
+        .map_err(|e| anyhow::anyhow!("no se pudo {verb} {url}: {e}"))?;
     if status.success() {
         return Ok(());
     }
-    bail!("Invoke-WebRequest falló al descargar {url}: {status}")
+    bail!("Invoke-WebRequest falló al {verb} {url}: {status}")
 }
 
 /// Archivos de aviso de ONNX Runtime que el paquete NuGet trae en su raíz y que el
@@ -2023,6 +2103,45 @@ mod tests {
         let other = ffmpeg_sources("10.1");
         assert_eq!(other[0].0, "ffmpeg-10.1.tar.xz");
         assert_eq!(other[1].0, sources[1].0);
+    }
+
+    /// La puerta de disponibilidad del corte comprueba todas las descargas
+    /// externas, y cada una sale de la función que la descarga: cuatro binarios de
+    /// FFmpeg, sus dos fuentes, el paquete de ONNX Runtime, cuatro paquetes del
+    /// motor y su archivo de fuentes. La cuenta exacta fija además que ninguna se
+    /// repite.
+    #[test]
+    fn external_download_urls_cover_every_pinned_artifact() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("..").join("..");
+        let pins = pins::load_from_root(&root).unwrap();
+        let urls = external_download_urls(&pins).unwrap();
+
+        assert_eq!(urls.len(), 4 + 2 + 1 + 4 + 1, "{urls:#?}");
+
+        let mut expected = Vec::new();
+        for triple in pins.ffmpeg_sha256.keys() {
+            expected.push(ffmpeg_download(triple, &pins.ffmpeg).unwrap().1);
+        }
+        expected.extend(ffmpeg_sources(&pins.ffmpeg).into_iter().map(|(_, u)| u));
+        expected.push(ort_nupkg_download(&pins.ort).1);
+        for triple in pins.qwen_tts_engine_sha256.keys() {
+            expected.push(engine_download(triple, &pins.qwen_tts_engine).unwrap().1);
+        }
+        expected.push(engine_source_download(&pins.qwen_tts_engine).1);
+        for url in expected {
+            assert!(urls.contains(&url), "falta {url}");
+        }
+    }
+
+    /// El archivo de fuentes del motor sale de la release de la versión fijada.
+    #[test]
+    fn engine_source_download_follows_the_pinned_version() {
+        let (file, url) = engine_source_download("1.4.0");
+        assert_eq!(file, "qwen-tts-engine-v1.4.0-src.tar.gz");
+        assert_eq!(
+            url,
+            format!("https://github.com/{ENGINE_REPO}/releases/download/v1.4.0/{file}")
+        );
     }
 
     /// Los hashes de `pins.json` corresponden exactamente a los assets de fuentes.

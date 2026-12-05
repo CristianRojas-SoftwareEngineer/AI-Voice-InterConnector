@@ -155,6 +155,9 @@ y el proyecto adhiere a [Versionado Semántico](https://semver.org/lang/es/).
 - El workflow `build-all` incluye el job `test-macos`, que compila y prueba en macOS la suite del workspace sin features con `cargo nextest`, y `publish-release` lo exige: el código exclusivo de macOS deja de publicarse sin ninguna ejecución de pruebas.
 - `cargo xtask release-assets --dir <DIR>` verifica el directorio de artefactos contra el contrato de los trece assets; `--dir` y `--check` son excluyentes y uno es obligatorio.
 
+- `daemon status --json` informa `"degraded": "invalid_pidfile"` cuando `daemon.pid` está ilegible o es de un esquema que no se entiende y nada vivo lo respalda; es un valor nuevo y aditivo de `degraded`.
+- `cargo xtask cut` comprueba con una petición `HEAD`, como primera puerta, que siguen disponibles todas las descargas externas del empaquetado y de la oferta de fuentes (FFmpeg y sus fuentes, ONNX Runtime y el motor con su archivo de fuentes), y falla antes de escribir nada con la lista de las que no responden.
+
 ### Cambios incompatibles
 
 - Un argumento que no es UTF-8 válido deja de terminar en pánico (exit 101) y sale con `usage_error` (2) y un único envelope; con `--json` el pre-análisis se hace con `args_os()` comparando bytes. Los tipos de `clap` `InvalidUtf8`, `TooFewValues` y `Io` entran en el contrato: el primero y el tercero con `usage_error`/`io_error` según su `ErrorKind`.
@@ -181,10 +184,12 @@ y el proyecto adhiere a [Versionado Semántico](https://semver.org/lang/es/).
 - `xtask` y la CI llevan `--locked` en todo `cargo` que resuelve dependencias, y una prueba lo impide en invocaciones nuevas.
 - Un disco sin permiso de escritura, o lleno, durante la descarga de modelos por xet sale como `io_error` (1) y no como `download_failed`: el clasificador reconoce el `XetError` por su categoría, porque el error de disco de xet no es accesible por `source()`.
 - `setup --force-update` sin red, o con un fallo del disco a mitad, ya no deja al usuario sin modelos ni al daemon inservible: cada fichero se reescribe aparte y solo sustituye al anterior al terminar. Un fichero completo que no coincide con su hash fijado sigue descartando ese modelo.
+- `daemon start` retira un `daemon.pid` ilegible, o de un esquema que no se entiende, cuando nada vivo lo respalda, en vez de abortar hasta que se borrara a mano: lo trata como un resto más y lo reclama con la parada, que avisa del descarte, verifica que no queda nada en marcha y borra el fichero. `cleanup` y `setup --force-update` también lo ven.
 - `setup --force-update` ya no reescribe la caché mientras el daemon o una orden de uso tienen los modelos abiertos; en Windows eso podía dejar un modelo apuntando al contenido anterior sin avisar.
 
 ### Cambiado
 
+- La línea de texto de `daemon status` ante restos del daemon dice ahora «Daemon: detenido, con restos que retirará `daemon start`: <motivo>.», igual que su JSON (`"daemon": "stopped"`), en vez de «en marcha, pero no responde»; y el aviso de `daemon start` nombra el motivo concreto: «Quedaban restos del daemon (<motivo>); se retiran y se arranca de nuevo.».
 - La validación E2E del README declara qué está validado y qué depende de feedback de usuarios.
 - La puerta de calidad de `cargo xtask cut` ejecuta `clippy` sin features y con `--features full`, y el corte informa al terminar del SO en el que ejecutó las pruebas.
 - `--check` de `release-assets` pasa a ser opcional: `publish-release` verifica los trece assets de `artifacts/` antes de `gh release create` y los del Release publicado después; si falla alguna, `publish-metadata` no actualiza el Cask.
@@ -192,6 +197,8 @@ y el proyecto adhiere a [Versionado Semántico](https://semver.org/lang/es/).
 ### Documentación
 
 - `docs/CLI/CONTRACT.md`, `USAGE.md` y las páginas por comando describen el contrato corregido.
+- `docs/CLI/CONTRACT.md` declara que `io_error` cubre el disco lleno y la falta de permisos, con la causa en el mensaje, y lista `request_origin_rejected` entre los `reason` del código 1.
+- `docs/RELEASING.md` distingue las puertas de la pipeline de las del corte, y `SECURITY.md` declara la respuesta a un reporte como de mejor esfuerzo, sin plazo.
 - La documentación de `speech transcribe` describe el flag `--word-timestamps`, el campo `words` y su validación manual.
 - Ningún documento afirma ya que el Cask de Homebrew quita la cuarentena: no lo hace, y `SECURITY.md` y `docs/DISTRIBUTION.md` declaran los canales sin cubrir (descarga por navegador y Cask) mientras la firma siga diferida.
 - `NOTICE` declara `assets/audios/Voice Sampler.wav` como grabación propia del autor y se retira el logo del borrador, obsoleto.

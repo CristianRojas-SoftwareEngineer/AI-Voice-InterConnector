@@ -76,12 +76,15 @@ pub const DEFAULT_ADDR: &str = "127.0.0.1:8765";
 /// nombra por su cuenta.
 pub const DAEMON_PORT_ENV: &str = "AVI_DAEMON_PORT";
 
-/// Emite el aviso de un pidfile descartado.
-fn warn_discarded(data_dir: &Path, reason: &str) {
+/// Emite el aviso de un pidfile descartado, con lo que se hará con él:
+/// `consequence` distingue al lector, que lo trata como ausente, de la parada,
+/// que lo borra tras verificar que no queda nada vivo.
+fn warn_discarded(data_dir: &Path, reason: &str, consequence: &str) {
     avi_term::line::warn(format!(
-        "{} descartado, {}: se trata como ausente",
+        "{} descartado, {}: {}",
         pid_path(data_dir).display(),
-        reason
+        reason,
+        consequence
     ));
 }
 
@@ -94,7 +97,7 @@ pub fn read_pid_file(data_dir: &Path) -> Option<PidFile> {
         PidFileObservation::Present(file) => Some(file),
         PidFileObservation::Absent => None,
         PidFileObservation::Discarded(reason) => {
-            warn_discarded(data_dir, &reason);
+            warn_discarded(data_dir, &reason, "se trata como ausente");
             None
         }
     }
@@ -293,9 +296,14 @@ pub async fn stop(
 ) -> StopOutcome {
     let start = std::time::Instant::now();
     // Un pidfile descartado se avisa una sola vez por parada; el resto de las
-    // lecturas del protocolo son silenciosas.
+    // lecturas del protocolo son silenciosas. La parada lo borra al verificar que
+    // no queda nada vivo, y el aviso lo dice.
     if let PidFileObservation::Discarded(reason) = observe_pid_file(data_dir) {
-        warn_discarded(data_dir, &reason);
+        warn_discarded(
+            data_dir,
+            &reason,
+            "se borra al verificar que no queda nada en marcha",
+        );
     }
     // El daemon se busca en el pidfile y, si falta, en `daemon.ready`: con el
     // pidfile borrado a mano el daemon vivo sigue siendo encontrable.
@@ -592,6 +600,10 @@ pub enum Degradation {
     Unregistered,
     /// El residente registrado sigue vivo sin daemon.
     OrphanResident,
+    /// `daemon.pid` existe pero está ilegible o es de un esquema que no se
+    /// entiende, y nada vivo lo respalda: la parada lo retira tras verificar que
+    /// no queda nada en marcha.
+    InvalidPidfile,
 }
 
 impl Degradation {
@@ -601,6 +613,7 @@ impl Degradation {
             Degradation::Unresponsive => "unresponsive",
             Degradation::Unregistered => "unregistered",
             Degradation::OrphanResident => "orphan_resident",
+            Degradation::InvalidPidfile => "invalid_pidfile",
         }
     }
 
@@ -614,6 +627,9 @@ impl Degradation {
                 "algo responde en la dirección del daemon sin un daemon registrado"
             }
             Degradation::OrphanResident => "el motor residente sigue vivo sin daemon",
+            Degradation::InvalidPidfile => {
+                "daemon.pid no es válido y no hay un daemon que lo respalde"
+            }
         }
     }
 }
@@ -621,6 +637,11 @@ impl Degradation {
 /// Clasifica el daemon de `data_dir`. `responds` es el resultado del sondeo de
 /// `/health` que hace quien llama, porque `status` necesita además el cuerpo de esa
 /// respuesta y así no se sondea dos veces.
+///
+/// Un pidfile descartado no oculta a un daemon vivo: este se busca también en
+/// `daemon.ready`, y solo sin daemon propio, sin respuesta y sin residente el
+/// pidfile inválido se clasifica como resto (`InvalidPidfile`) en lugar de vía
+/// libre.
 pub fn observe(data_dir: &Path, control: &dyn ProcessControl, responds: bool) -> DaemonState {
     let (pid, state) = daemon_registered(data_dir, control);
     let ours = pid.filter(|_| state == Registered::Ours);
@@ -631,12 +652,16 @@ pub fn observe(data_dir: &Path, control: &dyn ProcessControl, responds: bool) ->
         (None, false) if resident_alive_by_pid(data_dir, control) => {
             DaemonState::Degraded(Degradation::OrphanResident)
         }
+        (None, false) if matches!(observe_pid_file(data_dir), PidFileObservation::Discarded(_)) => {
+            DaemonState::Degraded(Degradation::InvalidPidfile)
+        }
         (None, false) => DaemonState::Stopped,
     }
 }
 
 /// ¿Hay un daemon (sano o degradado) que parar? Resuelve la dirección igual que
-/// `stop` y clasifica con `observe`: todo estado distinto de `Stopped` cuenta.
+/// `stop` y clasifica con `observe`: todo estado distinto de `Stopped` cuenta,
+/// incluido un `daemon.pid` inválido, que la parada retira.
 /// Decide si el recorrido declara la etapa de parada; el aviso de que el daemon
 /// estaba en marcha lo decide después `StopOutcome::was_running`.
 pub async fn is_active(data_dir: &Path, default_addr: &str, control: &dyn ProcessControl) -> bool {
@@ -1743,6 +1768,69 @@ mod tests {
             observe(&data, &control, false),
             DaemonState::Degraded(Degradation::OrphanResident)
         );
+    }
+
+    /// Un pidfile ilegible sin nada vivo que lo respalde no es vía libre: es un
+    /// resto que `daemon start` reclama con la parada.
+    #[test]
+    fn observe_invalid_pidfile_is_degraded() {
+        let data = scratch("observe-invalid-pidfile");
+        crate::test_support::write_file(&pid_path(&data), "{ no es json");
+        let control = Observed::new(&[], &[]);
+
+        assert_eq!(
+            observe(&data, &control, false),
+            DaemonState::Degraded(Degradation::InvalidPidfile)
+        );
+        assert_eq!(Degradation::InvalidPidfile.code(), "invalid_pidfile");
+    }
+
+    /// Un daemon propio vivo registrado en `daemon.ready` no queda oculto por un
+    /// pidfile inválido: se clasifica por su respuesta, no como pidfile roto.
+    #[test]
+    fn observe_prefers_the_ready_daemon_over_an_invalid_pidfile() {
+        let data = scratch("observe-invalid-pidfile-ready");
+        let daemon = 777_010;
+        crate::test_support::write_file(&pid_path(&data), "{ no es json");
+        crate::test_support::write_file(
+            &data.join(READY_FILE),
+            &format!(
+                "addr={}\nwarm=ok\npid={daemon}\nstart=111\nimage=daemon.exe\n",
+                dead_port()
+            ),
+        );
+        let control = Observed::new(&[daemon], &[(daemon, identity_of("111", "daemon.exe"))]);
+
+        assert_eq!(
+            observe(&data, &control, false),
+            DaemonState::Degraded(Degradation::Unresponsive)
+        );
+        assert_eq!(
+            observe(&data, &control, true),
+            DaemonState::Running { pid: daemon }
+        );
+    }
+
+    /// Un pidfile inválido cuenta como algo que parar: `cleanup` y
+    /// `setup --force-update` declaran la etapa de parada.
+    #[tokio::test]
+    async fn is_active_is_true_with_an_invalid_pidfile() {
+        let data = scratch("is-active-invalid-pidfile");
+        crate::test_support::write_file(&pid_path(&data), "{ no es json");
+        assert!(is_active(&data, &dead_port(), &Inert::new()).await);
+    }
+
+    /// La parada retira el pidfile inválido cuando verifica que no queda nada
+    /// vivo, y la operación que llama no ve un fallo.
+    #[tokio::test]
+    async fn stop_removes_an_invalid_pidfile_without_a_live_daemon() {
+        let data = scratch("stop-invalid-pidfile");
+        crate::test_support::write_file(&pid_path(&data), "{ no es json");
+
+        let outcome = stop(&data, &dead_port(), &Inert::new()).await;
+        assert!(outcome.stopped, "no hay nada vivo que impida la parada");
+        assert!(!pid_path(&data).exists(), "el pidfile inválido se borra");
+        assert!(require_stopped(&outcome).is_ok());
     }
 
     /// Un pidfile con las claves de identidad presentes pero en `null` se

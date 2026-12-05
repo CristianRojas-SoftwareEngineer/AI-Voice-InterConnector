@@ -105,7 +105,7 @@ cargo xtask source-offer --check
 cargo xtask licenses --check
 ```
 
-La validación local del release la ejecuta `cargo xtask cut` una sola vez y con la matriz completa: licencias, `fmt`, `clippy`, las pruebas ordinarias y las de recursos. No hay clasificación por riesgo y la skill `release` no repite sus puertas; `cargo xtask resource-gate` solo reproduce la puerta de recursos.
+La validación local del release la ejecuta `cargo xtask cut` una sola vez y con la matriz completa: la disponibilidad de las descargas externas, licencias, `fmt`, `clippy`, las pruebas ordinarias y las de recursos. No hay clasificación por riesgo y la skill `release` no repite sus puertas; `cargo xtask resource-gate` solo reproduce la puerta de recursos.
 
 - Añade tests para todo comportamiento nuevo o corregido (`#[test]` en el crate correspondiente).
 - La suite se ejecuta en tres entornos: el corte local (`cargo xtask cut`) en el SO del mantenedor, hoy Windows y con `--features full`; `test-shared-process` en Linux y `test-macos` en macOS, ambos sin features y solo en tags. Evita supuestos de un SO.

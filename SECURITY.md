@@ -36,8 +36,9 @@ para reportarlas de forma confidencial. Incluye:
 - Pasos para reproducirla (versión, SO, comando o entrada).
 - Cualquier mitigación conocida.
 
-Recibirás una respuesta inicial en un plazo razonable. Te pedimos no divulgar
-públicamente el problema hasta que exista una corrección disponible.
+El proyecto lo mantiene una sola persona y no se compromete un plazo: la
+respuesta inicial es de mejor esfuerzo. Te pedimos no divulgar públicamente el
+problema hasta que exista una corrección disponible.
 
 ## Modelo de amenaza
 

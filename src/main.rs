@@ -4939,10 +4939,13 @@ async fn handle_daemon(
                 }
                 return Ok(Outcome::Done);
             }
-            let degraded = matches!(state, lifecycle::daemon_stop::DaemonState::Degraded(_));
+            let degradation = match state {
+                lifecycle::daemon_stop::DaemonState::Degraded(degradation) => Some(degradation),
+                _ => None,
+            };
             let start_phase =
                 phase_spec("start", "Arranque", vec![&stage::STARTING, &stage::WARMING]);
-            avi_term::report::declare(Pipeline::new(if degraded {
+            avi_term::report::declare(Pipeline::new(if degradation.is_some() {
                 vec![
                     phase_spec("stop", "Parada", vec![&stage::STOPPING]),
                     start_phase,
@@ -4952,7 +4955,7 @@ async fn handle_daemon(
             }));
             avi_term::line::context_with(&header, &header_pairs);
             let progress = PhaseProgress::new();
-            if degraded {
+            if let Some(degradation) = degradation {
                 progress.phase(&stage::STOPPING);
                 let outcome = lifecycle::daemon_stop::stop(
                     &data_dir,
@@ -4967,9 +4970,10 @@ async fn handle_daemon(
                 // La etapa se cierra antes del aviso para que este salga debajo
                 // de su línea `✓` y no encima.
                 progress.end_stage();
-                avi_term::line::warn(
-                    "El daemon que estaba en marcha no respondía bien; se detiene y se arranca de nuevo.",
-                );
+                avi_term::line::warn(format!(
+                    "Quedaban restos del daemon ({}); se retiran y se arranca de nuevo.",
+                    degradation.describe()
+                ));
             }
             avi_shared::diag_trace::mark("start.observe_done");
             let launched = launch_daemon(
@@ -6958,7 +6962,7 @@ fn status_line(
         ),
         DaemonState::Degraded(degradation) => {
             format!(
-                "Daemon: en marcha, pero no responde: {}.",
+                "Daemon: detenido, con restos que retirará `daemon start`: {}.",
                 degradation.describe()
             )
         }
@@ -9089,6 +9093,11 @@ mod tests {
             degraded,
             json!({ "daemon": "stopped", "degraded": "unresponsive" })
         );
+        let invalid = status_body(DaemonState::Degraded(Degradation::InvalidPidfile), None);
+        assert_eq!(
+            invalid,
+            json!({ "daemon": "stopped", "degraded": "invalid_pidfile" })
+        );
     }
 
     /// El texto de `daemon status` describe el calentamiento en español y no imprime
@@ -9130,8 +9139,16 @@ mod tests {
             None,
             "127.0.0.1:8765",
         );
-        assert!(degraded.starts_with("Daemon: en marcha, pero no responde: "));
+        assert!(degraded.starts_with("Daemon: detenido, con restos que retirará `daemon start`: "));
         assert!(degraded.ends_with('.'));
+        assert_eq!(
+            status_line(
+                DaemonState::Degraded(Degradation::InvalidPidfile),
+                None,
+                "127.0.0.1:8765"
+            ),
+            "Daemon: detenido, con restos que retirará `daemon start`: daemon.pid no es válido y no hay un daemon que lo respalde."
+        );
     }
 
     /// El estado de la parada sale del `was_running` del motor: sin ejecución
