@@ -79,9 +79,10 @@ mismo** y encadena `setup` (el `setup` solo provisiona modelos):
   además limpia la cuarentena de Gatekeeper del programa instalado.
   **Vía complementaria** para usuarios de Homebrew: el Cask del tap propio
   (`brew tap CristianRojas-SoftwareEngineer/ai-voice-interconnector && brew
-  install --cask ai-voice-interconnector`), que resuelve PATH, desinstalación
-  (`--zap`) y cuarentena sin intervención manual, pero exige Homebrew y no
-  provisiona los modelos.
+  install --cask ai-voice-interconnector`), que resuelve PATH y desinstalación
+  (`--zap`) sin intervención manual, pero exige Homebrew, no provisiona los
+  modelos y no quita la cuarentena: instala un binario sin notarizar, y
+  Gatekeeper puede avisar en el primer arranque.
 - **Windows** — `install.ps1` (`irm | iex` sobre `releases/latest/download`)
   descarga el `.zip` x86_64 (ARM64 responde `unsupported_platform`),
   verifica su checksum, comprueba el arranque y delega en `self install`, que
@@ -135,15 +136,18 @@ prerrequisito es que el repositorio tap exista: regenerar y re-empujar produce e
 mismo resultado, así que el reintento es seguro en cualquier momento.
 
 **Experiencia de usuario del Cask.** Homebrew autoextrae el `tar.gz`, enlaza el
-binario en el prefix (`/opt/homebrew/bin`, ya en el PATH) sin `sudo` y elimina el
-atributo de cuarentena, con lo que mitiga Gatekeeper. Toda la integración de `PATH`,
-la desinstalación (`brew uninstall --cask --zap`) y la limpieza de cuarentena las
-resuelve Homebrew; solo el modelo queda pendiente, porque el Cask no encadena la
+binario en el prefix (`/opt/homebrew/bin`, ya en el PATH) sin `sudo`. Toda la
+integración de `PATH` y la desinstalación (`brew uninstall --cask --zap`) las
+resuelve Homebrew; en cambio la plantilla del Cask no limpia la cuarentena ni
+instala un binario notarizado, así que Gatekeeper puede avisar en el primer
+arranque. Solo el modelo queda pendiente, porque el Cask no encadena la
 provisión —un hook de post-instalación congelaría `brew install` durante los 3,37 GB
 de la descarga, sin barra de progreso propia, sin timeout y sin estado reanudable—:
 sus `caveats` remiten a `setup` y a la licencia MPL-2.0.
 
-**Antivirus.** El Cask de macOS es la única vía que sí limpia la cuarentena. Los
+**Antivirus.** Solo `self install` limpia la cuarentena de macOS; ni la descarga por
+navegador ni el Cask quedan cubiertos, y en Windows tampoco lo está la descarga por
+navegador (SmartScreen). Los
 one-liners no eliminan por sí mismos las alertas de antivirus; evitan SmartScreen
 porque descargan por CLI (sección anterior), pero Microsoft Defender **Antivirus** es
 independiente del Mark-of-the-Web y puede marcar el binario sin firma venga de donde

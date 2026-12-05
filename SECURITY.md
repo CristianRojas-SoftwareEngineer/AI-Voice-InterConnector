@@ -51,13 +51,24 @@ limitada, pero conviene explicitar sus supuestos:
   operativo (cualquier proceso local del mismo usuario puede invocarlo).
 - **No ejecutes el daemon en un host multiusuario no confiable** esperando
   aislamiento entre usuarios locales: no lo provee.
+- **Las páginas web y el DNS rebinding son una amenaza**: el navegador del usuario
+  puede enviar peticiones a `127.0.0.1`, y `POST /shutdown` no lleva cuerpo, así que
+  una página cualquiera podría apagar el daemon con una petición simple; con DNS
+  rebinding, un nombre ajeno que resuelva a loopback alcanzaría además las demás
+  rutas. El daemon lo corta en una capa común delante de todas las rutas: responde
+  **403** con `reason` `request_origin_rejected` a toda petición que no traiga
+  cabecera `Host`, cuyo `Host` no sea `127.0.0.1`, `localhost` o `[::1]` (con
+  cualquier puerto) o que traiga cabecera `Origin`, que los navegadores añaden y los
+  clientes del proyecto nunca envían.
 - El endpoint de apagado (`POST /shutdown`) **no exige token ni confirmación**:
   cualquier proceso local del mismo usuario puede apagar el daemon. Es una brecha
   de defensa en profundidad de bajo impacto (un DoS local que el mismo usuario ya
   puede provocar matando el proceso por PID), no un fallo de correctness. Se acepta
-  ese riesgo residual en lugar de introducir un secreto que el propio cliente IPC
-  tendría que generar y persistir, sin ganancia real bajo un binding exclusivo a
-  loopback y modelo single-user.
+  ese riesgo residual, limitado a procesos locales, en lugar de introducir un secreto
+  que el propio cliente IPC tendría que generar y persistir, sin ganancia real bajo
+  un binding exclusivo a loopback y modelo single-user. Un proceso local puede
+  falsear las cabeceras, así que el filtro no sustituye al control de acceso del
+  sistema operativo.
 - El endpoint de síntesis valida la entrada (`text` acotado a 1000 caracteres Unicode, `reason` `text_too_long`)
   antes de procesarla.
 - No reenvíes ni expongas el puerto 8765 a interfaces de red externas.
@@ -160,6 +171,11 @@ una línea de este proyecto no disparan la advertencia aunque el binario siga
 sin firmar. La firma de código (ver «Ruta prevista» abajo) es el arreglo de
 fondo: sustituye la advertencia de reputación por una confirmación de
 identidad del editor, independientemente del medio de descarga.
+
+**Canales no cubiertos.** Quedan expuestos a la advertencia, hasta que exista la
+firma: la descarga por navegador en Windows (SmartScreen) y en macOS (Gatekeeper), y
+el Cask de Homebrew, que instala un binario sin notarizar y no quita la cuarentena.
+Solo `self install` limpia `com.apple.quarantine` del programa instalado en macOS.
 
 Sin firma de código, la única verificación de integridad disponible es cotejar
 el SHA-256 del artefacto descargado contra el archivo `SHA256SUMS.txt`

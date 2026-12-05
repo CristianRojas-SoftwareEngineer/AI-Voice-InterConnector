@@ -93,7 +93,7 @@ brew install --cask ai-voice-interconnector
 ai-voice-interconnector setup
 ```
 
-Homebrew verifica el checksum, deja el binario en el PATH y quita la cuarentena de Gatekeeper, pero no descarga los modelos: por eso hay que ejecutar `setup`.
+Homebrew verifica el checksum y deja el binario en el PATH, pero no descarga los modelos: por eso hay que ejecutar `setup`. El Cask instala un binario sin notarizar, así que Gatekeeper puede avisar en el primer arranque (ver [Primer arranque](#primer-arranque-smartscreen--gatekeeper)).
 
 ### Descargar binario pre-compilado
 
@@ -137,7 +137,7 @@ El archivo trae, además del binario, el motor TTS, ONNX Runtime, FFmpeg y los a
 
 #### Primer arranque: SmartScreen / Gatekeeper
 
-Solo afecta a Windows y macOS, y solo si descargaste el archivo **con el navegador**: los binarios no están firmados ni notarizados, y el sistema bloquea la primera ejecución de un ejecutable descargado sin historial. No significa que contenga malware; el porqué está en [SECURITY.md](SECURITY.md#artefactos-sin-firmar). Las descargas desde la terminal, como las de arriba y las del instalador de una línea, no lo provocan. Linux no tiene un bloqueo equivalente.
+Solo afecta a Windows y macOS, y solo si descargaste el archivo **con el navegador** o instalaste el **Cask de Homebrew**, que no quita la cuarentena: los binarios no están firmados ni notarizados, y el sistema bloquea la primera ejecución de un ejecutable descargado sin historial. No significa que contenga malware; el porqué está en [SECURITY.md](SECURITY.md#artefactos-sin-firmar). Las descargas desde la terminal, como las de arriba y las del instalador de una línea, no lo provocan, y en macOS `self install` limpia la cuarentena del programa instalado. Linux no tiene un bloqueo equivalente.
 
 Verifica el checksum antes de aceptar. Si un antivirus pone el archivo en cuarentena, restáuralo y añade una exclusión solo después de verificarlo.
 
