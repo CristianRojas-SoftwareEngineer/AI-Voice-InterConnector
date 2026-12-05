@@ -444,9 +444,7 @@ pub(crate) mod test_support {
                         500 => "Internal Server Error",
                         _ => "OK",
                     };
-                    let declared = canned
-                        .declared_length
-                        .unwrap_or(canned.body.len() as u64);
+                    let declared = canned.declared_length.unwrap_or(canned.body.len() as u64);
                     let mut head = format!(
                         "HTTP/1.1 {} {reason}\r\nContent-Length: {}\r\nConnection: close\r\n",
                         canned.status, declared
@@ -540,9 +538,7 @@ pub(crate) mod test_support {
                         500 => "Internal Server Error",
                         _ => "OK",
                     };
-                    let declared = canned
-                        .declared_length
-                        .unwrap_or(canned.body.len() as u64);
+                    let declared = canned.declared_length.unwrap_or(canned.body.len() as u64);
                     let mut head = format!(
                         "HTTP/1.1 {} {reason}\r\nContent-Length: {}\r\nConnection: close\r\n",
                         canned.status, declared
@@ -551,10 +547,7 @@ pub(crate) mod test_support {
                         head.push_str(&format!("{name}: {value}\r\n"));
                     }
                     head.push_str("\r\n");
-                    let wire: Vec<u8> = head
-                        .bytes()
-                        .chain(canned.body.iter().copied())
-                        .collect();
+                    let wire: Vec<u8> = head.bytes().chain(canned.body.iter().copied()).collect();
                     for piece in wire.chunks(segment_size.max(1)) {
                         if conn.write_all(piece).await.is_err() {
                             break;

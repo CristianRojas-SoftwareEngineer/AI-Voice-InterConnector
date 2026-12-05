@@ -802,10 +802,7 @@ pub(crate) mod tests {
         assert!(rejected.contains("reintentar no lo resuelve"), "{rejected}");
         assert!(!rejected.contains("puedes reintentarlo"), "{rejected}");
         let checksum = retry_advice("checksum_mismatch");
-        assert!(
-            checksum.contains("reintentar no lo resuelve"),
-            "{checksum}"
-        );
+        assert!(checksum.contains("reintentar no lo resuelve"), "{checksum}");
         assert!(!checksum.contains("puedes reintentarlo"), "{checksum}");
         assert_eq!(
             retry_advice("network_error"),

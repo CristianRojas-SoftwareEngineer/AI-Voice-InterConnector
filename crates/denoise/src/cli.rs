@@ -621,9 +621,7 @@ pub fn run_dry_run(
 pub fn print_version(ffmpeg_version: Option<&str>) {
     let pkg_ver = env!("CARGO_PKG_VERSION");
     let ff_str = ffmpeg_version.unwrap_or("ffmpeg missing");
-    line::write_out_line(&format!(
-        "denoise {pkg_ver} + modelo DPDFNet + {ff_str}"
-    ));
+    line::write_out_line(&format!("denoise {pkg_ver} + modelo DPDFNet + {ff_str}"));
 }
 
 /// Ejecuta la CLI de archivos. El llamador decide cómo resolver ffmpeg; el

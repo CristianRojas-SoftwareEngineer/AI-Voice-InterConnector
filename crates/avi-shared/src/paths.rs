@@ -777,8 +777,7 @@ mod tests {
 
         for var in UNICODE_ENV_VARS {
             std::env::set_var(var, &bad);
-            let err = ensure_unicode_environment()
-                .expect_err("un valor no UTF-8 debe rechazarse");
+            let err = ensure_unicode_environment().expect_err("un valor no UTF-8 debe rechazarse");
             assert!(
                 err.to_string().contains(var),
                 "el error debe nombrar {var}: {err}"

@@ -116,7 +116,12 @@ pub fn resolve(request: &ResolveRequest, latest: &str) -> Result<Resolution, Lif
 /// no el GitHub del producto.
 pub fn download_base_url() -> String {
     let trimmed = std::env::var_os(DOWNLOAD_BASE_ENV)
-        .map(|base| base.to_string_lossy().trim().trim_end_matches('/').to_string())
+        .map(|base| {
+            base.to_string_lossy()
+                .trim()
+                .trim_end_matches('/')
+                .to_string()
+        })
         .filter(|base| !base.is_empty());
     trimmed.unwrap_or_else(|| format!("https://github.com/{GITHUB_REPO}"))
 }

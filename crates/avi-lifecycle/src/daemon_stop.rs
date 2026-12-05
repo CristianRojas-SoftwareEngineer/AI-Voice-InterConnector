@@ -37,7 +37,6 @@
 //! para seguir deteniendo un daemon anterior durante `self update`.
 
 use crate::LifecycleError;
-use avi_shared::paths::DAEMON_SCHEMA_HEADER;
 use avi_process::loopback::Connection;
 use avi_process::registry::{
     observe_pid_file, parse_ready_record, pid_path, PidFile, PidFileObservation, Registered,
@@ -45,6 +44,7 @@ use avi_process::registry::{
 };
 use avi_process::IdentityObservation;
 pub use avi_process::ProcessIdentity;
+use avi_shared::paths::DAEMON_SCHEMA_HEADER;
 use std::path::Path;
 use std::time::Duration;
 
@@ -1087,8 +1087,11 @@ mod tests {
     async fn stop_does_not_post_shutdown_to_a_service_without_the_header() {
         use crate::test_support::{serve_responses, FakeResponse};
         let data = scratch("stop-sin-cabecera");
-        let (base, seen, server) =
-            serve_responses(vec![FakeResponse::new(200, "ok"), FakeResponse::new(200, "")]).await;
+        let (base, seen, server) = serve_responses(vec![
+            FakeResponse::new(200, "ok"),
+            FakeResponse::new(200, ""),
+        ])
+        .await;
         let port = base.rsplit(':').next().expect("la URL lleva puerto");
         let addr = addr_for_port_env(Some(port));
 

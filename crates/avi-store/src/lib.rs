@@ -1838,10 +1838,7 @@ mod tests {
             auth.downcast_ref::<hf_hub::HFError>(),
             Some(hf_hub::HFError::AuthRequired { .. })
         ));
-        assert_eq!(
-            classify_download_failure(&auth),
-            DownloadFailure::Rejected
-        );
+        assert_eq!(classify_download_failure(&auth), DownloadFailure::Rejected);
         let forbidden = snapshot_error(403, "main").await;
         assert!(matches!(
             forbidden.downcast_ref::<hf_hub::HFError>(),
@@ -1922,10 +1919,7 @@ mod tests {
             expected: "aa".to_string(),
             actual: "bb".to_string(),
         });
-        assert_eq!(
-            classify_download_failure(&hash),
-            DownloadFailure::Integrity
-        );
+        assert_eq!(classify_download_failure(&hash), DownloadFailure::Integrity);
         let incomplete = anyhow::Error::from(ArtifactIntegrity::IncompleteSnapshot {
             repo_id: "owner/model".to_string(),
             revision: PINNED_COMMIT.to_string(),
@@ -1944,10 +1938,7 @@ mod tests {
             classify_download_failure(&error),
             DownloadFailure::Unclassified
         );
-        assert_eq!(
-            DownloadFailure::Unclassified.reason(),
-            "download_failed"
-        );
+        assert_eq!(DownloadFailure::Unclassified.reason(), "download_failed");
     }
 
     #[tokio::test(flavor = "current_thread")]
@@ -3482,7 +3473,10 @@ mod tests {
         let meta = entry.metadata.expect("el sidecar anterior sigue");
         assert_eq!(meta.text, "texto viejo", "el par anterior queda intacto");
         assert!(final_path.is_file(), "el WAV anterior sigue");
-        assert!(!wav_tmp.is_file(), "el temporal del fallo no queda como WAV");
+        assert!(
+            !wav_tmp.is_file(),
+            "el temporal del fallo no queda como WAV"
+        );
     }
 
     /// El estado intermedio sin sidecar es un WAV que `list` reporta sin

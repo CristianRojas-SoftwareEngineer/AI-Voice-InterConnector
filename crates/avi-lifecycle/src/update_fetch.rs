@@ -181,9 +181,7 @@ pub fn staging_dir_for(program_dir: &Path, version: &str, owner: &OwnerToken) ->
 ///
 /// Ante cualquier fallo tras crear el staging, lo borra y devuelve el error:
 /// nada más queda modificado.
-pub async fn fetch(
-    request: &FetchRequest,
-) -> Result<StagedBundle, LifecycleError> {
+pub async fn fetch(request: &FetchRequest) -> Result<StagedBundle, LifecycleError> {
     let client = download_client()?;
     let owner = avi_process::current_owner_token().map_err(|e| {
         LifecycleError::io_error(format!(
@@ -568,10 +566,7 @@ fn extract_zip(asset_path: &Path, staging: &Path) -> Result<(), LifecycleError> 
         let dest = staging.join(path);
         if entry.is_dir() {
             std::fs::create_dir_all(&dest).map_err(|e| {
-                LifecycleError::io_error(format!(
-                    "no se pudo extraer en {}: {e}",
-                    dest.display()
-                ))
+                LifecycleError::io_error(format!("no se pudo extraer en {}: {e}", dest.display()))
             })?;
         } else {
             if let Some(parent) = dest.parent() {
@@ -583,16 +578,10 @@ fn extract_zip(asset_path: &Path, staging: &Path) -> Result<(), LifecycleError> 
                 })?;
             }
             let mut out = std::fs::File::create(&dest).map_err(|e| {
-                LifecycleError::io_error(format!(
-                    "no se pudo extraer en {}: {e}",
-                    dest.display()
-                ))
+                LifecycleError::io_error(format!("no se pudo extraer en {}: {e}", dest.display()))
             })?;
             std::io::copy(&mut entry, &mut out).map_err(|e| {
-                LifecycleError::io_error(format!(
-                    "no se pudo extraer en {}: {e}",
-                    dest.display()
-                ))
+                LifecycleError::io_error(format!("no se pudo extraer en {}: {e}", dest.display()))
             })?;
         }
     }
@@ -624,10 +613,7 @@ fn extract_tar_gz(asset_path: &Path, staging: &Path) -> Result<(), LifecycleErro
             ));
         }
         entry.unpack_in(staging).map_err(|e| {
-            LifecycleError::io_error(format!(
-                "no se pudo extraer en {}: {e}",
-                staging.display()
-            ))
+            LifecycleError::io_error(format!("no se pudo extraer en {}: {e}", staging.display()))
         })?;
     }
     Ok(())
@@ -1293,8 +1279,8 @@ mod tests {
     /// cliente de descarga y sale como `network_error`.
     #[tokio::test]
     async fn update_fetch_silent_server_is_network_error() {
-        let (base, _, handle) = serve_responses(vec![FakeResponse::silent_after_headers(4096)])
-            .await;
+        let (base, _, handle) =
+            serve_responses(vec![FakeResponse::silent_after_headers(4096)]).await;
         // El plazo de silencio de la descarga es de 60 s: la prueba lo acorta con
         // un cliente propio para no esperar un minuto.
         let client = reqwest::Client::builder()
@@ -1320,8 +1306,8 @@ mod tests {
     /// total, no por el de silencio de la descarga (60 s).
     #[tokio::test]
     async fn update_fetch_resolution_keeps_its_total_timeout() {
-        let (base, _, handle) = serve_responses(vec![FakeResponse::silent_after_headers(4096)])
-            .await;
+        let (base, _, handle) =
+            serve_responses(vec![FakeResponse::silent_after_headers(4096)]).await;
         let client = http_client().expect("hay cliente de resolución");
         let started = std::time::Instant::now();
         let reply = get_with_retry(&client, &format!("{base}/asset"))

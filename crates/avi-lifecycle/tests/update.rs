@@ -825,13 +825,11 @@ fn update_checksum_mismatch_cleans_staging() {
     server.seed_download_base();
     server.serve_corrupt_asset();
     let error = runtime
-        .block_on(update_fetch::fetch(
-            &update_fetch::FetchRequest {
-                program_dir: sandbox.program_dir.clone(),
-                target: target::host_triple().to_string(),
-                version: "0.24.0".to_string(),
-            },
-        ))
+        .block_on(update_fetch::fetch(&update_fetch::FetchRequest {
+            program_dir: sandbox.program_dir.clone(),
+            target: target::host_triple().to_string(),
+            version: "0.24.0".to_string(),
+        }))
         .expect_err("el archivo manipulado no verifica");
     FakeReleaseServer::clear_download_base();
 
