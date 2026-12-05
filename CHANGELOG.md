@@ -162,9 +162,17 @@ y el proyecto adhiere a [Versionado Semántico](https://semver.org/lang/es/).
 - La extracción del bundle de `self update` informa un fallo de E/S como `io_error` (1); `bundle_invalid` (15) queda solo para un fallo de formato.
 - La sonda del daemon exige la cabecera `x-schema-version` además de un 2xx, así que un servicio ajeno en el puerto ya no bloquea `daemon start`, `cleanup` ni `uninstall`, ni recibe el `POST /shutdown`. No se exige igualdad de versión, para seguir deteniendo un daemon anterior.
 - `install.sh` aborta con `staging_not_executable` (1) antes de descargar el bundle cuando el staging no permite ejecutar ficheros, nombrando el directorio y `TMPDIR`.
+- Un fallo al escribir un archivo de arranque del `PATH` en Unix sale con `io_error` (1) y nombra el archivo, en vez de `path_conflict` (14), cuyo consejo de `--force` no lo resolvía; `path_conflict` queda solo para el enlace del comando.
+- El daemon responde `403` con el `reason` nuevo `request_origin_rejected` (exit 1) a toda petición sin cabecera `Host`, con un `Host` que no es `127.0.0.1`, `localhost` ni `[::1]`, o con cabecera `Origin`. Un cliente propio que arme la petición a mano debe enviar `Host`.
+
+### Seguridad
+
+- Una página web ya no puede apagar el daemon con `POST /shutdown` ni, mediante DNS rebinding, alcanzar sus rutas: el filtro de `Host` y `Origin` delante de todas las rutas lo impide. `SECURITY.md` trata ahora las páginas web como parte del modelo de amenaza.
 
 ### Corregido
 
+- En macOS con zsh, y en bash con `~/.bash_profile`, una terminal nueva resuelve el comando tras `self install`: el bloque del `PATH` se escribe en el archivo del shell de `$SHELL` y en los archivos de arranque de otros shells que ya existen, el resumen previo los nombra todos, el recibo los registra y `self uninstall` los retira. Si falla la escritura en alguno, los ya escritos recuperan su contenido y la instalación aborta.
+- El cierre de `self install` da la línea que activa el `PATH` en la terminal actual (`export PATH="…:$PATH"`) y, con fish, la línea `fish_add_path …`, que el instalador no escribe por sí mismo.
 - La descarga de `self update` ya no tiene un plazo total de 30 s sobre un bundle de 150-320 MB: el cliente de descarga acota la conexión y el silencio entre lecturas, y solo la resolución de la versión conserva un plazo total.
 - `save` de una locución deja siempre el par WAV y sidecar anterior o un WAV sin sidecar: todo lo fallible se prepara en temporales y se publica el WAV antes que el sidecar.
 - `xtask` y la CI llevan `--locked` en todo `cargo` que resuelve dependencias, y una prueba lo impide en invocaciones nuevas.
@@ -177,6 +185,9 @@ y el proyecto adhiere a [Versionado Semántico](https://semver.org/lang/es/).
 
 - `docs/CLI/CONTRACT.md`, `USAGE.md` y las páginas por comando describen el contrato corregido.
 - La documentación de `speech transcribe` describe el flag `--word-timestamps`, el campo `words` y su validación manual.
+- Ningún documento afirma ya que el Cask de Homebrew quita la cuarentena: no lo hace, y `SECURITY.md` y `docs/DISTRIBUTION.md` declaran los canales sin cubrir (descarga por navegador y Cask) mientras la firma siga diferida.
+- `NOTICE` declara `assets/audios/Voice Sampler.wav` como grabación propia del autor y se retira el logo del borrador, obsoleto.
+- `voice clone --help`, `USAGE.md` y `docs/specs/VOICE_CLONING.md` enlazan al aviso de uso ético y responsable del README.
 - El informe de preparación para release pasa a `Resuelto` en los hallazgos corregidos.
 
 ### Interno

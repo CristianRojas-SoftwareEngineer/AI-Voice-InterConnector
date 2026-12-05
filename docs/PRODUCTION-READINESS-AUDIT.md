@@ -14,7 +14,7 @@ Alcance y límites: la investigación fue de solo lectura, sin ejecutar `cargo`,
 
 | ID | Título | Severidad | Prioridad | Área/plataforma | Decisión requerida | Estado |
 |----|--------|-----------|-----------|-----------------|--------------------|--------|
-| S3-01 | El instalador no configura el `PATH` en zsh, fish ni en bash con `~/.bash_profile` | S3 — Alto | P0 | Instalación, macOS/Linux | Sí | Pendiente |
+| S3-01 | El instalador no configura el `PATH` en zsh, fish ni en bash con `~/.bash_profile` | S3 — Alto | P0 | Instalación, macOS/Linux | Sí | Resuelto |
 | S2-01 | La suite Rust solo corre en Linux x86_64 y solo al empujar un tag | S2 — Medio | P1 | CI, Windows/macOS | Sí | Pendiente |
 | S2-02 | Las pruebas no activan las features `full` que se distribuyen | S2 — Medio | P1 | CI | Sí | Pendiente |
 | S2-03 | El contrato de 13 assets del Release no se verifica en CI | S2 — Medio | P1 | Publicación | Sí | Pendiente |
@@ -25,9 +25,9 @@ Alcance y límites: la investigación fue de solo lectura, sin ejecutar `cargo`,
 | S2-06c | El contrato no distingue «sin espacio» de «sin permisos» | S2 — Medio | P2 | `setup`, `self` | Sí | Pendiente |
 | S2-07 | La integridad de los modelos se reduce a «tamaño mayor que 0» | S2 — Medio | P2 | Modelos | Sí | Pendiente |
 | S2-08 | `setup --force-update` purga los modelos antes de descargar | S2 — Medio | P2 | `setup` | Sí | Pendiente |
-| S2-09 | El daemon no valida `Host` ni `Origin` | S2 — Medio | P2 | Daemon | Sí | Pendiente |
+| S2-09 | El daemon no valida `Host` ni `Origin` | S2 — Medio | P2 | Daemon | Sí | Resuelto |
 | S2-10 | Herramientas de CI descargadas sin hash | S2 — Medio | P2 | Cadena de suministro | Sí | Pendiente |
-| S2-11 | Artefactos sin firmar ni notarizar | S2 — Medio | P2 | Distribución | Sí | Pendiente |
+| S2-11 | Artefactos sin firmar ni notarizar | S2 — Medio | P2 | Distribución | Sí | En progreso |
 | S1-01 | SIGTERM no se maneja en la CLI | S1 — Bajo | P3 | CLI, Unix | Sí | Pendiente |
 | S1-02 | `CHANGELOG.md` sin sección `## [No publicado]` | S1 — Bajo | P2 | Gobernanza | No | Resuelto |
 | S1-03 | `setup --force-update` toma el lock compartido con el daemon activo | S1 — Bajo | P3 | `setup` | No | Pendiente |
@@ -43,8 +43,8 @@ Alcance y límites: la investigación fue de solo lectura, sin ejecutar `cargo`,
 | S1-10 | El FFmpeg de macOS viene de una URL de tercero no inmutable | S1 — Bajo | P3 | Cadena de suministro | Sí | Pendiente |
 | S1-11 | `licenses --check` y `source-offer --check` no corren en CI | S1 — Bajo | P3 | Cumplimiento | Sí | Pendiente |
 | S1-12 | La oferta de fuentes GPL de FFmpeg en Windows y macOS es débil | S1 — Bajo | P2 | Licencias | Sí | Pendiente |
-| S1-13 | `Voice Sampler.wav` sin procedencia ni licencia documentadas | S1 — Bajo | P3 | Licencias | Sí | Pendiente |
-| S1-14 | El aviso de uso responsable de la clonación solo está en el README | S1 — Bajo | P3 | Documentación | Sí | Pendiente |
+| S1-13 | `Voice Sampler.wav` sin procedencia ni licencia documentadas | S1 — Bajo | P3 | Licencias | Sí | Resuelto |
+| S1-14 | El aviso de uso responsable de la clonación solo está en el README | S1 — Bajo | P3 | Documentación | Sí | Resuelto |
 | S1-15 | El README no declara que Linux y macOS no están validados de extremo a extremo | S1 — Bajo | P3 | Documentación | No | Resuelto |
 | S1-16 | Cuatro lecturas del directorio de usuario y `AVI_INSTALL_DIR` sin recordar | S1 — Bajo | P3 | Instalación | Sí | Pendiente |
 | S0-01 | Sin canal de soporte distinto de los issues | S0 — Informativo | P3 | Gobernanza | Sí | Pendiente |
@@ -75,7 +75,7 @@ Alcance y límites: la investigación fue de solo lectura, sin ejecutar `cargo`,
 - Dos barreras impiden dos daemons a la vez: el `bind` del puerto (`lib.rs:2882`), que solo actúa con el mismo puerto, y `register_daemon` → `ensure_no_live_peer`, que rechaza el arranque si `daemon.pid` registra a otro daemon vivo (`lib.rs:2947-2953`; `crates/avi-daemon/src/registry.rs:56-109`). El bloqueo de ciclo de vida es compartido entre comandos de uso y no excluye a un segundo daemon: protege frente a `install`, `update`, `uninstall` y `cleanup`.
 - La síntesis se serializa con `synthesis_lock` (`lib.rs:80`, `:524`) y se cancela de forma cooperativa al desconectarse el cliente (`CancelOnDrop`, `:415-421`, `:559`); el hilo de trabajo termina por su cuenta (`:474-476`).
 - Los comandos de uso toman el lock compartido y `cleanup`, `uninstall`, `install`, `self update` y `doctor --repair` el exclusivo (`src/main.rs:1536-1548`, `:1703-1713`, `crates/avi-lifecycle/src/cleanup.rs:767`). No toman lock `daemon status`, `daemon stop`, `doctor` sin `--repair`, `version`, `devices` ni los `--dry-run`.
-- Abiertos: S2-09, S1-03, S1-04b, S1-04c, S1-04d.
+- Abiertos: S1-03, S1-04b, S1-04c, S1-04d.
 
 **4. Modelos y estado en disco.** [LISTO]:
 - Los cinco modelos se fijan por revisión de 40 caracteres hexadecimales (`crates/avi-shared/src/paths.rs:240-293`); el código propio no valida su longitud, la valida el `hf-hub` vendorizado (`vendor/hf-hub-1.0.0/src/cache/storage.rs:114`).
@@ -86,21 +86,21 @@ Alcance y límites: la investigación fue de solo lectura, sin ejecutar `cargo`,
 - Existe una ruta de desaprovisionamiento con `cleanup` y `self uninstall` (`cleanup.rs:722-1000`, `uninstall.rs:296-584`).
 - Abiertos: S2-06a, S2-06b, S2-07, S2-08, S1-03, S1-06.
 
-**5. Compatibilidad multiplataforma real.** [LISTO] salvo S3-01:
+**5. Compatibilidad multiplataforma real.** [LISTO]:
 - Instalación por usuario, con aborto bajo `sudo` (`crates/avi-lifecycle/src/privileges.rs:60-81`): uid 0 con `SUDO_USER` no vacío; root sin `SUDO_USER` (contenedores) se permite, y `su` o `doas` no abortan. En Windows solo avisa (`:94-106`).
 - `PATH` de Windows en `HKCU` con `REG_EXPAND_SZ` conservado (`crates/avi-lifecycle/src/path_windows.rs:84`, `:94`, `:161-196`, `:268`).
 - Rutas con `join`, no concatenadas (`crates/avi-shared/src/paths.rs:148-157`).
 - Se respeta `XDG_CACHE_HOME` para la caché (`crates/avi-shared/src/paths.rs:68-75`, `:479-490`) y `XDG_DATA_HOME` para los datos en Linux, a través de `directories` (`:113-129`). El directorio de programa y el del enlace quedan fijos en `~/.local/opt` y `~/.local/bin` (`:155`, `:192`).
 - El mínimo real de glibc es **2.28, no 2.35**: se compila en `manylinux_2_28` (`.circleci/config.yml:1357-1362`, `:1460-1463`) y `cargo xtask package` audita todos los ELF contra los techos `GLIBC_2.28` y `GLIBCXX_3.4.21` (`crates/xtask/src/deps.rs:255-317`, `crates/xtask/src/package.rs:1661`, `packaging/bundle-manifest.json:49`, `:69`); las familias `CXXABI_` y `GCC_` no tienen techo. `docs/audit/production-readiness.md:48` todavía dice «glibc ≥ 2.35».
 - Apple Silicon se detecta con `sysctl -n hw.optional.arm64` y Intel se rechaza (`packaging/bootstrap/install.sh:140-146`); si `sysctl` falla, cae al mensaje de «Mac Intel no soportado» (`:141`), un diagnóstico erróneo.
-- Abiertos: S3-01, S1-08, S1-16.
+- Abiertos: S1-08, S1-16.
 
 **6. UX de instalación y desinstalación de extremo a extremo.** [LISTO] parcial:
 - El instalador comprueba el checksum por nombre exacto (`install.sh:185-198`, `install.ps1:259-265`); es integridad, no autenticidad, porque `SHA256SUMS.txt` viene del mismo Release (`install.sh:182`).
 - Ejecuta `--version` antes de instalar (`install.sh:211-220`, `install.ps1:284-290`).
 - `self update` reemplaza el directorio de programa por transacción con diario y rollback (`crates/avi-lifecycle/src/transaction.rs:7-34`, `:138-171`). No toca las voces de usuario ni los modelos vigentes, que viven fuera de ese directorio (`docs/CLI/commands/SELF.md:135-136`). Después ejecuta `setup`, salvo con `--no-setup`: provisiona lo que el pin nuevo exija y `prune_obsolete` retira los modelos que ya no se fijan (`setup.rs:195-204`, `:556-559`).
 - La desinstalación opera sobre el recibo (`uninstall.rs:22-26`) y solo quita el bloque de perfil si el final del archivo coincide exactamente con lo que se añadió (`path_unix.rs:162-189`). Si el usuario editó dentro o después del bloque, no lo toca; un perfil creado por el instalador queda vacío, no borrado.
-- Abiertos: S3-01, S2-06a, S2-06b, S1-16.
+- Abiertos: S2-06a, S2-06b, S1-16.
 
 **7. Calidad y cobertura de pruebas.** [LISTO] en disciplina, no en alcance:
 - `tests/test_classes.rs` prohíbe tres patrones concretos de omisión silenciosa en las fuentes Rust: el aviso `skip:` por stderr, `#[ignore]` sin «requiere» y `return` injustificado en puertas `require_*` (`:14-20`, `:306-336`); no detecta otras formas de omitir una prueba.
@@ -113,7 +113,7 @@ Alcance y límites: la investigación fue de solo lectura, sin ejecutar `cargo`,
 - Los flags de `self` coinciden con `clap` (`docs/CLI/commands/SELF.md:17-19`, `src/main.rs:1043-1090`); de `cleanup` (`docs/CLI/commands/CLEANUP.md:18-21`) solo se compararon `--all` y `--dry-run` (`src/main.rs:1009-1021`).
 - `docs/GOAL.md` declara sus criterios pendientes con honestidad.
 - Existen plantillas de issue, `SECURITY.md` y `CONTRIBUTING.md`.
-- Abiertos: S1-14, S0-01. Contraste exhaustivo con `clap` pendiente.
+- Abiertos: S0-01. Contraste exhaustivo con `clap` pendiente.
 
 **9. Licencias y cumplimiento.** [LISTO] con reservas:
 - `LICENSE` (MPL-2.0) y `NOTICE` son coherentes.
@@ -121,7 +121,7 @@ Alcance y límites: la investigación fue de solo lectura, sin ejecutar `cargo`,
 - Los avisos de ONNX Runtime se verifican contra `packaging/notices/` (`package.rs:583-668`).
 - Las fuentes GPL de FFmpeg se descargan con SHA-256 y se publican como assets (`package.rs:308-348`; `.circleci/config.yml:1808` para la descarga verificada y `:1852-1853` para la publicación; `SOURCE-OFFER.md:27-52`). La cobertura por plataforma es S1-12.
 - El aviso de uso responsable existe (`README.md:31-40`).
-- Abiertos: S1-11, S1-12, S1-13, S1-14.
+- Abiertos: S1-11, S1-12.
 
 **10. Cadena de suministro y CI.** [LISTO] en lo central:
 - `Cargo.lock` está versionado y `cargo fetch --locked` (`.circleci/config.yml:738-748`) falla si el lockfile está desactualizado; la compilación posterior no repite `--locked` (`crates/xtask/src/package.rs:1285-1298`, S1-09).
@@ -657,29 +657,27 @@ Alcance y límites: la investigación fue de solo lectura, sin ejecutar `cargo`,
 
 ## Orden de corrección recomendado
 
-- **Fase 1: puerta de release (P0).** S3-01. Es el único hallazgo que impide recomendar la publicación, y exige decisiones (archivos por shell, sintaxis de fish y tratamiento de un fallo parcial).
+- **Fase 1: puerta de release (P0).** Vacía: S3-01 quedó resuelto.
 - **Fase 2: robustez del contrato y de la publicación (P1).**
   - Sin decisión, de corrección mecánica: S2-06a (clasificación positiva de los fallos de descarga), pendiente solo del brazo de xet.
   - Con decisión: S2-03 (orden de la verificación de los 13 assets), y S2-01 y S2-02 (ampliar la CI). Estas dos son decisiones de coste y conviene tomarlas antes del siguiente tag.
 - **Fase 3: modelos, seguridad y cumplimiento (P2).**
   - S2-08 primero: su decisión condiciona S1-03, S1-06, el umbral de S2-06b y la vía de reparación de S2-07. Después S2-07, S2-06b y S2-06c.
-  - Seguridad y cadena de suministro: S2-09, S2-10 y S2-11.
+  - Seguridad y cadena de suministro: S2-10 y S2-11 (de S2-11 solo se resolvió la parte documental; falta la firma, diferida).
   - Cumplimiento y gobernanza: S1-12.
 - **Fase 4: deuda residual (P3).**
   - Mecánicos de bajo esfuerzo: S1-03 una vez decidida S2-08.
-  - Con decisión: S1-01, S1-04b, S1-04c, S1-04d, S1-06, S1-08, S1-10, S1-11, S1-13, S1-14, S1-16, S0-01 y S0-02.
+  - Con decisión: S1-01, S1-04b, S1-04c, S1-04d, S1-06, S1-08, S1-10, S1-11, S1-16, S0-01 y S0-02.
 
 ## Puerta de release
 
 Hallazgos que deben resolverse antes de publicar (S4 y S3):
 
-- **S3-01**: el instalador no configura el `PATH` en zsh, fish ni bash con `~/.bash_profile`.
-
-No hay hallazgos S4.
+Ninguno: S3-01 quedó resuelto. No hay hallazgos S4.
 
 ## Recomendación global de madurez
 
-**No listo** mientras S3-01 siga abierto, porque la puerta de release no está vacía y el fallo afecta al primer uso en la plataforma por defecto de macOS. Con S3-01 resuelto, la recomendación pasa a **listo con reservas**. Las reservas son las debilidades de CI de S2-01 y S2-02 (macOS se publica sin ninguna ejecución de la suite Rust, Windows solo la pasa en el corte local del mantenedor y ninguna plataforma la pasa en CI con `--features full`) y la falta de comprobación de los 13 assets (S2-03). Tampoco hay validación de extremo a extremo de Linux y macOS por parte del propietario (S1-15).
+**Listo con reservas**: la puerta de release está vacía desde que S3-01 quedó resuelto, y falta confirmar su efecto con un humo en macOS. Las reservas son las debilidades de CI de S2-01 y S2-02 (macOS se publica sin ninguna ejecución de la suite Rust, Windows solo la pasa en el corte local del mantenedor y ninguna plataforma la pasa en CI con `--features full`) y la falta de comprobación de los 13 assets (S2-03). Tampoco hay validación de extremo a extremo de Linux y macOS por parte del propietario (S1-15).
 
 ## Confirmación en CI
 
