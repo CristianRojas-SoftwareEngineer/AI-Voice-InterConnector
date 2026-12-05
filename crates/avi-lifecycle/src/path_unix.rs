@@ -81,14 +81,21 @@ impl Shell {
     }
 }
 
-/// Archivos de arranque a los que hay que añadir el bloque, según el shell
-/// detectado y los que ya tengan archivo.
+/// Archivos de arranque a los que hay que añadir el bloque: el archivo propio del
+/// shell de `$SHELL` —aunque no exista— y los archivos de arranque de los demás
+/// shells que ya existen. Nunca se crea el archivo de un shell que no se detecta.
+///
+/// El archivo propio es `${ZDOTDIR:-$HOME}/.zshrc` en zsh; en bash, el primero que
+/// exista entre `~/.bash_profile` y `~/.bash_login` y, si no hay ninguno,
+/// `~/.profile`, que es el orden en que bash los lee al iniciar una sesión de
+/// login; en sh, `~/.profile`. Fish no tiene archivo propio, porque el bloque es
+/// sintaxis POSIX: se le indica la línea que hay que añadir a mano.
 ///
 /// `home`, `zdotdir` y `exists` son parámetros —como la clave de registro en la
 /// integración del `PATH`— para que la prueba no dependa del `HOME` de quien la
-/// ejecuta ni de si esa máquina tiene bash. El orden es el de la tabla: `~/.profile`
-/// siempre, `~/.bashrc` solo si existe, el `.zshrc` del shell de `$SHELL` y el
-/// archivo propio de fish.
+/// ejecuta ni de qué shells tenga esa máquina. El resultado no repite archivos y
+/// siempre sigue el orden `.profile`, `.bash_profile`, `.bash_login`, `.bashrc`,
+/// `.zshrc`.
 pub fn profile_targets<F>(
     home: &Path,
     zdotdir: Option<&Path>,
@@ -98,17 +105,34 @@ pub fn profile_targets<F>(
 where
     F: Fn(&Path) -> bool,
 {
-    let mut out = vec![home.join(".profile")];
+    let profile = home.join(".profile");
+    let bash_profile = home.join(".bash_profile");
+    let bash_login = home.join(".bash_login");
     let bashrc = home.join(".bashrc");
-    if exists(&bashrc) {
-        out.push(bashrc);
-    }
-    match shell {
-        Shell::Zsh => out.push(zdotdir.unwrap_or(home).join(".zshrc")),
-        Shell::Fish => out.push(home.join(".config/fish/conf.d/ai-voice-interconnector.fish")),
-        Shell::Sh | Shell::Bash => {}
-    }
-    out
+    let zshrc = zdotdir.unwrap_or(home).join(".zshrc");
+    let own = match shell {
+        Shell::Zsh => Some(zshrc.clone()),
+        Shell::Bash if exists(&bash_profile) => Some(bash_profile.clone()),
+        Shell::Bash if exists(&bash_login) => Some(bash_login.clone()),
+        Shell::Bash | Shell::Sh => Some(profile.clone()),
+        Shell::Fish => None,
+    };
+    [profile, bash_profile, bash_login, bashrc, zshrc]
+        .into_iter()
+        .filter(|candidate| exists(candidate) || own.as_ref() == Some(candidate))
+        .collect()
+}
+
+/// Línea que activa el `PATH` en la terminal ya abierta, con la misma entrada
+/// que escribe el bloque.
+pub fn session_line(bin_dir: &Path, home: &Path) -> String {
+    format!("export PATH=\"{}:$PATH\"", block_entry(bin_dir, home))
+}
+
+/// Línea que el usuario de fish añade a mano, porque el bloque es sintaxis POSIX
+/// y fish no lo interpreta.
+pub fn fish_line(bin_dir: &Path, home: &Path) -> String {
+    format!("fish_add_path {}", block_entry(bin_dir, home))
 }
 
 /// ¿Hace falta el bloque? Solo si el directorio del enlace no está ya en el
@@ -157,6 +181,61 @@ pub fn write_block(path: &Path, bin_dir: &Path, home: &Path) -> std::io::Result<
     let new = append(&content, &block);
     write(path, &new)?;
     Ok(true)
+}
+
+/// Fallo de [`write_blocks`]: el archivo que no se pudo escribir y los ya
+/// escritos que no se pudieron devolver a su contenido original.
+#[derive(Debug)]
+pub struct BlocksError {
+    pub failed: PathBuf,
+    pub source: std::io::Error,
+    pub unrestored: Vec<PathBuf>,
+}
+
+/// Añade el bloque a todos los `targets` o a ninguno. Devuelve `true` si algún
+/// archivo cambió.
+///
+/// Ante el primer error restaura cada archivo ya escrito a su contenido original
+/// —y borra el que no existía—, de modo que una instalación abortada no deja la
+/// integración a medias. Los directorios que `write_block` creó para un archivo
+/// nuevo no se retiran: están vacíos y no son contenido del usuario.
+pub fn write_blocks(targets: &[PathBuf], bin_dir: &Path, home: &Path) -> Result<bool, BlocksError> {
+    let mut written: Vec<(&PathBuf, Option<Vec<u8>>)> = Vec::new();
+    for target in targets {
+        let original = match std::fs::read(target) {
+            Ok(bytes) => Some(bytes),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+            Err(source) => return Err(rollback(&written, target, source)),
+        };
+        match write_block(target, bin_dir, home) {
+            Ok(true) => written.push((target, original)),
+            Ok(false) => {}
+            Err(source) => return Err(rollback(&written, target, source)),
+        }
+    }
+    Ok(!written.is_empty())
+}
+
+fn rollback(
+    written: &[(&PathBuf, Option<Vec<u8>>)],
+    failed: &Path,
+    source: std::io::Error,
+) -> BlocksError {
+    let mut unrestored = Vec::new();
+    for (path, original) in written.iter().rev() {
+        let restored = match original {
+            Some(bytes) => std::fs::write(path, bytes),
+            None => std::fs::remove_file(path),
+        };
+        if restored.is_err() {
+            unrestored.push((*path).clone());
+        }
+    }
+    BlocksError {
+        failed: failed.to_path_buf(),
+        source,
+        unrestored,
+    }
 }
 
 /// Quita el bloque de `path` y devuelve `true` si el archivo cambió.
@@ -590,63 +669,155 @@ mod tests {
         assert!(link.symlink_metadata().is_ok());
     }
 
-    /// Los archivos de arranque que se tocan son los de la tabla, y
-    /// solo se añade `.bashrc` si existe: escribirlo en una máquina sin bash sería
-    /// crear un archivo que el usuario no pidió.
+    /// Los archivos de arranque que se tocan son el propio del shell de `$SHELL` y
+    /// los de los demás shells que ya existen: crear el archivo de un shell que el
+    /// usuario no usa sería escribir algo que no pidió.
     #[test]
     fn profile_targets_follow_the_shell_table() {
         let home = sandbox("shells");
-        let exists = |p: &Path| p == home.join(".bashrc");
         let zdotdir = home.join("cfg/zsh");
         let zdot = Some(zdotdir.as_path());
+        let root: PathBuf = home.to_path_buf();
+        let only = |names: &'static [&'static str]| {
+            let root = root.clone();
+            move |p: &Path| names.iter().any(|name| p == root.join(name))
+        };
 
         assert_eq!(
-            profile_targets(&home, zdot, Shell::Bash, exists),
-            vec![home.join(".profile"), home.join(".bashrc")],
-            "bash: `.profile` y el `.bashrc` que existe"
+            profile_targets(&home, zdot, Shell::Zsh, |_| false),
+            vec![zdotdir.join(".zshrc")],
+            "zsh sin archivos previos: `$ZDOTDIR` manda sobre `$HOME` y no se crea `.profile`"
         );
         assert_eq!(
-            profile_targets(&home, zdot, Shell::Sh, exists),
-            vec![home.join(".profile"), home.join(".bashrc")],
-            "sh hereda la fila de bash"
-        );
-        assert_eq!(
-            profile_targets(&home, zdot, Shell::Zsh, exists),
-            vec![
-                home.join(".profile"),
-                home.join(".bashrc"),
-                zdotdir.join(".zshrc"),
-            ],
-            "zsh: `$ZDOTDIR` manda sobre `$HOME`"
-        );
-        assert_eq!(
-            profile_targets(&home, None, Shell::Zsh, exists),
-            vec![
-                home.join(".profile"),
-                home.join(".bashrc"),
-                home.join(".zshrc")
-            ],
+            profile_targets(&home, None, Shell::Zsh, |_| false),
+            vec![home.join(".zshrc")],
             "sin `ZDOTDIR`, el `.zshrc` cae en `$HOME`"
         );
         assert_eq!(
-            profile_targets(&home, zdot, Shell::Fish, exists),
-            vec![
-                home.join(".profile"),
-                home.join(".bashrc"),
-                home.join(".config/fish/conf.d/ai-voice-interconnector.fish"),
-            ],
-            "fish: el archivo propio de la tabla"
+            profile_targets(&home, None, Shell::Bash, only(&[".bash_profile"])),
+            vec![home.join(".bash_profile")],
+            "bash usa `.bash_profile` si existe"
         );
         assert_eq!(
-            profile_targets(&home, zdot, Shell::Sh, |_| false),
+            profile_targets(&home, None, Shell::Bash, only(&[".bash_login"])),
+            vec![home.join(".bash_login")],
+            "y `.bash_login` si no hay `.bash_profile`"
+        );
+        assert_eq!(
+            profile_targets(
+                &home,
+                None,
+                Shell::Bash,
+                only(&[".bash_profile", ".bash_login"])
+            ),
+            vec![home.join(".bash_profile"), home.join(".bash_login")],
+            "los dos existen: ambos se escriben, porque ya existen"
+        );
+        assert_eq!(
+            profile_targets(&home, None, Shell::Bash, |_| false),
             vec![home.join(".profile")],
-            "sin `.bashrc` no se crea uno"
+            "bash sin ninguno: `.profile`"
+        );
+        assert_eq!(
+            profile_targets(&home, None, Shell::Bash, only(&[".bashrc"])),
+            vec![home.join(".profile"), home.join(".bashrc")],
+            "`.bashrc` se añade solo porque existe"
+        );
+        assert_eq!(
+            profile_targets(&home, None, Shell::Sh, |_| false),
+            vec![home.join(".profile")],
+            "sh: `.profile`"
+        );
+        assert_eq!(
+            profile_targets(&home, zdot, Shell::Bash, only(&[".zshrc"])),
+            Vec::<PathBuf>::from([home.join(".profile")]),
+            "un `.zshrc` en `$HOME` no es el de `$ZDOTDIR`: no se toca"
+        );
+        assert_eq!(
+            profile_targets(&home, None, Shell::Bash, only(&[".zshrc"])),
+            vec![home.join(".profile"), home.join(".zshrc")],
+            "bash con un `.zshrc` existente también lo recibe"
+        );
+        assert_eq!(
+            profile_targets(&home, None, Shell::Fish, |_| false),
+            Vec::<PathBuf>::new(),
+            "fish sin archivos previos: nada que escribir"
+        );
+        assert_eq!(
+            profile_targets(&home, None, Shell::Fish, only(&[".profile"])),
+            vec![home.join(".profile")],
+            "fish con un `.profile` existente lo recibe"
         );
         assert_eq!(Shell::from_env(Some("/bin/zsh")), Shell::Zsh);
         assert_eq!(Shell::from_env(Some("/usr/bin/bash")), Shell::Bash);
         assert_eq!(Shell::from_env(Some("/usr/local/bin/fish")), Shell::Fish);
         assert_eq!(Shell::from_env(Some("/bin/dash")), Shell::Sh);
         assert_eq!(Shell::from_env(None), Shell::Sh);
+    }
+
+    /// Si un destino falla, los ya escritos recuperan su contenido original byte a
+    /// byte y el que no existía desaparece: la instalación no deja la integración a
+    /// medias.
+    #[test]
+    fn write_blocks_rolls_back_on_failure() {
+        let home = sandbox("write-blocks");
+        let bin = home.join(".local/bin");
+        let existing = home.join(".bash_profile");
+        let created = home.join(".zshrc");
+        let broken = home.join(".profile");
+        let original = "# sin salto final";
+        write_file(&existing, original);
+        std::fs::create_dir_all(&broken).unwrap();
+
+        let err = write_blocks(
+            &[existing.clone(), created.clone(), broken.clone()],
+            &bin,
+            &home,
+        )
+        .expect_err("un directorio donde va el perfil no se puede escribir");
+        assert_eq!(err.failed, broken, "se nombra el archivo que falló");
+        assert!(err.unrestored.is_empty(), "todo se pudo restaurar");
+        assert_eq!(
+            std::fs::read_to_string(&existing).unwrap(),
+            original,
+            "el archivo previo vuelve a su contenido original"
+        );
+        assert!(!created.exists(), "el archivo creado desaparece");
+
+        let targets = [existing.clone(), created.clone()];
+        assert!(write_blocks(&targets, &bin, &home).unwrap());
+        assert!(std::fs::read_to_string(&existing)
+            .unwrap()
+            .ends_with(&block_text(&bin, &home)));
+        assert!(std::fs::read_to_string(&created)
+            .unwrap()
+            .contains(BLOCK_BEGIN));
+        assert!(
+            !write_blocks(&targets, &bin, &home).unwrap(),
+            "repetir no cambia nada"
+        );
+    }
+
+    /// Las dos líneas que se muestran al usuario usan la misma entrada que el
+    /// bloque, para que lo que copia sea lo que el bloque habría escrito.
+    #[test]
+    fn manual_lines_use_the_block_entry() {
+        let home = sandbox("lines");
+        let bin = home.join(".local/bin");
+        assert_eq!(
+            session_line(&bin, &home),
+            "export PATH=\"$HOME/.local/bin:$PATH\""
+        );
+        assert_eq!(fish_line(&bin, &home), "fish_add_path $HOME/.local/bin");
+        let other = home.join("custom-bin");
+        assert_eq!(
+            session_line(&other, &home),
+            format!("export PATH=\"{}:$PATH\"", other.display())
+        );
+        assert_eq!(
+            fish_line(&other, &home),
+            format!("fish_add_path {}", other.display())
+        );
     }
 
     /// El bloque solo se añade cuando el directorio del enlace no está en el

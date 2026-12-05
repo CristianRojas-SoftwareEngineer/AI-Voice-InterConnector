@@ -734,3 +734,104 @@ async fn install_retires_the_parked_dir_once() {
         ))
     );
 }
+
+/// En Unix el bloque se escribe en el archivo del shell de `$SHELL` y en los
+/// archivos de arranque de otros shells que ya existen, sin crear el `.profile`
+/// que nadie usa: todos quedan en el recibo y el aviso trae la línea que activa el
+/// `PATH` en la terminal abierta.
+#[cfg(unix)]
+#[tokio::test]
+async fn install_writes_the_block_to_every_detected_startup_file() {
+    let sandbox = Sandbox::new("many-profiles");
+    let zshrc = sandbox.home.join(".zshrc");
+    let bash_profile = sandbox.home.join(".bash_profile");
+    support::write(&zshrc, "# zsh\n");
+    support::write(&bash_profile, "# bash\n");
+    let exe = sandbox.write_bundle(&sandbox.staging());
+    let mut env = sandbox.install_env(&exe);
+    env.shell = avi_lifecycle::path_unix::Shell::Zsh;
+
+    let outcome = install::install(
+        &env,
+        &Sandbox::install_options(),
+        &Inert,
+        &crate::install_env::RemovesNow,
+    )
+    .await
+    .expect("la instalación se completa");
+
+    assert_eq!(
+        outcome.path_integration.profile_blocks,
+        Some(vec![bash_profile.clone(), zshrc.clone()]),
+        "el recibo registra todos los archivos escritos"
+    );
+    for file in [&zshrc, &bash_profile] {
+        let text = std::fs::read_to_string(file).unwrap();
+        assert_eq!(
+            text.matches(avi_lifecycle::path_unix::BLOCK_BEGIN).count(),
+            1,
+            "un bloque en {}: {text}",
+            file.display()
+        );
+    }
+    assert!(
+        !sandbox.home.join(".profile").exists(),
+        "no se crea el archivo de un shell que no se usa"
+    );
+    assert!(
+        outcome
+            .summary_before
+            .iter()
+            .any(|l| l.contains(".bash_profile") && l.contains(".zshrc")),
+        "el resumen previo nombra todos los destinos: {:?}",
+        outcome.summary_before
+    );
+    assert!(
+        outcome.warnings.iter().any(|w| w.contains("export PATH=")),
+        "el aviso trae la línea de la sesión actual: {:?}",
+        outcome.warnings
+    );
+}
+
+/// Un fallo de escritura en un archivo de arranque devuelve el contenido original
+/// a los ya escritos y termina con `io_error`, no con `path_conflict`.
+#[cfg(unix)]
+#[tokio::test]
+async fn install_rolls_back_the_startup_files_when_one_fails() {
+    let sandbox = Sandbox::new("profile-failure");
+    let bash_profile = sandbox.home.join(".bash_profile");
+    let zshrc = sandbox.home.join(".zshrc");
+    support::write(&bash_profile, "# bash\n");
+    std::fs::create_dir_all(&zshrc).unwrap();
+    let exe = sandbox.write_bundle(&sandbox.staging());
+    let mut env = sandbox.install_env(&exe);
+    env.shell = avi_lifecycle::path_unix::Shell::Zsh;
+
+    let error = install::install(
+        &env,
+        &Sandbox::install_options(),
+        &Inert,
+        &crate::install_env::RemovesNow,
+    )
+    .await
+    .expect_err("un directorio donde va el `.zshrc` aborta la instalación");
+
+    let failure = error
+        .downcast_ref::<avi_lifecycle::LifecycleError>()
+        .expect("el fallo es un `LifecycleError`");
+    assert_eq!(failure.reason, "io_error");
+    assert!(failure.message.contains(".zshrc"), "{}", failure.message);
+    assert_eq!(
+        std::fs::read_to_string(&bash_profile).unwrap(),
+        "# bash\n",
+        "el archivo ya escrito recupera su contenido"
+    );
+    assert!(
+        sandbox
+            .bin_dir
+            .join("ai-voice-interconnector")
+            .symlink_metadata()
+            .is_err(),
+        "el enlace que creó la instalación abortada se retira"
+    );
+}

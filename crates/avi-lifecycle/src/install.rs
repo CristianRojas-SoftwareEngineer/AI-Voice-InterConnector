@@ -839,7 +839,26 @@ pub async fn install(
             if path_rewritten {
                 warn_recorded(
                     &mut warnings,
-                    "Las terminales que ya estaban abiertas no verán el PATH hasta reiniciarse.",
+                    if cfg!(unix) {
+                        format!(
+                            "Las terminales que ya estaban abiertas no verán el PATH; en esta, \
+                             ejecuta: {}",
+                            path_unix::session_line(&env.bin_dir, &env.home)
+                        )
+                    } else {
+                        "Las terminales que ya estaban abiertas no verán el PATH hasta \
+                         reiniciarse."
+                            .to_string()
+                    },
+                );
+            }
+            if fish_line_pending(env) {
+                warn_recorded(
+                    &mut warnings,
+                    format!(
+                        "fish no lee el bloque del PATH; ejecuta: {}",
+                        path_unix::fish_line(&env.bin_dir, &env.home)
+                    ),
                 );
             }
         }
@@ -964,10 +983,10 @@ fn confirm(
 /// Qué se va a hacer con el `PATH`, para el resumen previo.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct PathPlan {
-    /// Primer archivo de arranque al que se añade el bloque, en Unix. Se registra
-    /// solo el primero porque `write_block` es idempotente y el recibo necesita la
-    /// lista, no el plan.
-    pub block_file: Option<PathBuf>,
+    /// Archivos de arranque a los que se añade el bloque, en Unix: el del shell
+    /// detectado y los de otros shells que ya existen. Vacío si el directorio ya
+    /// está en el `PATH` o si el shell es fish, que no recibe el bloque.
+    pub blocks: Vec<PathBuf>,
     /// `true` si se va a añadir la entrada del directorio de programa al registro.
     pub registry: bool,
     /// `true` si se va a crear el enlace simbólico.
@@ -978,7 +997,26 @@ impl PathPlan {
     /// `true` si el plan no toca nada: el caso de `--no-modify-path` y el de una
     /// integración que ya está hecha.
     pub fn is_noop(&self) -> bool {
-        !self.registry && !self.symlink && self.block_file.is_none()
+        !self.registry && !self.symlink && self.blocks.is_empty()
+    }
+}
+
+/// ¿Hay que indicarle al usuario de fish la línea que añade el directorio al
+/// `PATH`? Fish no interpreta el bloque POSIX, así que el instalador no lo
+/// escribe para él y le muestra `fish_add_path`.
+fn fish_line_pending(env: &Env) -> bool {
+    cfg!(unix)
+        && env.shell == path_unix::Shell::Fish
+        && path_unix::needs_block(&env.path_env, &env.bin_dir, &env.home)
+}
+
+/// Lista de rutas en prosa: `a`, `a y b`, `a, b y c`.
+fn join_paths_es(paths: &[PathBuf]) -> String {
+    let names: Vec<String> = paths.iter().map(|p| p.display().to_string()).collect();
+    match names.split_last() {
+        None => String::new(),
+        Some((last, [])) => last.clone(),
+        Some((last, rest)) => format!("{} y {last}", rest.join(", ")),
     }
 }
 
@@ -989,13 +1027,10 @@ pub fn plan_path(env: &Env, options: &Options) -> PathPlan {
     if options.no_modify_path {
         return PathPlan::default();
     }
-    let block_file = if cfg!(unix) && path_unix::needs_block(&env.path_env, &env.bin_dir, &env.home)
-    {
+    let blocks = if cfg!(unix) && path_unix::needs_block(&env.path_env, &env.bin_dir, &env.home) {
         path_unix::profile_targets(&env.home, env.zdotdir.as_deref(), env.shell, |p| p.exists())
-            .into_iter()
-            .next()
     } else {
-        None
+        Vec::new()
     };
     PathPlan {
         #[cfg(windows)]
@@ -1003,7 +1038,7 @@ pub fn plan_path(env: &Env, options: &Options) -> PathPlan {
             .changed,
         #[cfg(unix)]
         symlink: !matches!(env.link_state, path_unix::Existing::Ours(_)),
-        block_file,
+        blocks,
         ..PathPlan::default()
     }
 }
@@ -1028,24 +1063,36 @@ pub fn apply_path(
     #[cfg(unix)]
     {
         let link = env.bin_dir.join(crate::APP_NAME);
+        let link_was_ours = matches!(env.link_state, path_unix::Existing::Ours(_));
         path_unix::create_symlink(&link, program_exe, options.force)?;
         let plan = plan_path(env, options);
-        let mut blocks = Vec::new();
-        let mut change = false;
-        if let Some(block) = plan.block_file {
-            if path_unix::write_block(&block, &env.bin_dir, &env.home).map_err(|e| {
+        let change =
+            path_unix::write_blocks(&plan.blocks, &env.bin_dir, &env.home).map_err(|failure| {
+                // Una instalación abortada no deja el enlace que ella misma creó; el
+                // de una instalación previa válida no se toca.
+                if !link_was_ours {
+                    path_unix::revert_symlink(&link, program_exe);
+                }
+                let unrestored = if failure.unrestored.is_empty() {
+                    String::new()
+                } else {
+                    format!(
+                        "; no se pudo devolver a su estado original: {}",
+                        join_paths_es(&failure.unrestored)
+                    )
+                };
                 LifecycleError::new(
-                    "path_conflict",
-                    format!("no se pudo escribir {}: {e}", block.display()),
+                    "io_error",
+                    format!(
+                        "no se pudo escribir {}: {}{unrestored}",
+                        failure.failed.display(),
+                        failure.source
+                    ),
                 )
-            })? {
-                change = true;
-            }
-            // Se registra aunque no haya cambiado: el bloque está en el perfil, y
-            // revertirlo es lo que hace `self uninstall`.
-            blocks.push(block);
-        }
-        Ok((PathIntegration::unix(link, blocks), change))
+            })?;
+        // Se registran todos aunque no hayan cambiado: el bloque está en el perfil, y
+        // revertirlo es lo que hace `self uninstall`.
+        Ok((PathIntegration::unix(link, plan.blocks), change))
     }
     #[cfg(windows)]
     {
@@ -1188,13 +1235,16 @@ fn compose_summary(
         "  PATH:      no se modifica (--no-modify-path); invoca el comando por su ruta \
          completa."
             .to_string()
+    } else if path_plan.blocks.is_empty() && fish_line_pending(env) {
+        "  PATH:      fish no se modifica; al terminar se indica la línea que debes ejecutar."
+            .to_string()
     } else if path_plan.is_noop() {
         "  PATH:      ya está en el PATH de tu usuario; no se modifica.".to_string()
-    } else if let Some(block) = &path_plan.block_file {
+    } else if !path_plan.blocks.is_empty() {
         format!(
             "  PATH:      se añadirá {} en {}",
             env.bin_dir.display(),
-            block.display()
+            join_paths_es(&path_plan.blocks)
         )
     } else if path_plan.registry {
         format!(
@@ -1671,6 +1721,63 @@ mod tests {
         assert!(
             summary.iter().any(|l| l.contains("PATH:      se ")),
             "{summary:?}"
+        );
+    }
+
+    /// El resumen nombra todos los archivos de arranque del plan, no solo el primero.
+    #[test]
+    fn summary_names_every_startup_file() {
+        let env = test_env();
+        let blocks = vec![
+            PathBuf::from("/home/ana/.bash_profile"),
+            PathBuf::from("/home/ana/.bashrc"),
+            PathBuf::from("/home/ana/.zshrc"),
+        ];
+        let summary = compose_summary(
+            &env,
+            &Options::default(),
+            Mode::Install,
+            &None,
+            &PathPlan {
+                blocks,
+                ..PathPlan::default()
+            },
+            &setup::Pending { models: Vec::new() },
+        );
+        let line = summary
+            .iter()
+            .find(|l| l.contains("PATH:"))
+            .expect("hay línea de PATH");
+        assert!(
+            line.ends_with("en /home/ana/.bash_profile, /home/ana/.bashrc y /home/ana/.zshrc"),
+            "{line}"
+        );
+    }
+
+    /// La lista en prosa usa coma entre los primeros y «y» antes del último.
+    #[test]
+    fn paths_are_joined_in_prose() {
+        let p = |s: &str| PathBuf::from(s);
+        assert_eq!(join_paths_es(&[p("/a")]), "/a");
+        assert_eq!(join_paths_es(&[p("/a"), p("/b")]), "/a y /b");
+        assert_eq!(join_paths_es(&[p("/a"), p("/b"), p("/c")]), "/a, /b y /c");
+    }
+
+    /// Fish no recibe el bloque: el plan queda sin archivos y se pide la línea manual.
+    #[cfg(unix)]
+    #[test]
+    fn fish_gets_a_manual_line_instead_of_a_block() {
+        let mut env = test_env();
+        env.shell = path_unix::Shell::Fish;
+        let plan = plan_path(&env, &Options::default());
+        assert!(plan.blocks.is_empty(), "{plan:?}");
+        assert!(fish_line_pending(&env));
+        assert!(
+            summary_of(&env)
+                .iter()
+                .any(|l| l.contains("fish no se modifica")),
+            "{:?}",
+            summary_of(&env)
         );
     }
 

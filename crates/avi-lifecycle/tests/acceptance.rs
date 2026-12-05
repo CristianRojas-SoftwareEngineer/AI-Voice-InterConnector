@@ -443,10 +443,9 @@ fn install_path_stage_reports_the_path_state_once() {
         "y no en futuro: la nota no anuncia, informa: {note}"
     );
     assert!(
-        first
-            .warnings
-            .iter()
-            .any(|w| w.contains("terminales que ya estaban abiertas no verán el PATH")),
+        first.warnings.iter().any(|w| w
+            .contains("terminales que ya estaban abiertas no verán el PATH")
+            && (cfg!(windows) || w.contains("export PATH="))),
         "con el aviso a las terminales ya abiertas, que solo aparece si se acaba de escribir: {:?}",
         first.warnings
     );

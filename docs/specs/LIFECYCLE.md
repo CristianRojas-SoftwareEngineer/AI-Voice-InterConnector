@@ -307,7 +307,7 @@ El recibo `install-receipt.json` vive en el directorio de programa y se escribe 
   "path_integration": {
     "modify_path": true,
     "symlink": "/home/ana/.local/bin/ai-voice-interconnector",
-    "profile_blocks": ["/home/ana/.bashrc", "/home/ana/.profile"],
+    "profile_blocks": ["/home/ana/.bash_profile", "/home/ana/.bashrc"],
     "registry_entry": null
   },
   "roots": {
@@ -364,7 +364,7 @@ Los dos prompts terminan con un espacio, para que la respuesta no quede pegada. 
 | `checksum_mismatch` | Bootstrap, `self update` | El hash no coincide o falta en `SHA256SUMS.txt` | Error; nada modificado |
 | `bundle_invalid` | `self install` | Falta un archivo obligatorio del bundle | Error; nada modificado |
 | `daemon_stop_failed` | `self *`, `cleanup` | No se pudo detener el daemon | Error; nada modificado |
-| `path_conflict` | `self install` | En la ruta del enlace hay un archivo ajeno | Error, salvo `--force` |
+| `path_conflict` | `self install` | En la ruta del enlace hay un archivo ajeno (solo cubre el enlace; un fallo al escribir un archivo de arranque es `io_error`) | Error, salvo `--force` |
 | `lifecycle_locked` | Todas | Hay otra operación de ciclo de vida en curso | Error |
 | `sudo_not_supported` | `self install`, `self uninstall`, `cleanup` | Unix: la ejecución vino de `sudo` | Error genérico (1); nada modificado |
 | `confirmation_required` | Destructivas | Sin terminal y sin `--yes` | Error de uso (2) |
@@ -466,20 +466,22 @@ Ejemplos: `curl -fsSL <url> | sh -s -- --no-setup` y `$env:AVI_NO_SETUP = "1"; i
    Se instalará ai-voice-interconnector 0.24.0 (x86_64-unknown-linux-gnu)
      Programa:  ~/.local/opt/ai-voice-interconnector   (reemplaza 0.23.1)
      Comando:   ~/.local/bin/ai-voice-interconnector
-     PATH:      se añadirá ~/.local/bin en ~/.bashrc y ~/.profile
+     PATH:      se añadirá ~/.local/bin en ~/.bash_profile y ~/.bashrc
      Modelos:   se descargarán unos 5,9 GB en ~/.cache/ai-voice-interconnector/models
    ¿Instalar el programa? [S/n]
    ```
+
+   La línea del `PATH` nombra todos los archivos de arranque que se van a modificar, separados por comas y con «y» antes del último.
 
    El prompt termina con un espacio después de `[S/n]`, aunque el bloque de Markdown no lo muestre.
 
    Con la integración del `PATH` ya hecha (entrada del registro en Windows, enlace del comando en Unix), la línea del `PATH` no anuncia cambios:
 
    ```text
-     PATH:      ~/.local/bin ya está en el PATH; no se modifica
+     PATH:      ya está en el PATH de tu usuario; no se modifica.
    ```
 
-   En Windows dice «ya está en el PATH del usuario; no se modifica».
+   Con fish como shell y el directorio fuera del `PATH`, no hay archivo que modificar y la línea dice «fish no se modifica; al terminar se indica la línea que debes ejecutar.».
 
    Instalar una versión menor que la instalada es una degradación y se confirma como operación destructiva.
 5. **Parar el daemon** si está activo, incluido el proceso residente del motor, con el protocolo estable entre versiones (`daemon.pid` + `POST /shutdown` + árbol de procesos). Si no se detiene → `daemon_stop_failed`, sin modificar nada.
@@ -493,20 +495,23 @@ Ejemplos: `curl -fsSL <url> | sh -s -- --no-setup` y `$env:AVI_NO_SETUP = "1"; i
 8. **Integración de PATH** ([§8.3.1](#831-integración-de-path)).
 9. **Escribir el recibo** (de forma atómica).
 10. **Provisionar como `setup`** en el mismo proceso (misma función de provisión: descarga según el estado real del almacén), salvo `--no-setup` ([§8.7](#87-setup-en-el-ciclo-de-vida)). Si falla → `setup_failed`: el programa queda instalado y el consejo depende de la causa anidada en `models_cause`: con `network_error` basta reintentar con `setup`; con `model_unavailable` reintentar no lo resuelve y hace falta una versión que vuelva a fijar el modelo. El bloqueo se retiene hasta aquí y se libera al terminar la provisión. La provisión es una etapa `downloading` por modelo pendiente, con el nombre del modelo en la fila desde que se abre: con terminal, su fila viva muestra en el detalle porcentaje, tamaño y velocidad de los últimos 3 s; sin terminal, se anuncia una vez (`[i/N] ● <modelo> · descargando`) y deja un latido cada 10 s; al terminar deja `[i/N] ✓ <modelo>` con duración, tamaño y velocidad media. La vista no escribe el total: el cierre del comando lo da.
-11. **Cierre**: por stderr, `✓ ai-voice-interconnector <versión> instalado en <total>` (o `reparado en`), y debajo, atenuados, solo los detalles `PATH: …` (qué se hizo con el PATH; si esta pasada lo reescribió, un `Aviso:` aparte dice que las terminales que ya estaban abiertas no lo verán hasta reiniciarse) y `Modelos: …` (`se descargaron N modelos, <tamaño> en <duración>` cuando se descargó algo).
+11. **Cierre**: por stderr, `✓ ai-voice-interconnector <versión> instalado en <total>` (o `reparado en`), y debajo, atenuados, solo los detalles `PATH: …` (qué se hizo con el PATH; si esta pasada lo reescribió, un `Aviso:` aparte dice que las terminales que ya estaban abiertas no lo verán y da la línea que lo activa en la actual, `export PATH="…:$PATH"`; con fish como shell, otro `Aviso:` da la línea `fish_add_path …`) y `Modelos: …` (`se descargaron N modelos, <tamaño> en <duración>` cuando se descargó algo).
 
 #### 8.3.1 Integración de PATH
 
 **Linux y macOS**
 
 - El enlace simbólico `~/.local/bin/ai-voice-interconnector` apunta al ejecutable del directorio de programa. Se crea de forma atómica (enlace temporal + renombrado). Si en esa ruta hay algo que no es un enlace propio → `path_conflict`, salvo `--force`.
-- Si `~/.local/bin` no está en el PATH y no se pasó `--no-modify-path`, se añade un bloque delimitado e idempotente a los archivos de arranque de los shells detectados (el de `$SHELL` y los que ya tengan archivo de arranque):
+- Si `~/.local/bin` no está en el PATH y no se pasó `--no-modify-path`, se añade un bloque delimitado e idempotente al archivo de arranque del shell de `$SHELL` y a los archivos de arranque de otros shells que ya existen. Nunca se crea el archivo de un shell que no se detecta:
 
-  | Shell | Archivo |
+  | Shell de `$SHELL` | Archivo propio (se crea si no existe) |
   |---|---|
-  | sh / bash | `~/.profile` y, si existe, `~/.bashrc` |
+  | sh | `~/.profile` |
+  | bash | el primero que exista entre `~/.bash_profile` y `~/.bash_login`; si no hay ninguno, `~/.profile` |
   | zsh | `${ZDOTDIR:-$HOME}/.zshrc` |
-  | fish | `~/.config/fish/conf.d/ai-voice-interconnector.fish` (archivo propio) |
+  | fish | ninguno: el bloque es sintaxis POSIX y fish no lo interpreta |
+
+  Además se escribe en cada uno de estos archivos que ya exista: `~/.profile`, `~/.bash_profile`, `~/.bash_login`, `~/.bashrc` y `${ZDOTDIR:-$HOME}/.zshrc`. Todos los archivos escritos quedan en `profile_blocks` del recibo y `self uninstall` retira el bloque de cada uno.
 
   ```sh
   # >>> ai-voice-interconnector >>>
@@ -514,7 +519,9 @@ Ejemplos: `curl -fsSL <url> | sh -s -- --no-setup` y `$env:AVI_NO_SETUP = "1"; i
   # <<< ai-voice-interconnector <<<
   ```
 
-- El proceso que ejecutó `curl | sh` no puede cambiar el PATH de su shell padre. El cierre y su aviso indican la línea exacta para la sesión actual o pide abrir una terminal nueva.
+- La escritura es transaccional: si falla en cualquier archivo, los ya escritos recuperan su contenido original (y el que no existía se borra) y la instalación termina con `io_error`, nombrando el archivo que falló y los que no se pudieron restaurar. Si el enlace del comando lo creó esa misma pasada, también se retira; el de una instalación previa válida se conserva.
+- Con fish como shell y el directorio fuera del PATH, la instalación no escribe el bloque y el cierre indica la línea `fish_add_path <directorio>` que el usuario debe ejecutar.
+- El proceso que ejecutó `curl | sh` no puede cambiar el PATH de su shell padre. El aviso del cierre trae la línea exacta para la sesión actual, `export PATH="<directorio>:$PATH"`.
 
 **Windows**
 
@@ -731,7 +738,7 @@ Son las únicas asimetrías que permanecen abiertas, por decisión y no por olvi
 
 | Brecha | Targets | Situación |
 |---|---|---|
-| **Firma de código** | Windows y macOS | Los binarios no van firmados ni notarizados. Los one-liners descargan por CLI (sin Mark-of-the-Web) y `self install` limpia la cuarentena de macOS, y el Cask hace lo propio; un archivo descargado por navegador sí dispara SmartScreen o Gatekeeper. Es cross-SO y está diferida al goal a largo plazo porque depende de terceros (SignPath OSS, Apple Developer). Ver [§11](#11-seguridad) y [SECURITY.md](../../SECURITY.md#artefactos-sin-firmar) |
+| **Firma de código** | Windows y macOS | Los binarios no van firmados ni notarizados. Los one-liners descargan por CLI (sin Mark-of-the-Web) y `self install` limpia la cuarentena de macOS; un archivo descargado por navegador y el Cask de Homebrew, que no la limpia, sí disparan SmartScreen o Gatekeeper. Es cross-SO y está diferida al goal a largo plazo porque depende de terceros (SignPath OSS, Apple Developer). Ver [§11](#11-seguridad) y [SECURITY.md](../../SECURITY.md#artefactos-sin-firmar) |
 | **Cobertura de arquitecturas** | Todos | Solo los cuatro targets de [§3](#3-targets-soportados); no hay Windows ARM64 ni macOS Intel. Es una limitación de toolchain aceptada |
 | **Provisión de modelos en los canales que no invocan `self install`** | macOS (Homebrew) y descarga manual | Estos canales no encadenan la provisión: el `setup` queda como paso explícito que el canal ofrece (el `caveat` del Cask remite a `ai-voice-interconnector setup`; el README, en la descarga manual). La diferencia es de mecanismo y la paridad ideal la tolera («`setup` encadenado u ofrecido»). El Cask no la encadena porque un hook de post-instalación congelaría `brew install` durante los 3,37 GB de la descarga, sin barra de progreso propia, sin timeout y sin estado reanudable. Además, el canal Cask exige tener Homebrew, un prerrequisito que el one-liner no tiene: eso es un prerrequisito de canal, no una diferencia de experiencia. Diferida al [goal a largo plazo](../GOAL.md#goal-a-largo-plazo) |
 

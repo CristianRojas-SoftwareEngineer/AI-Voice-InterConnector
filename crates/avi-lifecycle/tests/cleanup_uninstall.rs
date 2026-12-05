@@ -1194,6 +1194,47 @@ fn uninstall_reverts_path_from_the_receipt() {
     );
 }
 
+/// Con varios archivos de arranque en el recibo, la reversión quita el bloque de
+/// cada uno y deja intacto el resto de su contenido.
+#[cfg(unix)]
+#[test]
+fn uninstall_reverts_every_block_in_the_receipt() {
+    let _registry = avi_term::report::test_guard();
+    use avi_lifecycle::receipt::{self, InstallReceipt};
+
+    let sandbox = Sandbox::new("path-unix-many");
+    let bin_dir = sandbox.home.join(".local").join("bin");
+    let zshrc = sandbox.home.join(".zshrc");
+    let bash_profile = sandbox.home.join(".bash_profile");
+    write(&zshrc, "# zsh\n");
+    write(&bash_profile, "# bash");
+    for file in [&zshrc, &bash_profile] {
+        avi_lifecycle::path_unix::write_block(file, &bin_dir, &sandbox.home).unwrap();
+    }
+
+    let receipt = InstallReceipt::new(
+        "0.24.0",
+        avi_lifecycle::target::host_triple(),
+        Channel::Script,
+        &sandbox.program_dir,
+        vec![uninstall::executable_name_default()],
+        PathIntegration::unix(
+            bin_dir.join(avi_lifecycle::APP_NAME),
+            vec![bash_profile.clone(), zshrc.clone()],
+        ),
+        receipt::Roots {
+            data_dir: sandbox.data_dir.clone(),
+            cache_dir: sandbox.cache_dir.clone(),
+        },
+    );
+    let report = uninstall::revert_path(Some(&receipt), &sandbox.home);
+
+    assert!(report.touched, "la reversión modificó archivos");
+    assert!(report.failures.is_empty(), "{:?}", report.failures);
+    assert_eq!(std::fs::read_to_string(&zshrc).unwrap(), "# zsh\n");
+    assert_eq!(std::fs::read_to_string(&bash_profile).unwrap(), "# bash");
+}
+
 // ─── Árbol de propiedad: poda de contenedores ───────────────────────────────────────
 
 /// Desinstala con `--yes` y, si procede, `--keep-data`.
