@@ -2576,9 +2576,85 @@ pub fn build_router_with_state(state: Arc<DaemonState>) -> Router {
     // Toda respuesta, en stream o en JSON plano, incluidos los rechazos del
     // propio framework (413 por cuerpo, 404, 405), lleva la versión del protocolo
     // para que la CLI detecte un daemon de otra versión.
+    // El filtro de origen va dentro del sello: sus rechazos también llevan la
+    // cabecera.
     router
         .with_state(state)
+        .layer(axum::middleware::from_fn(reject_foreign_origin))
         .layer(axum::middleware::map_response(stamp_schema_version))
+}
+
+/// ¿`host` es un nombre de loopback —`127.0.0.1`, `localhost` o `[::1]`— con o sin
+/// puerto? El router no conoce el puerto en el que escucha, así que solo valida el
+/// nombre: lo que cierra el DNS rebinding es que el nombre de un sitio ajeno no
+/// pase, no el número.
+fn is_loopback_host(host: &str) -> bool {
+    let (name, port) = match host.strip_prefix('[') {
+        Some(rest) => match rest.split_once(']') {
+            Some((inner, tail)) => (
+                format!("[{inner}]"),
+                if tail.is_empty() {
+                    None
+                } else {
+                    match tail.strip_prefix(':') {
+                        Some(port) => Some(port),
+                        None => return false,
+                    }
+                },
+            ),
+            None => return false,
+        },
+        None => match host.split_once(':') {
+            Some((name, port)) => (name.to_string(), Some(port)),
+            None => (host.to_string(), None),
+        },
+    };
+    if let Some(port) = port {
+        if port.is_empty() || !port.bytes().all(|b| b.is_ascii_digit()) {
+            return false;
+        }
+    }
+    matches!(
+        name.to_ascii_lowercase().as_str(),
+        "127.0.0.1" | "localhost" | "[::1]"
+    )
+}
+
+/// Rechaza con 403 las peticiones que no vienen de un proceso local: sin `Host`,
+/// con un `Host` que no es de loopback (DNS rebinding) o con cabecera `Origin`
+/// (una página web; los clientes propios nunca la envían). Sin este filtro, una
+/// página podría apagar el daemon con un `POST /shutdown`, que no lleva cuerpo.
+async fn reject_foreign_origin(
+    request: axum::extract::Request,
+    next: axum::middleware::Next,
+) -> Response {
+    let headers = request.headers();
+    let rejection = if headers.contains_key(axum::http::header::ORIGIN) {
+        Some("La petición lleva cabecera Origin: el daemon solo atiende a procesos locales.")
+    } else {
+        match headers
+            .get(axum::http::header::HOST)
+            .and_then(|v| v.to_str().ok())
+        {
+            None => Some("La petición no trae una cabecera Host válida."),
+            Some(host) if !is_loopback_host(host) => {
+                Some("El Host de la petición no es 127.0.0.1, localhost ni [::1].")
+            }
+            Some(_) => None,
+        }
+    };
+    match rejection {
+        None => next.run(request).await,
+        Some(message) => (
+            StatusCode::FORBIDDEN,
+            Json(with_sv(json!({
+                "status": "error",
+                "reason": "request_origin_rejected",
+                "message": message,
+            }))),
+        )
+            .into_response(),
+    }
 }
 
 /// Añade a la respuesta la cabecera `x-schema-version` con la versión del protocolo.
@@ -4083,6 +4159,7 @@ mod tests {
         let req = axum::http::Request::builder()
             .uri("/dub")
             .method(axum::http::Method::POST)
+            .header("host", "127.0.0.1:8765")
             .header("content-type", "application/json")
             .body(Body::from(body.to_string()))
             .unwrap();
@@ -4322,6 +4399,7 @@ mod tests {
         let req = axum::http::Request::builder()
             .uri(uri)
             .method(axum::http::Method::POST)
+            .header("host", "127.0.0.1:8765")
             .header("content-type", "application/json")
             .body(Body::from(body.to_string()))
             .unwrap();
@@ -4329,6 +4407,143 @@ mod tests {
         let status = resp.status();
         let bytes = resp.into_body().collect().await.unwrap().to_bytes();
         (status, bytes.to_vec())
+    }
+
+    /// Envía una petición con las cabeceras indicadas y devuelve el estado, la
+    /// cabecera de versión, el cuerpo y el estado del daemon que la atendió.
+    async fn send_with_headers(
+        method: axum::http::Method,
+        uri: &str,
+        headers: &[(&str, &str)],
+    ) -> (StatusCode, Option<String>, Value, Arc<DaemonState>) {
+        use axum::body::Body;
+        use http_body_util::BodyExt;
+        use tower::ServiceExt;
+        let (state, _dir) = test_state();
+        let state = Arc::new(state);
+        let mut builder = axum::http::Request::builder().uri(uri).method(method);
+        for (name, value) in headers {
+            builder = builder.header(*name, *value);
+        }
+        let resp = build_router_with_state(state.clone())
+            .oneshot(builder.body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        let status = resp.status();
+        let version = resp
+            .headers()
+            .get(avi_shared::paths::DAEMON_SCHEMA_HEADER)
+            .and_then(|v| v.to_str().ok())
+            .map(str::to_string);
+        let bytes = resp.into_body().collect().await.unwrap().to_bytes();
+        let body = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
+        (status, version, body, state)
+    }
+
+    /// Solo los nombres de loopback pasan, con cualquier puerto numérico o sin él.
+    #[test]
+    fn loopback_hosts_are_recognised() {
+        for host in [
+            "127.0.0.1",
+            "127.0.0.1:8765",
+            "localhost",
+            "LOCALHOST:1",
+            "[::1]",
+            "[::1]:8765",
+        ] {
+            assert!(is_loopback_host(host), "{host}");
+        }
+        for host in [
+            "",
+            "evil.example",
+            "evil.example:8765",
+            "127.0.0.1.evil.example",
+            "127.0.0.1:",
+            "127.0.0.1:abc",
+            "localhost:80:80",
+            "[::1",
+            "[::1]x",
+            "[::2]:8765",
+            "0.0.0.0:8765",
+        ] {
+            assert!(!is_loopback_host(host), "{host}");
+        }
+    }
+
+    /// Un `Host` ajeno (DNS rebinding) se rechaza con 403, el reason propio y la
+    /// cabecera de versión, y no llega a ningún handler.
+    #[tokio::test]
+    async fn foreign_host_is_rejected_with_403() {
+        let (status, version, body, _) = send_with_headers(
+            axum::http::Method::GET,
+            "/health",
+            &[("host", "evil.example:8765")],
+        )
+        .await;
+        assert_eq!(status, StatusCode::FORBIDDEN);
+        assert_eq!(
+            version.as_deref(),
+            Some(json_emitter::DAEMON_SCHEMA_VERSION)
+        );
+        assert_eq!(body["reason"], "request_origin_rejected");
+        assert_eq!(body["status"], "error");
+    }
+
+    /// Una página web envía `Origin`, aunque el `Host` sea el del daemon.
+    #[tokio::test]
+    async fn request_with_origin_is_rejected() {
+        let (status, _, body, _) = send_with_headers(
+            axum::http::Method::GET,
+            "/health",
+            &[
+                ("host", "127.0.0.1:8765"),
+                ("origin", "https://evil.example"),
+            ],
+        )
+        .await;
+        assert_eq!(status, StatusCode::FORBIDDEN);
+        assert_eq!(body["reason"], "request_origin_rejected");
+    }
+
+    /// Sin `Host` no hay nombre que validar: se rechaza.
+    #[tokio::test]
+    async fn request_without_host_is_rejected() {
+        let (status, _, body, _) = send_with_headers(axum::http::Method::GET, "/health", &[]).await;
+        assert_eq!(status, StatusCode::FORBIDDEN);
+        assert_eq!(body["reason"], "request_origin_rejected");
+    }
+
+    /// Los nombres de loopback pasan el filtro, en sus tres formas.
+    #[tokio::test]
+    async fn loopback_hosts_reach_the_handlers() {
+        for host in ["127.0.0.1:8765", "localhost:8765", "[::1]:8765"] {
+            let (status, _, body, _) =
+                send_with_headers(axum::http::Method::GET, "/health", &[("host", host)]).await;
+            assert_eq!(status, StatusCode::OK, "{host}: {body}");
+        }
+    }
+
+    /// `POST /shutdown` no lleva cuerpo, así que una página web podría enviarlo
+    /// como petición simple: con un `Host` o un `Origin` ajenos no apaga el daemon.
+    #[tokio::test]
+    async fn shutdown_from_a_foreign_origin_does_not_stop_the_daemon() {
+        for headers in [
+            vec![("host", "evil.example")],
+            vec![
+                ("host", "127.0.0.1:8765"),
+                ("origin", "https://evil.example"),
+            ],
+        ] {
+            let (status, _, _, state) =
+                send_with_headers(axum::http::Method::POST, "/shutdown", &headers).await;
+            assert_eq!(status, StatusCode::FORBIDDEN);
+            let stopped = tokio::time::timeout(
+                std::time::Duration::from_millis(100),
+                state.shutdown_notify.notified(),
+            )
+            .await;
+            assert!(stopped.is_err(), "el rechazo no debe señalar el apagado");
+        }
     }
 
     /// El evento `started` de `/synthesize` mide `text_length` en caracteres: «canción»
@@ -4649,6 +4864,7 @@ mod tests {
                 let req = axum::http::Request::builder()
                     .uri(uri)
                     .method(axum::http::Method::POST)
+                    .header("host", "127.0.0.1:8765")
                     .header("content-type", "application/json")
                     .body(Body::from(body.to_string()))
                     .unwrap();

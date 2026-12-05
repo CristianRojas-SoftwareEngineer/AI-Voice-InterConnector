@@ -249,6 +249,7 @@ fn get(uri: &str) -> Request<Body> {
     Request::builder()
         .method("GET")
         .uri(uri)
+        .header("host", "127.0.0.1:8765")
         .body(Body::empty())
         .unwrap()
 }
@@ -258,6 +259,7 @@ fn post_json(uri: &str, body: Value) -> Request<Body> {
     Request::builder()
         .method("POST")
         .uri(uri)
+        .header("host", "127.0.0.1:8765")
         .header("content-type", "application/json")
         .body(Body::from(body.to_string()))
         .unwrap()

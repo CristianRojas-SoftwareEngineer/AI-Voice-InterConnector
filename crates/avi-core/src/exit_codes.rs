@@ -179,6 +179,7 @@ pub const REASON_CODES: &[(&str, ExitCode)] = &[
     ("voice_list_failed", ExitCode::Error),
     ("voice_store_init_failed", ExitCode::Error),
     ("daemon_error", ExitCode::Error),
+    ("request_origin_rejected", ExitCode::Error),
     ("startup_failed", ExitCode::Error),
     ("sudo_not_supported", ExitCode::Error),
     ("lifecycle_failed", ExitCode::Error),
@@ -402,6 +403,10 @@ pub const REASON_SOLUTIONS: &[(&str, Option<&str>)] = &[
         Some("Reinicia el daemon con `ai-voice-interconnector daemon restart`."),
     ),
     (
+        "request_origin_rejected",
+        Some("Envía la petición a 127.0.0.1 o localhost desde un proceso local, sin cabecera Origin."),
+    ),
+    (
         "startup_failed",
         Some("Revisa el entorno con `ai-voice-interconnector doctor`."),
     ),
@@ -532,6 +537,7 @@ mod tests {
         ("voice_list_failed", 1),
         ("voice_store_init_failed", 1),
         ("daemon_error", 1),
+        ("request_origin_rejected", 1),
         ("startup_failed", 1),
         ("sudo_not_supported", 1),
         ("lifecycle_failed", 1),

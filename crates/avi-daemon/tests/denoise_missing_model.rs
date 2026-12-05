@@ -39,6 +39,7 @@ async fn denoise_true_without_model_returns_model_missing() {
     let request = Request::builder()
         .method("POST")
         .uri("/voices/clone")
+        .header("host", "127.0.0.1:8765")
         .header("content-type", "application/json")
         .body(Body::from(
             serde_json::json!({
