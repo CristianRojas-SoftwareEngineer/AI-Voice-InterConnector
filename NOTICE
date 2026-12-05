@@ -13,6 +13,8 @@ de la MPL-2.0 con el aviso de copyright; no elimines ni alteres esos avisos
   figuran en `THIRD-PARTY-LICENSES.md`.
 - La voz de fábrica `default` se genera a partir de una grabación propia del
   autor (`assets/audios/Speech Sampler.wav`), bajo la licencia del proyecto.
+- La muestra de voz `assets/audios/Voice Sampler.wav` es una grabación propia
+  del autor, bajo la licencia del proyecto.
 - FFmpeg se distribuye como ejecutable independiente (la aplicación lo invoca
   como proceso, no lo enlaza) bajo GPL-3.0-or-later. Su código fuente, la
   configuración de cada build y los detalles de la oferta figuran en

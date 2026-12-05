@@ -1121,6 +1121,8 @@ enum VoiceCommands {
     List,
     /// Clonar una voz desde audio de referencia o micrófono
     #[command(
+        after_help = "Uso responsable: clona solo voces con permiso de su titular. Consulta \
+                      https://github.com/CristianRojas-SoftwareEngineer/AI-Voice-InterConnector#uso-ético-y-responsable",
         group(
             clap::ArgGroup::new("clone_input")
                 .required(true)

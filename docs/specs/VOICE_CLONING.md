@@ -31,7 +31,8 @@ de aceptación de la funcionalidad.
 
 Habilitar la **clonación de voz directamente desde el micrófono del usuario**
 mediante la CLI de `ai-voice-interconnector`, eliminando la fricción de requerir
-un archivo `.wav` pregrabado.
+un archivo `.wav` pregrabado. La clonación solo debe usarse con voces de las que se
+tiene permiso: ver el [aviso de uso ético y responsable](../../README.md#uso-ético-y-responsable).
 
 La solución debe:
 

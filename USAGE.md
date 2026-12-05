@@ -1144,7 +1144,7 @@ fábrica y de usuario, y `remove` elimina una voz de usuario. La voz de fábrica
 
 #### `voice clone`
 
-Clona una voz a partir de un audio de referencia (requiere modelo Base).
+Clona una voz a partir de un audio de referencia (requiere modelo Base). Clona solo voces con permiso de su titular: lee el [aviso de uso ético y responsable](README.md#uso-ético-y-responsable).
 
 ```bash
 ai-voice-interconnector voice clone --name mi_voz --speech-reference condicion.wav
@@ -1668,7 +1668,7 @@ Con `--json`, se emiten las dos cosas: stderr lleva las mismas líneas de arriba
 
 ## Clonación de voz: recorrido completo
 
-De principio a fin, desde grabar tu voz hasta escucharla sintetizada:
+De principio a fin, desde grabar tu voz hasta escucharla sintetizada. Antes de clonar una voz, lee el [aviso de uso ético y responsable](README.md#uso-ético-y-responsable):
 
 ```bash
 # 1. Graba un audio en español (WAV 16-bit, sin ruido de fondo):

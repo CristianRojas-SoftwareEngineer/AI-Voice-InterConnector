@@ -9793,6 +9793,18 @@ fn help_output_is_spanish_for_every_command() {
     }
 }
 
+/// La ayuda de `voice clone` remite al aviso de uso responsable, que vive en el
+/// README: quien clona una voz lo ve donde la clona.
+#[test]
+fn voice_clone_help_links_the_responsible_use_notice() {
+    let (code, help) = run_text(&["voice", "clone", "--help"]);
+    assert_eq!(code, 0);
+    assert!(
+        help.contains("#uso-ético-y-responsable"),
+        "la ayuda enlaza al aviso: {help}"
+    );
+}
+
 /// Las anotaciones de valores se derivan en español de los valores reales:
 /// `translate` muestra defecto y posibles; ningún flag booleano muestra
 /// defecto `false`.
