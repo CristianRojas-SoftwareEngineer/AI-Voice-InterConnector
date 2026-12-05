@@ -113,4 +113,4 @@ Otros defectos, reglas del contrato o cambios del CHANGELOG vinculados.
 
 ## Estado del registro
 
-Sin informes abiertos.
+- [El FFmpeg distribuido no lleva la fuente ni los avisos de las bibliotecas que enlaza](ffmpeg-distribuido-sin-fuente-ni-avisos-de-sus-bibliotecas.md) — abierto, severidad media; se aborda antes de la versión 1.0.
