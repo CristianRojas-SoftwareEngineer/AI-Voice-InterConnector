@@ -24,7 +24,7 @@ la integridad se verifica cotejando los checksums SHA-256.
 - [Política de versionado](#política-de-versionado)
 - [1. Corte y publicación](#1-corte-y-publicación)
   - [Corte local: `cargo xtask cut X.Y.Z`](#corte-local-cargo-xtask-cut-xyz)
-  - [Publicación manual](#publicación-manual)
+  - [Publicación: `cargo xtask publish X.Y.Z`](#publicación-cargo-xtask-publish-xyz)
 - [2. Automático: lo que hace el CI](#2-automático-lo-que-hace-el-ci)
 - [3. Verificación post-publicación](#3-verificación-post-publicación)
 - [4. Verificación del usuario final](#4-verificación-del-usuario-final)
@@ -318,22 +318,30 @@ comprobación de disponibilidad de las descargas externas, y la última exige qu
 Para reproducir un fallo de la puerta sin cortar versión, ejecuta
 `cargo xtask resource-gate`, que corre la misma función con el mismo entorno.
 
-### Publicación manual
+### Publicación: `cargo xtask publish X.Y.Z`
 
-Publicar es commitear el corte, crear el tag anotado y empujar rama y tag. No
-hay comando que lo haga por ti: la skill `release` encadena estos pasos con la
-confirmación explícita del usuario y ninguno se ejecuta de forma autónoma.
+Publicar es commitear el corte, crear el tag anotado y empujar rama y tag. Lo hace
+`cargo xtask publish X.Y.Z --message-file <ruta>`, que la skill `release` invoca
+tras la confirmación explícita del usuario; ninguno de sus pasos se ejecuta de
+forma autónoma. El fichero del mensaje va fuera del árbol de trabajo, con la
+primera línea exactamente `release: vX.Y.Z`, una línea vacía y las cabeceras
+`Propósito`, `Objetivos` y `Resumen de cambios` en ese orden.
 
-```bash
-git add -A
-git commit -m "release: vX.Y.Z"      # conventional-commits
-git tag -a vX.Y.Z -m "vX.Y.Z"
-git push origin main
-git push origin vX.Y.Z
-```
+Antes de tocar nada comprueba la versión, el formato del mensaje, que la rama sea
+`main`, que `VERSION` de `src/main.rs` sea `X.Y.Z` y que el CHANGELOG ya esté
+promovido. Después ejecuta, siempre en este orden:
 
-No uses `git push --tags`: empujaría rama y tag a la vez. Empuja primero `main` y
-luego el tag; el workflow `build-all` de ese tag es el que publica.
+1. Commit de los seis archivos del corte. Aborta si los cambios pendientes no son
+   exactamente esos seis, si hay algo preparado en el índice o si hay archivos sin
+   rastrear.
+2. Tag anotado `vX.Y.Z` sobre `HEAD`. Aborta si el tag local apunta a otro commit.
+3. Push de `main`. Si `publish-metadata` de una versión anterior adelantó `main`
+   en el remoto, git lo rechaza: ejecuta `git pull --ff-only` y repite.
+4. Push del tag, nunca con `--tags`. Aborta si el tag remoto apunta a otro commit.
+
+Cada paso consulta a git si ya ocurrió y, en ese caso, se omite: tras una
+interrupción se repite el mismo comando. El workflow `build-all` de ese tag es el
+que publica.
 
 Después del push, localiza el pipeline del tag exacto —nunca `.items[0]`— y
 sigue el workflow `build-all` de ese pipeline:
@@ -350,9 +358,11 @@ implica que `publish-release` verificó los trece assets, antes y después de pu
 
 Recuperación:
 
-- **Falla una puerta o un build sin publicar:** borra el Release si llegó a
-  existir, borra el tag local y remoto, corrige en commits nuevos y repite el
-  push.
+- **Falla una puerta o un build sin publicar:** el número se reutiliza. Borra el
+  Release si llegó a existir y el tag local y remoto, corrige en commits nuevos,
+  integra la corrección en la sección `[X.Y.Z]` del CHANGELOG y vuelve a ejecutar
+  `cargo xtask publish X.Y.Z --message-file <ruta>` con el árbol limpio, que
+  recrea y empuja el tag sobre el commit corregido.
   ```bash
   gh release delete vX.Y.Z --yes   # solo si CircleCI llegó a publicarlo
   git tag -d vX.Y.Z && git push origin :refs/tags/vX.Y.Z
@@ -434,11 +444,16 @@ Verifica además que el Release `vX.Y.Z` esté publicado y marcado como *latest*
 
 **Recuperación ante fallas:**
 
-- Si falla una puerta/build y no hubo publicación, borra el tag local y remoto,
-  corrige y vuelve a crear el tag sobre el commit corregido:
-  `git tag -d vX.Y.Z && git push origin :refs/tags/vX.Y.Z`.
-- Si el Release publicado tiene un defecto, elimina también el Release con
-  `gh release delete vX.Y.Z --yes` antes de borrar el tag y republicar.
+- Si falla una puerta/build y no hubo publicación, el número se reutiliza.
+  Corrige con commits nuevos, integra la corrección en la sección `[X.Y.Z]` del
+  CHANGELOG (el corte no puede repetirse sobre un CHANGELOG ya promovido),
+  borra el tag local y remoto con
+  `git tag -d vX.Y.Z && git push origin :refs/tags/vX.Y.Z` y vuelve a ejecutar
+  `cargo xtask publish X.Y.Z --message-file <ruta>` con el árbol limpio: reconoce
+  el commit de release ya presente, lo omite y recrea y empuja el tag sobre el
+  commit corregido.
+- Si el Release publicado tiene un defecto, solo se corrige en commits nuevos y
+  con un tag nuevo: no se reetiqueta la misma revisión.
 
 **Cierre:** después de verificar el Release, cierra daemon, `rust-analyzer` y
 otros procesos que retengan archivos. Revisa y ejecuta la capa repo oficial:

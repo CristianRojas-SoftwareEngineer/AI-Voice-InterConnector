@@ -29,6 +29,7 @@ mod language;
 mod notices;
 mod package;
 mod pins;
+mod publish;
 mod test_registry;
 
 const GITHUB_REPO: &str = "CristianRojas-SoftwareEngineer/AI-Voice-InterConnector";
@@ -377,6 +378,14 @@ enum Commands {
         #[arg(value_name = "X.Y.Z")]
         version: String,
     },
+    /// Publica un corte ya aplicado desde `main`: commit de los seis archivos con el mensaje del fichero, tag anotado, push de `main` y push del tag, en ese orden. Cada paso se omite si git ya lo tiene hecho, así que se puede repetir tras una interrupción
+    Publish {
+        #[arg(value_name = "X.Y.Z")]
+        version: String,
+        /// Fichero (fuera del árbol de trabajo) con el mensaje del commit `release: vX.Y.Z` y las cabeceras Propósito, Objetivos y Resumen de cambios
+        #[arg(long, value_name = "FILE")]
+        message_file: PathBuf,
+    },
     /// Verifica la sección del CHANGELOG para la versión actual
     Changelog {
         #[arg(long)]
@@ -596,6 +605,10 @@ fn main() -> Result<()> {
         Commands::Cut { version } => {
             cut::run(version.trim())?;
         }
+        Commands::Publish {
+            version,
+            message_file,
+        } => publish::run(version.trim(), &message_file)?,
         Commands::Changelog { check } => {
             if check {
                 check_changelog()?;

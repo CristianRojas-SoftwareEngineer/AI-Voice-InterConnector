@@ -34,7 +34,7 @@ pub(crate) const VERSION_HOLDERS: [&str; 6] = [
 
 /// Patrón que localiza la versión en un portador de texto: grupo 1 y grupo 3 son
 /// los bytes ajenos al reemplazo, grupo 2 es la versión.
-fn patron_de(rel_path: &str) -> &'static str {
+pub(crate) fn patron_de(rel_path: &str) -> &'static str {
     match rel_path {
         "src/main.rs" => r#"(const VERSION:\s*&str\s*=\s*")([^"]+)(")"#,
         "Cargo.toml" => {
@@ -560,9 +560,10 @@ pub(crate) fn run_with_deps(
     let plan = up_to_gates(root, version, &state, gates)?;
     apply_plan(&plan)?;
     println!(
-        "corte {} aplicado en {} archivos; revisa el diff, commitea y crea el tag en la publicación",
+        "corte {} aplicado en {} archivos; revisa el diff y publica con `cargo xtask publish {} --message-file <ruta>`",
         version,
-        plan.files.len()
+        plan.files.len(),
+        version
     );
     println!("{}", tests_os_line(std::env::consts::OS));
     Ok(())

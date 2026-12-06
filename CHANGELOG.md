@@ -235,6 +235,7 @@ y el proyecto adhiere a [Versionado Semántico](https://semver.org/lang/es/), co
 - El humo de instalación de los cuatro builds ejecuta `doctor --json` sobre el binario instalado y exige las comprobaciones `onnx_runtime` y `ffmpeg`: un bundle de Windows o de macOS que no cargue ONNX Runtime falla en el pipeline y no en el primer comando del usuario. Antes solo la sala limpia de Linux lo comprobaba.
 - La puerta de disponibilidad de `cargo xtask cut` descarga también el archivo de fuentes del motor y verifica su SHA-256 contra el fijado en `packaging/pins.json`, que es el que anuncia `SOURCE-OFFER.md`; antes solo comprobaba con `HEAD` que existía.
 - `test-shared-process` falla si el porcentaje de líneas cubiertas baja del 75 % (`--fail-under-lines`), la última línea base medida menos un punto.
+- `cargo xtask publish X.Y.Z --message-file <ruta>` hace la parte irreversible de la publicación en un orden fijo: commit de los seis archivos del corte, tag anotado, push de `main` y push del tag. Comprueba antes la rama `main`, el formato del mensaje y que los portadores y el CHANGELOG estén cortados, y cada paso se omite si git ya lo tiene hecho, así que se repite tras una interrupción o para reutilizar un tag fallido. Antes eran cinco comandos git que dirigía la skill `release`.
 - `xtask release-assets` verifica los trece assets del Release por nombre.
 - El gate de lenguaje cubre los scripts y `tiene_yes` se corrigió.
 - Las pruebas E2E toleran el envelope de `uninstall` y confirman `speech remove`.

@@ -9,7 +9,7 @@ description: Manual release cut and publication with a new v* tag (cargo xtask c
 Skill for the release cut and publication of `AI-Voice-InterConnector`. They are two operations with different risks and are run by different commands:
 
 - `cargo xtask cut X.Y.Z` **cuts**: validates in memory, runs the gates and writes the version into six files. It creates no commits, tags or pushes.
-- **Publication** is manual and is driven by this skill: commit, annotated tag, push of `main`, push of the tag and following `build-all` through to the Release.
+- `cargo xtask publish X.Y.Z --message-file <path>` **publishes the cut**: commit of the six files, annotated tag, push of `main` and push of the tag, in that fixed order, each step skipped if git already has it. This skill writes the commit message and then follows `build-all` through to the Release.
 
 The cut:
 
@@ -19,7 +19,7 @@ The cut:
 - **promotes** the curated `## [No publicado]` section of the CHANGELOG to `## [X.Y.Z] — date`, without generating content from `git log`;
 - leaves a record in the git directory that allows resuming or undoing an interrupted cut, distinguishing its own bytes from those of others.
 
-This skill orchestrates the whole process: confirm with the user, check the environment, run the cut, create the commit and the tag, push `main` and the tag, and follow `build-all` through to the published Release. The cleanup of `target/` happens only after verifying the Release. The canonical reference of commands, scope and criteria is `docs/RELEASING.md`; both documents must stay coherent. If the user demands checking the process from scratch, the cleanup and provisioning step is mandatory before the cut, even if a provisioning already happened in this session.
+This skill orchestrates the whole process: confirm with the user, check the environment, run the cut, publish it with `cargo xtask publish`, and follow `build-all` through to the published Release. The cleanup of `target/` happens only after verifying the Release. The canonical reference of commands, scope and criteria is `docs/RELEASING.md`; both documents must stay coherent. If the user demands checking the process from scratch, the cleanup and provisioning step is mandatory before the cut, even if a provisioning already happened in this session.
 
 **Branch model:** trunk-based on `main`. The cut happens on `main`; `build-all` runs only on `v*` tags. There is no prior remote gate: the local validation of the cut is the gate.
 <!-- </overview> -->
@@ -129,7 +129,7 @@ The command requires a clean tree and commits since the last tag, which is what 
 Expected output:
 
 ```
-cut X.Y.Z applied in 6 files; review the diff, commit and create the tag in the publication
+corte X.Y.Z aplicado en 6 archivos; revisa el diff y publica con `cargo xtask publish X.Y.Z --message-file <ruta>`
 ```
 
 The six files are `src/main.rs` (`VERSION`), `Cargo.toml` (`package.version`), `Cargo.lock` (record of `ai-voice-interconnector`), `tests/golden/cli_version.json`, `SOURCE-OFFER.md` (versioned MPL-2.0 §3.2 notice) and `CHANGELOG.md` (section promoted from `[No publicado]` + index + comparison link). `git diff --name-only` must return exactly those six and `git diff --cached` must be empty.
@@ -146,15 +146,15 @@ Do not run `fmt`, `clippy`, the suite nor `cargo xtask changelog --check` again 
 
 ### 5. Commit, tag and push
 
+Write the commit message with the `conventional-commits` skill into a file **outside the working tree** (for example in `$CLAUDE_JOB_DIR/tmp` or the system temp directory). Its first line must be exactly `release: vX.Y.Z`, followed by a blank line and the three headers `Propósito`, `Objetivos` and `Resumen de cambios`, in that order. Then run:
+
 ```bash
-git add -A
-git commit -m "release: vX.Y.Z"  # via the conventional-commits skill
-git tag -a vX.Y.Z -m "vX.Y.Z"
-git push origin main
-git push origin vX.Y.Z
+cargo xtask publish X.Y.Z --message-file <path>
 ```
 
-**Critical:** do not use `--tags`. It would push branch and tag at once; push `main` first and then the tag.
+The command checks before touching anything: version, message format, branch `main`, `VERSION` in `src/main.rs` and the promoted CHANGELOG. Then it commits only the six files of the cut, creates the annotated tag, pushes `main` and then the tag (never `--tags`). Each step checks with git whether it already happened, so if the command is interrupted, run **the same command again**: it skips what is done and continues.
+
+It aborts, without overwriting anything, if the pending changes are not exactly the six files, if the index has staged changes, or if the local or remote tag points to another commit. If `publish-metadata` of a previous release moved `main` on the remote, the push is rejected: run `git pull --ff-only` and repeat.
 
 ### 6. Verify pipeline and release
 
@@ -173,11 +173,12 @@ Select by exact `vcs.tag` and by the tagged revision; `.items[0]` may be the att
 
 Failure recovery:
 
-- **A gate or a build fails** (nothing was published): delete the tag and the Release if it exists, fix with new commits and repeat from step 2.
+- **A gate or a build fails** (nothing was published): the same number is reused, no `X.Y.Z+1` is cut. Fix with new commits, fold the fix into the `## [X.Y.Z]` section of the CHANGELOG (the cut cannot run again over an already promoted CHANGELOG; check it with `cargo xtask changelog --check`), delete the tag and the Release if it exists, and recreate the tag on the corrected `HEAD`:
   ```bash
   gh release delete vX.Y.Z --yes   # only if CircleCI got to publish it
   git tag -d vX.Y.Z && git push origin :refs/tags/vX.Y.Z
   ```
+  Then run `cargo xtask publish X.Y.Z --message-file <path>` again with a clean tree: it recognizes the release commit already in the history, skips the commit, recreates the tag on the corrected `HEAD` and pushes `main` and the tag.
 - **The published Release has a defect:** it is only fixed with new commits and a new tag; the same revision is not re-tagged.
 
 ### 7. Clean `target/`
@@ -201,6 +202,6 @@ The release closes an already validated work cycle, so emptying `target/` here r
 - Do these files have the same `X.Y.Z` version: `src/main.rs` (`const VERSION`), `Cargo.toml`, `Cargo.lock`, `tests/golden/cli_version.json`, `SOURCE-OFFER.md` and `CHANGELOG.md`?
 - Does `CHANGELOG.md` have `## [X.Y.Z] — AAAA-MM-DD` without `TODO: curar`, with its index entry pointing to the GitHub anchor and with the `compare` link?
 - Did `cargo xtask cut` finish with code 0 and did `git diff --name-only` return exactly the six files?
-- Was `main` pushed, was the tag pushed, did `build-all` finish in success, including the `publish-release` job that verifies the Release's thirteen assets before and after publishing?
+- Did `cargo xtask publish` finish with code 0 (commit, tag, push of `main` and push of the tag), did `build-all` finish in success, including the `publish-release` job that verifies the Release's thirteen assets before and after publishing?
 - Was `target/` removed via `cargo xtask clean --repo --yes` after verifying the Release and was it checked that no `target.removal-failed.log` remains?
 <!-- </verification> -->
