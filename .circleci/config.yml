@@ -938,7 +938,12 @@ commands:
       - run:
           # Humo de instalación: instala el artefacto empaquetado en un
           # sandbox con las cuatro raíces reubicadas y comprueba que el
-          # binario instalado arranca.
+          # binario instalado arranca y que su bundle carga ONNX Runtime y
+          # trae un FFmpeg válido. `doctor` sale con error sin modelos
+          # provisionados, así que se juzga por sus comprobaciones
+          # `onnx_runtime` y `ffmpeg`, no por su código de salida. El JSON sale
+          # con sangría y las claves de cada comprobación ordenadas (`detail`,
+          # `name`, `ok`).
           name: Humo de instalación en sandbox (self install)
           command: |
             echo "[STEP] Humo de instalación en sandbox - INICIO"
@@ -957,6 +962,15 @@ commands:
               exit 1
             fi
             "$AVI_INSTALL_DIR/ffmpeg" -hide_banner -version
+            doctor_out="$("$INSTALLED" --json doctor || true)"
+            printf '%s\n' "$doctor_out"
+            for check in onnx_runtime ffmpeg; do
+              check_out="$(printf '%s\n' "$doctor_out" | grep -A1 "\"name\": \"$check\"," || true)"
+              case "$check_out" in
+                *'"ok": true'*) echo "$check: OK" ;;
+                *) echo "la comprobación $check de doctor no pasó" >&2; exit 1 ;;
+              esac
+            done
             rm -rf "$SANDBOX" "$STAGE_SMOKE"
             echo "[STEP] Humo de instalación en sandbox - FIN"
 
@@ -1034,8 +1048,12 @@ jobs:
           name: Ejecutar suite con cobertura (cargo llvm-cov)
           command: |
             echo "[STEP] Ejecutar suite con cobertura - INICIO"
-            # Genera lcov.info; el resumen se imprime sin re-ejecutar la suite
-            cargo llvm-cov --workspace --locked --lcov --output-path lcov.info --verbose
+            # Genera lcov.info; el resumen se imprime sin re-ejecutar la suite.
+            # `--fail-under-lines` hace fallar el job si el porcentaje de líneas
+            # cae bajo el umbral: es la última línea base medida (76,47 %,
+            # truncada) menos un punto, que absorbe la variación entre corridas.
+            # Se sube a mano cuando la cobertura crece de forma sostenida.
+            cargo llvm-cov --workspace --locked --lcov --output-path lcov.info --fail-under-lines 75 --verbose
             cargo llvm-cov report
             echo "[STEP] Ejecutar suite con cobertura - FIN"
       - run:
@@ -1476,7 +1494,10 @@ jobs:
       - run:
           # Humo de instalación: instala el artefacto empaquetado en un
           # sandbox con las cuatro raíces reubicadas y comprueba que el
-          # binario instalado arranca.
+          # binario instalado arranca y que su bundle carga ONNX Runtime y
+          # trae un FFmpeg válido. `doctor` sale con error sin modelos
+          # provisionados, así que se juzga por sus comprobaciones
+          # `onnx_runtime` y `ffmpeg`, no por su código de salida.
           name: Humo de instalación en sandbox (self install)
           command: |
             Write-Host "[STEP] Humo de instalación en sandbox - INICIO"
@@ -1502,6 +1523,16 @@ jobs:
             if ($LASTEXITCODE -eq 0) { throw "El binario instalado aceptó el comando raíz denoise" }
             & "$env:AVI_INSTALL_DIR\ffmpeg.exe" -hide_banner -version
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            $DoctorJson = (& $Installed --json doctor | Out-String)
+            # El código de salida de `doctor` no cuenta: sin modelos es distinto de 0
+            # y no debe arrastrarse como código de salida del paso.
+            $global:LASTEXITCODE = 0
+            Write-Host $DoctorJson
+            $Doctor = $DoctorJson | ConvertFrom-Json
+            foreach ($Name in @("onnx_runtime", "ffmpeg")) {
+              $Check = $Doctor.checks | Where-Object { $_.name -eq $Name }
+              if (-not $Check -or $Check.ok -ne $true) { throw "La comprobación $Name de doctor no pasó" }
+            }
             Remove-Item -Recurse -Force $Sandbox
             Write-Host "[STEP] Humo de instalación en sandbox - FIN"
       - run:

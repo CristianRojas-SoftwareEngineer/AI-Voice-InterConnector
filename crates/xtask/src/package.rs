@@ -390,6 +390,31 @@ pub(crate) fn fetch_ffmpeg_sources(out: &Path, pins: &Pins) -> Result<Vec<PathBu
     Ok(written)
 }
 
+/// Descarga el archivo de fuentes del motor TTS a un temporal y verifica su
+/// SHA-256 contra `qwen_tts_engine_source_sha256`. Es el hash que `SOURCE-OFFER.md`
+/// anuncia: si el asset se republicara con otro contenido, el corte falla aquí
+/// y no queda una oferta con un hash que ya no coincide.
+pub(crate) fn verify_engine_source(pins: &Pins) -> Result<()> {
+    verify_engine_source_with(pins, &download_https)
+}
+
+/// Núcleo de [`verify_engine_source`] con la descarga inyectada, para probar la
+/// verificación sin red.
+fn verify_engine_source_with(
+    pins: &Pins,
+    download: &dyn Fn(&str, &Path) -> Result<()>,
+) -> Result<()> {
+    let (name, url) = engine_source_download(&pins.qwen_tts_engine);
+    let temporary = tempfile::Builder::new()
+        .prefix("xtask-engine-source-")
+        .suffix(&format!("-{name}"))
+        .tempfile()?
+        .into_temp_path();
+    eprintln!("Verificando {name}: {url}");
+    download(&url, &temporary)?;
+    verify_sha256(&temporary, &pins.qwen_tts_engine_source_sha256)
+}
+
 /// Configuración de build del ejecutable de FFmpeg (`-buildconf`). Falla si el
 /// ejecutable no la imprime: sin ella no queda constancia de cómo se compiló.
 fn ffmpeg_buildconf(binary: &Path) -> Result<String> {
@@ -2195,6 +2220,46 @@ mod tests {
         let out = tempfile::tempdir().unwrap();
         let err = fetch_ffmpeg_sources(out.path(), &pins).unwrap_err();
         assert!(err.to_string().contains("ffmpeg-0.0.tar.xz"), "{err}");
+    }
+
+    /// El archivo de fuentes del motor con el contenido que fija el hash pasa la
+    /// verificación, y se descarga de la URL de la release de la versión fijada.
+    #[test]
+    fn engine_source_with_the_pinned_hash_is_verified() {
+        let bytes = b"fuentes del motor";
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("..").join("..");
+        let mut pins = pins::load_from_root(&root).unwrap();
+        pins.qwen_tts_engine_source_sha256 = hex_sha256(bytes);
+        let (_, expected_url) = engine_source_download(&pins.qwen_tts_engine);
+        verify_engine_source_with(&pins, &|url, dest| {
+            assert_eq!(url, expected_url);
+            std::fs::write(dest, bytes)?;
+            Ok(())
+        })
+        .unwrap();
+    }
+
+    /// Un archivo de fuentes republicado con otro contenido falla la verificación
+    /// y el error nombra el hash esperado y el obtenido.
+    #[test]
+    fn engine_source_with_another_content_fails_verification() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("..").join("..");
+        let mut pins = pins::load_from_root(&root).unwrap();
+        pins.qwen_tts_engine_source_sha256 = hex_sha256(b"contenido fijado");
+        let err = verify_engine_source_with(&pins, &|_, dest| {
+            std::fs::write(dest, b"contenido republicado")?;
+            Ok(())
+        })
+        .unwrap_err();
+        let message = err.to_string();
+        assert!(
+            message.contains(&pins.qwen_tts_engine_source_sha256),
+            "{message}"
+        );
+        assert!(
+            message.contains(&hex_sha256(b"contenido republicado")),
+            "{message}"
+        );
     }
 
     #[test]

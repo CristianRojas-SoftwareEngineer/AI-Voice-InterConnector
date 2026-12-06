@@ -32,11 +32,14 @@ pub(crate) fn run_gate_set() -> Result<()> {
 
 /// Gate de disponibilidad: comprueba con una petición `HEAD` cada descarga externa
 /// que consume el empaquetado o que promete la oferta de fuentes
-/// (`package::external_download_urls`). Es de solo lectura sobre orígenes públicos.
+/// (`package::external_download_urls`) y, además, descarga el archivo de fuentes del
+/// motor para verificar su SHA-256 fijado, que es el que anuncia `SOURCE-OFFER.md`.
+/// Es de solo lectura sobre orígenes públicos.
 pub(crate) fn check_download_sources_gate() -> Result<()> {
     let pins = doctor::load_pins(&std::env::current_dir()?)?;
     let urls = package::external_download_urls(&pins)?;
-    check_download_sources(&urls, &package::probe_https)
+    check_download_sources(&urls, &package::probe_https)?;
+    package::verify_engine_source(&pins)
 }
 
 /// Recorre todas las `urls` con `probe` y falla con la lista completa de las que

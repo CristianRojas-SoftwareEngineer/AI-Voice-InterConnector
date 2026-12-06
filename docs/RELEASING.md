@@ -21,6 +21,7 @@ la integridad se verifica cotejando los checksums SHA-256.
   - [Configuración única](#configuración-única)
   - [Antes de cada corte](#antes-de-cada-corte)
   - [Aprovisionamiento de los recursos antes de cortar](#aprovisionamiento-de-los-recursos-antes-de-cortar)
+- [Política de versionado](#política-de-versionado)
 - [1. Corte y publicación](#1-corte-y-publicación)
   - [Corte local: `cargo xtask cut X.Y.Z`](#corte-local-cargo-xtask-cut-xyz)
   - [Publicación manual](#publicación-manual)
@@ -213,6 +214,31 @@ si la descarga falla por la red deja los que había.
 `--system`, es una recomendación informativa. La condición de éxito es código 0
 y que las verificaciones independientes confirmen todos los recursos.
 
+## Política de versionado
+
+El proyecto sigue [Versionado Semántico](https://semver.org/lang/es/). Mientras la
+versión mayor sea 0, lo que el integrador necesita saber de cada versión es esto:
+
+- **Sube el menor (`0.X.0`) con todo cambio incompatible.** Es incompatible
+  retirar o renombrar una clave del `--json`, un flag, un comando o un `reason`;
+  cambiar el significado de una clave; y cambiar el código de salida o el
+  `reason` de una situación que ya existía. Cada uno se anuncia en la subsección
+  «Cambios incompatibles» de la sección de esa versión del CHANGELOG.
+- **Sube el parche (`0.X.Y`) con todo cambio compatible.** Son compatibles las
+  correcciones y los añadidos: una clave nueva, un flag nuevo, un comando nuevo o
+  un `reason` nuevo con su código. Un consumidor que ignora lo que no conoce no
+  se entera.
+- **`schema_version` y la versión del paquete son contratos distintos.** Cada
+  esquema (`CLI_SCHEMA_VERSION` y `DAEMON_SCHEMA_VERSION`, en
+  `crates/avi-core/src/json_emitter.rs`) solo sube cuando cambia la forma del
+  JSON que describe, con el criterio de las reglas de compatibilidad de
+  [`docs/CLI/CONTRACT.md`](CLI/CONTRACT.md). Un cambio incompatible que no toca la
+  forma del JSON, como el código de salida de una situación existente, sube el
+  menor del paquete y deja el esquema como está.
+- **Cada cambio incompatible nombra su efecto en el integrador.** La entrada de
+  «Cambios incompatibles» dice qué observaba antes, qué observa ahora y, cuando
+  existe, qué debe cambiar el consumidor.
+
 ## 1. Corte y publicación
 
 El repo es **trunk-based sobre `main`**. Cortar y publicar son dos operaciones con
@@ -241,7 +267,9 @@ orden:
    binarios de FFmpeg de los cuatro targets y sus fuentes, el paquete de ONNX
    Runtime y el motor de los cuatro targets con su archivo de fuentes). Si un
    proveedor retiró un build, el corte falla aquí, con la lista de las que no
-   responden, antes de escribir nada y no con el tag ya empujado.
+   responden, antes de escribir nada y no con el tag ya empujado. Después
+   descarga el archivo de fuentes del motor y verifica su SHA-256 contra el
+   fijado en `packaging/pins.json`, que es el que anuncia `SOURCE-OFFER.md`.
 2. `cargo xtask licenses --check` (inventario y avisos de
    `THIRD-PARTY-LICENSES.md` en sincronía con las dependencias distribuidas).
 3. `cargo fmt --all --check` y `cargo clippy --all-targets -- -D warnings`, sin
@@ -365,7 +393,9 @@ en `.circleci/config.yml`. Con el tag publicado, ejecuta sin intervención:
      informe de tiempos de la compilación se publica como artefacto;
    - ejecutan `qwen_tts --self-test` sobre el motor descargado en `engine-bundle/`;
    - ejecutan el smoke de instalación `self install --no-setup --no-modify-path`
-     en sandbox y persisten el artefacto en el workspace.
+     en sandbox, que además exige las comprobaciones `onnx_runtime` y `ffmpeg`
+     de `doctor --json` del binario instalado, y persisten el artefacto en el
+     workspace.
 
    Los cuatro artefactos son Windows x64, Linux x64, Linux arm64 y macOS arm64.
    Cada build persiste además la configuración de build de su FFmpeg

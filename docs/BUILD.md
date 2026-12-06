@@ -389,8 +389,13 @@ antes de publicar el artefacto, ejecuta en este orden:
 3. El humo de instalación: `self install --no-setup --no-modify-path --yes` del
    archivo empaquetado en un sandbox con las cuatro raíces reubicadas, y
    `--version` del binario instalado. Los cuatro builds comprueban además
-   `speech denoise --help`, el rechazo del alias raíz `denoise` y que el FFmpeg
-   instalado arranque (`-version` en Unix y Windows).
+   `speech denoise --help`, el rechazo del alias raíz `denoise`, que el FFmpeg
+   instalado arranque (`-version` en Unix y Windows) y que `doctor --json` del
+   binario instalado dé por buenas las comprobaciones `onnx_runtime` y `ffmpeg`:
+   así un bundle de Windows o de macOS que no cargue ONNX Runtime falla en el
+   pipeline y no en el primer comando del usuario. `doctor` sale con error sin
+   modelos provisionados, por lo que se juzgan sus comprobaciones y no su código
+   de salida.
 4. En Linux, la verificación de portabilidad del artefacto en salas limpias,
    que ejecuta también `qwen_tts --self-test` del motor instalado y de la que
    depende la publicación; ver [RELEASING.md](RELEASING.md#2-automático-lo-que-hace-el-ci).

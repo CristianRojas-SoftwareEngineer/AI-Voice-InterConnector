@@ -115,7 +115,7 @@ La validación local del release la ejecuta `cargo xtask cut` una sola vez y con
 
 ### Cobertura
 
-La cobertura es **opt-in** y usa `cargo-llvm-cov`. El job `test-shared-process` de CI la mide:
+La cobertura es **opt-in** y usa `cargo-llvm-cov`. El job `test-shared-process` de CI la mide y falla si el porcentaje de líneas baja del 75 % (`--fail-under-lines`, ver [`docs/CI.md`](docs/CI.md)):
 
 ```bash
 cargo install cargo-llvm-cov --version 0.9.2 --locked
