@@ -3,7 +3,8 @@
 Todos los cambios notables de AI Voice-InterConnector se documentan en este archivo.
 
 El formato se basa en [Keep a Changelog](https://keepachangelog.com/es-ES/1.1.0/)
-y el proyecto adhiere a [Versionado Semántico](https://semver.org/lang/es/).
+y el proyecto adhiere a [Versionado Semántico](https://semver.org/lang/es/), con la
+[política de versionado](docs/RELEASING.md#política-de-versionado) que fija qué cambio es incompatible.
 
 ## Tabla de contenidos
 
@@ -175,6 +176,7 @@ y el proyecto adhiere a [Versionado Semántico](https://semver.org/lang/es/).
 - Un fallo al escribir un archivo de arranque del `PATH` en Unix sale con `io_error` (1) y nombra el archivo, en vez de `path_conflict` (14), cuyo consejo de `--force` no lo resolvía; `path_conflict` queda solo para el enlace del comando.
 - El daemon responde `403` con el `reason` nuevo `request_origin_rejected` (exit 1) a toda petición sin cabecera `Host`, con un `Host` que no es `127.0.0.1`, `localhost` ni `[::1]`, o con cabecera `Origin`. Un cliente propio que arme la petición a mano debe enviar `Host`.
 - `setup --force-update` deja de borrar los modelos antes de descargar: vuelve a descargar toda la selección sobre la copia existente, y desaparece la etapa `purging`. Pasa a ser una operación de ciclo de vida: toma el bloqueo exclusivo, así que con otra orden en curso sale con `lifecycle_locked` (17), y tras la confirmación detiene el daemon en la etapa `stopping`, sin reiniciarlo, o sale con `daemon_stop_failed` (16) si no se detiene. La confirmación sigue siendo destructiva y su párrafo anuncia la re-descarga y la parada del daemon. Ya no borra la caché `xet` ni `.locks`; eso queda para `cleanup --model`.
+- Un fallo de arranque del daemon no clasificado, previo a estar listo (por ejemplo, un modelo presente que no carga), sale de `daemon start`, `daemon restart` y `daemon serve` con `startup_failed` (1) en vez de `daemon_error` (1): el código no cambia, pero un consumidor que comparaba el `reason` debe aceptar el nuevo. `daemon_error` queda para el fallo al lanzar el hijo, su muerte durante el arranque y los fallos del servidor ya en marcha.
 
 ### Seguridad
 
@@ -199,6 +201,7 @@ y el proyecto adhiere a [Versionado Semántico](https://semver.org/lang/es/).
 - `daemon status` sale con 0 cuando el cuerpo de `/health` no llega a tiempo o no es JSON, en vez de con `daemon_unreachable` (5) o `daemon_error` (1): lo trata como un `GET` fallido, así que un daemon propio registrado sale como `degraded: "unresponsive"`. Solo un error de entorno previo a la consulta lo hace salir con 1.
 - `--duration 0` se rechaza en el parser con `usage_error` (2), antes de abrir el micrófono, en `speech transcribe` y `speech dub` igual que en `voice clone`; antes llegaba a la captura.
 - Los mensajes de un FFmpeg integrado no admitido piden reinstalar el paquete, que trae el FFmpeg verificado, en vez de instalarlo con winget, brew o apt, que el producto no usa.
+- La indicación de `startup_failed` ya no se limita a revisar el entorno con `doctor`: añade `setup --force-update` para reparar los modelos corruptos que `doctor` informe, que es lo que hace falta cuando el daemon no arranca por un modelo presente que no carga.
 
 ### Cambiado
 
@@ -223,9 +226,15 @@ y el proyecto adhiere a [Versionado Semántico](https://semver.org/lang/es/).
 - Se retira el informe de preparación para release, ya cerrado, y el método de esa revisión pasa a `docs/PRODUCTION-READINESS.md`; los informes que genere en adelante se escriben en `docs/reviews/`.
 - `docs/CLI/CONTRACT.md` y `docs/CLI/commands/DAEMON.md` declaran `--json` global, aceptado también por `daemon serve`, que solo emite el envelope de error de un fallo previo a quedar en servicio; una prueba unitaria recorre el parser real y exige `--json` en cada subcomando hoja.
 - `USAGE.md` lista `--denoise` en `speech transcribe` y `speech dub`, y `--word-timestamps` en `speech transcribe`, y su tabla de variables de entorno añade `AVI_INSTALL_DIR`, `AVI_BIN_DIR`, `AVI_CACHE_DIR` y `AVI_DOWNLOAD_BASE_URL`; una prueba de conformidad exige que toda variable `AVI_*` del código esté en esa tabla o en una lista explícita de variables internas.
+- `docs/RELEASING.md` fija la política de versionado: en la serie 0.x, un cambio incompatible sube el menor, incluido el cambio del código de salida o del `reason` de una situación existente, y uno compatible sube el parche; `schema_version` solo sube cuando cambia la forma del JSON. `docs/CLI/CONTRACT.md` y la cabecera de este archivo remiten a ella.
+- `docs/specs/LIFECYCLE.md`, `USAGE.md` y la documentación de `crates/avi-process` declaran que la ausencia de Windows PowerShell, o una directiva que lo bloquee, es una causa aceptada de `program_dir_kept` (22) en `self uninstall`, y por qué no hay alternativa sin él.
+- `docs/CLI/commands/DAEMON.md` lista `startup_failed` entre los `reason` del arranque del daemon, con su remedio.
 
 ### Interno
 
+- El humo de instalación de los cuatro builds ejecuta `doctor --json` sobre el binario instalado y exige las comprobaciones `onnx_runtime` y `ffmpeg`: un bundle de Windows o de macOS que no cargue ONNX Runtime falla en el pipeline y no en el primer comando del usuario. Antes solo la sala limpia de Linux lo comprobaba.
+- La puerta de disponibilidad de `cargo xtask cut` descarga también el archivo de fuentes del motor y verifica su SHA-256 contra el fijado en `packaging/pins.json`, que es el que anuncia `SOURCE-OFFER.md`; antes solo comprobaba con `HEAD` que existía.
+- `test-shared-process` falla si el porcentaje de líneas cubiertas baja del 75 % (`--fail-under-lines`), la última línea base medida menos un punto.
 - `xtask release-assets` verifica los trece assets del Release por nombre.
 - El gate de lenguaje cubre los scripts y `tiene_yes` se corrigió.
 - Las pruebas E2E toleran el envelope de `uninstall` y confirman `speech remove`.

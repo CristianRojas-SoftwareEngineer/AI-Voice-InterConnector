@@ -11,7 +11,7 @@ Se auditaron las diez dimensiones de preparación para release de `ai-voice-inte
 
 A eso se suma deuda S1 y S0 de documentación, distribución y robustez periférica. Conteo por severidad: 0 S4, 0 S3, 5 S2, 13 S1, 3 S0.
 
-**Estado tras la corrección del contrato de la CLI.** De los 21 hallazgos, 8 están resueltos (S2-03, S1-01, S1-02, S1-03, S1-04, S1-05, S1-08 y S0-02), 2 descartados con su evidencia (S1-12 y S0-03), 3 diferidos con su condición de reapertura (S2-04, S2-05 y S1-11) y 8 pendientes (S2-01, S2-02, S1-06, S1-07, S1-09, S1-10, S1-13 y S0-01). Quedan pendientes dos S2, ambos de cobertura de plataforma en la CI.
+**Estado tras la corrección del contrato de la CLI y de los riesgos de release.** De los 21 hallazgos, 13 están resueltos (S2-01, S2-03, S1-01, S1-02, S1-03, S1-04, S1-05, S1-06, S1-07, S1-08, S1-10, S0-01 y S0-02), 3 descartados con su evidencia (S1-12, S1-13 y S0-03), 3 diferidos con su condición de reapertura (S2-04, S2-05 y S1-11) y 2 pendientes (S2-02 y S1-09). Queda pendiente un S2, de cobertura de plataforma en la CI. Los hallazgos que dependen del pipeline del próximo tag (S2-01 y S0-01) están resueltos en el código y la configuración, y su confirmación en CI está en la última sección.
 
 Los cinco barridos de la investigación propusieron 31 candidatos. Se contrastaron con el código, y 11 se descartaron porque la fuente los contradice o porque eran hipótesis sin evidencia:
 
@@ -29,7 +29,7 @@ El análisis posterior de las licencias de FFmpeg reclasificó la oferta de fuen
 
 | ID | Título | Severidad | Prioridad | Área/plataforma | Decisión requerida | Estado |
 |----|--------|-----------|-----------|-----------------|--------------------|--------|
-| S2-01 | Sin sala limpia en Windows ni macOS para el artefacto publicado | S2 — Medio | P1 | CI · Windows/macOS | No | Pendiente |
+| S2-01 | Sin sala limpia en Windows ni macOS para el artefacto publicado | S2 — Medio | P1 | CI · Windows/macOS | No | Resuelto |
 | S2-02 | La suite Rust de Windows no corre en ningún job de CI | S2 — Medio | P2 | CI · Windows | Sí | Pendiente |
 | S2-03 | Los códigos de salida documentados de `speech denoise` contradicen al código y al resto de comandos | S2 — Medio | P1 | Contrato CLI | Sí | Resuelto |
 | S2-04 | La fuente GPL de FFmpeg para macOS y Windows solo se ofrece bajo petición | S2 — Medio | P2 | Licencias · macOS y Windows | No | Diferido |
@@ -39,15 +39,15 @@ El análisis posterior de las licencias de FFmpeg reclasificó la oferta de fuen
 | S1-03 | El contrato afirma un test sobre el parser que no existe | S1 — Bajo | P2 | Documentación · pruebas | No | Resuelto |
 | S1-04 | `USAGE.md` omite `--denoise` en `speech transcribe` y `speech dub` | S1 — Bajo | P2 | Documentación | No | Resuelto |
 | S1-05 | La tabla de variables de entorno de `USAGE.md` está incompleta | S1 — Bajo | P3 | Documentación | No | Resuelto |
-| S1-06 | No hay política de versionado escrita | S1 — Bajo | P2 | Gobernanza de release | Sí | Pendiente |
-| S1-07 | El SHA-256 fijado del tarball de fuentes del motor nunca se verifica | S1 — Bajo | P2 | Cadena de suministro | No | Pendiente |
+| S1-06 | No hay política de versionado escrita | S1 — Bajo | P2 | Gobernanza de release | Sí | Resuelto |
+| S1-07 | El SHA-256 fijado del tarball de fuentes del motor nunca se verifica | S1 — Bajo | P2 | Cadena de suministro | No | Resuelto |
 | S1-08 | `--duration 0` no se valida en `speech transcribe` ni `speech dub` | S1 — Bajo | P3 | CLI | No | Resuelto |
 | S1-09 | Los bootstrap no comprueban el espacio libre antes de descargar | S1 — Bajo | P3 | Instalación · todos | No | Pendiente |
-| S1-10 | Un modelo corrupto pasa por provisionado en `setup` y en `daemon start` | S1 — Bajo | P3 | Modelos · todos | Sí | Pendiente |
+| S1-10 | Un modelo corrupto pasa por provisionado en `setup` y en `daemon start` | S1 — Bajo | P3 | Modelos · todos | Sí | Resuelto |
 | S1-11 | Artefactos sin firmar: el Cask y la descarga por navegador quedan sin cobertura | S1 — Bajo | P3 | Distribución · Windows/macOS | Sí | Diferido |
 | S1-12 | El daemon no autentica: denegación de servicio local en un host multiusuario | S1 — Bajo | P3 | Daemon · seguridad | Sí | Descartado |
-| S1-13 | El borrado diferido en Windows depende de `powershell.exe` bajo `SystemRoot` | S1 — Bajo | P3 | Desinstalación · Windows | No | Pendiente |
-| S0-01 | La cobertura se mide pero no tiene umbral | S0 — Informativo | P3 | CI | No | Pendiente |
+| S1-13 | El borrado diferido en Windows depende de `powershell.exe` bajo `SystemRoot` | S1 — Bajo | P3 | Desinstalación · Windows | No | Descartado |
+| S0-01 | La cobertura se mide pero no tiene umbral | S0 — Informativo | P3 | CI | No | Resuelto |
 | S0-02 | La tabla de flags del contrato no lista `speech denoise --version` | S0 — Informativo | P3 | Documentación | No | Resuelto |
 | S0-03 | Los mínimos de SO declarados no tienen una ejecución que los respalde | S0 — Informativo | P3 | Plataformas | No | Descartado |
 
@@ -104,7 +104,7 @@ El análisis posterior de las licencias de FFmpeg reclasificó la oferta de fuen
 - **Diagnóstico.** `doctor` informa los modelos corruptos (`crates/avi-lifecycle/src/doctor.rs:681-702`).
 - **Deprovisioning.** Está documentado con `cleanup --model` y `self uninstall` (`crates/avi-lifecycle/src/cleanup.rs:486-532`; `uninstall.rs:296-425`).
 
-**Abiertos:** S1-10.
+**Abiertos:** ninguno. **Resueltos:** S1-10.
 
 ### 5. Compatibilidad multiplataforma real
 
@@ -126,7 +126,7 @@ El análisis posterior de las licencias de FFmpeg reclasificó la oferta de fuen
 - **`self update`.** Reemplaza solo `program_dir`, así que el modelo y las voces sobreviven (`install.rs:774-793`; `crates/avi-lifecycle/src/update.rs:110-127`).
 - **Desinstalación.** Es idempotente, admite `--keep-data` y revierte el PATH con exactitud (`crates/avi-lifecycle/src/uninstall.rs:296-580,1044-1101`).
 
-**Abiertos:** S1-09, S1-13.
+**Abiertos:** S1-09. **Descartados:** S1-13.
 
 ### 7. Calidad y cobertura de las pruebas
 
@@ -137,7 +137,7 @@ El análisis posterior de las licencias de FFmpeg reclasificó la oferta de fuen
 - **Configuración de CI.** `xtask` la vigila (`crates/xtask/src/main.rs:1934,1954,2137`).
 - **Motor real.** Las pruebas con el motor real corren en la fase 2 del corte local (`crates/xtask/src/gates.rs:154-175`).
 
-**Abiertos:** S2-02, S0-01.
+**Abiertos:** S2-02. **Resueltos:** S0-01.
 
 ### 8. Documentación como producto
 
@@ -148,7 +148,7 @@ El análisis posterior de las licencias de FFmpeg reclasificó la oferta de fuen
 - **`## [No publicado]`.** Está curada, y su promoción rechaza los marcadores sin curar (`crates/xtask/src/main.rs:1011-1019`).
 - **Reporte de errores.** Hay plantilla de bug report y un canal de soporte (`.github/ISSUE_TEMPLATE/bug_report.yml`, `config.yml`).
 
-**Abiertos:** S1-06. **Resueltos:** S1-03, S1-04, S1-05, S0-02.
+**Abiertos:** ninguno. **Resueltos:** S1-03, S1-04, S1-05, S1-06, S0-02.
 
 ### 9. Licencias y cumplimiento
 
@@ -170,7 +170,7 @@ El análisis posterior de las licencias de FFmpeg reclasificó la oferta de fuen
 - **Salas limpias Linux.** Las hay para x64 y arm64 (`.circleci/config.yml:1848-1921`).
 - **Assets del Release.** Los 13 se verifican antes y después de publicar (`.circleci/config.yml:1991,2033`).
 
-**Abiertos:** S2-01, S1-07. **Diferidos:** S1-11.
+**Abiertos:** ninguno. **Resueltos:** S2-01, S1-07. **Diferidos:** S1-11.
 
 ## Hallazgos por severidad
 
@@ -186,6 +186,7 @@ El análisis posterior de las licencias de FFmpeg reclasificó la oferta de fuen
 - **Corrección(es) propuesta(s)**: (recomendada) añadir al humo de los builds de Windows y macOS la ejecución de `doctor --json` sobre el árbol staged, exigiendo `onnx_runtime` en verde; (alternativa) un job de sala limpia con el executor de Windows y el de macOS.
 - **Decisión requerida**: No
 - **Prioridad**: P1
+- **Resuelto** con la corrección recomendada, sin job nuevo: el humo de instalación de los cuatro builds ejecuta `--json doctor` sobre el binario instalado en el sandbox y exige que las comprobaciones `onnx_runtime` y `ffmpeg` tengan `ok` verdadero. En los tres builds Unix, macOS incluido, es un único paso compartido; en Windows, el paso propio lo lee con `ConvertFrom-Json`. `doctor` sale con error sin modelos, así que se juzgan sus comprobaciones y no su código de salida. Falta confirmarlo en el pipeline del próximo tag (ver «Confirmación en CI»).
 
 #### S2-02 — La suite Rust de Windows no corre en ningún job de CI
 - **Categoría**: Testing
@@ -322,6 +323,7 @@ El análisis posterior de las licencias de FFmpeg reclasificó la oferta de fuen
 - **Corrección(es) propuesta(s)**: (recomendada) una sección en `docs/RELEASING.md` que relacione SemVer con `CLI_SCHEMA_VERSION`, `DAEMON_SCHEMA_VERSION` y el vocabulario de `reason`.
 - **Decisión requerida**: Sí. Hay que fijar qué constituye un cambio incompatible antes de 1.0.
 - **Prioridad**: P2
+- **Resuelto**: `docs/RELEASING.md` tiene la sección «Política de versionado». En la serie 0.x, un cambio incompatible sube el menor y uno compatible, el parche; es incompatible retirar o renombrar una clave, un flag, un comando o un `reason`, cambiar el significado de una clave y cambiar el código de salida o el `reason` de una situación existente. `schema_version` solo sube cuando cambia la forma del JSON, con el criterio que ya fijaba `docs/CLI/CONTRACT.md`, que ahora remite a la política igual que la cabecera de `CHANGELOG.md`.
 
 #### S1-07 — El SHA-256 fijado del tarball de fuentes del motor nunca se verifica
 - **Categoría**: Dependencies
@@ -333,6 +335,7 @@ El análisis posterior de las licencias de FFmpeg reclasificó la oferta de fuen
 - **Corrección(es) propuesta(s)**: (recomendada) descargar y verificar el tarball en la puerta del corte, con el mismo patrón que `fetch_ffmpeg_sources`.
 - **Decisión requerida**: No
 - **Prioridad**: P2
+- **Resuelto** con la corrección recomendada: la puerta de disponibilidad de `cargo xtask cut` descarga el archivo de fuentes del motor tras la comprobación `HEAD` y verifica su SHA-256 contra `qwen_tts_engine_source_sha256`. El tarball pesa unos 310 KB, así que el corte no se encarece, y el hash fijado coincide hoy con el digest que publica GitHub. Dos pruebas sin red fijan que el contenido esperado pasa y que otro contenido falla.
 
 #### S1-08 — `--duration 0` no se valida en `speech transcribe` ni `speech dub`
 - **Categoría**: Code Quality
@@ -367,6 +370,7 @@ El análisis posterior de las licencias de FFmpeg reclasificó la oferta de fuen
 - **Corrección(es) propuesta(s)**: (recomendada) que el mensaje de `startup_failed` sugiera ejecutar `doctor`; (alternativa) verificar la integridad solo del modelo que falló al cargar.
 - **Decisión requerida**: Sí. Se trata de confirmar o revisar la decisión de no hashear en `setup`.
 - **Prioridad**: P3
+- **Resuelto**, con la decisión de no hashear en `setup` ni en `daemon start` confirmada. La corrección propuesta estaba a medias: el fallo de carga de un motor salía como `daemon_error`, cuya indicación manda a reiniciar el daemon, que no lo repara. Ahora todo fallo de arranque no clasificado previo a estar listo sale con `startup_failed` (mismo código 1), cuya indicación revisa el entorno con `doctor` y repara los modelos corruptos con `setup --force-update`. El cambio de `reason` figura en «Cambios incompatibles» del CHANGELOG, y una prueba fija la traducción.
 
 #### S1-11 — Artefactos sin firmar: el Cask y la descarga por navegador quedan sin cobertura
 - **Categoría**: Security
@@ -402,6 +406,7 @@ El análisis posterior de las licencias de FFmpeg reclasificó la oferta de fuen
 - **Corrección(es) propuesta(s)**: (recomendada) usar `cmd.exe /c` como alternativa; (alternativa) programar el borrado con `MoveFileExW(MOVEFILE_DELAY_UNTIL_REBOOT)`.
 - **Decisión requerida**: No
 - **Prioridad**: P3
+- **Descartado**. Es un riesgo aceptado: sin Windows PowerShell la desinstalación falla de forma explícita con `program_dir_kept` (22), completa el resto y nombra el directorio que se borra a mano, y eso ya estaba documentado en `USAGE.md`. Ninguna alternativa conserva la espera por identidad de proceso (PID más instante de creación) que impide borrar con un PID reutilizado: `cmd.exe` no puede compararla, y `MoveFileExW` solo borraría al reiniciar, con una restricción de permisos y de directorios no vacíos que no se comprobó. El motivo queda escrito en la documentación del módulo `deferred.rs`, en `docs/specs/LIFECYCLE.md` y en `USAGE.md`, para no reabrirlo sin un dato nuevo.
 
 ### S0 — Informativos
 
@@ -415,6 +420,7 @@ El análisis posterior de las licencias de FFmpeg reclasificó la oferta de fuen
 - **Corrección(es) propuesta(s)**: fijar un umbral con la línea base actual.
 - **Decisión requerida**: No
 - **Prioridad**: P3
+- **Resuelto**: `cargo llvm-cov` lleva `--fail-under-lines 75`. La línea base es el 76,47 % de líneas (6907 totales, 1625 sin cubrir) que midió `test-shared-process` en el pipeline del tag `v0.51.0`, truncada a entero y menos un punto de margen para la variación entre corridas. Se midió en ese tag porque `build-all` solo corre en tags; la primera corrida del próximo tag confirma que el umbral sigue por debajo de la cobertura real.
 
 #### S0-02 — La tabla de flags del contrato no lista `speech denoise --version`
 - **Categoría**: Documentation
@@ -444,24 +450,23 @@ El análisis posterior de las licencias de FFmpeg reclasificó la oferta de fuen
 
 | ID | Severidad | Prioridad | Estado |
 |----|-----------|-----------|--------|
-| S2-01 | S2 | P1 | Pendiente |
+| S2-01 | S2 | P1 | Resuelto |
 | S2-02 | S2 | P2 | Pendiente |
 | S2-03 | S2 | P1 | Resuelto |
 | S2-04 | S2 | P2 | Diferido |
 | S2-05 | S2 | P2 | Diferido |
 | S1-01, S1-02, S1-03, S1-04 | S1 | P2 | Resuelto |
-| S1-05, S1-08 | S1 | P3 | Resuelto |
-| S1-06, S1-07 | S1 | P2 | Pendiente |
-| S1-09, S1-10, S1-13 | S1 | P3 | Pendiente |
+| S1-05, S1-08, S1-10 | S1 | P3 | Resuelto |
+| S1-06, S1-07 | S1 | P2 | Resuelto |
+| S1-09 | S1 | P3 | Pendiente |
 | S1-11 | S1 | P3 | Diferido |
-| S1-12 | S1 | P3 | Descartado |
-| S0-01 | S0 | P3 | Pendiente |
-| S0-02 | S0 | P3 | Resuelto |
+| S1-12, S1-13 | S1 | P3 | Descartado |
+| S0-01, S0-02 | S0 | P3 | Resuelto |
 | S0-03 | S0 | P3 | Descartado |
 
 ## Puerta de release
 
-La puerta de release exige resolver todos los hallazgos S4 y S3, y no hay ninguno. **Nada bloquea el release.** Los S2 pendientes, S2-01 y S2-02, son reservas de cobertura de plataforma que se recomienda cerrar en el ciclo siguiente; S2-03, que afectaba al contrato del integrador, está resuelto. S2-04 y S2-05 quedan diferidos hasta antes de la versión 1.0, con sus condiciones de reapertura.
+La puerta de release exige resolver todos los hallazgos S4 y S3, y no hay ninguno. **Nada bloquea el release.** El único S2 pendiente, S2-02, es una reserva de cobertura de plataforma que se recomienda cerrar en el ciclo siguiente; S2-01 y S2-03 están resueltos. S2-04 y S2-05 quedan diferidos hasta antes de la versión 1.0, con sus condiciones de reapertura.
 
 ## Recomendación global de madurez
 
@@ -472,19 +477,19 @@ La puerta de release exige resolver todos los hallazgos S4 y S3, y no hay ningun
 - todas las descargas externas están fijadas por hash;
 - los cuatro builds pasan por un humo automatizado.
 
-Las reservas no ponen en riesgo los datos ni la seguridad remota. Son huecos de cobertura en Windows y macOS (S2-01 y S2-02), el cumplimiento de licencias de FFmpeg, diferido con una corrección ya decidida (S2-04 y S2-05), y deuda documental de bajo impacto.
+Las reservas no ponen en riesgo los datos ni la seguridad remota. Son un hueco de cobertura de la suite de Windows (S2-02), el cumplimiento de licencias de FFmpeg, diferido con una corrección ya decidida (S2-04 y S2-05), y deuda documental de bajo impacto.
 
 ## Orden de corrección recomendado
 
-- **Fase 1, cobertura de plataforma (P1 y P2):** S2-01, S2-02 y S1-07.
-- **Fase 2, gobernanza (P2):** S1-06.
-- **Fase 3, robustez periférica y backlog (P3):** S1-09, S1-10, S1-13 y S0-01.
+- **Fase 1, cobertura de plataforma (P2):** S2-02.
+- **Fase 2, robustez periférica y backlog (P3):** S1-09.
 - **Diferidos hasta antes de la versión 1.0, o hasta su condición de reapertura (P2):** S2-04 y S2-05, con una sola corrección, la receta propia de FFmpeg.
 - **Diferido hasta las condiciones de entrada de la firma de código (P3):** S1-11.
-- **Cerrados:** resueltos S2-03, S1-01, S1-02, S1-03, S1-04, S1-05, S1-08 y S0-02, con la corrección del contrato de la CLI; descartados S1-12 y S0-03, con su evidencia en la ficha.
+- **Cerrados:** resueltos S2-03, S1-01, S1-02, S1-03, S1-04, S1-05, S1-08 y S0-02, con la corrección del contrato de la CLI, y S2-01, S1-06, S1-07, S1-10 y S0-01, con la corrección de los riesgos de release; descartados S1-12, S1-13 y S0-03, con su evidencia en la ficha.
 
 ## Confirmación en CI
 
-- **S2-01:** tras añadir `doctor --json` al humo de Windows y macOS, confirmarlo en los jobs `build-windows-x64` y `build-macos-arm64` del pipeline del próximo tag.
+- **S2-01:** el humo de instalación con `doctor --json` solo corre en CI. Se confirma en los jobs `build-windows-x64` y `build-macos-arm64` del pipeline del próximo tag, donde el paso de Windows (`ConvertFrom-Json`) y el compartido de Unix deben terminar en verde; si `onnx_runtime` o `ffmpeg` fallan ahí, el bundle publicado tiene el defecto que este hallazgo anticipaba.
+- **S0-01:** el umbral de 75 % se midió sobre el tag `v0.51.0`, no sobre el código actual. La primera ejecución de `test-shared-process` en el próximo tag confirma que la cobertura real sigue por encima.
 - **S2-02:** si se opta por un job de Windows, su primera ejecución en el pipeline del tag confirma la suite. Si se endurece el corte, lo confirma la línea final de `cargo xtask cut`.
 - **S1-07:** la puerta del corte (`cargo xtask cut`) confirma la verificación del tarball de fuentes del motor en la primera ejecución tras el cambio.
