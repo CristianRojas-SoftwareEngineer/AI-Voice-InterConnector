@@ -1447,7 +1447,9 @@ configuración, logs y estado del daemon), y el programa se borra igual.
   `%VAR%`, y difundiendo `WM_SETTINGCHANGE`. Si el ejecutable en uso está dentro del
   directorio, un proceso auxiliar lo borra al terminar el comando y el `status` es
   `removal_scheduled` (que es éxito). Si el borrado no se puede programar, el resto se completa y
-  el comando termina con `reason` `program_dir_kept` y código 22.
+  el comando termina con `reason` `program_dir_kept` y código 22: ocurre, por ejemplo, si el
+  equipo no tiene Windows PowerShell o una directiva lo bloquea, y el mensaje nombra el
+  directorio que hay que borrar a mano.
 - **Idempotente**: repetirla en un sistema ya limpio termina con éxito y `status`
   `not_installed`.
 - **Con Homebrew Cask** la vía idiomática es `brew uninstall --cask --zap

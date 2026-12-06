@@ -9,6 +9,15 @@
 //! Quien espera y borra es el Windows PowerShell 5.1 del sistema, que existe en
 //! toda instalación de Windows y no depende del binario que programa.
 //!
+//! Esa dependencia es un riesgo aceptado: si el equipo no tiene Windows
+//! PowerShell (una directiva como AppLocker lo bloquea o se retiró), programar el
+//! borrado falla, el destino no se toca y `self uninstall` termina con
+//! `program_dir_kept` (22), con el resto de la desinstalación completa. No hay
+//! una alternativa que conserve la espera por identidad: `cmd.exe` no puede
+//! comparar el instante de creación del proceso, así que un PID reutilizado
+//! contaría como vivo o como muerto por azar, y es esa comparación la que
+//! impide borrar con el proceso aún en uso.
+//!
 //! El script es una constante estática: nada del entorno se interpola en su
 //! texto. El destino y la identidad esperada viajan por variables de entorno del
 //! proceso lanzado, así que ninguna ruta, por rara que sea, se interpreta como
