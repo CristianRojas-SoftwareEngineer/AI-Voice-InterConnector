@@ -125,7 +125,7 @@ assert_no_staging_left() {
     [[ "$output" == *"arquitectura no soportada: Linux/riscv64"* ]]
 }
 
-@test "la opción --version manda sobre AVI_VERSION" {
+@test "el argumento --version manda sobre AVI_VERSION" {
     mock_uname x86_64
     export AVI_VERSION="8.8.8"
 
@@ -147,7 +147,7 @@ assert_no_staging_left() {
     [[ "$(cat "$AVI_FAKE_LOG")" == "self install --no-setup --no-modify-path --yes" ]]
 }
 
-@test "la versión estampada se usa sin --version ni AVI_VERSION" {
+@test "el valor estampado se usa sin --version ni AVI_VERSION" {
     mock_uname x86_64
     cp "$INSTALL_SH" "$WORK/install-stamped.sh"
     # Sufijo de respaldo explícito: el `-i` sin argumento solo lo acepta GNU;
@@ -161,7 +161,7 @@ assert_no_staging_left() {
     grep -q "^FILE:v9.9.9/ai-voice-interconnector-9.9.9-x86_64-linux.tar.gz$" "$SERVER_LOG"
 }
 
-@test "versión inválida falla sin descargar" {
+@test "un valor incorrecto de --version falla sin descargar" {
     mock_uname x86_64
     export AVI_DOWNLOAD_BASE_URL="http://127.0.0.1:1"
 
@@ -171,7 +171,7 @@ assert_no_staging_left() {
     [[ "$output" == *"versión inválida: 'abc' (se espera X.Y.Z)"* ]]
 }
 
-@test "versión que no tiene exactamente tres componentes falla sin descargar" {
+@test "un valor sin exactamente tres componentes falla sin descargar" {
     mock_uname x86_64
     export AVI_DOWNLOAD_BASE_URL="http://127.0.0.1:1"
 
@@ -182,9 +182,8 @@ assert_no_staging_left() {
     done
 }
 
-# El nombre evita la `í`: bats en macOS (bash 3.2) no resuelve nombres de
-# prueba que la contengan.
-@test "un script truncado antes de su última orden no ejecuta nada" {
+# Los títulos ASCII evitan problemas de identificación de pruebas en macOS.
+@test "un script truncado antes de la orden final no ejecuta nada" {
     mock_uname x86_64
     export AVI_VERSION="9.9.9" AVI_NO_SETUP=1 AVI_NO_MODIFY_PATH=1 AVI_YES=1
 
@@ -211,7 +210,7 @@ assert_no_staging_left() {
     [ ! -s "$AVI_FAKE_LOG" ]
 }
 
-@test "falta el asset en SHA256SUMS y falla como checksum inválido" {
+@test "falta el asset en SHA256SUMS y falla por checksum incorrecto" {
     mock_uname x86_64
     harness_write_sums "$SERVE_DIR" missing "ai-voice-interconnector-9.9.9-x86_64-linux.tar.gz"
 
@@ -223,7 +222,7 @@ assert_no_staging_left() {
     [ ! -s "$AVI_FAKE_LOG" ]
 }
 
-@test "sin el mínimo de espacio aborta con io_error antes de descargar y nombra TMPDIR" {
+@test "sin espacio suficiente aborta con io_error antes de descargar y nombra TMPDIR" {
     mock_uname x86_64
     # `df` finge un volumen con 1 KiB libre: el rechazo ocurre antes de descargar.
     cat > "$MOCK_BIN/df" <<'EOF'
@@ -360,7 +359,7 @@ EOF
     [ ! -s "$AVI_FAKE_LOG" ]
 }
 
-@test "el temporal se borra también cuando self install falla" {
+@test "el temporal se borra cuando self install falla" {
     mock_uname x86_64
     if command -v setsid >/dev/null 2>&1; then
         run setsid --wait sh "$INSTALL_SH" --version 9.9.9 --no-setup --no-modify-path < /dev/null
@@ -374,7 +373,7 @@ EOF
     assert_no_staging_left
 }
 
-@test "si el borrado del temporal falla avisa con la ruta y conserva el código de salida" {
+@test "si falla el borrado del temporal avisa con la ruta y conserva el valor de salida" {
     mock_uname x86_64
     # `rm` falla solo al borrar recursivamente el temporal del bootstrap.
     cat > "$MOCK_BIN/rm" <<'EOF'
@@ -416,7 +415,7 @@ EOF
     [ "$(cat "$AVI_FAKE_LOG")" = "self install --no-setup --no-modify-path --yes" ]
 }
 
-@test "sin terminal y sin --yes la confirmación no procede" {
+@test "sin terminal y sin --yes no procede confirmar" {
     mock_uname x86_64
     # setsid retira la terminal rectora: sin ella /dev/tty no existe y el
     # bootstrap no puede redirigir la confirmación (donde hay rectora, como
@@ -433,7 +432,7 @@ EOF
     [[ "$output" == *"se necesita confirmación interactiva o --yes"* ]]
 }
 
-@test "con terminal la confirmación procede sin --yes" {
+@test "con terminal se puede confirmar sin --yes" {
     if [ "$(uname -s)" != "Linux" ] || ! command -v script >/dev/null 2>&1; then
         skip "requiere script(1) de util-linux"
     fi

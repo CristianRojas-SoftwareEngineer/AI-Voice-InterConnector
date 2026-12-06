@@ -22,7 +22,6 @@ test-support = []
 # `Win32_Foundation` lo exige el BOOL que devuelven las llamadas de consola.
 windows-sys = { version = "0.52", features = ["Win32_System_Console", "Win32_Foundation"] }
 
-# Ancho real de la terminal en Unix: consulta `TIOCGWINSZ` con `libc::ioctl`
-# sobre stderr (`line`).
+# Consulta el ancho de terminal y conserva los errores de escritura de stdout en Unix.
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"

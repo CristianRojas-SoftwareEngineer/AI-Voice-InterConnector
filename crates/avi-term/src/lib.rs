@@ -8,8 +8,8 @@
 //! a duraciones, tamaños y plurales, emite color, gestiona la línea de fase y
 //! dibuja las etapas de trabajo.
 //!
-//! Crate hoja: no depende de ningún otro crate del workspace. Su única
-//! dependencia de sistema es `windows-sys`, solo en Windows.
+//! Crate hoja: no depende de ningún otro crate del workspace. Usa `windows-sys`
+//! en Windows y `libc` en Unix para acceder a las primitivas del sistema.
 //!
 //! - [`fmt`]: formateadores puros (duraciones, tamaños, plurales, medidor).
 //! - [`style`]: paleta y reglas del color.

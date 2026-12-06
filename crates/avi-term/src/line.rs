@@ -130,6 +130,27 @@ fn write_line_to<W: std::io::Write>(writer: &mut W, text: &str) -> std::io::Resu
     writer.flush()
 }
 
+#[cfg(all(unix, not(test)))]
+struct UnixStdout;
+
+#[cfg(all(unix, not(test)))]
+impl std::io::Write for UnixStdout {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        // SAFETY: el descriptor no se adquiere ni se cierra y el búfer es válido
+        // durante la llamada, que informa el número de bytes escritos.
+        let written = unsafe { libc::write(libc::STDOUT_FILENO, buf.as_ptr().cast(), buf.len()) };
+        if written < 0 {
+            Err(std::io::Error::last_os_error())
+        } else {
+            Ok(written as usize)
+        }
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
 /// Único punto de escritura de texto y envelopes a stdout. En las pruebas se
 /// acumula en un búfer global. En producción, un fallo de escritura o de
 /// vaciado invoca la política registrada con [`set_stdout_failure_handler`];
@@ -143,8 +164,21 @@ pub fn write_out_line(text: &str) {
     }
     #[cfg(not(test))]
     {
-        let mut out = std::io::stdout().lock();
-        if let Err(err) = write_line_to(&mut out, text) {
+        let result = {
+            let mut out = std::io::stdout().lock();
+            #[cfg(unix)]
+            {
+                // Vaciar primero evita mezclar bytes pendientes de Rust con la escritura directa.
+                use std::io::Write;
+                out.flush()
+                    .and_then(|()| write_line_to(&mut UnixStdout, text))
+            }
+            #[cfg(not(unix))]
+            {
+                write_line_to(&mut out, text)
+            }
+        };
+        if let Err(err) = result {
             match STDOUT_FAILURE_HANDLER.get() {
                 Some(handler) => handler(&err),
                 None => {
@@ -732,6 +766,64 @@ mod tests {
         assert_eq!(err.kind(), std::io::ErrorKind::BrokenPipe);
     }
 
+    #[test]
+    fn write_line_retries_interrupted_and_partial_writes() {
+        struct Partial {
+            bytes: Vec<u8>,
+            interrupted: bool,
+        }
+        impl std::io::Write for Partial {
+            fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+                if !self.interrupted {
+                    self.interrupted = true;
+                    return Err(std::io::ErrorKind::Interrupted.into());
+                }
+                let count = buf.len().min(2);
+                self.bytes.extend_from_slice(&buf[..count]);
+                Ok(count)
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+        let mut writer = Partial {
+            bytes: Vec::new(),
+            interrupted: false,
+        };
+        write_line_to(&mut writer, "sí").unwrap();
+        assert_eq!(writer.bytes, "sí\n".as_bytes());
+    }
+
+    #[test]
+    fn write_line_reports_zero_write_and_flush_failure() {
+        struct Zero;
+        impl std::io::Write for Zero {
+            fn write(&mut self, _: &[u8]) -> std::io::Result<usize> {
+                Ok(0)
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+        struct Flush;
+        impl std::io::Write for Flush {
+            fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+                Ok(bytes.len())
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Err(std::io::ErrorKind::BrokenPipe.into())
+            }
+        }
+        assert_eq!(
+            write_line_to(&mut Zero, "x").unwrap_err().kind(),
+            std::io::ErrorKind::WriteZero
+        );
+        assert_eq!(
+            write_line_to(&mut Flush, "x").unwrap_err().kind(),
+            std::io::ErrorKind::BrokenPipe
+        );
+    }
+
     /// Un ancho de cero columnas se sustituye por el ancho por defecto.
     #[test]
     fn width_or_default_replaces_zero_with_default() {
@@ -1073,8 +1165,7 @@ Solución: ejecuta setup otra\n          vez uno dos tres.\n"
         crate::style::set_color_override(Some(false));
     }
 
-    /// El manifiesto declara la dependencia del sistema solo para Windows:
-    /// en Unix el crate sigue siendo puro.
+    /// La dependencia `windows-sys` solo se declara para Windows.
     #[test]
     fn system_dep_is_windows_only() {
         let manifest = Path::new(env!("CARGO_MANIFEST_DIR")).join("Cargo.toml");

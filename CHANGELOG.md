@@ -189,6 +189,9 @@ La preparación de la beta reveló necesidades de integridad de modelos, diagnó
 
 ### Corregido
 
+- En Unix, los errores al escribir en stdout, incluidos los descriptores de solo lectura y las tuberías cerradas, terminan con `io_error` y un aviso, sin pánico.
+- El daemon registra las señales de terminación antes de anunciar readiness; las pruebas distinguen un arranque fallido de un servidor listo.
+- Las pruebas de bootstrap ejecutan la construcción de rutas en Windows PowerShell 5.1 y evitan títulos que impiden su identificación en macOS.
 - En macOS con zsh, y en bash con `~/.bash_profile`, una terminal nueva resuelve el comando tras `self install`: el bloque del `PATH` se escribe en el archivo del shell de `$SHELL` y en los archivos de arranque de otros shells que ya existen, el resumen previo los nombra todos, el recibo los registra y `self uninstall` los retira. Si falla la escritura en alguno, los ya escritos recuperan su contenido y la instalación aborta.
 - El cierre de `self install` da la línea que activa el `PATH` en la terminal actual (`export PATH="…:$PATH"`) y, con fish, la línea `fish_add_path …`, que el instalador no escribe por sí mismo.
 - La descarga de `self update` ya no tiene un plazo total de 30 s sobre un bundle de 150-320 MB: el cliente de descarga acota la conexión y el silencio entre lecturas, y solo la resolución de la versión conserva un plazo total.

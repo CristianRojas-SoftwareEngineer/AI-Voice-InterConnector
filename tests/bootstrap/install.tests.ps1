@@ -278,7 +278,7 @@ Describe "bootstrap de Windows" {
     It "una extraccion fallida se clasifica como io_error" {
         # Un archivo que pasa el checksum pero no es un zip: la extraccion falla y
         # el rechazo tiene que ser de contrato, no un error crudo de .NET.
-        $vdir = Join-Path $script:TestDir "serve" "v$($script:HarnessVersion)"
+        $vdir = Join-Path (Join-Path $script:TestDir "serve") "v$($script:HarnessVersion)"
         $zip = Join-Path $vdir "ai-voice-interconnector-$($script:HarnessVersion)-x86_64-windows.zip"
         Set-Content -Path $zip -Value "no es un zip" -NoNewline
         Write-HarnessChecksum -Dir (Join-Path $script:TestDir "serve") -Mode "ok"

@@ -7916,9 +7916,43 @@ mod tts {
     /// previo de cada señal, así que de no ceder saldría con 130 en carrera con el
     /// cierre del motor), y `run_daemon_server` atiende ambas por su cuenta.
     /// Afirma salida 0, no 130. Solo en Unix.
-    #[cfg(unix)]
+    #[cfg(all(
+        unix,
+        not(any(
+            feature = "native-stt",
+            feature = "native-translation",
+            feature = "native-denoise"
+        ))
+    ))]
     #[test]
     fn daemon_serve_shuts_down_cleanly_on_sigterm_and_sighup() {
+        check_daemon_signals(false);
+    }
+
+    #[cfg(all(
+        unix,
+        any(
+            feature = "native-stt",
+            feature = "native-translation",
+            feature = "native-denoise"
+        )
+    ))]
+    #[test]
+    #[ignore = "requiere motores y modelos reales"]
+    fn daemon_serve_shuts_down_cleanly_on_sigterm_and_sighup_with_real_resources() {
+        let _lock = lock_tts();
+        check_daemon_signals(true);
+    }
+
+    #[cfg(unix)]
+    fn check_daemon_signals(real_resources: bool) {
+        struct ChildGuard(std::process::Child);
+        impl Drop for ChildGuard {
+            fn drop(&mut self) {
+                let _ = self.0.kill();
+                let _ = self.0.wait();
+            }
+        }
         for (tag, signal) in [
             ("serve_sigterm", libc::SIGTERM),
             ("serve_sighup", libc::SIGHUP),
@@ -7927,45 +7961,77 @@ mod tts {
             let ready = inst.dir.join("ready.txt");
             let mut args = vec!["daemon", "serve", "--ready-file"];
             args.push(ready.to_str().expect("la ruta del ready es UTF-8"));
-            let envs = owned_contract_envs(&inst);
-            let envs: Vec<(&str, &str)> =
-                envs.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
+            if !real_resources {
+                let names: Vec<_> = avi_shared::paths::MODEL_REVISIONS
+                    .iter()
+                    .map(|pin| pin.name)
+                    .collect();
+                seed_pinned_models(&inst.cache_dir(), &names);
+            }
+            let envs = if real_resources {
+                inst.args()
+            } else {
+                inst.contract_args()
+            };
+            let stderr_path = inst.dir.join("daemon-stderr.txt");
+            let stderr_file = std::fs::File::create(&stderr_path).expect("crear stderr");
+            let mut child = ChildGuard(
+                bin_command()
+                    .args(&args)
+                    .stdin(std::process::Stdio::null())
+                    .stdout(std::process::Stdio::null())
+                    .stderr(stderr_file)
+                    .envs(envs)
+                    .spawn()
+                    .expect("el binario debe ejecutarse"),
+            );
 
-            let mut child = bin_command()
-                .args(&args)
-                .stdin(std::process::Stdio::null())
-                .stdout(std::process::Stdio::null())
-                .stderr(std::process::Stdio::null())
-                .envs(envs)
-                .spawn()
-                .expect("el binario debe ejecutarse");
-
-            // Espera a que el daemon publique su disponibilidad en el fichero ready.
+            let diagnostic = || std::fs::read_to_string(&stderr_path).unwrap_or_default();
             let started = Instant::now();
-            while !ready.is_file() {
+            loop {
+                match avi_daemon::read_ready_signal(&ready) {
+                    Some(avi_daemon::ReadySignal::Ready { addr, .. }) => {
+                        let addr: std::net::SocketAddr =
+                            addr.parse().expect("dirección ready válida");
+                        assert_ne!(addr.port(), 0, "puerto ready inválido");
+                        break;
+                    }
+                    Some(avi_daemon::ReadySignal::Failed(error)) => {
+                        panic!("falló el arranque: {error:?}; stderr: {}", diagnostic())
+                    }
+                    None => {}
+                }
+                if let Some(status) = child.0.try_wait().expect("consultar al hijo") {
+                    panic!(
+                        "el daemon terminó antes de readiness: {status}; stderr: {}",
+                        diagnostic()
+                    );
+                }
                 assert!(
                     started.elapsed() < Duration::from_secs(30),
-                    "daemon serve no publicó el fichero ready"
+                    "daemon sin readiness; stderr: {}",
+                    diagnostic()
                 );
                 std::thread::sleep(Duration::from_millis(50));
             }
-            send_termination(&child, signal);
-
+            send_termination(&child.0, signal);
             let waited = Instant::now();
             let status = loop {
-                if let Some(status) = child.try_wait().expect("consultar al hijo") {
+                if let Some(status) = child.0.try_wait().expect("consultar al hijo") {
                     break status;
                 }
-                if waited.elapsed() > Duration::from_secs(20) {
-                    child.kill().expect("matar al hijo propio");
-                    panic!("daemon serve no terminó tras la señal {signal}");
-                }
+                assert!(
+                    waited.elapsed() < Duration::from_secs(20),
+                    "daemon no terminó tras señal {signal}; stderr: {}",
+                    diagnostic()
+                );
                 std::thread::sleep(Duration::from_millis(50));
             };
             assert_eq!(
                 status.code(),
                 Some(0),
-                "el apagado ordenado sale 0, no 130 (señal {signal}): {status:?}"
+                "señal {signal}: {status:?}; stderr: {}",
+                diagnostic()
             );
         }
     }
@@ -10433,6 +10499,10 @@ fn voice_list_reports_io_error_on_unwritable_stdout() {
         !stderr_txt.contains("panicked"),
         "el proceso hizo panic en vez de reportar el fallo de escritura; stderr: {stderr_txt}"
     );
+    assert!(
+        stderr_txt.contains("no se pudo escribir en stdout"),
+        "stderr: {stderr_txt}"
+    );
     assert_ne!(
         status.code(),
         Some(101),
@@ -10443,6 +10513,93 @@ fn voice_list_reports_io_error_on_unwritable_stdout() {
         Some(1),
         "una escritura fallida a stdout debe salir con io_error (1); stderr: {stderr_txt}"
     );
+}
+
+#[cfg(unix)]
+#[test]
+fn stdout_lines_are_serialized_in_an_isolated_process() {
+    const CHILD_ENV: &str = "AVI_TEST_STDOUT_LINES_CHILD";
+    if std::env::var_os(CHILD_ENV).is_some() {
+        let threads: Vec<_> = (0..8)
+            .map(|id| {
+                std::thread::spawn(move || {
+                    for sequence in 0..100 {
+                        avi_term::line::write_out_line(&format!("línea-{id}-{sequence}"));
+                    }
+                })
+            })
+            .collect();
+        for thread in threads {
+            thread.join().expect("esperar hilo");
+        }
+        return;
+    }
+    let output = Command::new(std::env::current_exe().expect("ejecutable de pruebas"))
+        .args([
+            "--exact",
+            "stdout_lines_are_serialized_in_an_isolated_process",
+            "--nocapture",
+        ])
+        .env(CHILD_ENV, "1")
+        .output()
+        .expect("ejecutar proceso aislado");
+    assert!(output.status.success());
+    let stdout = String::from_utf8(output.stdout).expect("stdout UTF-8");
+    let lines: std::collections::HashSet<_> = stdout
+        .lines()
+        .filter(|line| line.starts_with("línea-"))
+        .collect();
+    assert_eq!(lines.len(), 800, "stdout: {stdout}");
+    for id in 0..8 {
+        for sequence in 0..100 {
+            assert!(lines.contains(format!("línea-{id}-{sequence}").as_str()));
+        }
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn voice_list_reports_io_error_on_closed_pipe() {
+    use std::os::fd::FromRawFd;
+    use std::process::Stdio;
+
+    let (_dir, mut envs) = sandbox_unique_state("stdout-pipe-cerrado");
+    envs.push(("AVI_DAEMON_PORT".to_string(), "0".to_string()));
+    let mut fds = [0; 2];
+    // SAFETY: `fds` tiene espacio para los dos descriptores que crea `pipe`.
+    assert_eq!(unsafe { libc::pipe(fds.as_mut_ptr()) }, 0);
+    // SAFETY: ambos descriptores pertenecen a este proceso y se adquieren una sola vez.
+    let reader = unsafe { std::fs::File::from_raw_fd(fds[0]) };
+    let writer = unsafe { std::fs::File::from_raw_fd(fds[1]) };
+    drop(reader);
+    let stderr_path = _dir.path().join("stderr.txt");
+    let stderr_file = std::fs::File::create(&stderr_path).expect("crear stderr");
+    let mut child = bin_command()
+        .args(["voice", "list"])
+        .envs(envs)
+        .stdout(Stdio::from(writer))
+        .stderr(stderr_file)
+        .spawn()
+        .expect("ejecutar el binario con el pipe cerrado");
+    let started = Instant::now();
+    let status = loop {
+        if let Some(status) = child.try_wait().expect("consultar al hijo") {
+            break status;
+        }
+        if started.elapsed() >= Duration::from_secs(20) {
+            child.kill().expect("terminar hijo bloqueado");
+            child.wait().expect("recoger hijo bloqueado");
+            panic!("el hijo no terminó tras cerrar el pipe");
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    };
+    let stderr = std::fs::read_to_string(stderr_path).expect("leer stderr");
+    assert_eq!(status.code(), Some(1), "stderr: {stderr}");
+    assert!(
+        stderr.contains("no se pudo escribir en stdout"),
+        "stderr: {stderr}"
+    );
+    assert!(!stderr.contains("panicked"), "stderr: {stderr}");
 }
 
 /// El contrato dice que todo rechazo con `--json` sale como un único envelope:

@@ -3040,6 +3040,20 @@ pub async fn run_daemon_server(
         .await
         .map_err(anyhow::Error::new)?;
     avi_shared::diag_trace::mark("child.prepare_server.done");
+    #[cfg(unix)]
+    let (mut sigterm, mut sighup, mut sigint) = {
+        use tokio::signal::unix::{signal, SignalKind};
+        let subscribe = |kind| {
+            signal(kind).map_err(|e| StartupError::Failed {
+                message: format!("No se pudo suscribir una señal del sistema: {e}"),
+            })
+        };
+        (
+            subscribe(SignalKind::terminate())?,
+            subscribe(SignalKind::hangup())?,
+            subscribe(SignalKind::interrupt())?,
+        )
+    };
     // El daemon se registra a sí mismo con la dirección real, antes de publicar
     // `daemon.ready` y de cualquier warmup: desde que alguien puede verlo listo,
     // `daemon.pid` ya lo nombra. Sin identidad observable o con otro daemon vivo
@@ -3113,19 +3127,13 @@ pub async fn run_daemon_server(
     // atiende por sí mismo las tres señales de terminación de Unix, SIGHUP incluida.
     let closing_state = state.clone();
     let shutdown = async move {
-        #[cfg(unix)]
-        let mut sigterm = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
-            .expect("suscribir SIGTERM del sistema");
-        #[cfg(unix)]
-        let mut sighup = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::hangup())
-            .expect("suscribir SIGHUP del sistema");
         // El `select!` resuelve al primer evento de cierre y no reintenta: la
         // espera es de un solo disparo, sin bucle.
         #[cfg(unix)]
         {
             tokio::select! {
                 _ = state.shutdown_notify.notified() => {}
-                _ = tokio::signal::ctrl_c() => {
+                _ = sigint.recv() => {
                     state.tts_engine.shutdown();
                 }
                 _ = sigterm.recv() => {

@@ -87,6 +87,8 @@ Si `publish-release` falla en cualquiera de las dos verificaciones de assets, el
 
 ### Divergencia aceptada: pruebas `unix` con `full`
 
+La prueba Unix de señales inicia el ejecutable real sin features nativas con snapshots ficticios y exige un registro de readiness válido antes de enviar SIGTERM y SIGHUP. La variante con motores y modelos reales permanece ignorada y requiere recursos provisionados; Windows no compila las ramas `cfg(unix)`.
+
 Las pruebas bajo `cfg(unix)` que además requieren `--features full` no las compila ningún entorno: el corte local corre en Windows, `test-shared-process` y `test-macos` corren sin features, y `full` solo se compila en los builds, que no ejecutan pruebas. Es una divergencia aceptada: compilar `full` en Linux y macOS para probarlas añadiría la compilación C++ de cada SO a la ruta de cada release.
 
 ### Hueco de cobertura de ARM64
