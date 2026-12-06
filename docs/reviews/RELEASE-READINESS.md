@@ -11,7 +11,7 @@ Se auditaron las diez dimensiones de preparación para release de `ai-voice-inte
 
 A eso se suma deuda S1 y S0 de documentación, distribución y robustez periférica. Conteo por severidad: 0 S4, 0 S3, 5 S2, 13 S1, 3 S0.
 
-**Estado tras la corrección del contrato de la CLI y de los riesgos de release.** De los 21 hallazgos, 13 están resueltos (S2-01, S2-03, S1-01, S1-02, S1-03, S1-04, S1-05, S1-06, S1-07, S1-08, S1-10, S0-01 y S0-02), 3 descartados con su evidencia (S1-12, S1-13 y S0-03), 3 diferidos con su condición de reapertura (S2-04, S2-05 y S1-11) y 2 pendientes (S2-02 y S1-09). Queda pendiente un S2, de cobertura de plataforma en la CI. Los hallazgos que dependen del pipeline del próximo tag (S2-01 y S0-01) están resueltos en el código y la configuración, y su confirmación en CI está en la última sección.
+**Estado tras la corrección del contrato de la CLI y de los riesgos de release.** De los 21 hallazgos, 13 están resueltos (S2-01, S2-03, S1-01, S1-02, S1-03, S1-04, S1-05, S1-06, S1-07, S1-08, S1-10, S0-01 y S0-02), 4 descartados con su evidencia (S2-02, S1-12, S1-13 y S0-03), 3 diferidos con su condición de reapertura (S2-04, S2-05 y S1-11) y 1 pendiente (S1-09). No queda ningún S2 pendiente. Los hallazgos que dependen del pipeline del próximo tag (S2-01 y S0-01) están resueltos en el código y la configuración, y su confirmación en CI está en la última sección.
 
 Los cinco barridos de la investigación propusieron 31 candidatos. Se contrastaron con el código, y 11 se descartaron porque la fuente los contradice o porque eran hipótesis sin evidencia:
 
@@ -30,7 +30,7 @@ El análisis posterior de las licencias de FFmpeg reclasificó la oferta de fuen
 | ID | Título | Severidad | Prioridad | Área/plataforma | Decisión requerida | Estado |
 |----|--------|-----------|-----------|-----------------|--------------------|--------|
 | S2-01 | Sin sala limpia en Windows ni macOS para el artefacto publicado | S2 — Medio | P1 | CI · Windows/macOS | No | Resuelto |
-| S2-02 | La suite Rust de Windows no corre en ningún job de CI | S2 — Medio | P2 | CI · Windows | Sí | Pendiente |
+| S2-02 | La suite Rust de Windows no corre en ningún job de CI | S2 — Medio | P2 | CI · Windows | Sí | Descartado |
 | S2-03 | Los códigos de salida documentados de `speech denoise` contradicen al código y al resto de comandos | S2 — Medio | P1 | Contrato CLI | Sí | Resuelto |
 | S2-04 | La fuente GPL de FFmpeg para macOS y Windows solo se ofrece bajo petición | S2 — Medio | P2 | Licencias · macOS y Windows | No | Diferido |
 | S2-05 | `THIRD-PARTY-LICENSES.md` no reproduce los avisos de las bibliotecas enlazadas en FFmpeg | S2 — Medio | P2 | Licencias · todos | No | Diferido |
@@ -137,7 +137,7 @@ El análisis posterior de las licencias de FFmpeg reclasificó la oferta de fuen
 - **Configuración de CI.** `xtask` la vigila (`crates/xtask/src/main.rs:1934,1954,2137`).
 - **Motor real.** Las pruebas con el motor real corren en la fase 2 del corte local (`crates/xtask/src/gates.rs:154-175`).
 
-**Abiertos:** S2-02. **Resueltos:** S0-01.
+**Abiertos:** ninguno. **Resueltos:** S0-01. **Descartados:** S2-02.
 
 ### 8. Documentación como producto
 
@@ -198,6 +198,7 @@ El análisis posterior de las licencias de FFmpeg reclasificó la oferta de fuen
 - **Corrección(es) propuesta(s)**: (recomendada) que `cargo xtask cut` falle si no se ejecuta en Windows, o que pida un flag explícito para aceptar el hueco; (alternativa) un job de Windows en el pipeline del tag que ejecute `cargo test` antes de `publish-release`.
 - **Decisión requerida**: Sí. Hay que elegir entre endurecer el corte local y pagar un job de Windows en la CI del tag.
 - **Prioridad**: P2
+- **Descartado** con la decisión del mantenedor: ni un job de Windows ni una restricción de SO en `cut`. Quien desarrolla y publica es una sola persona, en Windows, y no empuja nada sin haberlo validado íntegramente allí, con el corte local y la skill `test-windows-e2e-as-final-user`; la CI cubre los SO que no puede probar en persona (Linux con `test-shared-process`, macOS con `test-macos`). La cobertura de Windows tiene dueño, así que el hueco que describía la evidencia no se produce en la práctica. Un job de Windows duplicaría esa validación con menos cobertura (sin `--features full` ni las pruebas con recursos, y con un coste alto de executor), y exigir Windows en `cut` impediría cortar desde otro SO sin aportar nada a la premisa. `docs/CI.md` declara el reparto de entornos. Se reabre si cambia esa premisa: otro mantenedor, un corte desde otro SO o la publicación sin validación previa en Windows.
 
 #### S2-03 — Los códigos de salida documentados de `speech denoise` contradicen al código y al resto de comandos
 - **Categoría**: Documentation
@@ -451,7 +452,7 @@ El análisis posterior de las licencias de FFmpeg reclasificó la oferta de fuen
 | ID | Severidad | Prioridad | Estado |
 |----|-----------|-----------|--------|
 | S2-01 | S2 | P1 | Resuelto |
-| S2-02 | S2 | P2 | Pendiente |
+| S2-02 | S2 | P2 | Descartado |
 | S2-03 | S2 | P1 | Resuelto |
 | S2-04 | S2 | P2 | Diferido |
 | S2-05 | S2 | P2 | Diferido |
@@ -466,7 +467,7 @@ El análisis posterior de las licencias de FFmpeg reclasificó la oferta de fuen
 
 ## Puerta de release
 
-La puerta de release exige resolver todos los hallazgos S4 y S3, y no hay ninguno. **Nada bloquea el release.** El único S2 pendiente, S2-02, es una reserva de cobertura de plataforma que se recomienda cerrar en el ciclo siguiente; S2-01 y S2-03 están resueltos. S2-04 y S2-05 quedan diferidos hasta antes de la versión 1.0, con sus condiciones de reapertura.
+La puerta de release exige resolver todos los hallazgos S4 y S3, y no hay ninguno. **Nada bloquea el release.** No queda ningún S2 pendiente: S2-01 y S2-03 están resueltos y S2-02 está descartado con la validación del mantenedor como evidencia. S2-04 y S2-05 quedan diferidos hasta antes de la versión 1.0, con sus condiciones de reapertura.
 
 ## Recomendación global de madurez
 
@@ -477,19 +478,17 @@ La puerta de release exige resolver todos los hallazgos S4 y S3, y no hay ningun
 - todas las descargas externas están fijadas por hash;
 - los cuatro builds pasan por un humo automatizado.
 
-Las reservas no ponen en riesgo los datos ni la seguridad remota. Son un hueco de cobertura de la suite de Windows (S2-02), el cumplimiento de licencias de FFmpeg, diferido con una corrección ya decidida (S2-04 y S2-05), y deuda documental de bajo impacto.
+Las reservas no ponen en riesgo los datos ni la seguridad remota. Son el cumplimiento de licencias de FFmpeg, diferido con una corrección ya decidida (S2-04 y S2-05), y deuda documental de bajo impacto.
 
 ## Orden de corrección recomendado
 
-- **Fase 1, cobertura de plataforma (P2):** S2-02.
-- **Fase 2, robustez periférica y backlog (P3):** S1-09.
+- **Robustez periférica y backlog (P3):** S1-09.
 - **Diferidos hasta antes de la versión 1.0, o hasta su condición de reapertura (P2):** S2-04 y S2-05, con una sola corrección, la receta propia de FFmpeg.
 - **Diferido hasta las condiciones de entrada de la firma de código (P3):** S1-11.
-- **Cerrados:** resueltos S2-03, S1-01, S1-02, S1-03, S1-04, S1-05, S1-08 y S0-02, con la corrección del contrato de la CLI, y S2-01, S1-06, S1-07, S1-10 y S0-01, con la corrección de los riesgos de release; descartados S1-12, S1-13 y S0-03, con su evidencia en la ficha.
+- **Cerrados:** resueltos S2-03, S1-01, S1-02, S1-03, S1-04, S1-05, S1-08 y S0-02, con la corrección del contrato de la CLI, y S2-01, S1-06, S1-07, S1-10 y S0-01, con la corrección de los riesgos de release; descartados S2-02, S1-12, S1-13 y S0-03, con su evidencia en la ficha.
 
 ## Confirmación en CI
 
 - **S2-01:** el humo de instalación con `doctor --json` solo corre en CI. Se confirma en los jobs `build-windows-x64` y `build-macos-arm64` del pipeline del próximo tag, donde el paso de Windows (`ConvertFrom-Json`) y el compartido de Unix deben terminar en verde; si `onnx_runtime` o `ffmpeg` fallan ahí, el bundle publicado tiene el defecto que este hallazgo anticipaba.
 - **S0-01:** el umbral de 75 % se midió sobre el tag `v0.51.0`, no sobre el código actual. La primera ejecución de `test-shared-process` en el próximo tag confirma que la cobertura real sigue por encima.
-- **S2-02:** si se opta por un job de Windows, su primera ejecución en el pipeline del tag confirma la suite. Si se endurece el corte, lo confirma la línea final de `cargo xtask cut`.
 - **S1-07:** la puerta del corte (`cargo xtask cut`) confirma la verificación del tarball de fuentes del motor en la primera ejecución tras el cambio.

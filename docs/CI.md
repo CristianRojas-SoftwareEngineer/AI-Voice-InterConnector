@@ -46,7 +46,7 @@ Las puertas de test y los builds responden a **ejes distintos**:
 
 Son ejes ortogonales (SO × target). El runner de `test-shared-process` es x86_64 porque es el executor Docker más barato y rápido; la suite es independiente de la arquitectura y mockea el motor, así que basta la más barata.
 
-Las pruebas de Windows dependen de que el corte se haga en Windows: ningún job de CI las ejecuta. `cargo xtask cut` no exige un SO, e imprime al terminar en cuál ejecutó las pruebas; un corte desde otro SO deja Windows sin cobertura, y esa línea lo hace visible.
+Ningún job de CI ejecuta las pruebas de Windows: son del mantenedor, que desarrolla y publica desde Windows y no empuja un cambio sin haberlo validado allí por completo, con el corte local y la validación de extremo a extremo como usuario final. La CI prueba Linux y macOS porque son los SO que no puede ejercitar en persona. `cargo xtask cut` no exige un SO e imprime al terminar en cuál ejecutó las pruebas; un corte desde otro SO es legítimo, pero no cubre Windows, y esa línea lo hace visible.
 
 ### Modos de ejecución de la suite
 
