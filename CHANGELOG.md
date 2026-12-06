@@ -236,6 +236,7 @@ La preparación de la beta reveló necesidades de integridad de modelos, diagnó
 
 ### Interno
 
+- Las pruebas de la CLI comprueban los rechazos y el orden de acceso a recursos sin juzgarlos por el tiempo de arranque del ejecutable. La traza optativa permite medir por separado el tiempo dentro de la CLI y el tiempo total observado por quien la invoca.
 - El humo de instalación de los cuatro builds ejecuta `doctor --json` sobre el binario instalado y exige las comprobaciones `onnx_runtime` y `ffmpeg`: un bundle de Windows o de macOS que no cargue ONNX Runtime falla en el pipeline y no en el primer comando del usuario. Antes solo la sala limpia de Linux lo comprobaba.
 - La puerta de disponibilidad de `cargo xtask cut` descarga también el archivo de fuentes del motor y verifica su SHA-256 contra el fijado en `packaging/pins.json`, que es el que anuncia `SOURCE-OFFER.md`; antes solo comprobaba con `HEAD` que existía.
 - `test-shared-process` falla si el porcentaje de líneas cubiertas baja del 75 % (`--fail-under-lines`), la última línea base medida menos un punto.

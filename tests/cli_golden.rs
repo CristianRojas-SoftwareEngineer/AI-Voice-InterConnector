@@ -23,10 +23,10 @@
 //!   contacte 127.0.0.1:8765 o barra procesos `qwen_tts` de la máquina.
 //! - **Recursos** (`#[ignore = "requiere …"]`): necesitan modelos o motores
 //!   reales y se ejecutan con `cargo xtask resource-gate`, que corre
-//!   `cargo nextest run --workspace --features full --run-ignored all` con ONNX
-//!   Runtime y FFmpeg fijados (FFmpeg copiado junto al binario de prueba). Si
-//!   falta un recurso fallan con un mensaje que nombra el comando que lo
-//!   aprovisiona: `ai-voice-interconnector setup`, `cargo xtask bootstrap`
+//!   `cargo test --workspace --features full --locked -- --ignored --test-threads 1`
+//!   en serie, con ONNX Runtime y FFmpeg fijados (FFmpeg copiado junto al binario
+//!   de prueba). Si falta un recurso, fallan con un mensaje que nombra el comando
+//!   que lo aprovisiona: `ai-voice-interconnector setup`, `cargo xtask bootstrap`
 //!   o `cargo xtask resource-gate`. Usan la raíz de modelos real en solo lectura
 //!   y estado y puerto propios (`IsolatedInstance`); el residente reserva su
 //!   propio puerto efímero y lo anota en el `daemon.pid` de la instancia.
@@ -39,7 +39,7 @@
 
 use std::cell::RefCell;
 use std::io::{Read, Seek, SeekFrom, Write};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{Duration, Instant};
 
@@ -592,6 +592,11 @@ fn isolated_instance_removes_its_sandbox_on_panic() {
 /// harness de pruebas lo captura y solo lo muestra si la prueba falla, así que una
 /// caída del hijo (un `abort` o un pánico) deja su rastro en el informe del fallo.
 fn run_json_env(args: &[&str], envs: &[(&str, &str)]) -> (i32, Value) {
+    let (code, json, _) = run_json_env_with_pid(args, envs);
+    (code, json)
+}
+
+fn run_json_env_with_pid(args: &[&str], envs: &[(&str, &str)]) -> (i32, Value, u32) {
     let t_cmd = Instant::now();
     let mut out_file = tempfile::tempfile().expect("crear el archivo anónimo de stdout");
     let mut err_file = tempfile::tempfile().expect("crear el archivo anónimo de stderr");
@@ -612,6 +617,7 @@ fn run_json_env(args: &[&str], envs: &[(&str, &str)]) -> (i32, Value) {
         cmd.env(k, v);
     }
     let mut child = cmd.spawn().expect("el binario debe ejecutarse");
+    let pid = child.id();
     let status = child.wait().expect("el proceso debe terminar");
     // Los handles duplicados comparten el desplazamiento: se rebobina para leer
     // lo que escribió el hijo.
@@ -639,7 +645,47 @@ fn run_json_env(args: &[&str], envs: &[(&str, &str)]) -> (i32, Value) {
         code,
         t_cmd.elapsed().as_millis()
     ));
-    (code, json)
+    (code, json, pid)
+}
+
+fn trace_phases(path: &Path, expected_tag: &str) -> Vec<(u32, u128, String)> {
+    std::fs::read_to_string(path)
+        .expect("la invocación debe dejar una traza")
+        .lines()
+        .filter_map(|line| {
+            let mut fields = line.split_whitespace();
+            let mut field = |prefix: &str| {
+                fields
+                    .next()
+                    .and_then(|s| s.strip_prefix(prefix))
+                    .expect("campo de traza inválido")
+            };
+            let _: u128 = field("epoch_ms=").parse().expect("fecha numérica");
+            let mono = field("mono_ms=").parse().expect("duración numérica");
+            let pid = field("pid=").parse().expect("PID numérico");
+            let tag = field("tag=");
+            let phase = field("phase=").to_owned();
+            assert!(fields.next().is_none());
+            (tag == expected_tag).then_some((pid, mono, phase))
+        })
+        .collect()
+}
+
+fn assert_cli_trace(path: &Path, tag: &str, pid: u32) -> Vec<String> {
+    let events = trace_phases(path, tag);
+    let ends: Vec<_> = events
+        .iter()
+        .filter(|(_, _, phase)| phase == "cli.response_emitted")
+        .collect();
+    assert_eq!(
+        ends.len(),
+        1,
+        "se esperaba una marca de respuesta: {events:?}"
+    );
+    assert!(events.iter().all(|event| event.0 == pid));
+    assert_eq!(events.last(), ends.first().copied());
+    milestone(&format!("CLI interior: {} ms", ends[0].1));
+    events.into_iter().map(|(_, _, phase)| phase).collect()
 }
 
 /// Ejecuta el binario capturando `stdout` y `stderr` **por separado** y
@@ -1095,9 +1141,8 @@ impl IsolatedInstance {
         read_resident_pid_dir(&self.dir)
     }
 
-    /// Activa la traza de diagnóstico del arranque para esta instancia: el
-    /// fichero de traza y la etiqueta correlacionan las marcas del lanzador y
-    /// de su hijo.
+    /// Activa la traza para esta instancia. La etiqueta identifica la
+    /// invocación; el PID distingue la CLI de sus procesos hijos.
     ///
     /// El fichero vive en `AVI_DIAG_TRACE_DIR` cuando el entorno lo fija (el
     /// job de CI): así sobrevive al borrado del sandbox y se puede recuperar
@@ -5838,9 +5883,42 @@ mod tts {
 
     #[test]
     fn say_empty_text_exits_2() {
-        let (code, actual) = run_json(&["--json", "speech", "say", "--text", ""]);
+        let mut inst = IsolatedInstance::new("say_empty_text");
+        let trace = inst.enable_diag_trace("say_empty_text");
+        let (code, actual, pid) = run_json_env_with_pid(
+            &["--json", "speech", "say", "--text", ""],
+            &inst.contract_args(),
+        );
+        assert_eq!(
+            assert_cli_trace(&trace, "say_empty_text", pid),
+            ["cli.response_emitted"]
+        );
         assert_eq!(code, 2, "texto vacío → ExitCode::InvalidInput");
         assert_eq!(actual["reason"], Value::String("empty_text".to_string()));
+    }
+
+    #[test]
+    fn say_with_missing_voice_reaches_voice_lookup() {
+        let mut inst = IsolatedInstance::new("say_missing_voice");
+        let trace = inst.enable_diag_trace("say_missing_voice");
+        let (code, actual, pid) = run_json_env_with_pid(
+            &[
+                "--json",
+                "speech",
+                "say",
+                "--text",
+                "Hola",
+                "--voice",
+                "missing-voice",
+            ],
+            &inst.contract_args(),
+        );
+        assert_eq!(code, 3, "{actual}");
+        assert_eq!(actual["reason"], "voice_not_found");
+        assert_eq!(
+            assert_cli_trace(&trace, "say_missing_voice", pid),
+            ["cli.voice_lookup", "cli.response_emitted"]
+        );
     }
 
     // ─── dub ───────────────────────────────────────────────────────────
@@ -7607,10 +7685,42 @@ mod tts {
         }
     }
 
-    /// Afirma el fallo por puerto ocupado de `daemon start`: exit 6
-    /// `port_in_use` con el puerto y `AVI_DAEMON_PORT` en el mensaje, en menos
-    /// de 5 s, sin `daemon.ready` y sin tocar el `daemon.pid` previo (el señuelo
-    /// sembrado o su ausencia).
+    fn assert_startup_trace(inst: &IsolatedInstance, tag: &str, terminal: &str, binds: bool) {
+        let events = trace_phases(
+            &inst.diag_trace_path().expect("traza de arranque activa"),
+            tag,
+        );
+        let startup: Vec<_> = events
+            .iter()
+            .filter(|(_, _, phase)| phase.starts_with("child."))
+            .collect();
+        let attempts: Vec<_> = startup
+            .iter()
+            .filter(|event| event.2 == "child.prepare_server.enter")
+            .collect();
+        assert_eq!(
+            attempts.len(),
+            1,
+            "se esperaba un solo intento: {startup:?}"
+        );
+        assert!(startup.iter().all(|event| event.0 == attempts[0].0));
+        assert!(
+            matches!(startup.as_slice(), [.., cause, handled]
+                if cause.2 == terminal && handled.2 == "child.failure_handled"),
+            "orden inesperado de arranque: {startup:?}"
+        );
+        assert_eq!(
+            startup
+                .iter()
+                .filter(|event| event.2 == "child.bind_enter")
+                .count(),
+            usize::from(binds)
+        );
+        assert!(startup.iter().all(|event| event.2 != "child.state_enter"));
+    }
+
+    /// Afirma el fallo por puerto ocupado de `daemon start` sin cargar estado,
+    /// publicar `daemon.ready` ni tocar el `daemon.pid` previo.
     fn assert_start_port_in_use(inst: &IsolatedInstance, port: u16, extra: &[&str]) {
         let mut args = vec!["--json", "daemon", "start"];
         args.extend_from_slice(extra);
@@ -7624,11 +7734,12 @@ mod tts {
         let error = actual["error"].as_str().unwrap_or_default();
         assert!(error.contains(&port.to_string()), "{}", actual);
         assert!(error.contains("AVI_DAEMON_PORT"), "{}", actual);
-        assert!(
-            elapsed < Duration::from_secs(5),
-            "el fallo debe ser inmediato, no esperar el deadline: {:?}",
-            elapsed
-        );
+        let tag = inst
+            .envs
+            .iter()
+            .find(|(key, _)| key == "AVI_DIAG_TRACE_TAG")
+            .expect("etiqueta de arranque");
+        assert_startup_trace(inst, &tag.1, "child.bind_failed_port_in_use", true);
         assert_eq!(
             std::fs::read(inst.dir.join("daemon.pid")).ok(),
             pidfile_before,
@@ -7698,7 +7809,7 @@ mod tts {
         }
     }
 
-    /// `daemon start` con el puerto de la instancia ocupado falla al instante
+    /// `daemon start` con el puerto de la instancia ocupado falla
     /// con `port_in_use` (exit 6), con y sin `--auto-restart`, y no deja
     /// huérfano: tras liberar el puerto el estado de la instancia no cambia
     /// (un daemon supervisado huérfano reintentaría a los 500 ms, tomaría el
@@ -7772,16 +7883,15 @@ mod tts {
     }
 
     /// `daemon serve` con el puerto ocupado sale con `port_in_use` (exit 6) y
-    /// el puerto en el mensaje, sin esperar: el fallo ocurre antes de cargar
+    /// el puerto en el mensaje: el fallo ocurre antes de cargar
     /// modelos, así que no necesita provisión.
     #[test]
     fn daemon_serve_port_in_use_exits_state_conflict() {
         let mut inst = IsolatedInstance::new("serve_port_in_use");
         let holder = occupy_instance_port(&mut inst);
         let port = holder.local_addr().unwrap().port();
-        let t0 = Instant::now();
+        inst.enable_diag_trace("serve_port_in_use");
         let (code, actual) = run_json_env(&["--json", "daemon", "serve"], &inst.contract_args());
-        let elapsed = t0.elapsed();
         assert_eq!(code, 6, "puerto ocupado debe salir con exit 6: {}", actual);
         assert_eq!(actual["reason"], "port_in_use", "{}", actual);
         assert!(
@@ -7792,10 +7902,11 @@ mod tts {
             "{}",
             actual
         );
-        assert!(
-            elapsed < Duration::from_secs(5),
-            "el fallo debe ser inmediato: {:?}",
-            elapsed
+        assert_startup_trace(
+            &inst,
+            "serve_port_in_use",
+            "child.bind_failed_port_in_use",
+            true,
         );
         drop(holder);
     }
@@ -7887,10 +7998,11 @@ mod tts {
         }
         assert_eq!(code, 3, "voz inexistente debe salir con exit 3: {}", actual);
         assert_eq!(actual["reason"], "voice_not_found", "{}", actual);
-        assert!(
-            elapsed < Duration::from_secs(5),
-            "el fallo debe ser inmediato: {:?}",
-            elapsed
+        assert_startup_trace(
+            &inst,
+            "start_missing_warm_voice",
+            "child.warm_voice_missing",
+            false,
         );
         assert_eq!(
             std::fs::read(inst.dir.join("daemon.pid")).ok(),
@@ -9188,30 +9300,24 @@ mod tts {
         hit_end("tts::dub_daemon_with_translation");
     }
 
-    /// `daemon status` sobre un daemon en ejecución responde dentro del presupuesto de 1500 ms (típico < 100 ms).
+    /// `daemon status` reconoce la instancia en ejecución.
     #[test]
     #[ignore = "requiere el modelo Qwen3-TTS y el binario del motor"]
-    fn perf_daemon_status_while_running() {
+    fn daemon_status_reports_running() {
         require_tts_base_model();
         require_tts_binary();
         let _tts = lock_tts();
-        hit_start_heavy("tts::perf_daemon_status_while_running");
-        // Instancia aislada propia; `status` sobre daemon en ejecución.
-        let inst = IsolatedInstance::new("perf_status");
+        hit_start_heavy("tts::daemon_status_reports_running");
+        let mut inst = IsolatedInstance::new("status_running");
         start_instance_running_only(&inst, &[]);
-        let a = inst.args();
-        let t0 = Instant::now();
-        let (code, actual) = run_json_env(&["--json", "daemon", "status"], &a);
-        let elapsed = t0.elapsed();
+        let trace = inst.enable_diag_trace("status_running");
+        let (code, actual, pid) =
+            run_json_env_with_pid(&["--json", "daemon", "status"], &inst.args());
         assert_eq!(code, 0);
         assert_eq!(actual["daemon"], Value::String("running".to_string()));
-        assert!(
-            elapsed < Duration::from_millis(1500),
-            "daemon status tomó {:?}, superando el presupuesto de 1500 ms",
-            elapsed
-        );
-        stop_instance(&inst, "perf_daemon_status_while_running");
-        hit_end("tts::perf_daemon_status_while_running");
+        assert_cli_trace(&trace, "status_running", pid);
+        stop_instance(&inst, "daemon_status_reports_running");
+        hit_end("tts::daemon_status_reports_running");
     }
 }
 
@@ -9909,20 +10015,26 @@ fn speech_dub_rejects_file_flag_exits_2() {
 /// `synthesize --play --json` es incompatible y sale con `ExitCode::InvalidInput` (2).
 #[test]
 fn speech_synthesize_play_with_json_exits_2() {
-    let (code, actual) = run_json(&[
-        "--json",
-        "speech",
-        "synthesize",
-        "--text",
-        "Hola",
-        "--label",
-        "x",
-        "--play",
-    ]);
+    let mut inst = IsolatedInstance::new("play_with_json");
+    let trace = inst.enable_diag_trace("play_with_json");
+    let (code, actual, pid) = run_json_env_with_pid(
+        &[
+            "--json",
+            "speech",
+            "synthesize",
+            "--text",
+            "Hola",
+            "--label",
+            "x",
+            "--play",
+        ],
+        &inst.contract_args(),
+    );
+    assert_eq!(code, 2, "{actual}");
+    assert_eq!(actual["reason"], "usage_error");
     assert_eq!(
-        code, 2,
-        "--play + --json debe mapear a ExitCode::InvalidInput (reason={:?})",
-        actual["reason"]
+        assert_cli_trace(&trace, "play_with_json", pid),
+        ["cli.response_emitted"]
     );
 }
 
@@ -10274,82 +10386,6 @@ fn milestone_guard_expires_with_diagnostics() {
     milestone("milestone_guard_expires_with_diagnostics: hito previo al guard");
     std::thread::sleep(std::time::Duration::from_millis(120));
     check_guard("demonstration-phase-guard");
-}
-
-// ─── Tests de rendimiento dedicados (locales, sin inferencia) ─────────────────
-//
-// Separan la señal de rendimiento de la señal de corrección: afirman
-// duraciones y presupuestos explícitamente sobre operaciones sin
-// contención ni inferencia pesada.
-
-/// Las pruebas con presupuesto de tiempo toman lectura (corren en paralelo entre
-/// sí); la que ejecuta un binario en una ruta nueva toma escritura. Ejecutar un
-/// binario recién enlazado cuesta segundos en Windows (el antivirus lo escanea) y
-/// ese coste, solapado con un presupuesto de 1,5 s, lo agotaría sin que haya
-/// ninguna regresión del producto.
-static TIMING_BUDGET_GUARD: std::sync::RwLock<()> = std::sync::RwLock::new(());
-
-#[test]
-fn perf_local_fast_commands_under_budget() {
-    let _timing = TIMING_BUDGET_GUARD
-        .read()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
-    // Los comandos locales de metadatos/ayuda deben responder de inmediato (< 1500 ms).
-    let t0 = Instant::now();
-    let (code_v, _) = run_json(&["--json", "version"]);
-    let d_v = t0.elapsed();
-    assert_eq!(code_v, 0);
-    assert!(
-        d_v < Duration::from_millis(1500),
-        "version --json tardó {:?} (presupuesto < 1500 ms)",
-        d_v
-    );
-
-    let t1 = Instant::now();
-    let (code_h, _) = run_text(&["speech", "synthesize", "--help"]);
-    let d_h = t1.elapsed();
-    assert_eq!(code_h, 0);
-    assert!(
-        d_h < Duration::from_millis(1500),
-        "speech synthesize --help tardó {:?} (presupuesto < 1500 ms)",
-        d_h
-    );
-}
-
-#[test]
-fn perf_invalid_input_rejection_is_immediate() {
-    let _timing = TIMING_BUDGET_GUARD
-        .read()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
-    // Validaciones baratas deben fallar inmediatamente sin pagar cold-start de inferencia.
-    let t0 = Instant::now();
-    let (code_say, _) = run_json(&["--json", "speech", "say", "--text", ""]);
-    let d_say = t0.elapsed();
-    assert_eq!(code_say, 2);
-    assert!(
-        d_say < Duration::from_millis(1500),
-        "say con texto vacío tardó {:?} (se esperaba < 1500 ms)",
-        d_say
-    );
-
-    let t1 = Instant::now();
-    let (code_play, _) = run_json(&[
-        "--json",
-        "speech",
-        "synthesize",
-        "--text",
-        "hola",
-        "--label",
-        "x",
-        "--play",
-    ]);
-    let d_play = t1.elapsed();
-    assert_eq!(code_play, 2);
-    assert!(
-        d_play < Duration::from_millis(1500),
-        "synthesize --play --json tardó {:?} (se esperaba < 1500 ms)",
-        d_play
-    );
 }
 
 // ─── Regresión: stdout cerrado no debe causar panic ──────────────────────────
@@ -10930,16 +10966,11 @@ fn uninstall_dry_run_with_receipt_plans_without_removing() {
 /// sandbox está vacía. Sin la búsqueda junto al ejecutable, `self uninstall`
 /// respondería `not_installed` sobre una instalación que existe. El binario se
 /// enlaza (enlace duro) en el sandbox: un recibo junto al de `target/debug`
-/// cambiaría el desenlace de las pruebas que esperan `not_installed`, y copiarlo
-/// movería 45 MB de datos justo cuando corren en paralelo las pruebas con
-/// presupuesto de tiempo. El enlace duro conserva la ruta propia del ejecutable,
-/// que es la que decide dónde se busca el recibo.
+/// cambiaría el desenlace de las pruebas que esperan `not_installed`. El enlace
+/// duro evita copiar el binario y permite buscar el recibo en la ruta reubicada.
 #[test]
 fn relocated_install_is_recognized_without_the_variable() {
     use avi_lifecycle::receipt::{self, InstallReceipt, PathIntegration};
-    let _cold_exec = TIMING_BUDGET_GUARD
-        .write()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
     let (sandbox, envs) = contract_sandbox("relocated-install");
     let relocated = sandbox.path().join("relocated");
     std::fs::create_dir_all(&relocated).expect("crear el directorio reubicado");

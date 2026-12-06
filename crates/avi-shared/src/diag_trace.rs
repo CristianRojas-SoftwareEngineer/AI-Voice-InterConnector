@@ -4,17 +4,15 @@
 // Copyright (c) 2026 Cristián Rojas Arredondo.
 // SPDX-License-Identifier: MPL-2.0
 
-//! Instrumentación de diagnóstico del arranque del daemon.
+//! Traza optativa de la CLI y del arranque del daemon.
 //!
-//! Registra marcas de fase del lanzador (`daemon start`) y de su hijo
-//! (`daemon serve`) para caracterizar en qué tramo se va el tiempo cuando un
-//! arranque falla o tarda más de lo previsto. Es permanente y acotado: sin la
-//! variable `AVI_DIAG_TRACE_FILE` en el entorno no hace nada, no escribe en
-//! stdout, no toca el protocolo y no altera ningún plazo, código de salida ni
-//! `reason`.
+//! Registra la emisión de la respuesta, las fronteras de acceso a recursos y
+//! las fases del lanzador (`daemon start`) y de su hijo (`daemon serve`). Sin
+//! `AVI_DIAG_TRACE_FILE` no escribe archivos. No escribe en stdout ni cambia
+//! el protocolo, los plazos, el código de salida ni el `reason`.
 //!
-//! Cada marca lleva dos relojes: uno monotónico relativo al inicio del
-//! proceso (`mono_ms`), que mide duración de fase dentro de un mismo proceso,
+//! Cada marca lleva dos relojes: uno monotónico (`mono_ms`), cuyo origen fija
+//! la CLI antes de inicializar Tokio y que solo mide dentro del mismo proceso,
 //! y uno de pared (`epoch_ms`), que permite ordenar en una sola cronología las
 //! marcas de procesos distintos (el lanzador y su hijo). El PID y la etiqueta
 //! correlacionan los procesos; no se escribe ninguna ruta ni ningún dato de
@@ -32,9 +30,17 @@ pub const TRACE_FILE_ENV: &str = "AVI_DIAG_TRACE_FILE";
 pub const TRACE_TAG_ENV: &str = "AVI_DIAG_TRACE_TAG";
 
 /// Origen monotónico del proceso: todas sus marcas comparten referencia.
+static ORIGIN: OnceLock<Instant> = OnceLock::new();
+
 fn origin() -> &'static Instant {
-    static ORIGIN: OnceLock<Instant> = OnceLock::new();
     ORIGIN.get_or_init(Instant::now)
+}
+
+/// Fija el origen antes de inicializar el runtime, sin escribir al disco.
+pub fn init_origin() {
+    if std::env::var_os(TRACE_FILE_ENV).is_some_and(|path| !path.is_empty()) {
+        origin();
+    }
 }
 
 /// Escribe una marca de fase en el fichero de traza, si el entorno la pide.

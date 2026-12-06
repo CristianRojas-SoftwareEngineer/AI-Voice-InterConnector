@@ -883,18 +883,18 @@ fn render_clap_error(err: clap::Error, json_mode: bool) -> ! {
         match kind {
             ErrorKind::DisplayHelp => {
                 emit_help(true, err.to_string().trim_end());
-                avi_process::scratch::terminate(0)
+                terminate_after_response(0)
             }
             ErrorKind::DisplayVersion => {
                 // `handle_version` no falla; el código de salida refleja su resultado.
-                avi_process::scratch::terminate(if handle_version(true).is_ok() { 0 } else { 1 })
+                terminate_after_response(if handle_version(true).is_ok() { 0 } else { 1 })
             }
             ErrorKind::DisplayHelpOnMissingArgumentOrSubcommand => {
                 emit_raw_json(json!({
                     "error": format!("Error: falta un subcomando\n\n{}", err.to_string().trim_end()),
                     "reason": "usage_error",
                 }));
-                avi_process::scratch::terminate(err.exit_code())
+                terminate_after_response(err.exit_code())
             }
             _ => {}
         }
@@ -914,7 +914,7 @@ fn render_clap_error(err: clap::Error, json_mode: bool) -> ! {
         } else {
             avi_term::line::write_out_line(rendered);
         }
-        avi_process::scratch::terminate(err.exit_code());
+        terminate_after_response(err.exit_code());
     }
     let rejection = clap_rejection(&err);
     let message = rejection.message;
@@ -949,7 +949,7 @@ fn render_clap_error(err: clap::Error, json_mode: bool) -> ! {
             "error": lines.join("\n"),
             "reason": rejection.reason,
         }));
-        avi_process::scratch::terminate(ExitCode::from_reason(rejection.reason).code())
+        terminate_after_response(ExitCode::from_reason(rejection.reason).code())
     }
     // Solo en la salida de texto el prefijo `Error:` lleva color: el sobre JSON
     // no puede contener secuencias ANSI.
@@ -966,7 +966,7 @@ fn render_clap_error(err: clap::Error, json_mode: bool) -> ! {
         .map(|line| avi_term::line::fit_line(line))
         .collect();
     eprintln!("{}", fitted.join("\n"));
-    avi_process::scratch::terminate(ExitCode::from_reason(rejection.reason).code())
+    terminate_after_response(ExitCode::from_reason(rejection.reason).code())
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1504,8 +1504,13 @@ fn log_filter(rust_log: Option<&str>, daemon_serve: bool) -> tracing_subscriber:
     tracing_subscriber::EnvFilter::new(directives)
 }
 
+fn main() {
+    avi_shared::diag_trace::init_origin();
+    run_main();
+}
+
 #[tokio::main]
-async fn main() {
+async fn run_main() {
     // Libera el scratch del proceso en la vuelta normal y en el pánico; las
     // salidas explícitas pasan por `terminate`, que no ejecuta `Drop`.
     let _scratch_guard = avi_process::scratch::ReleaseGuard;
@@ -1667,15 +1672,13 @@ async fn main() {
     };
 
     match result {
-        Ok(Outcome::Done) => {}
+        Ok(Outcome::Done) => avi_shared::diag_trace::mark("cli.response_emitted"),
         // Salida por veredicto, que es lo que permite el contrato: el comando ya emitió
         // su payload
         // propio y solo queda fijar el código. Es lo que hace que `doctor --json`
         // emita **un solo objeto** también cuando falla: si esto fuera un `CliError`,
         // `main` adjuntaría detrás el objeto `error` y el envelope sería ilegible.
-        Ok(Outcome::Verdict(code)) => {
-            avi_process::scratch::terminate(code);
-        }
+        Ok(Outcome::Verdict(code)) => terminate_after_response(code),
         Err(err) => exit_with_error(json_mode, err),
     }
 }
@@ -1729,6 +1732,11 @@ fn error_envelope_text(err: &CliError) -> String {
     }
 }
 
+fn terminate_after_response(code: i32) -> ! {
+    avi_shared::diag_trace::mark("cli.response_emitted");
+    avi_process::scratch::terminate(code)
+}
+
 /// Escribe el error por stderr (igual con y sin `--json`: el modo máquina solo
 /// cambia stdout) y, con `--json`, emite además su envelope con el `reason`.
 /// Sale con el código del error.
@@ -1740,7 +1748,7 @@ fn exit_with_error(json_mode: bool, err: CliError) -> ! {
             "reason": err.reason,
         }));
     }
-    avi_process::scratch::terminate(err.code.code());
+    terminate_after_response(err.code.code());
 }
 
 /// Política de fallo de la escritura a stdout: avisa por stderr (ignorando su
@@ -3754,6 +3762,7 @@ fn invalid_name_cli_error(e: avi_store::InvalidName) -> CliError {
 /// comparten `speech list`, `play` y `remove`, de modo que una voz mal escrita
 /// nunca se disfrace de «sin resultados» o de etiqueta inexistente.
 fn ensure_voice_exists(voice: &VoiceName) -> Result<(), CliError> {
+    avi_shared::diag_trace::mark("cli.voice_lookup");
     if open_voice_store()?
         .exists(voice)
         .map_err(|e| CliError::new(ExitCode::Error, "io_error", e.to_string()))?
@@ -4124,6 +4133,7 @@ async fn handle_speech(json_mode: bool, action: SpeechCommands) -> Result<(), Cl
                 let source_eff = source_language.as_deref().unwrap_or(&target_language);
 
                 // Dispatch 3 modos (Synthesize es delegable al daemon).
+                avi_shared::diag_trace::mark("cli.synthesis_route");
                 let client = daemon_client()?;
                 let use_daemon = route_to_daemon(routing.mode()).await?;
                 avi_term::report::declare(synthesize_pipeline(source_eff, &target_language, play));
@@ -4339,6 +4349,7 @@ async fn handle_speech(json_mode: bool, action: SpeechCommands) -> Result<(), Cl
                 let source_eff = source_language.as_deref().unwrap_or(&target_language);
 
                 // Dispatch 3 modos (Say es delegable al daemon).
+                avi_shared::diag_trace::mark("cli.synthesis_route");
                 let client = daemon_client()?;
                 let use_daemon = route_to_daemon(routing.mode()).await?;
                 avi_term::report::declare(Pipeline::new(

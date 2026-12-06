@@ -1418,13 +1418,11 @@ async fn warm_voice_rejected_before_bind_and_acceptance() {
 }
 
 /// Puerto ocupado: `run_daemon_server` devuelve `StartupError::PortInUse` con
-/// el puerto pedido en menos de 2 s, porque enlaza antes de cargar los
-/// modelos. No necesita modelos provisionados.
+/// el puerto pedido sin necesitar modelos aprovisionados.
 #[tokio::test]
 async fn port_in_use_fails_before_loading_models() {
     let holder = std::net::TcpListener::bind("127.0.0.1:0").expect("ocupar un puerto");
     let busy = holder.local_addr().unwrap();
-    let start = std::time::Instant::now();
     let dir = tempfile::tempdir().expect("directorio temporal");
     let err = avi_daemon::run_daemon_server(
         busy,
@@ -1439,22 +1437,14 @@ async fn port_in_use_fails_before_loading_models() {
         err.downcast_ref::<avi_daemon::StartupError>(),
         Some(&avi_daemon::StartupError::PortInUse { port: busy.port() })
     );
-    assert!(
-        start.elapsed() < std::time::Duration::from_secs(2),
-        "el fallo por puerto ocupado debe ser inmediato: {:?}",
-        start.elapsed()
-    );
 }
 
 /// La supervisión no reintenta un fallo previo a estar listo: con el puerto
-/// ocupado, `run_supervised` con `--auto-restart` devuelve `PortInUse` en
-/// menos de 2 s. Un reintento costaría al menos el primer backoff (500 ms) más
-/// la espera de puerto libre (hasta 5 s).
+/// ocupado, `run_supervised` con `--auto-restart` devuelve `PortInUse`.
 #[tokio::test]
 async fn supervised_startup_failure_is_terminal() {
     let holder = std::net::TcpListener::bind("127.0.0.1:0").expect("ocupar un puerto");
     let busy = holder.local_addr().unwrap();
-    let start = std::time::Instant::now();
     let dir = tempfile::tempdir().expect("directorio temporal");
     let err = avi_daemon::run_supervised(
         busy,
@@ -1470,11 +1460,6 @@ async fn supervised_startup_failure_is_terminal() {
     assert_eq!(
         err.downcast_ref::<avi_daemon::StartupError>(),
         Some(&avi_daemon::StartupError::PortInUse { port: busy.port() })
-    );
-    assert!(
-        start.elapsed() < std::time::Duration::from_secs(2),
-        "la supervisión no debe reintentar un fallo de arranque: {:?}",
-        start.elapsed()
     );
 }
 

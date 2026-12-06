@@ -2970,13 +2970,14 @@ async fn prepare_server(
     avi_shared::diag_trace::mark("child.warm_voice_validated");
 
     // El puerto se enlaza antes de cargar los modelos: un puerto ocupado falla
-    // en milisegundos y el puerto queda reservado durante la carga. Mientras
+    // sin iniciar la carga y el puerto queda reservado durante ella. Mientras
     // tanto no se sirve: una conexión espera en el backlog hasta `axum::serve`
     // y el registro de éxito solo se publica tras cargar el estado. En Windows,
     // WSAEACCES (10013) es el bind contra un puerto retenido en uso exclusivo o
     // en un rango reservado: el remedio es el mismo que el de un puerto en uso.
     // Sin reclamo aquí; el reclamo del árbol propio previo entre reintentos
     // vive solo en `run_supervised`.
+    avi_shared::diag_trace::mark("child.bind_enter");
     let listener = TcpListener::bind(addr).await.map_err(|e| {
         let reserved = cfg!(windows) && e.raw_os_error() == Some(10013);
         if e.kind() == std::io::ErrorKind::AddrInUse || reserved {
@@ -2996,6 +2997,7 @@ async fn prepare_server(
         message: format!("No se pudo leer la dirección enlazada: {}", e),
     })?;
 
+    avi_shared::diag_trace::mark("child.state_enter");
     let state = DaemonState::with_stores(voices, speech).map_err(|e| {
         if e.downcast_ref::<MissingModel>().is_some() {
             avi_shared::diag_trace::mark("child.state_model_missing");
@@ -3181,7 +3183,7 @@ fn publish_startup_failure(err: &anyhow::Error) {
             eprintln!("aviso: {e}");
         }
     }
-    avi_shared::diag_trace::mark("child.failure_published");
+    avi_shared::diag_trace::mark("child.failure_handled");
 }
 
 /// Ejecuta el daemon con supervisión configurable de reinicios.

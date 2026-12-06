@@ -3263,11 +3263,10 @@ mod tests {
         l.len() - l.trim_start().len()
     }
 
-    /// La instrumentación de diagnóstico es permanente y acotada: solo cuatro
-    /// casos de `daemon start` la activan, y el resto de la suite no escribe
-    /// traza. Un caso de más añade coste a cada corrida de CI.
+    /// Solo los casos que necesitan diagnosticar latencia o comprobar el orden
+    /// de acceso a recursos activan la traza; el resto evita su coste de escritura.
     #[test]
-    fn test_daemon_start_trace_is_enabled_only_in_the_four_focused_cases() {
+    fn test_diag_trace_is_enabled_only_in_focused_cli_cases() {
         let tests = std::fs::read_to_string("../../tests/cli_golden.rs")
             .or_else(|_| {
                 std::fs::read_to_string(
@@ -3276,23 +3275,33 @@ mod tests {
                 )
             })
             .expect("no se pudo leer tests/cli_golden.rs");
-        let calls = tests.matches(".enable_diag_trace(").count();
+        let mut calls: Vec<_> = tests
+            .split(".enable_diag_trace(")
+            .skip(1)
+            .map(|call| {
+                call.trim_start()
+                    .strip_prefix('"')
+                    .and_then(|literal| literal.split_once('"'))
+                    .map(|(tag, _)| tag)
+                    .expect("cada activación debe indicar su etiqueta literal")
+            })
+            .collect();
+        calls.sort_unstable();
         assert_eq!(
-            calls, 4,
-            "solo los cuatro casos de `daemon start` afectados activan la traza: \
-             se encontraron {calls} llamadas"
+            calls,
+            [
+                "play_with_json",
+                "say_empty_text",
+                "say_missing_voice",
+                "serve_port_in_use",
+                "start_failure_log",
+                "start_missing_warm_voice",
+                "start_port_in_use",
+                "start_reclaims_unresponsive",
+                "status_running",
+            ],
+            "cada caso autorizado debe activar la traza una sola vez"
         );
-        for tag in [
-            "start_port_in_use",
-            "start_failure_log",
-            "start_missing_warm_voice",
-            "start_reclaims_unresponsive",
-        ] {
-            assert!(
-                tests.contains(&format!("enable_diag_trace(\"{tag}\")")),
-                "el caso `{tag}` debe activar la traza del arranque"
-            );
-        }
     }
 
     /// Launcher sccache para los proyectos CMake de los build-*, incondicional:

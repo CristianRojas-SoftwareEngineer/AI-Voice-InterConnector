@@ -17,17 +17,9 @@
 //! se puede observar desde el motor es el `reason` del envelope ni el **código de salida del
 //! proceso**, y eso solo se ve ejecutando el binario.
 //!
-//! Y aquí no cabe en `cli_golden.rs`: el fallo de provisión pasa por la descarga de un
-//! modelo contra un endpoint local que cierra la conexión, con los reintentos del cliente de
-//! descarga, y esa
-//! espera compite con las pruebas de presupuesto de `cli_golden.rs` —
-//! `perf_local_fast_commands_under_budget` y `perf_invalid_input_rejection_is_immediate`,
-//! con
-//! techos de 1500 ms—, que corren **en paralelo** dentro del mismo binario.
-//!
-//! En su propio binario de prueba no hay problema: `cargo test` ejecuta los targets de
-//! prueba **uno a uno**, así que nada de esto se solapa con los presupuestos de `cli_golden`.
-//! El nombre del archivo lo dice para que nadie las meta allí dentro "para agruparlas".
+//! La prueba vive en su propio target porque reproduce un fallo de provisión contra
+//! un endpoint local que cierra la conexión y requiere los reintentos del cliente
+//! de descarga. El resultado se comprueba sobre la instalación y el proceso reales.
 //!
 //! El caso positivo de `self update --check` vive en `cli_golden.rs`: no necesita
 //! aprovisionamiento ni la espera de fallo deliberado que justifica este target.

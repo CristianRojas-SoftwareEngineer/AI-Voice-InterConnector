@@ -319,13 +319,30 @@ prueba se ejecuta con `cargo xtask resource-gate`.
 
 La batería completa la ejecuta la puerta de `cargo xtask cut` en dos fases: las
 pruebas ordinarias con `cargo nextest run --workspace --features full
---locked`, en paralelo, y las que requieren recursos con `cargo test
---workspace --features full --locked -- --ignored --test-threads 1`, en serie. Se lanza sobre una máquina sin
-otra carga.
+--locked`, en paralelo.
+Las que requieren recursos se ejecutan con `cargo test --workspace --features
+full --locked -- --ignored --test-threads 1`, en serie. Se lanza sobre una
+máquina sin otra carga.
 Las pruebas que arrancan un daemon real esperan su arranque con el mismo plazo
 que el producto (30 s para publicar su dirección), y una CPU saturada por más
 binarios de prueba en paralelo o por otra carga puede superarlo y producir
 fallos que no son defectos.
+
+#### Latencia de la CLI instalada en Windows
+
+Con Defender activo, instala el ZIP generado por `cargo xtask package` en un
+sandbox con directorios propios de programa, binarios, datos y caché. Usa
+`self install --no-setup --no-modify-path --yes` desde el ZIP extraído. Para cada
+comando, mide la primera invocación del ejecutable instalado sin ejecutarlo antes
+en esa ruta, y luego tres invocaciones más en la misma ruta. Esto no garantiza
+una caché fría.
+
+Mide desde antes de crear el proceso hasta recoger su salida. Con
+`AVI_DIAG_TRACE_FILE` y `AVI_DIAG_TRACE_TAG`, correlaciona por PID y etiqueta la
+marca `cli.response_emitted`: su `mono_ms` mide desde antes de iniciar Tokio hasta
+emitir la respuesta. Registra cada muestra exterior de 1.500 ms o más; es una
+referencia diagnóstica, no una condición de aprobación. La diferencia entre los
+relojes no equivale al tiempo de Defender.
 
 #### Motor TTS desde el repo
 

@@ -58,6 +58,8 @@ La misma suite corre en dos modos, y cada uno destapa fallos distintos:
 
 La puerta local que ejecuta `cargo xtask cut` corre en dos fases sobre la matriz completa. La primera lanza las pruebas ordinarias con `cargo nextest run --workspace --features full --locked`, que aísla una prueba por proceso, y sin variables de recursos. La segunda lanza solo las que requieren recursos —`--ignored`— con el arnés de `cargo test` y `--test-threads 1`: comparten el motor y en paralelo agotan el presupuesto de síntesis, y `nextest` arrancaría el motor una vez por prueba. Antes de la primera fase, el corte comprueba que el `cargo-nextest` instalado coincide con el pin de `packaging/pins.json` y aborta con la orden de instalación exacta si no coincide.
 
+Los golden comprueban la respuesta del ejecutable real y, para los rechazos tempranos, que no se alcanzaron las fronteras instrumentadas de consulta de voz y selección de síntesis. Solo los casos que comprueban ese orden o diagnostican el arranque y el estado activan la traza; `xtask` verifica sus etiquetas y rechaza activaciones adicionales o duplicadas. El tiempo interior de la CLI y el de extremo a extremo son diagnósticos, no criterios de aprobación de estos contratos. Los plazos de disponibilidad, terminación y recolección siguen protegiendo el ciclo de vida.
+
 La tabla siguiente asigna cada combinación de ejecución a un único entorno. Es la referencia de qué corre dónde; los jobs pertenecen al workflow `build-all` y los comandos locales viven en `crates/xtask/src`.
 
 | Combinación | Entorno | Comando / job |
