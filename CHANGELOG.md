@@ -150,6 +150,8 @@ y el proyecto adhiere a [Versionado Semántico](https://semver.org/lang/es/), co
 
 ## [No publicado]
 
+La preparación de la beta reveló necesidades de integridad de modelos, diagnóstico de instalación y validación multiplataforma. Esta versión refuerza esos contratos y el proceso de publicación, y añade marcas temporales por palabra para facilitar la alineación de transcripciones.
+
 ### Añadido
 
 - `speech transcribe --word-timestamps` añade `words: [{word, start_sec, end_sec}]` al payload `--json` y al evento `result` del daemon; el motor Parakeet reconstruye las palabras desde los tokens SentencePiece y los frames del encoder. Las marcas permiten alinear texto y audio para subtítulos, resaltados, búsqueda o análisis; los motores sin alineación devuelven una lista vacía.
