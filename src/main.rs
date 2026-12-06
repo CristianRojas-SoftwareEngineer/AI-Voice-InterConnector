@@ -6488,13 +6488,15 @@ fn require_model_provisioned() -> Result<(), CliError> {
 /// Traduce un fallo de arranque del daemon a código de salida y `reason`. Es el
 /// único punto de traducción, compartido por `start`, `restart` y `serve`, para
 /// que la misma causa dé el mismo código en los tres: conflicto de puerto (6),
-/// recurso inexistente (3), modelo ausente (4) o error no clasificado (1).
+/// recurso inexistente (3), modelo ausente (4) o fallo de arranque no clasificado
+/// (1, `startup_failed`, cuya pista lleva a `doctor`: es lo que produce, por
+/// ejemplo, un modelo corrupto que no carga).
 fn startup_error_to_cli(err: &daemon::StartupError) -> CliError {
     let reason = match err {
         daemon::StartupError::PortInUse { .. } => "port_in_use",
         daemon::StartupError::WarmVoiceMissing { .. } => "voice_not_found",
         daemon::StartupError::ModelMissing { .. } => "model_missing",
-        daemon::StartupError::Failed { .. } => "daemon_error",
+        daemon::StartupError::Failed { .. } => "startup_failed",
     };
     CliError::new(ExitCode::from_reason(reason), reason, err.to_string())
 }
@@ -9098,7 +9100,7 @@ mod tests {
             message: "motor caído".to_string(),
         });
         assert_eq!(failed.code, ExitCode::Error);
-        assert_eq!(failed.reason, "daemon_error");
+        assert_eq!(failed.reason, "startup_failed");
         assert_eq!(failed.message, "motor caído");
     }
 

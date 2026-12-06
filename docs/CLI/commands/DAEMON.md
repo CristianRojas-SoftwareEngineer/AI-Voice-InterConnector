@@ -177,7 +177,8 @@ Los fallos del arranque se traducen a código en un único punto, compartido por
 | `port_in_use` | 6 | El puerto del daemon está en uso o reservado por otro proceso. Remedio: liberar el puerto o arrancar en otro con `AVI_DAEMON_PORT=<puerto>` (`0` = puerto efímero) | `start`, `restart`, `serve` |
 | `invalid_voice_name` | 2 | El nombre de `--warm-voice` no es un nombre de voz válido | `start`, `serve` |
 | `voice_not_found` | 3 | La voz de `--warm-voice` no existe | `start`, `serve` |
-| `daemon_error` | 1 | Fallo al lanzar el hijo, muerte del hijo durante el arranque (el mensaje incluye su estado de salida), fallo no clasificado previo a estar listo o fallo del servidor ya en marcha | `start`, `restart`, `serve` |
+| `startup_failed` | 1 | Fallo de arranque no clasificado previo a estar listo: no se pudo inicializar el almacén de voces o el estado del daemon (por ejemplo, un modelo presente que no carga), enlazar o leer la dirección, o registrarse en `daemon.pid`. Remedio: `doctor` y, si informa modelos corruptos, `setup --force-update` | `start`, `restart`, `serve` |
+| `daemon_error` | 1 | Fallo al lanzar el hijo, muerte del hijo durante el arranque (el mensaje incluye su estado de salida) o fallo del servidor ya en marcha | `start`, `restart`, `serve` |
 | `daemon_unreachable` | 5 | El hijo sigue vivo sin publicar su dirección al vencer el deadline, `/health` no responde tras publicarla | `start`, `restart` |
 | `daemon_stop_failed` | 16 | La parada previa no concluyó (sigue vivo el daemon o su residente): no se arranca otro daemon y el mensaje lleva lo que quedó vivo | `start` (al reclamar un residual degradado), `restart` |
 | `daemon_version_mismatch` | 5 | El daemon en marcha es de otra versión del protocolo; se resuelve con `daemon restart` | los comandos que usan el daemon (`speech`, `translate`, `voice clone`) |

@@ -408,7 +408,7 @@ pub const REASON_SOLUTIONS: &[(&str, Option<&str>)] = &[
     ),
     (
         "startup_failed",
-        Some("Revisa el entorno con `ai-voice-interconnector doctor`."),
+        Some("Revisa el entorno con `ai-voice-interconnector doctor`; si informa modelos corruptos, repáralos con `ai-voice-interconnector setup --force-update`."),
     ),
     (
         "sudo_not_supported",
