@@ -25,8 +25,8 @@ use thiserror::Error;
 ///   servidor rechaza el modelo fijado o el release pedido, y reintentar no lo
 ///   resuelve.
 /// - 18 al 21: la red y la integridad de `self update`: `unsupported_platform`,
-///   `binary_incompatible`, `network_error` (solo fallo de transporte o del
-///   servidor, que reintentar puede resolver) y `checksum_mismatch`.
+///   `binary_incompatible`, `network_error` (transporte, servidor o respuesta del
+///   asset sin longitud declarada) y `checksum_mismatch`.
 /// - 22: `program_dir_kept`, de `self uninstall`.
 /// - 23: `cleanup_incomplete`, de `cleanup`: borró lo que pudo y quedaron rutas sin
 ///   borrar.

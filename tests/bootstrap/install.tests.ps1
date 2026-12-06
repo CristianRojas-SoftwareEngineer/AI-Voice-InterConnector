@@ -229,6 +229,69 @@ Describe "bootstrap de Windows" {
         Test-Path $envBase.AVI_FAKE_LOG | Should -BeFalse
     }
 
+    It "sin el minimo de espacio falla con io_error antes de descargar" {
+        # Solo se sustituye la medicion; la guarda y su comparacion son reales.
+        $broken = Join-Path $script:TestDir "install-no-space.ps1"
+        $original = Get-Content -Raw $script:InstallPs1
+        $text = $original.Replace('$freeBytes = Get-BootstrapFreeBytes -Path $Path', '$freeBytes = 0')
+        $text | Should -Not -BeExactly $original
+        Set-Content -Path $broken -Value $text -NoNewline
+        $envBase = Get-TestEnvBase $script:TestDir
+        $result = Invoke-ChildBootstrap -Bootstrap $broken `
+            -Arguments @("-Version", "9.9.9", "-NoSetup", "-NoModifyPath", "-Yes") -ExtraEnv $envBase
+
+        $result.ExitCode | Should -Be 1
+        (($result.Stdout + $result.Stderr) -replace '\s+', ' ') | Should -Match "io_error\]: no hay espacio suficiente"
+        (($result.Stdout + $result.Stderr) -replace '\s+', ' ') | Should -Match "512 MiB y hay 0 B libres"
+        # No se descargo ni se delego, y el temporal ya creado se borro.
+        [string](Get-Content -Raw $script:Server.RequestLog) | Should -Not -Match "GET /v9"
+        Test-Path $envBase.AVI_FAKE_LOG | Should -BeFalse
+        Test-Path (Join-Path $envBase.AVI_INSTALL_DIR "ai-voice-interconnector.exe") | Should -BeFalse
+        Assert-NoStagingLeft $script:TestDir
+    }
+
+    It "la sonda de espacio informa los bytes libres de la unidad de un camino existente" {
+        # Se extrae la funcion del script, que no se puede dot-source (ejecutaria
+        # el bootstrap entero), y se ejerce contra un directorio real.
+        $text = Get-Content -Raw $script:InstallPs1
+        $match = [regex]::Match($text, '(?ms)^    function Get-BootstrapFreeBytes \{.*?^    \}')
+        $match.Success | Should -BeTrue
+        Invoke-Expression $match.Value
+        $free = Get-BootstrapFreeBytes -Path $script:TestDir
+        $free | Should -BeGreaterThan 0
+    }
+
+    It "los errores de disco lleno anidados se clasifican como io_error" {
+        $text = Get-Content -Raw $script:InstallPs1
+        $match = [regex]::Match($text, '(?ms)^    function Get-BootstrapDownloadError \{.*?^    \}')
+        $match.Success | Should -BeTrue
+        Invoke-Expression $match.Value
+        $a = [char]0x00E1
+        foreach ($code in @(-2147024784, -2147024857)) {
+            $inner = [System.Runtime.InteropServices.COMException]::new("disco", $code)
+            $outer = [System.Exception]::new("descarga", $inner)
+            $record = [System.Management.Automation.ErrorRecord]::new($outer, "test", [System.Management.Automation.ErrorCategory]::WriteError, $null)
+            Get-BootstrapDownloadError -Name "asset" -Version "9.9.9" -ErrorRecord $record | Should -Match '\[io_error\]'
+        }
+    }
+
+    It "una extraccion fallida se clasifica como io_error" {
+        # Un archivo que pasa el checksum pero no es un zip: la extraccion falla y
+        # el rechazo tiene que ser de contrato, no un error crudo de .NET.
+        $vdir = Join-Path $script:TestDir "serve" "v$($script:HarnessVersion)"
+        $zip = Join-Path $vdir "ai-voice-interconnector-$($script:HarnessVersion)-x86_64-windows.zip"
+        Set-Content -Path $zip -Value "no es un zip" -NoNewline
+        Write-HarnessChecksum -Dir (Join-Path $script:TestDir "serve") -Mode "ok"
+        $envBase = Get-TestEnvBase $script:TestDir
+        $result = Invoke-ChildBootstrap -Bootstrap $script:InstallPs1 `
+            -Arguments @("-Version", "9.9.9", "-NoSetup", "-NoModifyPath", "-Yes") -ExtraEnv $envBase
+
+        $result.ExitCode | Should -Be 1
+        (($result.Stdout + $result.Stderr) -replace '\s+', ' ') | Should -Match "io_error\]: no se pudo extraer"
+        Test-Path $envBase.AVI_FAKE_LOG | Should -BeFalse
+        Assert-NoStagingLeft $script:TestDir
+    }
+
     It "binario incompatible diagnostica y deja lo instalado intacto" {
         $envBase = Get-TestEnvBase $script:TestDir
         $envBase.AVI_FAKE_MODE = "noexec"

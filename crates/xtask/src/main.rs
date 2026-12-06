@@ -1828,6 +1828,42 @@ mod tests {
         );
     }
 
+    /// El mínimo de espacio previo es idéntico en ambos bootstrap.
+    #[test]
+    fn test_bootstrap_minimum_free_space_matches_across_scripts() {
+        let sh = include_str!("../../../packaging/bootstrap/install.sh");
+        let bytes_sh = sh
+            .lines()
+            .find_map(|line| {
+                line.trim()
+                    .strip_prefix("MIN_FREE_BYTES=$((")
+                    .and_then(|value| value.strip_suffix("))"))
+            })
+            .expect("install.sh declara el mínimo de espacio");
+        let ps1 = include_str!("../../../packaging/bootstrap/install.ps1");
+        let bytes_ps1 = ps1
+            .lines()
+            .find_map(|line| {
+                line.trim()
+                    .strip_prefix("$MinimumFreeBytes = ")
+                    .map(str::to_string)
+            })
+            .expect("install.ps1 declara el mínimo de espacio");
+        let bytes_sh: u64 = bytes_sh
+            .split(" * ")
+            .map(|part| part.parse::<u64>().expect("componente entero"))
+            .product();
+        let bytes_ps1: u64 = if let Some(mib) = bytes_ps1.strip_suffix("MiB") {
+            mib.parse::<u64>().expect("mínimo en MiB") * 1024 * 1024
+        } else if let Some(mb) = bytes_ps1.strip_suffix("MB") {
+            mb.parse::<u64>().expect("mínimo en MB") * 1024 * 1024
+        } else {
+            panic!("unidad de espacio desconocida: {bytes_ps1}");
+        };
+        assert_eq!(bytes_sh, bytes_ps1, "el mínimo debe coincidir");
+        assert_eq!(bytes_sh, 512 * 1024 * 1024, "el mínimo aprobado es 512 MiB");
+    }
+
     #[test]
     fn test_cask_zap_lists_current_model_caches() {
         let c = render_cask("9.9.9", &"b".repeat(64)).unwrap();

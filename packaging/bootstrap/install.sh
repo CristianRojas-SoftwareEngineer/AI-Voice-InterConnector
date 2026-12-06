@@ -6,6 +6,7 @@
 # SPDX-License-Identifier: MPL-2.0
 
 # Bootstrap de primera instalación de ai-voice-interconnector (Linux y macOS).
+# Comprueba 512 MiB antes de descargar y clasifica fallos locales como io_error.
 #
 # Uso con la última versión:
 #   curl -fsSL https://github.com/CristianRojas-SoftwareEngineer/AI-Voice-InterConnector/releases/latest/download/install.sh | sh
@@ -13,7 +14,8 @@
 #   curl -fsSL <url> | sh -s -- --version 0.24.0 --no-setup --yes
 #
 # Flujo: detecta el target, resuelve la versión, crea un directorio temporal
-# propio bajo el temporal del sistema, descarga por HTTPS, verifica el hash con comparación exacta,
+# propio bajo el temporal del sistema, comprueba su espacio libre antes de descargar,
+# descarga por HTTPS y verifica el hash con comparación exacta,
 # comprueba que el binario arranca y delega en `self install`. Sin `--check`:
 # con el binario instalado se usa `self update --check`. El PATH, los modelos y
 # las rutas de estado los decide `self install`, no este script.
@@ -37,6 +39,29 @@ log() { printf '%s\n' "$*" >&2; }
 fail() { log "ERROR: $1"; exit "${2:-1}"; }
 have() { command -v "$1" >/dev/null 2>&1; }
 
+# Mínimo de 512 MiB, igual al de `install.ps1` y comprobado por `xtask`.
+MIN_FREE_BYTES=$((512 * 1024 * 1024))
+
+# KiB disponibles en el sistema de archivos del camino existente más cercano a
+# $1. `df -Pk` (POSIX) los deja en la cuarta columna de la segunda línea.
+free_kib() { # $1=directorio
+    free_path="$1"
+    while [ ! -d "$free_path" ]; do
+        free_path="${free_path%/*}"
+        [ -n "$free_path" ] || free_path=/
+    done
+    df -Pk "$free_path" 2>/dev/null | awk 'NR==2 { print $4; exit }'
+}
+
+# Comprueba antes de descargar que el volumen temporal tiene el mínimo aprobado.
+# Si `df` falta o no responde, la escritura conserva su propio diagnóstico.
+check_free_space() { # $1=directorio temporal
+    free="$(free_kib "$1" || true)"
+    case "$free" in ''|*[!0-9]*) return 0 ;; esac
+    needed_kib=$((MIN_FREE_BYTES / 1024))
+    [ "$free" -ge "$needed_kib" ] || fail "[io_error] no hay espacio suficiente en $1: hacen falta 512 MiB y hay ${free} KiB libres. Fija TMPDIR a un volumen con espacio o libera espacio y repite."
+}
+
 print_help() {
     cat >&2 <<'EOF'
 Uso: install.sh [--version X.Y.Z] [--no-setup] [--no-modify-path] [--yes]
@@ -46,19 +71,26 @@ EOF
 }
 
 # Descarga $1 en $2. Devuelve 0 si descarga, 2 ante un 404 (la versión o el
-# archivo no existe) y 1 ante cualquier otro fallo (sin red, 5xx o el 403 del
-# límite de peticiones de GitHub). Con `-f`, curl falla ante un estado >= 400 y
-# aun así escribe el código de la última respuesta (000 sin respuesta).
+# archivo no existe), 3 si curl no pudo escribir el archivo (su código 23) y 1
+# ante cualquier otro fallo (sin red, 5xx o el 403 del límite de peticiones de
+# GitHub). Con `-f`, curl falla ante un estado >= 400 y aun así escribe el código
+# de la última respuesta (000 sin respuesta).
 fetch() { # $1=url, $2=destino
-    status="$(curl -fsSL --proto '=https' --tlsv1.2 -o "$2" -w '%{http_code}' "$1")" && return 0
+    status="$(curl -fsSL --proto '=https' --tlsv1.2 -o "$2" -w '%{http_code}' "$1")"
+    fetch_code=$?
+    [ "$fetch_code" -eq 0 ] && return 0
     [ "$status" = "404" ] && return 2
+    [ "$fetch_code" -eq 23 ] && return 3
     return 1
 }
 
 # Termina con el `reason` del fallo de una descarga del release: un 404 no se
-# resuelve reintentando (release_unavailable); el resto sí puede (network_error).
+# resuelve reintentando (release_unavailable); un fallo de escritura es del
+# volumen, no de la red (io_error); el resto sí puede resolverse reintentando
+# (network_error).
 download_failed() { # $1=código de fetch, $2=archivo
     [ "$1" -eq 2 ] && fail "[release_unavailable] la versión $version no existe o no publica $2 (404). Comprueba la versión pedida."
+    [ "$1" -eq 3 ] && fail "[io_error] no se pudo escribir $2 en el temporal; comprueba el espacio, la cuota y los permisos de TMPDIR y repite."
     fail "[network_error] descarga fallida: $2."
 }
 
@@ -173,6 +205,7 @@ main() {
     trap 'remove_staging; exit 143' TERM
     trap 'remove_staging' EXIT
     chmod 700 "$staging" || fail "no se pudieron restringir los permisos del directorio temporal."
+    check_free_space "$staging"
 
     # Un directorio temporal montado `noexec` (por ejemplo un `/tmp` con esa
     # opción) hace que el binario descargado no arranque, y el fallo se
@@ -217,7 +250,10 @@ main() {
     log "$megabytes MB en $(( $(date +%s) - started )) s; checksum verificado."
     log ""
 
-    tar -xzf "$staging/$archive" -C "$staging" || fail "no se pudo extraer $archive."
+    # Antes de extraer, el archivo y su contenido conviven en el staging. La
+    # guarda previa de 512 MiB cubre el pico medido; si `df` no respondió, la
+    # escritura y la extracción conservan el diagnóstico de E/S.
+    tar -xzf "$staging/$archive" -C "$staging" || fail "[io_error] no se pudo extraer $archive en $staging (un volumen lleno lo explica); libera espacio y repite."
     bin="$staging/$app"
     [ -x "$bin" ] || fail "[bundle_invalid] el archivo no contiene el binario esperado: $app."
     # Compatibilidad comprobada, no inferida: si no arranca se

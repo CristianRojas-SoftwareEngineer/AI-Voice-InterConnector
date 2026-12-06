@@ -11,7 +11,7 @@ Se auditaron las diez dimensiones de preparación para release de `ai-voice-inte
 
 A eso se suma deuda S1 y S0 de documentación, distribución y robustez periférica. Conteo por severidad: 0 S4, 0 S3, 5 S2, 13 S1, 3 S0.
 
-**Estado tras la corrección del contrato de la CLI y de los riesgos de release.** De los 21 hallazgos, 13 están resueltos (S2-01, S2-03, S1-01, S1-02, S1-03, S1-04, S1-05, S1-06, S1-07, S1-08, S1-10, S0-01 y S0-02), 4 descartados con su evidencia (S2-02, S1-12, S1-13 y S0-03), 3 diferidos con su condición de reapertura (S2-04, S2-05 y S1-11) y 1 pendiente (S1-09). No queda ningún S2 pendiente. Los hallazgos que dependen del pipeline del próximo tag (S2-01 y S0-01) están resueltos en el código y la configuración, y su confirmación en CI está en la última sección.
+**Estado tras la corrección del contrato de la CLI y de los riesgos de release.** De los 21 hallazgos, 14 están resueltos (S2-01, S2-03, S1-01, S1-02, S1-03, S1-04, S1-05, S1-06, S1-07, S1-08, S1-09, S1-10, S0-01 y S0-02), 4 descartados con su evidencia (S2-02, S1-12, S1-13 y S0-03) y 3 diferidos con su condición de reapertura (S2-04, S2-05 y S1-11). No queda ningún hallazgo abierto. Los hallazgos que dependen del pipeline del próximo tag (S2-01 y S0-01) están resueltos en el código y la configuración, y su confirmación en CI está en la última sección.
 
 Los cinco barridos de la investigación propusieron 31 candidatos. Se contrastaron con el código, y 11 se descartaron porque la fuente los contradice o porque eran hipótesis sin evidencia:
 
@@ -42,7 +42,7 @@ El análisis posterior de las licencias de FFmpeg reclasificó la oferta de fuen
 | S1-06 | No hay política de versionado escrita | S1 — Bajo | P2 | Gobernanza de release | Sí | Resuelto |
 | S1-07 | El SHA-256 fijado del tarball de fuentes del motor nunca se verifica | S1 — Bajo | P2 | Cadena de suministro | No | Resuelto |
 | S1-08 | `--duration 0` no se valida en `speech transcribe` ni `speech dub` | S1 — Bajo | P3 | CLI | No | Resuelto |
-| S1-09 | Los bootstrap no comprueban el espacio libre antes de descargar | S1 — Bajo | P3 | Instalación · todos | No | Pendiente |
+| S1-09 | Los bootstrap no comprueban el espacio libre antes de descargar | S1 — Bajo | P3 | Instalación · todos | No | Resuelto |
 | S1-10 | Un modelo corrupto pasa por provisionado en `setup` y en `daemon start` | S1 — Bajo | P3 | Modelos · todos | Sí | Resuelto |
 | S1-11 | Artefactos sin firmar: el Cask y la descarga por navegador quedan sin cobertura | S1 — Bajo | P3 | Distribución · Windows/macOS | Sí | Diferido |
 | S1-12 | El daemon no autentica: denegación de servicio local en un host multiusuario | S1 — Bajo | P3 | Daemon · seguridad | Sí | Descartado |
@@ -126,7 +126,7 @@ El análisis posterior de las licencias de FFmpeg reclasificó la oferta de fuen
 - **`self update`.** Reemplaza solo `program_dir`, así que el modelo y las voces sobreviven (`install.rs:774-793`; `crates/avi-lifecycle/src/update.rs:110-127`).
 - **Desinstalación.** Es idempotente, admite `--keep-data` y revierte el PATH con exactitud (`crates/avi-lifecycle/src/uninstall.rs:296-580,1044-1101`).
 
-**Abiertos:** S1-09. **Descartados:** S1-13.
+**Abiertos:** ninguno. **Descartados:** S1-13.
 
 ### 7. Calidad y cobertura de las pruebas
 
@@ -357,9 +357,10 @@ El análisis posterior de las licencias de FFmpeg reclasificó la oferta de fuen
 - **Confianza**: Alta
 - **Causa**: el bootstrap no reutiliza ninguna sonda de espacio.
 - **Impacto**: con el disco o `TEMP` llenos, el fallo llega a mitad de la extracción y el mensaje no señala el disco.
-- **Corrección(es) propuesta(s)**: comprobar el espacio libre antes de descargar (`df -Pk` en sh, `Get-PSDrive` en PowerShell) contra el tamaño del archivo multiplicado por dos.
+- **Corrección(es) propuesta(s)**: comprobar el espacio libre antes de descargar (`df -Pk` en sh, `DriveInfo` en PowerShell) y exigir el mínimo común de 512 MiB.
 - **Decisión requerida**: No
 - **Prioridad**: P3
+- **Resuelto**, cubriendo también `self install` y `self update`, que escriben el mismo bundle: ambos bootstrap comprueban antes de descargar que el volumen temporal tenga 512 MiB libres, mínimo basado en el pico medido de 479 MB; en Unix, si `df` no está disponible, la guarda se omite. Los fallos de escritura reconocidos en la descarga y los fallos de extracción se clasifican como `io_error`. `self install` comprueba el volumen del programa antes de crear su staging, contra la suma de los archivos obligatorios, y rechaza con `io_error`; `self update` comprueba el doble del tamaño anunciado antes de escribir y rechaza con `io_error`. Ese doble es una estimación y no garantiza que quepa el contenido extraído. La sonda de espacio de `avi-lifecycle` se comparte con `setup`. Las pruebas cubren las guardas y una prueba de `xtask` exige el mismo mínimo en ambos scripts.
 
 #### S1-10 — Un modelo corrupto pasa por provisionado en `setup` y en `daemon start`
 - **Categoría**: Reliability
@@ -457,9 +458,8 @@ El análisis posterior de las licencias de FFmpeg reclasificó la oferta de fuen
 | S2-04 | S2 | P2 | Diferido |
 | S2-05 | S2 | P2 | Diferido |
 | S1-01, S1-02, S1-03, S1-04 | S1 | P2 | Resuelto |
-| S1-05, S1-08, S1-10 | S1 | P3 | Resuelto |
+| S1-05, S1-08, S1-09, S1-10 | S1 | P3 | Resuelto |
 | S1-06, S1-07 | S1 | P2 | Resuelto |
-| S1-09 | S1 | P3 | Pendiente |
 | S1-11 | S1 | P3 | Diferido |
 | S1-12, S1-13 | S1 | P3 | Descartado |
 | S0-01, S0-02 | S0 | P3 | Resuelto |
@@ -482,10 +482,9 @@ Las reservas no ponen en riesgo los datos ni la seguridad remota. Son el cumplim
 
 ## Orden de corrección recomendado
 
-- **Robustez periférica y backlog (P3):** S1-09.
 - **Diferidos hasta antes de la versión 1.0, o hasta su condición de reapertura (P2):** S2-04 y S2-05, con una sola corrección, la receta propia de FFmpeg.
 - **Diferido hasta las condiciones de entrada de la firma de código (P3):** S1-11.
-- **Cerrados:** resueltos S2-03, S1-01, S1-02, S1-03, S1-04, S1-05, S1-08 y S0-02, con la corrección del contrato de la CLI, y S2-01, S1-06, S1-07, S1-10 y S0-01, con la corrección de los riesgos de release; descartados S2-02, S1-12, S1-13 y S0-03, con su evidencia en la ficha.
+- **Cerrados:** resueltos S2-03, S1-01, S1-02, S1-03, S1-04, S1-05, S1-08 y S0-02, con la corrección del contrato de la CLI, S2-01, S1-06, S1-07, S1-10 y S0-01, con la corrección de los riesgos de release, y S1-09, con la comprobación de espacio del bundle; descartados S2-02, S1-12, S1-13 y S0-03, con su evidencia en la ficha.
 
 ## Confirmación en CI
 

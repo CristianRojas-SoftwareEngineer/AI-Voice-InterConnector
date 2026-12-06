@@ -485,6 +485,12 @@ const SELF_INSTALL_STAGING_LABEL: &str = "self-install";
 /// La copia lleva solo los archivos obligatorios (`required`). El staging propio ya
 /// preparado no se filtra: quien lo prepara (`self update`) lo deja con el bundle y
 /// nada más.
+///
+/// La copia se escribe en el volumen del programa, así que ese volumen tiene que
+/// poder con el bundle completo: se comprueba antes de crear el staging, porque
+/// un volumen lleno falla a mitad de la copia y dejaría el rechazo para después
+/// de haber escrito. El rechazo es `io_error`, con el volumen y las dos cifras
+/// en el mensaje.
 struct OwnStaging {
     dir: PathBuf,
     /// `true` si esta operación creó el directorio y por tanto debe borrarlo.
@@ -493,6 +499,17 @@ struct OwnStaging {
 
 impl OwnStaging {
     fn prepare(program_dir: &Path, bundle: &Path, required: &[String]) -> anyhow::Result<Self> {
+        Self::prepare_with_free(program_dir, bundle, required, crate::space::free_bytes)
+    }
+
+    /// [`Self::prepare`] con la medición de espacio inyectada, para que una
+    /// prueba fuerce el rechazo sin un volumen pequeño real.
+    fn prepare_with_free(
+        program_dir: &Path,
+        bundle: &Path,
+        required: &[String],
+        free: impl FnOnce(&Path) -> std::io::Result<u64>,
+    ) -> anyhow::Result<Self> {
         let owner = avi_process::current_owner_token()?;
         let parent = program_dir.parent().unwrap_or(Path::new("."));
         let bundle_is_own = bundle
@@ -508,6 +525,24 @@ impl OwnStaging {
                 dir: bundle.to_path_buf(),
                 created: false,
             });
+        }
+        // Antes de crear nada: el volumen del programa tiene que poder con el
+        // bundle completo. Se mide el volumen de `parent`, donde se escribe la
+        // copia, y no el del bundle de origen, que puede estar en otro.
+        let needed = bundle_bytes(bundle, required);
+        let shortfall = crate::space::check_space(parent, needed, free).map_err(|e| {
+            LifecycleError::io_error(format!(
+                "no se pudo comprobar el espacio libre de {}: {e}",
+                parent.display()
+            ))
+        })?;
+        if let Some(short) = shortfall {
+            return Err(crate::space::insufficient_space_error(
+                &short.volume,
+                short.needed,
+                short.available,
+            )
+            .into());
         }
         let dir = parent.join(avi_shared::staging_names::install_staging::name(
             SELF_INSTALL_STAGING_LABEL,
@@ -525,14 +560,11 @@ impl OwnStaging {
         let staged = Self { dir, created: true };
         // Si la copia falla, `staged` se suelta aquí y borra lo copiado a medias.
         copy_bundle(bundle, &staged.dir, required).map_err(|e| {
-            LifecycleError::new(
-                "self_install_failed",
-                format!(
-                    "no se pudo copiar el bundle de {} a {}: {e}",
-                    bundle.display(),
-                    staged.dir.display()
-                ),
-            )
+            LifecycleError::io_error(format!(
+                "no se pudo copiar el bundle de {} a {}: {e}",
+                bundle.display(),
+                staged.dir.display()
+            ))
         })?;
         Ok(staged)
     }
@@ -556,6 +588,22 @@ impl Drop for OwnStaging {
             }
         }
     }
+}
+
+/// Bytes que ocupará la copia del bundle: la suma de los archivos obligatorios.
+/// Es la cifra exacta, no una estimación: la copia es un `std::fs::copy` de esa
+/// lista y nada más. Un archivo que no se pueda leer suma cero y lo reporta
+/// `copy_bundle`, que es quien falla.
+fn bundle_bytes(bundle: &Path, required: &[String]) -> u64 {
+    required
+        .iter()
+        .filter_map(|relative| {
+            let relative = avi_shared::manifest::relative_path(relative);
+            std::fs::metadata(bundle.join(relative))
+                .ok()
+                .map(|meta| meta.len())
+        })
+        .fold(0u64, u64::saturating_add)
 }
 
 /// Copia a `dest` exactamente los archivos obligatorios del bundle, con su ruta
@@ -1395,8 +1443,37 @@ mod tests {
         );
     }
 
+    /// Un volumen sin espacio para el bundle rechaza la preparación antes de
+    /// crear el staging, con `io_error` y las cifras en el mensaje:
+    /// no queda nada copiado a medias.
+    #[test]
+    fn own_staging_rejects_a_bundle_that_does_not_fit() {
+        let root = tempfile::tempdir().unwrap();
+        let program = root.path().join("opt").join("programa");
+        let bundle = root.path().join("descarga");
+        // El directorio de programa no existe todavía; su padre sí, y es el
+        // volumen que se mide.
+        std::fs::create_dir_all(root.path().join("opt")).unwrap();
+        std::fs::create_dir_all(&bundle).unwrap();
+        std::fs::write(bundle.join("exe"), "binario").unwrap();
+
+        let error =
+            match OwnStaging::prepare_with_free(&program, &bundle, &["exe".to_string()], |_| Ok(0))
+            {
+                Ok(_) => panic!("un volumen sin espacio no puede aceptar el bundle"),
+                Err(error) => error.to_string(),
+            };
+        assert!(error.contains("[io_error]"), "{error}");
+        assert!(error.contains("opt"), "{error}");
+        assert!(error.contains("libera espacio"), "{error}");
+        assert_eq!(
+            std::fs::read_dir(root.path().join("opt")).unwrap().count(),
+            0,
+            "no se creó el staging"
+        );
+    }
+
     /// Con un almacén vacío, la provisión de install descarga los dos modelos de
-    /// traducción ya convertidos, sin ejecutar `setup`.
     #[test]
     fn install_provision_downloads_translation_from_empty_store() {
         let _registry = avi_term::report::test_guard();

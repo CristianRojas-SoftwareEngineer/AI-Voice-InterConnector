@@ -348,71 +348,15 @@ impl std::fmt::Display for ProvisionError {
                 volume,
                 needed,
                 available,
-            } => write!(
-                f,
-                "no hay espacio suficiente en el volumen de modelos '{}': hacen falta {} y \
-                 hay {} libres; libera espacio y repite la operación",
-                volume.display(),
-                avi_term::fmt::bytes(*needed),
-                avi_term::fmt::bytes(*available)
-            ),
+            } => f.write_str(&crate::space::insufficient_space_message(
+                volume, *needed, *available,
+            )),
             Self::SpaceCheck { cause } => write!(
                 f,
                 "no se pudo comprobar el espacio libre del volumen de modelos: {cause}"
             ),
         }
     }
-}
-
-/// Bytes libres para el usuario en el volumen que contiene `path`: el del
-/// ancestro existente más cercano, porque la raíz de modelos puede no existir
-/// todavía.
-#[cfg(unix)]
-fn free_bytes(path: &Path) -> std::io::Result<u64> {
-    use std::os::unix::ffi::OsStrExt;
-    let probe = nearest_existing(path);
-    let c_path = std::ffi::CString::new(probe.as_os_str().as_bytes())
-        .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidInput, e))?;
-    // SAFETY: `statvfs` es una estructura de enteros para la que cero es un valor
-    // válido, y `c_path` es una cadena C terminada en nulo que vive toda la llamada.
-    let mut stat: libc::statvfs = unsafe { std::mem::zeroed() };
-    if unsafe { libc::statvfs(c_path.as_ptr(), &mut stat) } != 0 {
-        return Err(std::io::Error::last_os_error());
-    }
-    Ok((stat.f_bavail as u64).saturating_mul(stat.f_frsize as u64))
-}
-
-/// Bytes libres para el usuario en el volumen que contiene `path`: el del
-/// ancestro existente más cercano, porque la raíz de modelos puede no existir
-/// todavía.
-#[cfg(windows)]
-fn free_bytes(path: &Path) -> std::io::Result<u64> {
-    use std::os::windows::ffi::OsStrExt;
-    use windows_sys::Win32::Storage::FileSystem::GetDiskFreeSpaceExW;
-    let probe = nearest_existing(path);
-    let wide: Vec<u16> = probe.as_os_str().encode_wide().chain(Some(0)).collect();
-    let mut available = 0u64;
-    // SAFETY: `wide` es una cadena ancha terminada en nulo que vive toda la
-    // llamada y `available` es un destino válido; los otros dos son opcionales.
-    let ok = unsafe {
-        GetDiskFreeSpaceExW(
-            wide.as_ptr(),
-            &mut available,
-            std::ptr::null_mut(),
-            std::ptr::null_mut(),
-        )
-    };
-    if ok == 0 {
-        return Err(std::io::Error::last_os_error());
-    }
-    Ok(available)
-}
-
-/// El ancestro más cercano de `path` que existe (o `path` si ya existe).
-fn nearest_existing(path: &Path) -> &Path {
-    path.ancestors()
-        .find(|ancestor| ancestor.exists())
-        .unwrap_or(path)
 }
 
 /// Cota inferior de lo que ocupará la provisión de `pending`: la suma de los
@@ -443,12 +387,6 @@ fn required_bytes(store: &avi_store::ModelStore, pending: &[&str], force: bool) 
         }
     }
     needed + largest_present
-}
-
-/// Bytes que faltan para que quepa lo necesario; 0 si cabe. Lo disponible igual a
-/// lo necesario cabe: la cota es inferior y solo rechaza lo que fallaría igual.
-fn space_shortfall(needed: u64, available: u64) -> u64 {
-    needed.saturating_sub(available)
 }
 
 /// Provisión compartida por `setup` y `self install`: descarga la selección no
@@ -490,14 +428,17 @@ pub async fn provision(
         cause: anyhow::Error::from(error),
     })?;
     let needed = required_bytes(store, &pending, force);
-    let available = free_bytes(&volume).map_err(|error| ProvisionError::SpaceCheck {
-        cause: anyhow::Error::from(error),
-    })?;
-    if space_shortfall(needed, available) > 0 {
+    let shortfall =
+        crate::space::check_space(&volume, needed, crate::space::free_bytes).map_err(|error| {
+            ProvisionError::SpaceCheck {
+                cause: anyhow::Error::from(error),
+            }
+        })?;
+    if let Some(short) = shortfall {
         return Err(ProvisionError::InsufficientSpace {
-            volume,
-            needed,
-            available,
+            volume: short.volume,
+            needed: short.needed,
+            available: short.available,
         });
     }
 
@@ -1278,15 +1219,6 @@ pub(crate) mod tests {
             .join(revision)
     }
 
-    /// Lo disponible por debajo de lo necesario se rechaza; igual a lo necesario,
-    /// no: la cota es inferior y solo descarta lo que fallaría de todos modos.
-    #[test]
-    fn space_shortfall_rejects_only_what_does_not_fit() {
-        assert_eq!(space_shortfall(100, 99), 1);
-        assert_eq!(space_shortfall(100, 100), 0);
-        assert_eq!(space_shortfall(100, 101), 0);
-    }
-
     /// Lo necesario suma los tamaños fijados de lo ausente y, solo con `force`,
     /// el mayor fichero presente de la selección.
     #[test]
@@ -1319,16 +1251,8 @@ pub(crate) mod tests {
         );
     }
 
-    /// El espacio libre de un directorio existente es positivo, y el de una ruta
-    /// que aún no existe se mide en el volumen de su ancestro existente.
-    #[test]
-    fn free_bytes_measures_the_nearest_existing_ancestor() {
-        let dir = scratch("setup-free-bytes");
-        assert!(free_bytes(&dir).unwrap() > 0);
-        assert!(free_bytes(&dir.join("aun").join("no-existe")).unwrap() > 0);
-    }
-
-    /// El rechazo nombra el volumen y las dos cifras, y pide liberar espacio.
+    /// El rechazo nombra el volumen y las dos cifras, y pide liberar espacio,
+    /// con el mensaje que comparte la sonda del crate.
     #[test]
     fn insufficient_space_message_names_the_volume_and_both_figures() {
         let message = ProvisionError::InsufficientSpace {

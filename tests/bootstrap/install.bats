@@ -223,6 +223,49 @@ assert_no_staging_left() {
     [ ! -s "$AVI_FAKE_LOG" ]
 }
 
+@test "sin el mínimo de espacio aborta con io_error antes de descargar y nombra TMPDIR" {
+    mock_uname x86_64
+    # `df` finge un volumen con 1 KiB libre: el rechazo ocurre antes de descargar.
+    cat > "$MOCK_BIN/df" <<'EOF'
+#!/bin/sh
+printf 'Filesystem 1024-blocks Used Available Capacity Mounted on\n'
+printf '/dev/fake 100000 99999 1 100%% /\n'
+EOF
+    /bin/chmod +x "$MOCK_BIN/df"
+
+    run sh "$INSTALL_SH" --version 9.9.9 --no-setup --no-modify-path --yes
+
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"[io_error]"* ]]
+    [[ "$output" == *"no hay espacio suficiente"* ]]
+    [[ "$output" == *"TMPDIR"* ]]
+    [[ "$output" == *"512 MiB"* ]]
+    # La comprobación previa evita descargar, extraer o delegar.
+    run ! grep -q "^FILE:" "$SERVER_LOG"
+    assert_no_staging_left
+    [ ! -s "$AVI_FAKE_LOG" ]
+}
+
+@test "un fallo de escritura de curl se clasifica como io_error y no como network_error" {
+    mock_uname x86_64
+    # `curl` con el código 23: no pudo escribir el archivo. Es un problema del
+    # volumen, no de la red, y reintentar no lo resuelve.
+    cat > "$MOCK_BIN/curl" <<'EOF'
+#!/bin/sh
+exit 23
+EOF
+    /bin/chmod +x "$MOCK_BIN/curl"
+
+    run sh "$INSTALL_SH" --version 9.9.9 --no-setup --no-modify-path --yes
+
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"[io_error]"* ]]
+    [[ "$output" != *"[network_error]"* ]]
+    [[ "$output" == *"TMPDIR"* ]]
+    assert_no_staging_left
+    [ ! -s "$AVI_FAKE_LOG" ]
+}
+
 @test "binario incompatible diagnostica glibc y deja lo instalado intacto" {
     mock_uname x86_64
     export AVI_FAKE_MODE="noexec"
@@ -333,11 +376,11 @@ EOF
 
 @test "si el borrado del temporal falla avisa con la ruta y conserva el código de salida" {
     mock_uname x86_64
-    # `rm` falla solo para el temporal del bootstrap.
+    # `rm` falla solo al borrar recursivamente el temporal del bootstrap.
     cat > "$MOCK_BIN/rm" <<'EOF'
 #!/bin/sh
 case "$*" in
-    *ai-voice-interconnector-install.*) exit 1 ;;
+    -rf\ *ai-voice-interconnector-install.*) exit 1 ;;
     *) exec /bin/rm "$@" ;;
 esac
 EOF

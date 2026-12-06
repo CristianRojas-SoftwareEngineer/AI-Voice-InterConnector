@@ -235,9 +235,9 @@ No hay reglas de firewall por aplicación ni registro de permisos de micrófono 
 | `not_installed` | 3 | `self update` sin instalación registrada (sin recibo en la convención ni junto al ejecutable), con el one-liner |
 | `unsupported_platform` | 18 | Target no soportado, antes de tocar la red |
 | `binary_incompatible` | 19 | El binario descargado no arranca o no informa la versión objetivo, con diagnóstico |
-| `network_error` | 20 | Fallo de transporte o del servidor en la descarga tras reintentos acotados (sin red, 5xx, o el 403 del límite de peticiones de GitHub); reintentar puede resolverlo |
+| `network_error` | 20 | Fallo de transporte o del servidor en la descarga tras reintentos acotados (sin red, 5xx, o el 403 del límite de peticiones de GitHub), o respuesta del asset sin longitud declarada |
 | `release_unavailable` | 1 | `self update`: GitHub responde 404 a la versión o al asset pedido (no está publicado para esta plataforma); reintentar no lo resuelve |
-| `io_error` | 1 | `self update`: falla el disco local al crear el staging, escribir, leer o extraer el archivo descargado; no es un fallo de red |
+| `io_error` | 1 | `self install`: espacio insuficiente para copiar el bundle; `self update`: espacio insuficiente para el doble de la longitud anunciada o fallo local al crear el staging, escribir, leer o extraer. La comprobación previa es una estimación, no garantiza que quepa el contenido extraído |
 | `download_failed` | 1 | `self update` y `setup`: el fallo de descarga no encaja en rechazo del Hub, integridad, E/S local ni transporte; es el residuo de la clasificación |
 | `checksum_mismatch` | 21 | El hash no coincide o falta en `SHA256SUMS.txt`; staging borrado y nada más modificado |
 | `program_dir_kept` | 22 | `self uninstall`: el resto se completó, pero el directorio de programa no se pudo borrar ni programar su borrado |

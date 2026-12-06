@@ -42,6 +42,7 @@ pub mod receipt;
 pub mod recovery;
 pub mod removal;
 pub mod setup;
+pub mod space;
 pub mod target;
 pub mod transaction;
 pub mod uninstall;
@@ -445,10 +446,15 @@ pub(crate) mod test_support {
                         _ => "OK",
                     };
                     let declared = canned.declared_length.unwrap_or(canned.body.len() as u64);
-                    let mut head = format!(
-                        "HTTP/1.1 {} {reason}\r\nContent-Length: {}\r\nConnection: close\r\n",
-                        canned.status, declared
-                    );
+                    let mut head = format!("HTTP/1.1 {} {reason}\r\n", canned.status);
+                    if !canned
+                        .extra_headers
+                        .iter()
+                        .any(|(name, _)| name.eq_ignore_ascii_case("Transfer-Encoding"))
+                    {
+                        head.push_str(&format!("Content-Length: {declared}\r\n"));
+                    }
+                    head.push_str("Connection: close\r\n");
                     for (name, value) in &canned.extra_headers {
                         head.push_str(&format!("{name}: {value}\r\n"));
                     }
@@ -539,10 +545,15 @@ pub(crate) mod test_support {
                         _ => "OK",
                     };
                     let declared = canned.declared_length.unwrap_or(canned.body.len() as u64);
-                    let mut head = format!(
-                        "HTTP/1.1 {} {reason}\r\nContent-Length: {}\r\nConnection: close\r\n",
-                        canned.status, declared
-                    );
+                    let mut head = format!("HTTP/1.1 {} {reason}\r\n", canned.status);
+                    if !canned
+                        .extra_headers
+                        .iter()
+                        .any(|(name, _)| name.eq_ignore_ascii_case("Transfer-Encoding"))
+                    {
+                        head.push_str(&format!("Content-Length: {declared}\r\n"));
+                    }
+                    head.push_str("Connection: close\r\n");
                     for (name, value) in &canned.extra_headers {
                         head.push_str(&format!("{name}: {value}\r\n"));
                     }

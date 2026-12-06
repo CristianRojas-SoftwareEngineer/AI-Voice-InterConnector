@@ -8,8 +8,9 @@
 .SYNOPSIS
 Bootstrap de primera instalacion de ai-voice-interconnector para Windows.
 .DESCRIPTION
-Detecta el target, resuelve la version (exactamente X.Y.Z), descarga por HTTPS, verifica el hash
-con comparacion exacta, comprueba que el binario arranca y delega en
+Detecta el target, resuelve la version (exactamente X.Y.Z), comprueba antes de descargar que la
+unidad temporal tenga 512 MiB libres y clasifica los fallos de escritura como io_error; descarga
+por HTTPS, verifica el hash con comparacion exacta, comprueba que el binario arranca y delega en
 `self install`. Sin -Check: con el binario instalado se usa
 `self update --check`. Toda opcion tiene variable de entorno equivalente,
 porque `irm | iex` no admite parametros. Su efecto sobre la sesion es anadir
@@ -152,18 +153,45 @@ $env:AVI_NO_SETUP = "1"; irm <url> | iex
     }
 
     function Get-BootstrapDownloadError {
-        # Mensaje del fallo de una descarga del release. Un 404 significa que la
-        # version o el archivo no existe, y reintentar no lo resuelve
-        # (release_unavailable); el resto (sin red, 5xx, el 403 del limite de
-        # peticiones de GitHub) es network_error. El estado vive en
-        # Exception.Response en 5.1 (HttpWebResponse) y en 7+ (HttpResponseMessage);
-        # sin respuesta, el fallo fue de transporte.
+        # Un 404 es release_unavailable, un disco lleno es io_error y los demas
+        # fallos de transporte son network_error. El estado HTTP vive en
+        # Exception.Response tanto en 5.1 (HttpWebResponse) como en 7+
+        # (HttpResponseMessage); las excepciones anidadas pueden indicar un fallo local.
         param([string]$Name, [string]$Version, $ErrorRecord)
         $response = $ErrorRecord.Exception.Response
         if ($null -ne $response -and [int]$response.StatusCode -eq 404) {
             return "ERROR [release_unavailable]: la versi${o}n $Version no existe o no publica $Name (404). Comprueba la versi${o}n pedida."
         }
+        $exception = $ErrorRecord.Exception
+        while ($null -ne $exception) {
+            if ($exception.HResult -eq -2147024784 -or $exception.HResult -eq -2147024857) {
+                return "ERROR [io_error]: no se pudo escribir $Name en el temporal; el volumen est${a} lleno o sin cuota. Libera espacio y repite."
+            }
+            $exception = $exception.InnerException
+        }
         return "ERROR [network_error]: descarga fallida: $Name. $ErrorRecord"
+    }
+
+    # Minimo de 512 MiB, igual al de `install.sh` y comprobado por `xtask`.
+    $MinimumFreeBytes = 512MB
+
+    function Get-BootstrapFreeBytes {
+        # Bytes libres en la unidad de $Path. DriveInfo es la API de .NET
+        # (comun a Windows PowerShell 5.1 y a PowerShell 7+), igual criterio que
+        # la extraccion del zip: nada que dependa del modulo que resuelva
+        # PSModulePath.
+        param([string]$Path)
+        $root = [IO.Path]::GetPathRoot([IO.Path]::GetFullPath($Path))
+        $drive = New-Object System.IO.DriveInfo -ArgumentList $root
+        return [long]$drive.AvailableFreeSpace
+    }
+
+    function Assert-BootstrapFreeSpace {
+        param([string]$Path)
+        $freeBytes = Get-BootstrapFreeBytes -Path $Path
+        if ($freeBytes -lt $MinimumFreeBytes) {
+            throw "ERROR [io_error]: no hay espacio suficiente en $Path (hacen falta 512 MiB y hay $freeBytes B libres); libera espacio y repite."
+        }
     }
 
     function Resolve-BootstrapTarget {
@@ -221,6 +249,7 @@ $env:AVI_NO_SETUP = "1"; irm <url> | iex
         if ([string]::IsNullOrWhiteSpace($tempRoot)) {
             throw "ERROR [usage_error]: la variable TEMP no est${a} definida; no hay d${o}nde descargar."
         }
+
         $staging = Join-Path $tempRoot ("ai-voice-interconnector-install-" + [guid]::NewGuid().ToString("N"))
         New-Item -ItemType Directory -Path $staging -Force | Out-Null
         try {
@@ -234,6 +263,7 @@ $env:AVI_NO_SETUP = "1"; irm <url> | iex
             } catch {
                 throw "ERROR [permission_error]: no se pudieron restringir los permisos del directorio temporal: $_"
             }
+            Assert-BootstrapFreeSpace -Path $staging
             $base = [Environment]::GetEnvironmentVariable("AVI_DOWNLOAD_BASE_URL")
             if ([string]::IsNullOrWhiteSpace($base)) { $base = "https://github.com/$Repo/releases/download" }
             $archiveName = "$App-$version-x86_64-windows.zip"
@@ -272,13 +302,20 @@ $env:AVI_NO_SETUP = "1"; irm <url> | iex
             Write-BootstrapLog "$megabytes MB en $seconds s; checksum verificado."
             Write-BootstrapLog ""
 
+            # Antes de extraer, el archivo y su contenido conviven en el staging.
+            # La guarda previa de 512 MiB cubre el pico medido; si la extraccion
+            # falla, su excepcion se clasifica como error de E/S.
             # API de .NET con la firma de dos argumentos, comun a .NET Framework
             # (Windows PowerShell 5.1) y a .NET (PowerShell 7+): Expand-Archive
             # depende del modulo que resuelva PSModulePath y puede ser el de otro
             # runtime. $staging es un directorio propio y vacio: no hay nada que
             # sobrescribir.
             Add-Type -AssemblyName System.IO.Compression.FileSystem
-            [IO.Compression.ZipFile]::ExtractToDirectory($archivePath, $staging)
+            try {
+                [IO.Compression.ZipFile]::ExtractToDirectory($archivePath, $staging)
+            } catch {
+                throw "ERROR [io_error]: no se pudo extraer $archiveName en $staging (un disco lleno lo explica; libera espacio y repite): $_"
+            }
             $exe = Join-Path $staging "$App.exe"
             if (-not (Test-Path $exe)) { throw "ERROR [bundle_invalid]: el archivo no contiene el ejecutable esperado: $App.exe." }
             $incompatible = "ERROR [binary_incompatible]: el binario descargado ($target) no arranca en este sistema. Alternativa: compila desde la fuente siguiendo docs/BUILD.md. La instalaci${o}n existente no se ha modificado."

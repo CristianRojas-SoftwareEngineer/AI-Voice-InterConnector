@@ -179,9 +179,20 @@ pub fn staging_dir_for(program_dir: &Path, version: &str, owner: &OwnerToken) ->
 /// Usa el cliente de descarga (acotado por conexión y por silencio), no el de
 /// resolución: el bundle es grande y un plazo total lo cortaría.
 ///
+/// Antes de escribir el archivo comprueba que su volumen tenga espacio para lo
+/// que anuncia la respuesta, porque un volumen lleno fallaría a mitad de la
+/// escritura: el rechazo es `io_error`, con el volumen y las dos cifras.
+///
 /// Ante cualquier fallo tras crear el staging, lo borra y devuelve el error:
 /// nada más queda modificado.
 pub async fn fetch(request: &FetchRequest) -> Result<StagedBundle, LifecycleError> {
+    fetch_with_free(request, crate::space::free_bytes).await
+}
+
+async fn fetch_with_free(
+    request: &FetchRequest,
+    free: impl FnOnce(&Path) -> std::io::Result<u64>,
+) -> Result<StagedBundle, LifecycleError> {
     let client = download_client()?;
     let owner = avi_process::current_owner_token().map_err(|e| {
         LifecycleError::io_error(format!(
@@ -204,7 +215,7 @@ pub async fn fetch(request: &FetchRequest) -> Result<StagedBundle, LifecycleErro
         ))
     })?;
     restrict_staging(&staging);
-    let outcome = fetch_into(&client, request, &staging).await;
+    let outcome = fetch_into_with_free(&client, request, &staging, free).await;
     if outcome.is_err() {
         if let Err(e) = std::fs::remove_dir_all(&staging) {
             avi_term::line::warn(format!(
@@ -216,16 +227,37 @@ pub async fn fetch(request: &FetchRequest) -> Result<StagedBundle, LifecycleErro
     outcome
 }
 
-/// Núcleo de [`fetch`] con el staging ya creado. Separado para que el borrado
-/// ante fallo viva en un solo sitio.
-async fn fetch_into(
+/// Núcleo de descarga con medición inyectada y staging ya creado; el llamador
+/// se encarga de retirarlo ante un fallo.
+async fn fetch_into_with_free(
     client: &reqwest::Client,
     request: &FetchRequest,
     staging: &Path,
+    free: impl FnOnce(&Path) -> std::io::Result<u64>,
 ) -> Result<StagedBundle, LifecycleError> {
     let asset = target::release_asset_name(&request.target, &request.version)?;
-    let asset_reply =
-        get_with_retry(client, &asset_url(&request.version, &request.target)?).await?;
+    let url = asset_url(&request.version, &request.target)?;
+    let asset_reply = get_with_retry(client, &url).await?;
+    // Antes de escribir el primer byte: el archivo convive con su contenido
+    // extraído hasta que se borra, así que el doble de lo que anuncia la
+    // respuesta es una estimación, no una garantía del tamaño extraído. Sin
+    // tamaño declarado no se puede comprobar el espacio y se rechaza la respuesta.
+    let content_length = asset_reply.content_length().ok_or_else(|| {
+        LifecycleError::network_error(format!("la respuesta de {url} no declara Content-Length"))
+    })?;
+    let needed = content_length.saturating_mul(2);
+    if let Some(short) = crate::space::check_space(staging, needed, free).map_err(|e| {
+        LifecycleError::io_error(format!(
+            "no se pudo comprobar el espacio libre de {}: {e}",
+            staging.display()
+        ))
+    })? {
+        return Err(crate::space::insufficient_space_error(
+            &short.volume,
+            short.needed,
+            short.available,
+        ));
+    }
     let asset_path = staging.join(&asset);
     write_streamed(asset_reply, &asset_path).await?;
     let sums_reply = get_with_retry(client, &sums_url(&request.version)).await?;
@@ -943,6 +975,74 @@ mod tests {
             .expect_err("el archivo no existe");
         assert_eq!(error.reason, "io_error");
         assert_eq!(ExitCode::from_reason(error.reason), ExitCode::Error);
+    }
+
+    /// Un volumen sin espacio para lo anunciado rechaza la descarga antes de
+    /// escribir el archivo, con `io_error` y el staging borrado.
+    #[tokio::test]
+    async fn update_fetch_rejects_a_download_that_does_not_fit() {
+        let _guard = DOWNLOAD_BASE_GUARD.lock().await;
+        let version = "0.24.0";
+        let triple = target::host_triple();
+        let (base, seen, handle) =
+            serve_responses(vec![FakeResponse::new(200, vec![b'x'; 4096])]).await;
+        std::env::set_var(crate::update_resolve::DOWNLOAD_BASE_ENV, &base);
+        let sandbox = scratch("fetch-no-space");
+        let program = sandbox.join("programa");
+        let owner = avi_process::current_owner_token().unwrap();
+        let staging = staging_dir_for(&program, version, &owner);
+        let request = FetchRequest {
+            program_dir: program,
+            target: triple.to_string(),
+            version: version.to_string(),
+        };
+
+        let error = fetch_with_free(&request, |_| Ok(0))
+            .await
+            .expect_err("lo que no cabe se rechaza");
+        std::env::remove_var(crate::update_resolve::DOWNLOAD_BASE_ENV);
+
+        assert_eq!(error.reason, "io_error");
+        assert_eq!(ExitCode::from_reason(error.reason), ExitCode::Error);
+        assert!(
+            error.message.contains("libera espacio"),
+            "{}",
+            error.message
+        );
+        assert!(!staging.exists(), "se borró el staging tras el rechazo");
+        handle.await.expect("el servidor local termina");
+        assert_eq!(seen.lock().unwrap().len(), 1, "no hay más peticiones");
+    }
+
+    /// Una respuesta sin longitud declarada se rechaza antes de escribir.
+    #[tokio::test]
+    async fn update_fetch_rejects_unknown_content_length() {
+        let _guard = DOWNLOAD_BASE_GUARD.lock().await;
+        let (base, _, handle) = serve_responses(vec![FakeResponse::with_headers(
+            200,
+            b"0\r\n\r\n".to_vec(),
+            vec![("Transfer-Encoding".into(), "chunked".into())],
+        )])
+        .await;
+        std::env::set_var(crate::update_resolve::DOWNLOAD_BASE_ENV, &base);
+        let sandbox = scratch("fetch-unknown-length");
+        let staging = sandbox.join("staging");
+        std::fs::create_dir_all(&staging).unwrap();
+        let request = FetchRequest {
+            program_dir: sandbox.to_path_buf(),
+            target: target::host_triple().to_string(),
+            version: "0.24.0".to_string(),
+        };
+        let error = fetch_into_with_free(&http_client().unwrap(), &request, &staging, |_| {
+            Ok(u64::MAX)
+        })
+        .await
+        .expect_err("una respuesta sin longitud se rechaza");
+        std::env::remove_var(crate::update_resolve::DOWNLOAD_BASE_ENV);
+        assert_eq!(error.reason, "network_error");
+        assert!(error.message.contains("Content-Length"));
+        assert_eq!(std::fs::read_dir(&staging).unwrap().count(), 0);
+        handle.await.unwrap();
     }
 
     /// Descarga, verificación, extracción y validación contra el servidor local:
