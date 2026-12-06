@@ -8,7 +8,7 @@ y el proyecto adhiere a [Versionado Semántico](https://semver.org/lang/es/), co
 
 ## Tabla de contenidos
 
-- [No publicado](#no-publicado)
+- [0.52.0 — 2026-12-06](#0520--2026-12-06)
 - [0.51.0 — 2026-12-02](#0510--2026-12-02)
 - [0.50.0 — 2026-11-30](#0500--2026-11-30)
 - [0.49.0 — 2026-11-30](#0490--2026-11-30)
@@ -148,7 +148,7 @@ y el proyecto adhiere a [Versionado Semántico](https://semver.org/lang/es/), co
 - [0.1.1 — 2026-07-07](#011--2026-07-07)
 - [0.1.0 — 2026-07-03](#010--2026-07-03)
 
-## [No publicado]
+## [0.52.0] — 2026-12-06
 
 La preparación de la beta reveló necesidades de integridad de modelos, diagnóstico de instalación y validación multiplataforma. Esta versión refuerza esos contratos y el proceso de publicación, y añade marcas temporales por palabra para facilitar la alineación de transcripciones.
 
@@ -4460,3 +4460,4 @@ estado con el que nace el producto.
 [0.49.0]: https://github.com/CristianRojas-SoftwareEngineer/AI-Voice-InterConnector/compare/v0.48.0...v0.49.0
 [0.50.0]: https://github.com/CristianRojas-SoftwareEngineer/AI-Voice-InterConnector/compare/v0.49.0...v0.50.0
 [0.51.0]: https://github.com/CristianRojas-SoftwareEngineer/AI-Voice-InterConnector/compare/v0.50.0...v0.51.0
+[0.52.0]: https://github.com/CristianRojas-SoftwareEngineer/AI-Voice-InterConnector/compare/v0.51.0...v0.52.0
