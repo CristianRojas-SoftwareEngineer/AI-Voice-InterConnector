@@ -882,7 +882,17 @@ pub async fn run_with_progress(
             indicator.phase(&avi_term::stage::STOPPING);
         }
     }
-    let daemon = daemon_stop::stop(&roots.data_dir, &daemon_stop::default_addr(), control).await;
+    let daemon = daemon_stop::stop_announcing(
+        &roots.data_dir,
+        &daemon_stop::default_addr(),
+        control,
+        &|| {
+            if let Some(indicator) = indicator.as_ref() {
+                indicator.phase(&avi_term::stage::DRAINING);
+            }
+        },
+    )
+    .await;
     if let Err(failure) = daemon_stop::require_stopped(&daemon) {
         if let Some(indicator) = indicator {
             indicator.fail();

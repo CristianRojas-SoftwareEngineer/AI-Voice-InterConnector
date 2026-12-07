@@ -681,8 +681,13 @@ pub async fn run(
         if daemon_active {
             progress.phase(&stage::STOPPING);
         }
-        let daemon =
-            crate::daemon_stop::stop(data_dir, &crate::daemon_stop::default_addr(), control).await;
+        let daemon = crate::daemon_stop::stop_announcing(
+            data_dir,
+            &crate::daemon_stop::default_addr(),
+            control,
+            &|| progress.phase(&stage::DRAINING),
+        )
+        .await;
         if let Err(failure) = crate::daemon_stop::require_stopped(&daemon) {
             progress.fail();
             return Err(failure.into());
