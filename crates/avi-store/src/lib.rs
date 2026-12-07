@@ -2200,6 +2200,61 @@ impl SessionStore {
         Ok(meta)
     }
 
+    /// Abre el acceso de añadir al video de una sesión existente, aparte del
+    /// `SessionWriter` que lleva el audio. Retoma donde quedó el último trozo
+    /// anotado en `events.jsonl`: el siguiente número de secuencia sale de ese
+    /// evento y el archivo se trunca a su tamaño acumulado, de modo que lo que
+    /// sobra de una escritura sin anotar nunca se conserva.
+    pub fn open_video(&self, id: &SessionId) -> Result<VideoAppender> {
+        let meta = self.load(id)?;
+        let dir = self.session_dir(id);
+        let video_path = dir.join(video_file_name(&meta)?);
+        let events_path = dir.join(EVENTS_FILE);
+        let last = Self::last_video_chunk(&events_path)?;
+        let (next_seq, video_bytes) = last.map_or((0, 0), |(seq, bytes)| (seq + 1, bytes));
+        Self::truncate_file(&video_path, video_bytes, true)?;
+        let open = |path: &Path| {
+            std::fs::OpenOptions::new()
+                .append(true)
+                .open(path)
+                .with_context(|| format!("no se pudo abrir {}", path.display()))
+        };
+        Ok(VideoAppender {
+            video: open(&video_path)?,
+            events: open(&events_path)?,
+            next_seq,
+            video_bytes,
+        })
+    }
+
+    /// Último `video.chunk_written` completo de `events.jsonl`, como
+    /// `(seq, cumulative_bytes)`. Solo lee: una línea final sin terminar es una
+    /// escritura en curso de otro escritor y no se considera.
+    fn last_video_chunk(path: &Path) -> Result<Option<(u64, u64)>> {
+        let bytes =
+            std::fs::read(path).with_context(|| format!("no se pudo leer {}", path.display()))?;
+        let complete = bytes.iter().rposition(|b| *b == b'\n').map_or(0, |i| i + 1);
+        let mut last = None;
+        for line in bytes[..complete]
+            .split(|b| *b == b'\n')
+            .filter(|l| !l.is_empty())
+        {
+            let event: serde_json::Value = serde_json::from_slice(line)
+                .with_context(|| format!("{} contiene una línea que no es JSON", path.display()))?;
+            if event["type"] == "video.chunk_written" {
+                let seq = event["seq"].as_u64();
+                let cumulative = event["cumulative_bytes"].as_u64();
+                last = Some(seq.zip(cumulative).with_context(|| {
+                    format!(
+                        "{} tiene un video.chunk_written sin seq o sin cumulative_bytes",
+                        path.display()
+                    )
+                })?);
+            }
+        }
+        Ok(last)
+    }
+
     /// Recupera las sesiones que quedaron en `Recording` o `Draining` tras un
     /// cierre inesperado y las marca `Recoverable`. Por sesión, en orden: descarta
     /// la última línea de `events.jsonl` si está incompleta o no es JSON; trunca
@@ -2354,6 +2409,57 @@ impl SessionWriter {
     pub fn finalize(mut self, status: SessionStatus) -> Result<()> {
         self.meta.status = status;
         publish_session_meta(&self.dir, &self.meta)
+    }
+}
+
+/// ¿Informan los dos tipos MIME el mismo contenedor de video? Se compara la
+/// extensión del archivo que cada uno produce, sin los parámetros de códec; un
+/// tipo no soportado nunca coincide.
+pub fn same_video_container(a: &str, b: &str) -> bool {
+    match (video_extension(a), video_extension(b)) {
+        (Ok(x), Ok(y)) => x == y,
+        _ => false,
+    }
+}
+
+/// Acceso de añadir al video de una sesión, independiente del `SessionWriter`.
+/// Escribe en `events.jsonl` por un manejador propio abierto en modo añadir y
+/// con una sola escritura por línea, así que sus anotaciones se intercalan sin
+/// mezclarse con las del `SessionWriter`.
+pub struct VideoAppender {
+    video: std::fs::File,
+    events: std::fs::File,
+    next_seq: u64,
+    video_bytes: u64,
+}
+
+impl VideoAppender {
+    /// Número de secuencia que se espera a continuación: el del último trozo
+    /// anotado más uno, o 0 si no hay ninguno.
+    pub fn next_seq(&self) -> u64 {
+        self.next_seq
+    }
+
+    /// Añade un trozo de video, lo vuelca a disco y anota después
+    /// `video.chunk_written` con el tamaño acumulado. Devuelve ese tamaño. Solo
+    /// admite el siguiente número de secuencia esperado.
+    pub fn append(&mut self, seq: u64, chunk: &[u8]) -> Result<u64> {
+        anyhow::ensure!(
+            seq == self.next_seq,
+            "se esperaba el trozo de video {} y llegó el {seq}",
+            self.next_seq
+        );
+        append_synced(&mut self.video, chunk).context("no se pudo escribir el video")?;
+        self.video_bytes += chunk.len() as u64;
+        let mut line = serde_json::to_vec(&serde_json::json!({
+            "type": "video.chunk_written",
+            "seq": seq,
+            "cumulative_bytes": self.video_bytes,
+        }))?;
+        line.push(b'\n');
+        append_synced(&mut self.events, &line).context("no se pudo escribir events.jsonl")?;
+        self.next_seq = seq + 1;
+        Ok(self.video_bytes)
     }
 }
 

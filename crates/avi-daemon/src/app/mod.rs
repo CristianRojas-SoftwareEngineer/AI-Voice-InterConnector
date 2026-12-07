@@ -15,6 +15,7 @@
 
 mod api;
 mod session_channel;
+mod video_channel;
 
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, MutexGuard, PoisonError};
@@ -81,6 +82,7 @@ pub fn graphic_router(state: Arc<DaemonState>) -> Router {
     Router::new()
         .nest("/app/api", api)
         .merge(session_channel::router())
+        .merge(video_channel::router())
         .with_state(state)
 }
 
@@ -190,6 +192,10 @@ impl SessionPhase {
 /// Registro de la sesión en vivo activa, que consultan la parada ordenada y el
 /// estado del daemon.
 pub(crate) struct ActiveSession {
+    /// Identificador de la sesión, el que el canal de video debe citar.
+    id: String,
+    /// Hay un canal de video abierto para esta sesión.
+    video_open: bool,
     /// Contador de progreso del recorrido de la sesión.
     progress: Arc<AtomicU64>,
     /// Ordena a la sesión detenerse como si el navegador lo pidiera.
@@ -208,6 +214,31 @@ impl Drop for ActiveSessionGuard {
     }
 }
 
+/// Por qué no se puede reservar el canal de video.
+pub(crate) enum VideoClaimError {
+    /// No hay una sesión activa o en vaciado con ese identificador.
+    NotFound,
+    /// La sesión ya tiene un canal de video abierto.
+    Busy,
+}
+
+/// Reserva del canal de video de una sesión; al soltarse lo deja libre si la
+/// sesión sigue registrada.
+pub(crate) struct VideoChannelClaim {
+    state: Arc<DaemonState>,
+    id: String,
+}
+
+impl Drop for VideoChannelClaim {
+    fn drop(&mut self) {
+        if let Some(session) = self.state.active_session().as_mut() {
+            if session.id == self.id {
+                session.video_open = false;
+            }
+        }
+    }
+}
+
 impl DaemonState {
     fn active_session(&self) -> MutexGuard<'_, Option<ActiveSession>> {
         // El registro es un valor simple que nunca queda a medias: un hilo
@@ -220,16 +251,41 @@ impl DaemonState {
     /// Registra la sesión en vivo que acaba de arrancar.
     pub(crate) fn register_session(
         self: &Arc<Self>,
+        id: String,
         progress: Arc<AtomicU64>,
         stop: Arc<Notify>,
     ) -> ActiveSessionGuard {
         *self.active_session() = Some(ActiveSession {
+            id,
+            video_open: false,
             progress,
             stop,
             phase: SessionPhase::Active,
         });
         ActiveSessionGuard {
             state: Arc::clone(self),
+        }
+    }
+
+    /// Reserva el único canal de video de la sesión activa `id`, que puede estar
+    /// activa o en vaciado. La reserva se libera al soltar el resultado.
+    pub(crate) fn claim_video_channel(
+        self: &Arc<Self>,
+        id: &str,
+    ) -> Result<VideoChannelClaim, VideoClaimError> {
+        let mut guard = self.active_session();
+        match guard.as_mut() {
+            Some(session) if session.id == id => {
+                if session.video_open {
+                    return Err(VideoClaimError::Busy);
+                }
+                session.video_open = true;
+                Ok(VideoChannelClaim {
+                    state: Arc::clone(self),
+                    id: id.to_string(),
+                })
+            }
+            _ => Err(VideoClaimError::NotFound),
         }
     }
 

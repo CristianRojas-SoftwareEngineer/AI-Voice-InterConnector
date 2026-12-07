@@ -532,3 +532,285 @@ async fn two_segments_with_a_mode_change_keep_their_event_order() {
     assert_eq!(ended["omitted"], 0);
     assert_eq!(ended["final_input_sample"], 120 * WINDOW as u64);
 }
+
+// ─── Canal de video ──────────────────────────────────────────────────
+
+impl Harness {
+    /// Conecta al canal de video con el `Origin` del propio servicio.
+    async fn connect_video(&self) -> Client {
+        let mut request = format!("ws://127.0.0.1:{}/app/ws/video", self.port)
+            .into_client_request()
+            .expect("petición de saludo");
+        request.headers_mut().insert(
+            "origin",
+            format!("http://127.0.0.1:{}", self.port)
+                .parse()
+                .expect("origen"),
+        );
+        let (client, _) = tokio_tungstenite::connect_async(request)
+            .await
+            .expect("saludo");
+        client
+    }
+
+    /// Abre una sesión de audio y devuelve su cliente y su identificador.
+    async fn live_session(&self) -> (Client, SessionId) {
+        let mut client = self.connect().await;
+        send_json(&mut client, self.start_message("original")).await;
+        let Frame::Json(ready) = next_frame(&mut client).await else {
+            panic!("se esperaba session.ready");
+        };
+        let id = SessionId::parse(ready["session_id"].as_str().unwrap()).unwrap();
+        (client, id)
+    }
+
+    fn video_start(&self, id: &SessionId, mime: &str) -> Value {
+        json!({
+            "type": "video.start", "session_id": id.as_str(),
+            "token": self.token(), "mime_type": mime
+        })
+    }
+
+    /// Abre el canal de video de la sesión con el tipo por defecto.
+    async fn open_video(&self, id: &SessionId) -> Client {
+        let mut video = self.connect_video().await;
+        send_json(&mut video, self.video_start(id, "video/webm")).await;
+        video
+    }
+
+    fn video_file(&self, id: &SessionId) -> Vec<u8> {
+        std::fs::read(
+            self.state
+                .session_store()
+                .session_dir(id)
+                .join("video.webm"),
+        )
+        .expect("archivo de video")
+    }
+
+    /// Eventos `video.chunk_written` del registro como `(seq, bytes acumulados)`.
+    fn written_chunks(&self, id: &SessionId) -> Vec<(u64, u64)> {
+        let text = std::fs::read_to_string(
+            self.state
+                .session_store()
+                .session_dir(id)
+                .join("events.jsonl"),
+        )
+        .expect("registro de eventos");
+        text.lines()
+            .map(|line| serde_json::from_str::<Value>(line).expect("línea JSON"))
+            .filter(|event| event["type"] == "video.chunk_written")
+            .map(|event| {
+                (
+                    event["seq"].as_u64().unwrap(),
+                    event["cumulative_bytes"].as_u64().unwrap(),
+                )
+            })
+            .collect()
+    }
+}
+
+async fn send_chunk(client: &mut Client, seq: u32, bytes: &[u8]) {
+    let chunk = avi_session::events::VideoChunk {
+        seq,
+        bytes: bytes.to_vec(),
+    };
+    client
+        .send(Message::Binary(chunk.encode()))
+        .await
+        .expect("envío de trozo");
+}
+
+async fn expect_ack(client: &mut Client, seq: u32) {
+    match next_frame(client).await {
+        Frame::Json(value) => {
+            assert_eq!(value["type"], "video.ack", "{value}");
+            assert_eq!(value["seq"], seq);
+        }
+        other => panic!("se esperaba video.ack y llegó {other:?}"),
+    }
+}
+
+/// Todo primer mensaje que no sea un `video.start` válido para una sesión viva
+/// se rechaza y se cierra.
+#[tokio::test]
+async fn invalid_first_video_message_is_rejected() {
+    let h = harness(Vec::new(), Duration::ZERO, None).await;
+    let (_audio, id) = h.live_session().await;
+
+    // Token incorrecto.
+    let mut video = h.connect_video().await;
+    let mut start = h.video_start(&id, "video/webm");
+    start["token"] = json!("0".repeat(64));
+    send_json(&mut video, start).await;
+    assert_eq!(error_reason(&next_frame(&mut video).await), "unauthorized");
+    assert!(matches!(next_frame(&mut video).await, Frame::Closed));
+
+    // Otro mensaje antes del inicio.
+    let mut video = h.connect_video().await;
+    send_json(&mut video, json!({"type": "video.end", "last_seq": 0})).await;
+    assert_eq!(error_reason(&next_frame(&mut video).await), "unauthorized");
+    let mut video = h.connect_video().await;
+    send_chunk(&mut video, 0, b"x").await;
+    assert_eq!(error_reason(&next_frame(&mut video).await), "unauthorized");
+
+    // Sesión inexistente.
+    let mut video = h.connect_video().await;
+    let other = SessionId::parse("20000101t000000z-abcdef").unwrap();
+    send_json(&mut video, h.video_start(&other, "video/webm")).await;
+    assert_eq!(
+        error_reason(&next_frame(&mut video).await),
+        "invalid_identifier"
+    );
+    assert!(matches!(next_frame(&mut video).await, Frame::Closed));
+
+    // Contenedor distinto del de la sesión.
+    let mut video = h.connect_video().await;
+    send_json(&mut video, h.video_start(&id, "video/mp4")).await;
+    assert_eq!(error_reason(&next_frame(&mut video).await), "invalid_frame");
+    assert!(matches!(next_frame(&mut video).await, Frame::Closed));
+
+    // Un tipo con parámetros de códec del mismo contenedor se acepta.
+    let mut video = h.connect_video().await;
+    send_json(&mut video, h.video_start(&id, "video/webm;codecs=vp9,opus")).await;
+    send_chunk(&mut video, 0, b"a").await;
+    expect_ack(&mut video, 0).await;
+}
+
+/// Si el primer mensaje no llega en el plazo, el servidor cierra.
+#[tokio::test]
+async fn silent_video_connection_is_closed_after_the_deadline() {
+    let h = harness(Vec::new(), Duration::ZERO, Some(Duration::from_millis(300))).await;
+    let mut video = h.connect_video().await;
+    assert!(matches!(next_frame(&mut video).await, Frame::Closed));
+}
+
+/// El `video.ack` llega con el trozo ya en el archivo y anotado en el registro.
+#[tokio::test]
+async fn ack_arrives_after_the_chunk_is_persisted_and_logged() {
+    let h = harness(Vec::new(), Duration::ZERO, None).await;
+    let (_audio, id) = h.live_session().await;
+    let mut video = h.open_video(&id).await;
+    send_chunk(&mut video, 0, b"abc").await;
+    expect_ack(&mut video, 0).await;
+    assert_eq!(h.video_file(&id), b"abc");
+    assert_eq!(h.written_chunks(&id), vec![(0, 3)]);
+    send_chunk(&mut video, 1, b"de").await;
+    expect_ack(&mut video, 1).await;
+    assert_eq!(h.video_file(&id), b"abcde");
+    assert_eq!(h.written_chunks(&id), vec![(0, 3), (1, 5)]);
+}
+
+/// Un trozo ya escrito se confirma de nuevo sin escribirlo otra vez.
+#[tokio::test]
+async fn duplicate_chunk_is_discarded_and_acknowledged() {
+    let h = harness(Vec::new(), Duration::ZERO, None).await;
+    let (_audio, id) = h.live_session().await;
+    let mut video = h.open_video(&id).await;
+    send_chunk(&mut video, 0, b"abc").await;
+    expect_ack(&mut video, 0).await;
+    send_chunk(&mut video, 1, b"de").await;
+    expect_ack(&mut video, 1).await;
+    send_chunk(&mut video, 0, b"zzz").await;
+    expect_ack(&mut video, 0).await;
+    assert_eq!(h.video_file(&id), b"abcde");
+    assert_eq!(h.written_chunks(&id), vec![(0, 3), (1, 5)]);
+}
+
+/// Un salto de secuencia se rechaza y no escribe nada.
+#[tokio::test]
+async fn sequence_gap_is_rejected_as_invalid_frame() {
+    let h = harness(Vec::new(), Duration::ZERO, None).await;
+    let (_audio, id) = h.live_session().await;
+    let mut video = h.open_video(&id).await;
+    send_chunk(&mut video, 0, b"abc").await;
+    expect_ack(&mut video, 0).await;
+    send_chunk(&mut video, 2, b"fg").await;
+    assert_eq!(error_reason(&next_frame(&mut video).await), "invalid_frame");
+    assert!(matches!(next_frame(&mut video).await, Frame::Closed));
+    assert_eq!(h.video_file(&id), b"abc");
+    assert_eq!(h.written_chunks(&id), vec![(0, 3)]);
+}
+
+/// Tras una reconexión el navegador reenvía desde el último trozo confirmado:
+/// el duplicado se descarta y el archivo queda sin repeticiones.
+#[tokio::test]
+async fn reconnection_resumes_without_duplicating_bytes() {
+    let h = harness(Vec::new(), Duration::ZERO, None).await;
+    let (_audio, id) = h.live_session().await;
+    let mut video = h.open_video(&id).await;
+    send_chunk(&mut video, 0, b"abc").await;
+    expect_ack(&mut video, 0).await;
+    send_chunk(&mut video, 1, b"de").await;
+    expect_ack(&mut video, 1).await;
+    drop(video);
+
+    // La reserva del canal se libera al cortarse; se reintenta hasta entonces.
+    let mut video = loop {
+        let mut candidate = h.open_video(&id).await;
+        send_chunk(&mut candidate, 1, b"de").await;
+        match next_frame(&mut candidate).await {
+            Frame::Json(ack) if ack["type"] == "video.ack" => {
+                assert_eq!(ack["seq"], 1);
+                break candidate;
+            }
+            _ => tokio::time::sleep(Duration::from_millis(20)).await,
+        }
+    };
+    send_chunk(&mut video, 2, b"fgh").await;
+    expect_ack(&mut video, 2).await;
+    send_json(&mut video, json!({"type": "video.end", "last_seq": 2})).await;
+    assert!(matches!(next_frame(&mut video).await, Frame::Closed));
+
+    assert_eq!(h.video_file(&id), b"abcdefgh");
+    assert_eq!(h.written_chunks(&id), vec![(0, 3), (1, 5), (2, 8)]);
+}
+
+/// Un segundo canal de video de la misma sesión se rechaza mientras el primero
+/// está abierto; `video.end` con un último trozo que no es el escrito, también.
+#[tokio::test]
+async fn second_video_channel_and_wrong_end_are_rejected() {
+    let h = harness(Vec::new(), Duration::ZERO, None).await;
+    let (_audio, id) = h.live_session().await;
+    let mut first = h.open_video(&id).await;
+    send_chunk(&mut first, 0, b"abc").await;
+    expect_ack(&mut first, 0).await;
+
+    let mut second = h.open_video(&id).await;
+    assert_eq!(error_reason(&next_frame(&mut second).await), "usage_error");
+    assert!(matches!(next_frame(&mut second).await, Frame::Closed));
+
+    send_json(&mut first, json!({"type": "video.end", "last_seq": 5})).await;
+    assert_eq!(error_reason(&next_frame(&mut first).await), "invalid_frame");
+}
+
+/// El video se acepta mientras la sesión vacía y se rechaza cuando ya está
+/// finalizada.
+#[tokio::test]
+async fn video_is_accepted_while_draining_and_rejected_after_finalize() {
+    // La transcripción tarda, así que la sesión permanece en vaciado un rato.
+    let h = harness(script(80, &[(10, 30)]), Duration::from_millis(800), None).await;
+    let (mut audio, id) = h.live_session().await;
+    push_windows(&mut audio, 0, 60).await;
+    send_json(&mut audio, json!({"type": "session.stop"})).await;
+    for _ in 0..500 {
+        if h.state.session_phase().label() == "draining" {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    assert_eq!(h.state.session_phase().label(), "draining");
+    let mut video = h.open_video(&id).await;
+    send_chunk(&mut video, 0, b"abc").await;
+    expect_ack(&mut video, 0).await;
+    drop(video);
+    read_until_closed(&mut audio).await;
+    h.wait_idle().await;
+
+    let mut late = h.open_video(&id).await;
+    assert_eq!(
+        error_reason(&next_frame(&mut late).await),
+        "invalid_identifier"
+    );
+    assert_eq!(h.video_file(&id), b"abc");
+}

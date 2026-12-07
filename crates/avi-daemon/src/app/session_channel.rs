@@ -75,13 +75,13 @@ async fn upgrade(
 }
 
 /// Mensaje de error del catálogo con su motivo.
-struct Failure {
-    reason: &'static str,
-    message: String,
+pub(super) struct Failure {
+    pub(super) reason: &'static str,
+    pub(super) message: String,
 }
 
 impl Failure {
-    fn into_message(self) -> ServerMessage {
+    pub(super) fn into_message(self) -> ServerMessage {
         ServerMessage::Error {
             reason: self.reason.to_string(),
             message: self.message,
@@ -367,7 +367,7 @@ async fn serve(state: Arc<DaemonState>, mut socket: WebSocket) {
     finish(out_tx, writer).await;
 }
 
-fn invalid_frame(message: String) -> Failure {
+pub(super) fn invalid_frame(message: String) -> Failure {
     Failure {
         reason: "invalid_frame",
         message,
@@ -476,7 +476,11 @@ fn start_session(
 
     let stop_requested = Arc::new(Notify::new());
     let registration = Registration {
-        _active: state.register_session(live.progress_counter(), stop_requested.clone()),
+        _active: state.register_session(
+            id.to_string(),
+            live.progress_counter(),
+            stop_requested.clone(),
+        ),
         _lease: lease,
     };
     let (commands, receiver) = mpsc::channel(COMMAND_QUEUE);
