@@ -22,6 +22,8 @@ use tokio::sync::Mutex;
 
 #[cfg(feature = "native-denoise")]
 mod denoise_adapter;
+#[cfg(feature = "native-stt")]
+mod engines;
 pub mod registry;
 pub mod spawn;
 #[cfg(feature = "native-denoise")]
@@ -615,17 +617,33 @@ where
     Some(result)
 }
 
-/// `reason` de un fallo de la fase de síntesis: la falta del modelo Base es
-/// `model_missing`, igual que cuando el motor no está provisionado; una voz sin
-/// `reference.qvoice` es `voice_not_found`; cualquier otro fallo es
-/// `synthesis_failed`.
-fn synthesis_failure_reason(e: &anyhow::Error) -> &'static str {
-    if e.downcast_ref::<avi_tts::ModelMissing>().is_some() {
+/// Convierte los fallos tipados de la síntesis en un `CliError` con su motivo:
+/// la falta del modelo Base es `model_missing`, igual que cuando el motor no
+/// está provisionado, y una voz sin `reference.qvoice` es `voice_not_found`.
+/// Cualquier otro error se devuelve sin cambios. El mensaje se conserva.
+fn typed_synthesis_error(e: anyhow::Error) -> anyhow::Error {
+    let reason = if e.downcast_ref::<avi_tts::ModelMissing>().is_some() {
         "model_missing"
     } else if e.downcast_ref::<avi_tts::VoiceNotFound>().is_some() {
         "voice_not_found"
     } else {
-        "synthesis_failed"
+        return e;
+    };
+    avi_core::exit_codes::CliError::new(
+        avi_core::exit_codes::ExitCode::from_reason(reason),
+        reason,
+        e.to_string(),
+    )
+    .into()
+}
+
+/// Idioma de entrada que corresponde a un token ya validado (`es` o `en`).
+#[cfg(any(feature = "native-stt", feature = "native-translation"))]
+fn input_language(token: &str) -> avi_session::events::InputLanguage {
+    if token == "es" {
+        avi_session::events::InputLanguage::Es
+    } else {
+        avi_session::events::InputLanguage::En
     }
 }
 
@@ -823,7 +841,7 @@ async fn synthesize_handler(
             #[cfg(feature = "native-translation")]
             {
                 // Ambos idiomas son `es` o `en` y distintos: el par queda determinado.
-                let pair = translation_pair_for(&source_iso);
+                let pair = avi_session::pipeline::translation_pair_for(input_language(&source_iso));
                 let worker_state = state.clone();
                 let worker_text = text_owned.clone();
                 let handle = tokio::task::spawn_blocking(move || {
@@ -940,11 +958,12 @@ async fn synthesize_handler(
                 .await;
             }
             Err(e) => {
+                let e = typed_synthesis_error(e);
                 emit_ndjson(
                     &tx,
                     json!({
                         "event": "error",
-                        "reason": synthesis_failure_reason(&e),
+                        "reason": avi_session::pipeline::synthesis_failure_reason(&e),
                         "message": e.to_string(),
                     }),
                 )
@@ -1416,18 +1435,6 @@ pub fn validate_transcribe_input(body: &Value) -> Result<Vec<i16>, InputError> {
     Ok(pcm)
 }
 
-/// Par de traducción CT2 (`es-en` o `en-es`) que corresponde a un idioma de
-/// origen ya validado (`es` o `en`) cuando origen y destino difieren. Es el
-/// único punto del daemon que elige el modelo `opus-mt-<par>`.
-#[cfg(any(feature = "native-stt", feature = "native-translation"))]
-fn translation_pair_for(source: &str) -> &'static str {
-    if source == "es" {
-        "es-en"
-    } else {
-        "en-es"
-    }
-}
-
 /// Traduce `text` con el motor CT2 residente del par `pair` (`es-en` o
 /// `en-es`). Es bloqueante: los handlers la ejecutan en `spawn_blocking`.
 /// Clasifica los fallos en `model_missing` (el snapshot se borró tras el
@@ -1512,7 +1519,7 @@ async fn translate_handler(
         Ok(TranslateInput::Pair { source, target }) => (source, target),
     };
     let text = payload["text"].as_str().unwrap_or_default().to_string();
-    let pair = translation_pair_for(&source);
+    let pair = avi_session::pipeline::translation_pair_for(input_language(&source));
     // La inferencia es bloqueante: corre fuera del runtime async para no
     // detener a los demás handlers mientras traduce.
     let worker_state = state.clone();
@@ -2104,10 +2111,10 @@ async fn dub_handler(
     #[cfg(feature = "native-stt")]
     let needs_translation = source_iso != target_iso;
     #[cfg(feature = "native-stt")]
-    let translation_pair: Option<String> =
-        needs_translation.then(|| translation_pair_for(&source_iso).to_string());
+    let translation_pair: Option<&'static str> = needs_translation
+        .then(|| avi_session::pipeline::translation_pair_for(input_language(&source_iso)));
     #[cfg(feature = "native-stt")]
-    if let Some(pair) = translation_pair.as_deref() {
+    if let Some(pair) = translation_pair {
         let model_name = format!("opus-mt-{pair}");
         // El snapshot puede borrarse después del arranque; la comprobación
         // informa `model_missing` sin intentar cargar motores bajo demanda.
@@ -2279,218 +2286,86 @@ async fn dub_handler(
             } else {
                 pcm
             };
-            // Transcripción en `spawn_blocking` con latidos (fase pesada: STT
-            // sobre el audio completo, ya limpio si se pidió denoise).
-            let stt_state = state.clone();
-            let stt_work = tokio::task::spawn_blocking(move || {
-                stt_state
-                    .inference_engines
-                    .as_ref()
-                    .map(|engines| avi_core::engine::transcribe_speech(&engines.stt_engine, &pcm))
-            });
-            let transcribed = match with_heartbeats(&tx, "transcribe", stt_work).await {
-                None => return,
-                Some(Ok(Some(Ok(t)))) => t,
-                Some(Ok(None)) => {
-                    emit_ndjson(&tx, json!({"event": "error", "reason": "daemon_error", "message": "El estado de contrato no puede transcribir."})).await;
-                    return;
-                }
-                Some(Ok(Some(Err(err)))) => {
-                    // El detalle es texto de biblioteca: va al registro del
-                    // daemon y nunca al evento.
-                    if let Some(detail) = &err.detail {
-                        eprintln!("[daemon] {}: {}", err.reason, detail);
-                    }
-                    emit_ndjson(
-                        &tx,
-                        json!({
-                            "event": "error",
-                            "reason": err.reason,
-                            "message": err.message,
-                        }),
-                    )
-                    .await;
-                    return;
-                }
-                Some(Err(join_err)) => {
-                    emit_ndjson(
-                        &tx,
-                        json!({
-                            "event": "error",
-                            "reason": "transcription_failed",
-                            "message": format!("El hilo de transcripción falló: {}", join_err),
-                        }),
-                    )
-                    .await;
-                    return;
-                }
+            // Sin motores de inferencia (estado de contrato) no hay con qué
+            // transcribir.
+            if state.inference_engines.is_none() {
+                emit_ndjson(&tx, json!({ "event": "progress", "stage": "transcribe" })).await;
+                emit_ndjson(&tx, json!({"event": "error", "reason": "daemon_error", "message": "El estado de contrato no puede transcribir."})).await;
+                return;
+            }
+            // El audio completo es un único segmento del recorrido voz a voz
+            // (transcribir, traducir, sintetizar). Cada fase se anuncia con
+            // latidos desde los motores con fases, y la salida llega al cliente
+            // por el receptor de eventos.
+            let work_ms = Arc::new(std::sync::atomic::AtomicU64::new(0));
+            let session_engines = engines::dub_engines(
+                state.session_engines(),
+                engines::DubPhases {
+                    state: state.clone(),
+                    tx: tx.clone(),
+                    runtime: tokio::runtime::Handle::current(),
+                    voice: voice.clone(),
+                    temperature,
+                    work_ms: work_ms.clone(),
+                },
+            );
+            let sink = Arc::new(engines::DubSink::new(
+                tx.clone(),
+                voice.to_string(),
+                work_ms,
+            ));
+            // La referencia de la voz se resuelve al sintetizar, con la
+            // temperatura de la petición: aquí solo viaja el nombre.
+            let config = avi_session::pipeline::PipelineConfig {
+                input_language: input_language(&source_iso),
+                voice: avi_core::VoiceSelection {
+                    name: voice.to_string(),
+                    reference: None,
+                },
             };
-            // El cliente muestra la transcripción en cuanto existe, antes de
-            // que empiece a sonar el audio. `text` es contenido del usuario.
-            emit_ndjson(
-                &tx,
-                json!({"event": "transcript", "text": transcribed.as_str()}),
-            )
-            .await;
-            // Traducción o passthrough (la validación barata ya garantizó par
-            // soportado, CT2 provisionado y feature residente cuando toca).
-            let final_text = if source_iso == target_iso {
-                transcribed.clone()
+            let mode = if target_iso == "es" {
+                avi_session::events::OutputMode::Es
             } else {
-                #[cfg(not(feature = "native-translation"))]
-                {
-                    // Red de seguridad inalcanzable en la práctica (la validación
-                    // barata ya devolvió 501): fallo explícito, nunca silencioso.
-                    emit_ndjson(
-                        &tx,
-                        json!({
-                            "event": "error",
-                            "reason": "translation_unsupported",
-                            "message": "Este binario se compiló sin soporte de traducción (feature 'native-translation').",
-                        }),
-                    )
-                    .await;
-                    return;
-                }
-                #[cfg(feature = "native-translation")]
-                {
-                    let pair = translation_pair
-                        .clone()
-                        .expect("la validación barata garantizó el par");
-                    let ct2_state = state.clone();
-                    let text = transcribed.clone();
-                    let translation_work = tokio::task::spawn_blocking(move || {
-                        translate_resident(&ct2_state, &pair, &text)
+                avi_session::events::OutputMode::En
+            };
+            let pipeline =
+                avi_session::pipeline::SegmentPipeline::start(config, session_engines, sink)
+                    .and_then(|pipeline| {
+                        pipeline.submit(avi_session::pipeline::SegmentJob {
+                            segment_id: 0,
+                            mode,
+                            forced_cut: false,
+                            audio: pcm,
+                        })?;
+                        Ok(pipeline)
                     });
-                    match with_heartbeats(&tx, "translate", translation_work).await {
-                        None => return,
-                        Some(Ok(Ok(t))) => t,
-                        Some(Ok(Err(e))) => {
-                            emit_ndjson(
-                                &tx,
-                                json!({
-                                    "event": "error",
-                                    "reason": e.reason,
-                                    "message": e.message,
-                                }),
-                            )
-                            .await;
-                            return;
-                        }
-                        Some(Err(join_err)) => {
-                            emit_ndjson(
-                                &tx,
-                                json!({
-                                    "event": "error",
-                                    "reason": "translation_failed",
-                                    "message": format!("El hilo de traducción falló: {}", join_err),
-                                }),
-                            )
-                            .await;
-                            return;
-                        }
-                    }
-                }
-            };
-            // Solo si los idiomas difieren hay una traducción que mostrar.
-            if source_iso != target_iso {
-                emit_ndjson(
-                    &tx,
-                    json!({"event": "translation", "text": final_text.as_str()}),
-                )
-                .await;
-            }
-            // Sin entrega a cliente caído: no sintetizar (sin trabajo huérfano).
-            if tx.is_closed() {
-                return;
-            }
-            // El texto final (transcrito o traducido) debe respetar el tope de
-            // síntesis; se valida antes de tomar `synthesis_lock`.
-            if let Err(e) = avi_core::validate_synthesis_text(&final_text) {
-                emit_ndjson(
-                    &tx,
-                    json!({
-                        "event": "error",
-                        "reason": e.reason,
-                        "message": e.message,
-                    }),
-                )
-                .await;
-                return;
-            }
-            // Síntesis: la fase anuncia de inmediato su etapa real con un
-            // `progress` (`synthesis` si el lock está libre; `warming` o `queued`
-            // si hay que esperarlo, con latidos, y `synthesis` al obtenerlo),
-            // emite `loading_voice` si el motor arranca un residente, acota el
-            // trabajo al presupuesto del texto, lo cancela en el motor ante
-            // desconexión del cliente o vencimiento y, al vencer, emite
-            // `synthesis_timeout` (nunca cierre silencioso).
-            let reference = match state.voice_store.resolve(&voice) {
-                Ok(reference) => reference,
+            let mut pipeline = match pipeline {
+                Ok(pipeline) => pipeline,
                 Err(e) => {
                     emit_ndjson(
                         &tx,
                         json!({
                             "event": "error",
-                            "reason": "io_error",
-                            "message": format!("Error resolviendo la voz '{}': {}", voice, e),
-                        }),
-                    )
-                    .await;
-                    return;
-                }
-            };
-            let profile = VoiceProfile {
-                name: voice.to_string(),
-                reference,
-            };
-            let budget = avi_core::synthesis_budget(final_text.chars().count());
-            let text_synth = final_text.clone();
-            let synth_state = state.clone();
-            let synth_tx = tx.clone();
-            let synth_options = GenerationOptions::with_temperature(temperature, &target_iso);
-            let job = move |cancel: Arc<std::sync::atomic::AtomicBool>, signal: Arc<StepSignal>| {
-                synthesize_to_events(
-                    &synth_state,
-                    &synth_tx,
-                    &text_synth,
-                    &profile,
-                    &synth_options,
-                    &cancel,
-                    &signal,
-                )
-            };
-            let Some(synth_res) = run_synthesis_phase(&tx, &state, budget, job).await else {
-                return;
-            };
-            match synth_res {
-                Ok(work_elapsed) => {
-                    emit_ndjson(
-                        &tx,
-                        json!({
-                            "event": "result",
-                            "status": "dubbed",
-                            "text": transcribed,
-                            "translated": final_text,
-                            "voice": voice,
-                            // Ms de la fase de síntesis tras el lock, como señal
-                            // de rendimiento independiente.
-                            "work_ms": work_elapsed.as_millis() as u64,
-                        }),
-                    )
-                    .await;
-                }
-                Err(e) => {
-                    emit_ndjson(
-                        &tx,
-                        json!({
-                            "event": "error",
-                            "reason": synthesis_failure_reason(&e),
+                            "reason": "daemon_error",
                             "message": e.to_string(),
                         }),
                     )
                     .await;
+                    return;
                 }
+            };
+            // Esperar al recorrido bloquea: corre fuera del runtime async.
+            let finished = tokio::task::spawn_blocking(move || pipeline.finish()).await;
+            if let Err(e) = finished.map_err(anyhow::Error::from).and_then(|r| r) {
+                emit_ndjson(
+                    &tx,
+                    json!({
+                        "event": "error",
+                        "reason": "daemon_error",
+                        "message": e.to_string(),
+                    }),
+                )
+                .await;
             }
         });
 

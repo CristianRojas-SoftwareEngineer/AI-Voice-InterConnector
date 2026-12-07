@@ -118,11 +118,13 @@ pub enum PipelineEvent {
         segment_id: u32,
         status: OutputStatus,
     },
-    /// Un paso del segmento falló.
+    /// Un paso del segmento falló. `message` es el texto en español de la causa,
+    /// para los consumidores que lo entregan tal cual.
     Incident {
         segment_id: u32,
         stage: IncidentStage,
         reason: String,
+        message: String,
     },
 }
 
@@ -144,8 +146,8 @@ enum Transcription {
     /// Segmento en modo original: no se transcribe.
     Skipped,
     Text(Vec<Word>),
-    /// Motivo del fallo de la transcripción.
-    Failed(String),
+    /// Fallo de la transcripción, con su motivo y su mensaje.
+    Failed(CliError),
 }
 
 struct Transcribed {
@@ -269,7 +271,7 @@ fn transcription_stage(
         } else {
             match transcribe_speech(stt, &job.audio) {
                 Ok(text) => Transcription::Text(text.split_whitespace().map(Word::plain).collect()),
-                Err(e) => Transcription::Failed(e.reason),
+                Err(e) => Transcription::Failed(e),
             }
         };
         if texts.send(Transcribed { meta, outcome }).is_err() {
@@ -306,9 +308,14 @@ impl Confirmer {
                     self.flush_held();
                     self.complete(meta.segment_id, OutputStatus::Complete);
                 }
-                Transcription::Failed(reason) => {
+                Transcription::Failed(error) => {
                     self.flush_held();
-                    self.fail(meta.segment_id, IncidentStage::Transcription, reason);
+                    self.fail(
+                        meta.segment_id,
+                        IncidentStage::Transcription,
+                        error.reason,
+                        error.message,
+                    );
                 }
                 Transcription::Text(words) => {
                     let words = match self.held.take() {
@@ -355,11 +362,12 @@ impl Confirmer {
     }
 
     /// Registra una incidencia y omite el segmento.
-    fn fail(&self, segment_id: u32, stage: IncidentStage, reason: String) {
+    fn fail(&self, segment_id: u32, stage: IncidentStage, reason: String, message: String) {
         self.emit(PipelineEvent::Incident {
             segment_id,
             stage,
             reason,
+            message,
         });
         self.complete(segment_id, OutputStatus::Omitted);
     }
@@ -373,7 +381,12 @@ impl Confirmer {
             .collect::<Vec<_>>()
             .join(" ");
         if text.trim().is_empty() {
-            self.fail(id, IncidentStage::Transcription, "empty_transcript".into());
+            self.fail(
+                id,
+                IncidentStage::Transcription,
+                "empty_transcript".into(),
+                "No se reconoció voz en el audio.".into(),
+            );
             return;
         }
         self.emit(PipelineEvent::Transcribed {
@@ -400,14 +413,20 @@ impl Confirmer {
                     });
                     translated
                 }
-                Err(_) => {
-                    self.fail(id, IncidentStage::Translation, "translation_failed".into());
+                Err(e) => {
+                    // Un traductor que distingue causas, como la falta del
+                    // modelo, devuelve un `CliError` con su motivo.
+                    let (reason, message) = match e.downcast_ref::<CliError>() {
+                        Some(cli) => (cli.reason.clone(), cli.message.clone()),
+                        None => ("translation_failed".to_string(), e.to_string()),
+                    };
+                    self.fail(id, IncidentStage::Translation, reason, message);
                     return;
                 }
             }
         };
         if let Err(e) = validate_synthesis_text(&final_text) {
-            self.fail(id, IncidentStage::Synthesis, e.reason);
+            self.fail(id, IncidentStage::Synthesis, e.reason, e.message);
             return;
         }
         self.synthesize(id, final_text, token);
@@ -443,18 +462,22 @@ impl Confirmer {
         if self.cancelled() {
             return;
         }
-        let reason = match result {
+        let (reason, message) = match result {
             Ok(()) if seq > 0 => {
                 self.complete(id, OutputStatus::Complete);
                 return;
             }
-            Ok(()) => "synthesis_failed".to_string(),
-            Err(e) => synthesis_failure_reason(&e),
+            Ok(()) => (
+                "synthesis_failed".to_string(),
+                "La síntesis no entregó audio.".to_string(),
+            ),
+            Err(e) => (synthesis_failure_reason(&e), e.to_string()),
         };
         self.emit(PipelineEvent::Incident {
             segment_id: id,
             stage: IncidentStage::Synthesis,
             reason,
+            message,
         });
         let status = if seq > 0 {
             OutputStatus::Partial
@@ -630,6 +653,7 @@ mod tests {
                     segment_id,
                     stage,
                     reason,
+                    ..
                 } => Some((*segment_id, *stage, reason.clone())),
                 _ => None,
             })

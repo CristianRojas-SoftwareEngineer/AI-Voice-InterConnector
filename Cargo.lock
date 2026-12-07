@@ -244,6 +244,7 @@ dependencies = [
  "avi-audio",
  "avi-core",
  "avi-process",
+ "avi-session",
  "avi-shared",
  "avi-store",
  "avi-stt",

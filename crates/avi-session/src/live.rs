@@ -191,6 +191,7 @@ impl PipelineSink for LiveSink {
                 segment_id,
                 stage,
                 reason,
+                ..
             } => shared.send(ServerMessage::Incident {
                 segment_id,
                 stage,
