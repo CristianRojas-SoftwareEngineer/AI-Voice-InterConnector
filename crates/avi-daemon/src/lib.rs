@@ -125,6 +125,9 @@ pub struct DaemonState {
     active_session: std::sync::Mutex<Option<app::ActiveSession>>,
     /// Plazo del primer mensaje del canal de audio y control.
     session_handshake_timeout: std::time::Duration,
+    /// Tiempo máximo sin progreso que la parada ordenada espera a que la sesión
+    /// en vivo se vacíe antes de apagar el daemon.
+    session_drain_stall_cap: std::time::Duration,
     /// Motores y detector inyectados por las pruebas de contrato; en
     /// producción es `None` y la sesión usa los motores residentes.
     session_doubles: Option<SessionDoubles>,
@@ -302,6 +305,14 @@ impl DaemonState {
         self
     }
 
+    /// Cambia el tiempo máximo sin progreso de la parada ordenada. Solo para
+    /// pruebas de contrato.
+    #[doc(hidden)]
+    pub fn with_session_drain_stall_cap(mut self, cap: std::time::Duration) -> Self {
+        self.session_drain_stall_cap = cap;
+        self
+    }
+
     /// Almacén de las sesiones en vivo. Solo para pruebas de contrato.
     #[doc(hidden)]
     pub fn session_store(&self) -> &SessionStore {
@@ -332,6 +343,7 @@ impl DaemonState {
             session_store,
             active_session: std::sync::Mutex::new(None),
             session_handshake_timeout: app::SESSION_HANDSHAKE_TIMEOUT,
+            session_drain_stall_cap: app::SESSION_DRAIN_STALL_CAP,
             session_doubles: None,
             #[cfg(feature = "native-denoise")]
             denoise_gate: DenoiseGate::new(),
@@ -741,21 +753,22 @@ fn health_body(warm_label: &str, warm_error: Option<String>) -> Value {
     body
 }
 
-/// Enriquecimiento determinista de `health_body` con claves aditivas `stt`/`ct2`.
+/// Enriquecimiento determinista de `health_body` con las claves aditivas
+/// `session` (`idle`, `active` o `draining`) y `drain_progress` (progreso de la
+/// sesión en vivo, 0 sin sesión), y con `stt`/`ct2` según los features.
 ///
-/// Separa la mutación `cfg`-gated del handler para que `health_handler` no
-/// requiera `#[allow(unused_mut)]` cuando ningún feature está activo: la
-/// mutabilidad vive dentro de esta función, donde cada `cfg` la usa.
-fn enrich_health_body(body: Value, _state: &DaemonState) -> Value {
-    #[cfg(any(feature = "native-stt", feature = "native-translation"))]
-    let mut body = body;
+/// `drain_progress` es lo que la parada ordenada del CLI observa para decidir si
+/// sigue esperando el vaciado de la sesión.
+fn enrich_health_body(mut body: Value, state: &DaemonState) -> Value {
+    body["session"] = Value::String(state.session_phase().label().into());
+    body["drain_progress"] = json!(state.session_progress().unwrap_or(0));
     #[cfg(feature = "native-stt")]
     {
         body["stt"] = Value::String("warm".into());
     }
     #[cfg(feature = "native-translation")]
     {
-        if _state.inference_engines.is_some() {
+        if state.inference_engines.is_some() {
             body["ct2"] = Value::String("warm".into());
         }
     }
@@ -2520,6 +2533,35 @@ async fn dub_handler(State(state): State<SharedState>, Json(payload): Json<Value
     }
 }
 
+/// Intervalo con el que la parada ordenada consulta el progreso de la sesión.
+const DRAIN_POLL: std::time::Duration = std::time::Duration::from_millis(50);
+
+/// Parada ordenada de la sesión en vivo: le pide detenerse, vaciar la salida
+/// pendiente y finalizar, y espera mientras su contador de progreso avance.
+/// Vuelve al terminar la sesión o cuando pasan `stall_cap` sin progreso; en ese
+/// caso la sesión queda sin finalizar y el siguiente arranque la recupera con
+/// `recover_unfinished`, que además repara sus archivos. Sin sesión activa
+/// vuelve de inmediato.
+async fn drain_active_session(state: &DaemonState, stall_cap: std::time::Duration) {
+    if !state.request_session_stop() {
+        return;
+    }
+    let mut last_progress = state.session_progress();
+    let mut last_change = std::time::Instant::now();
+    loop {
+        tokio::time::sleep(DRAIN_POLL).await;
+        let Some(progress) = state.session_progress() else {
+            return;
+        };
+        if Some(progress) != last_progress {
+            last_progress = Some(progress);
+            last_change = std::time::Instant::now();
+        } else if last_change.elapsed() >= stall_cap {
+            return;
+        }
+    }
+}
+
 /// POST /shutdown — apagar el daemon gracefully.
 ///
 /// Notifica `state.shutdown_notify` en vez de llamar a `process::exit`: `exit`
@@ -2529,7 +2571,20 @@ async fn dub_handler(State(state): State<SharedState>, Json(payload): Json<Value
 /// Al notificar, `with_graceful_shutdown` cierra el runtime de forma natural y
 /// corre los `Drop` del `Arc<DaemonState>` compartido (que matan al residente)
 /// antes del exit.
+///
+/// Con una sesión en vivo activa responde `draining` de inmediato y deja que una
+/// tarea la detenga, vacíe y finalice antes de apagar: así la petición no queda
+/// bloqueada durante el vaciado y quien la envió lo sigue por `/health`.
 async fn shutdown_handler(State(state): State<SharedState>) -> impl IntoResponse {
+    if state.session_phase() != app::SessionPhase::Idle {
+        let draining = state.clone();
+        tokio::spawn(async move {
+            drain_active_session(&draining, draining.session_drain_stall_cap).await;
+            draining.tts_engine.shutdown();
+            draining.shutdown_notify.notify_one();
+        });
+        return Json(with_sv(json!({ "status": "draining" })));
+    }
     // 1) Detener el residente qwen_tts. `Qwen3TtsEngine::shutdown` es NO BLOQUEANTE:
     //    mata el árbol del residente solo por su PID registrado con identidad (daemon
     //    y CLI comparten ejecutable, por lo que nunca se mata por nombre de imagen)
@@ -3165,12 +3220,15 @@ pub async fn run_daemon_server(
             tokio::select! {
                 _ = state.shutdown_notify.notified() => {}
                 _ = sigint.recv() => {
+                    drain_active_session(&state, state.session_drain_stall_cap).await;
                     state.tts_engine.shutdown();
                 }
                 _ = sigterm.recv() => {
+                    drain_active_session(&state, state.session_drain_stall_cap).await;
                     state.tts_engine.shutdown();
                 }
                 _ = sighup.recv() => {
+                    drain_active_session(&state, state.session_drain_stall_cap).await;
                     state.tts_engine.shutdown();
                 }
             }
@@ -3180,6 +3238,7 @@ pub async fn run_daemon_server(
             tokio::select! {
                 _ = state.shutdown_notify.notified() => {}
                 _ = tokio::signal::ctrl_c() => {
+                    drain_active_session(&state, state.session_drain_stall_cap).await;
                     state.tts_engine.shutdown();
                 }
             }

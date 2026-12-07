@@ -14,7 +14,7 @@
 //! `DaemonState::with_session_doubles`, así que las pruebas no necesitan
 //! modelos ni las features nativas.
 
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -120,12 +120,43 @@ impl SpeechSynthesizer for ChunkSynth {
     }
 }
 
+/// Sintetizador que se queda bloqueado hasta que la prueba lo libera, y avisa
+/// de que ya recibió trabajo.
+struct BlockedSynth {
+    entered: Arc<AtomicBool>,
+    release: Arc<AtomicBool>,
+}
+
+impl SpeechSynthesizer for BlockedSynth {
+    fn synthesize_streaming(
+        &self,
+        _request: &SynthesisRequest,
+        _cancel: &AtomicBool,
+        sink: &mut dyn FnMut(&[i16]) -> anyhow::Result<()>,
+        _on_step: &mut dyn FnMut(SynthesisStep),
+    ) -> anyhow::Result<()> {
+        self.entered.store(true, Ordering::SeqCst);
+        while !self.release.load(Ordering::SeqCst) {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        sink(&[1, 2, 3])
+    }
+
+    fn sample_rate(&self) -> u32 {
+        24_000
+    }
+}
+
 fn engines(stt_delay: Duration) -> SessionEngines {
+    engines_with(stt_delay, Arc::new(ChunkSynth))
+}
+
+fn engines_with(stt_delay: Duration, synthesizer: Arc<dyn SpeechSynthesizer>) -> SessionEngines {
     SessionEngines {
         stt: Arc::new(FixedStt(stt_delay)),
         es_to_en: Arc::new(PrefixTranslator("EN:")),
         en_to_es: Arc::new(PrefixTranslator("ES:")),
-        synthesizer: Arc::new(ChunkSynth),
+        synthesizer,
     }
 }
 
@@ -140,15 +171,28 @@ struct Harness {
 
 /// Levanta el router real con el guion de detector indicado.
 async fn harness(vad: Vec<f32>, stt_delay: Duration, handshake: Option<Duration>) -> Harness {
+    harness_with(vad, engines(stt_delay), handshake, None).await
+}
+
+/// Como [`harness`], con los motores y el tope de la parada ordenada a elección.
+async fn harness_with(
+    vad: Vec<f32>,
+    session_engines: SessionEngines,
+    handshake: Option<Duration>,
+    drain_stall_cap: Option<Duration>,
+) -> Harness {
     let dir = tempfile::tempdir().expect("directorio temporal");
     let mut state = DaemonState::for_contract_tests(
         VoiceStore::at(dir.path().join("voices")),
         SpeechStore::at(dir.path().join("speech")),
     )
     .expect("estado de contrato")
-    .with_session_doubles(engines(stt_delay), Arc::new(ScriptedVad(vad)));
+    .with_session_doubles(session_engines, Arc::new(ScriptedVad(vad)));
     if let Some(timeout) = handshake {
         state = state.with_session_handshake_timeout(timeout);
+    }
+    if let Some(cap) = drain_stall_cap {
+        state = state.with_session_drain_stall_cap(cap);
     }
     let state = Arc::new(state);
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
@@ -813,4 +857,132 @@ async fn video_is_accepted_while_draining_and_rejected_after_finalize() {
         "invalid_identifier"
     );
     assert_eq!(h.video_file(&id), b"abc");
+}
+
+// ─── Parada ordenada ─────────────────────────────────────────────────
+
+impl Harness {
+    /// Envía `POST /shutdown` por HTTP a pelo y devuelve el cuerpo de la respuesta.
+    async fn post_shutdown(&self) -> Value {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let mut stream = TcpStream::connect(("127.0.0.1", self.port))
+            .await
+            .expect("conexión HTTP");
+        let request = format!(
+            "POST /shutdown HTTP/1.1\r\nHost: 127.0.0.1:{}\r\nConnection: close\r\nContent-Length: 0\r\n\r\n",
+            self.port
+        );
+        stream
+            .write_all(request.as_bytes())
+            .await
+            .expect("envío de la petición");
+        let mut response = String::new();
+        stream
+            .read_to_string(&mut response)
+            .await
+            .expect("lectura de la respuesta");
+        let body = response.split_once("\r\n\r\n").expect("cuerpo").1;
+        serde_json::from_str(body).expect("cuerpo JSON")
+    }
+
+    /// Espera la señal de apagado del daemon y devuelve cuánto tardó.
+    async fn wait_shutdown_signal(&self) -> Duration {
+        let started = std::time::Instant::now();
+        tokio::time::timeout(
+            Duration::from_secs(20),
+            self.state.shutdown_notify.notified(),
+        )
+        .await
+        .expect("el daemon notificó el apagado a tiempo");
+        started.elapsed()
+    }
+}
+
+/// `/shutdown` con una sesión activa responde `draining` de inmediato, vacía la
+/// salida pendiente, finaliza la sesión y solo entonces notifica el apagado.
+#[tokio::test]
+async fn shutdown_with_an_active_session_drains_finalizes_and_then_shuts_down() {
+    // La transcripción tarda, así que al pedir el apagado queda salida pendiente.
+    let h = harness(script(80, &[(10, 30)]), Duration::from_millis(400), None).await;
+    let mut client = h.connect().await;
+    send_json(&mut client, h.start_message("en")).await;
+    let Frame::Json(ready) = next_frame(&mut client).await else {
+        panic!("se esperaba session.ready");
+    };
+    push_windows(&mut client, 0, 60).await;
+
+    let body = h.post_shutdown().await;
+    assert_eq!(body["status"], "draining");
+    h.wait_shutdown_signal().await;
+
+    // Al notificar el apagado la sesión ya terminó: finalizada y con su salida.
+    assert_eq!(h.state.session_phase().label(), "idle");
+    let id = SessionId::parse(ready["session_id"].as_str().unwrap()).unwrap();
+    let store = h.state.session_store();
+    assert_eq!(
+        store.load(&id).expect("ficha").status,
+        SessionStatus::Finalized
+    );
+    let live_output =
+        std::fs::metadata(store.session_dir(&id).join("live-output.pcm")).expect("salida en vivo");
+    assert_eq!(live_output.len(), 12);
+}
+
+/// Sin progreso durante el tope, el daemon se apaga con la sesión sin finalizar:
+/// el siguiente arranque la recupera como `Recoverable`.
+#[tokio::test]
+async fn shutdown_gives_up_after_the_stall_cap_and_leaves_the_session_recoverable() {
+    let entered = Arc::new(AtomicBool::new(false));
+    let release = Arc::new(AtomicBool::new(false));
+    let blocked = BlockedSynth {
+        entered: entered.clone(),
+        release: release.clone(),
+    };
+    let cap = Duration::from_millis(300);
+    let h = harness_with(
+        script(80, &[(10, 30)]),
+        engines_with(Duration::ZERO, Arc::new(blocked)),
+        None,
+        Some(cap),
+    )
+    .await;
+    let mut client = h.connect().await;
+    send_json(&mut client, h.start_message("en")).await;
+    let Frame::Json(ready) = next_frame(&mut client).await else {
+        panic!("se esperaba session.ready");
+    };
+    push_windows(&mut client, 0, 60).await;
+    for _ in 0..500 {
+        if entered.load(Ordering::SeqCst) {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert!(
+        entered.load(Ordering::SeqCst),
+        "la síntesis no recibió trabajo"
+    );
+
+    let body = h.post_shutdown().await;
+    assert_eq!(body["status"], "draining");
+    let waited = h.wait_shutdown_signal().await;
+    assert!(waited >= cap - Duration::from_millis(50), "{waited:?}");
+
+    // La sesión sigue sin finalizar, y la recuperación del arranque la deja
+    // `Recoverable`.
+    let id = SessionId::parse(ready["session_id"].as_str().unwrap()).unwrap();
+    let store = h.state.session_store();
+    assert_ne!(
+        store.load(&id).expect("ficha").status,
+        SessionStatus::Finalized
+    );
+    assert_eq!(
+        store.recover_unfinished().expect("recuperación"),
+        vec![id.clone()]
+    );
+    assert_eq!(
+        store.load(&id).expect("ficha").status,
+        SessionStatus::Recoverable
+    );
+    release.store(true, Ordering::SeqCst);
 }

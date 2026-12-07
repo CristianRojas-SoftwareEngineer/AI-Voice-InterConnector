@@ -2,5 +2,7 @@
   "schema_version": "8",
   "status": "ready",
   "warm": "warming",
-  "engine": "rust_native"
+  "engine": "rust_native",
+  "session": "idle",
+  "drain_progress": 0
 }

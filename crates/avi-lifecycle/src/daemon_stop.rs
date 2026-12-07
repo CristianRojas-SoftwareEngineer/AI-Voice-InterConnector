@@ -10,7 +10,9 @@
 //! El protocolo es: `daemon.pid` con esquema plano, `POST /shutdown` acotado,
 //! árbol preciso por PID con guarda anti-auto-muerte, verificación a nivel de
 //! sistema y plazo global. Los plazos son **8 s** de plazo global y **1500 ms**
-//! para el `POST /shutdown`.
+//! para el `POST /shutdown`. Si `/health` informa que el daemon vacía una sesión
+//! en vivo, la espera no se corta a los 8 s: se reinicia con cada avance del
+//! progreso de vaciado y solo vence tras [`DRAIN_STALL_CAP`] sin avance.
 //!
 //! **El control de procesos no vive aquí.** Matar un árbol en Windows es
 //! `taskkill /T` y en Unix es matar el grupo de sesión, y esa lógica está en
@@ -52,6 +54,20 @@ use std::time::Duration;
 /// única**: el lanzador lo toma de aquí en lugar de declararlo por su cuenta, de
 /// modo que los 8 s del protocolo se afirmen en un solo sitio.
 pub const STOP_DEADLINE_GLOBAL: Duration = Duration::from_secs(8);
+
+/// Tiempo máximo sin progreso que la parada espera mientras `/health` informa
+/// que el daemon vacía una sesión en vivo (`session == "draining"`). Cada cambio
+/// de `drain_progress` reinicia el plazo; sin cambios durante este tope más el
+/// margen de [`POST_SHUTDOWN_WAIT`], la parada reclama el árbol por PID. Sin
+/// vaciado en curso rige [`STOP_DEADLINE_GLOBAL`].
+pub const DRAIN_STALL_CAP: Duration = Duration::from_secs(30);
+
+/// Margen que la parada espera, tras el `POST /shutdown`, a que el daemon deje
+/// de responder.
+const POST_SHUTDOWN_WAIT: Duration = Duration::from_secs(3);
+
+/// Cadencia con la que la parada sondea `/health` mientras espera el apagado.
+const SHUTDOWN_POLL: Duration = Duration::from_millis(200);
 
 /// Presupuesto del `POST /shutdown` acotado. El daemon puede tardar en cerrar; si
 /// no llega, el reclamo del árbol por PID lo resuelve.
@@ -294,6 +310,58 @@ pub async fn stop(
     default_addr: &str,
     control: &dyn ProcessControl,
 ) -> StopOutcome {
+    stop_announcing(data_dir, default_addr, control, &|| {}).await
+}
+
+/// Igual que [`stop`], y avisa con `on_draining` la primera vez que el daemon
+/// informa que vacía una sesión en vivo, para que quien llama anuncie la etapa
+/// `DRAINING` mientras dure la espera.
+pub async fn stop_announcing(
+    data_dir: &Path,
+    default_addr: &str,
+    control: &dyn ProcessControl,
+    on_draining: &(dyn Fn() + Sync),
+) -> StopOutcome {
+    stop_timed(
+        data_dir,
+        default_addr,
+        control,
+        StopTiming::PRODUCT,
+        on_draining,
+    )
+    .await
+}
+
+/// Plazos de la parada. Los del producto son las constantes del módulo; las
+/// pruebas los reducen para no esperar segundos reales.
+#[derive(Clone, Copy)]
+struct StopTiming {
+    /// Plazo global sin vaciado de sesión.
+    global: Duration,
+    /// Margen de espera tras el `POST /shutdown`.
+    post_shutdown_wait: Duration,
+    /// Tope sin progreso del vaciado de la sesión.
+    drain_stall_cap: Duration,
+    /// Cadencia del sondeo de `/health`.
+    poll: Duration,
+}
+
+impl StopTiming {
+    const PRODUCT: Self = Self {
+        global: STOP_DEADLINE_GLOBAL,
+        post_shutdown_wait: POST_SHUTDOWN_WAIT,
+        drain_stall_cap: DRAIN_STALL_CAP,
+        poll: SHUTDOWN_POLL,
+    };
+}
+
+async fn stop_timed(
+    data_dir: &Path,
+    default_addr: &str,
+    control: &dyn ProcessControl,
+    timing: StopTiming,
+    on_draining: &(dyn Fn() + Sync),
+) -> StopOutcome {
     let start = std::time::Instant::now();
     // Un pidfile descartado se avisa una sola vez por parada; el resto de las
     // lecturas del protocolo son silenciosas. La parada lo borra al verificar que
@@ -327,21 +395,25 @@ pub async fn stop(
     }
 
     // 1) Graceful acotado si responde (no hereda el timeout largo del cliente).
+    // Si el daemon vació una sesión en vivo, la verificación final cuenta con el
+    // mismo margen que la espera tras el `POST /shutdown`, en lugar del resto del
+    // plazo global, que el vaciado ya consumió.
+    let mut verify_deadline = start + timing.global;
     if probe(&addr).await {
         #[expect(
             clippy::let_underscore_must_use,
             reason = "el apagado ordenado es un intento: su fallo o su vencimiento lo resuelve el árbol por PID y lo juzga la verificación"
         )]
         let _ = tokio::time::timeout(SHUTDOWN_TIMEOUT, post_shutdown(&addr)).await;
-        let remaining = STOP_DEADLINE_GLOBAL
+        let remaining = timing
+            .global
             .checked_sub(start.elapsed())
             .unwrap_or(Duration::from_millis(500));
-        let wait = remaining.min(Duration::from_secs(3));
-        #[expect(
-            clippy::let_underscore_must_use,
-            reason = "la espera solo da tiempo al apagado; si vence, decide la verificación"
-        )]
-        let _ = tokio::time::timeout(wait, wait_health_down(&addr, wait)).await;
+        let first_wait = remaining.min(timing.post_shutdown_wait);
+        if wait_shutdown(&addr, first_wait, timing, on_draining).await {
+            verify_deadline =
+                verify_deadline.max(std::time::Instant::now() + timing.post_shutdown_wait);
+        }
     }
 
     // 2) Árbol preciso por PID si sigue vivo, en las dos plataformas, con la
@@ -374,13 +446,13 @@ pub async fn stop(
     // observación con la que rompe; si el plazo se agota sin romper, se observa una
     // vez más para el veredicto.
     let mut settled = None;
-    while start.elapsed() < STOP_DEADLINE_GLOBAL {
+    while std::time::Instant::now() < verify_deadline {
         let seen = observe_stop(data_dir, &addr, control).await;
         if seen.fully_stopped() {
             settled = Some(seen);
             break;
         }
-        tokio::time::sleep(Duration::from_millis(200)).await;
+        tokio::time::sleep(timing.poll).await;
     }
     // Los tres hechos de la verificación a nivel de sistema vienen de una sola
     // observación: el veredicto completo, la frase de lo que quedó vivo y el
@@ -717,18 +789,43 @@ fn remove_ready_file(data_dir: &Path) -> std::io::Result<()> {
 /// daemon". El rechazo es inmediato en todas las plataformas; el plazo solo acota
 /// a un oyente que no responde.
 pub async fn probe(addr: &str) -> bool {
-    let health = request(addr, "GET", "/health", Connection::Probe);
-    match tokio::time::timeout(PROBE_TIMEOUT, health).await {
-        Ok(Ok(head)) => status_is_success(&head) && has_schema_header(&head),
-        _ => false,
+    probe_health(addr).await.is_some()
+}
+
+/// Lo que `/health` informa de la sesión en vivo del daemon.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+struct HealthReading {
+    /// `session == "draining"`: el daemon vacía y finaliza la sesión en vivo.
+    draining: bool,
+    /// `drain_progress`: crece mientras el vaciado avanza.
+    drain_progress: u64,
+}
+
+/// Sondea `GET /health` con las mismas exigencias que [`probe`] y devuelve la
+/// lectura de la sesión. Un cuerpo ilegible o sin esas claves cuenta como sin
+/// vaciado: lo que decide si hay daemon es el estado y la cabecera.
+async fn probe_health(addr: &str) -> Option<HealthReading> {
+    let health = request(addr, "GET", "/health", Connection::Probe, true);
+    let response = match tokio::time::timeout(PROBE_TIMEOUT, health).await {
+        Ok(Ok(response)) => response,
+        _ => return None,
+    };
+    if !(status_is_success(&response) && has_schema_header(&response)) {
+        return None;
     }
+    let body = response.split_once("\r\n\r\n").map_or("", |(_, body)| body);
+    let value: serde_json::Value = serde_json::from_str(body).unwrap_or_default();
+    Some(HealthReading {
+        draining: value["session"] == "draining",
+        drain_progress: value["drain_progress"].as_u64().unwrap_or(0),
+    })
 }
 
 /// `POST /shutdown` acotado. El cuerpo de la respuesta se ignora: lo que importa
 /// es que el daemon lo haya recibido, y la muerte la confirma la comprobación
 /// final del protocolo.
 pub async fn post_shutdown(addr: &str) -> std::io::Result<()> {
-    request(addr, "POST", "/shutdown", Connection::Work)
+    request(addr, "POST", "/shutdown", Connection::Work, false)
         .await
         .map(|_| ())
 }
@@ -739,7 +836,8 @@ pub async fn post_shutdown(addr: &str) -> std::io::Result<()> {
 /// `127.0.0.1` sin TLS: una cabecera, un cuerpo de longitud cero y leer hasta el
 /// fin de las cabeceras bastan para ambos usos. Con `Connection: close` el servidor
 /// cierra después de responder, así que leer hasta el fin de las cabeceras no
-/// espera a un cuerpo que puede no llegar.
+/// espera a un cuerpo que puede no llegar. Con `with_body` sigue leyendo hasta
+/// el cierre de la conexión o el tope de bytes, para quien necesita el cuerpo.
 ///
 /// `connection` decide cómo se conecta: una sonda falla al instante si nadie
 /// escucha; una petición de trabajo conserva los reintentos de conexión del
@@ -750,6 +848,7 @@ async fn request(
     method: &str,
     path: &str,
     connection: Connection,
+    with_body: bool,
 ) -> std::io::Result<String> {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::TcpSocket;
@@ -794,7 +893,8 @@ async fn request(
             break;
         }
         buf.extend_from_slice(&chunk[..read]);
-        if buf.windows(4).any(|w| w == b"\r\n\r\n") || buf.len() >= MAX_HEADER_BYTES {
+        let headers_done = buf.windows(4).any(|w| w == b"\r\n\r\n");
+        if (headers_done && !with_body) || buf.len() >= MAX_HEADER_BYTES {
             break;
         }
     }
@@ -822,16 +922,41 @@ fn has_schema_header(head: &str) -> bool {
     })
 }
 
-/// Espera a que el daemon deje de responder, con el plazo dado.
-async fn wait_health_down(addr: &str, timeout: Duration) -> anyhow::Result<()> {
-    let start = std::time::Instant::now();
-    while start.elapsed() < timeout {
-        if !probe(addr).await {
-            return Ok(());
+/// Espera a que el daemon deje de responder. El plazo es `first_wait`, y mientras
+/// `/health` informa vaciado de la sesión se reinicia cada vez que cambia
+/// `drain_progress`, hasta `drain_stall_cap` más el margen de espera sin cambios.
+/// Avisa con `on_draining` la primera vez que ve el vaciado y devuelve si lo vio.
+async fn wait_shutdown(
+    addr: &str,
+    first_wait: Duration,
+    timing: StopTiming,
+    on_draining: &(dyn Fn() + Sync),
+) -> bool {
+    let mut deadline = std::time::Instant::now() + first_wait;
+    let mut last_progress = None;
+    let mut seen_draining = false;
+    loop {
+        match probe_health(addr).await {
+            None => return seen_draining,
+            Some(reading) if reading.draining => {
+                if !seen_draining {
+                    seen_draining = true;
+                    on_draining();
+                }
+                if last_progress != Some(reading.drain_progress) {
+                    last_progress = Some(reading.drain_progress);
+                    deadline = std::time::Instant::now()
+                        + timing.drain_stall_cap
+                        + timing.post_shutdown_wait;
+                }
+            }
+            Some(_) => {}
         }
-        tokio::time::sleep(Duration::from_millis(200)).await;
+        if std::time::Instant::now() >= deadline {
+            return seen_draining;
+        }
+        tokio::time::sleep(timing.poll).await;
     }
-    anyhow::bail!("el daemon no se apagó tras {timeout:?}")
 }
 
 #[cfg(test)]
@@ -2069,5 +2194,92 @@ mod tests {
         assert!(!status_is_success("HTTP/1.1 500 Internal Server Error"));
         assert!(!status_is_success(""));
         assert!(!status_is_success("basura"));
+    }
+
+    /// Plazos reducidos para no esperar segundos reales: el plazo global es
+    /// menor que la duración del vaciado simulado.
+    const FAST_TIMING: StopTiming = StopTiming {
+        global: Duration::from_millis(150),
+        post_shutdown_wait: Duration::from_millis(100),
+        drain_stall_cap: Duration::from_millis(300),
+        poll: Duration::from_millis(20),
+    };
+
+    /// Respuesta de `/health` del daemon simulado, con su cuerpo.
+    fn health_response(session: &str, progress: u64) -> crate::test_support::FakeResponse {
+        crate::test_support::FakeResponse::with_headers(
+            200,
+            format!(r#"{{"session":"{session}","drain_progress":{progress}}}"#),
+            vec![(DAEMON_SCHEMA_HEADER.to_string(), "8".to_string())],
+        )
+    }
+
+    /// Las tres primeras respuestas de toda parada: el sondeo previo, el del
+    /// paso del apagado y la respuesta al `POST /shutdown`.
+    fn stop_preamble() -> Vec<crate::test_support::FakeResponse> {
+        vec![
+            health_response("active", 0),
+            health_response("active", 0),
+            crate::test_support::FakeResponse::new(200, ""),
+        ]
+    }
+
+    /// Mientras el progreso del vaciado avanza, la parada espera más que el
+    /// plazo global y que el margen posterior al `POST /shutdown`, y anuncia el
+    /// vaciado una sola vez.
+    #[tokio::test]
+    async fn stop_waits_beyond_the_global_deadline_while_draining_advances() {
+        use crate::test_support::serve_responses;
+        let data = scratch("stop-draining-advances");
+        let mut responses = stop_preamble();
+        responses.extend((1..=40).map(|progress| health_response("draining", progress)));
+        let (base, _, server) = serve_responses(responses).await;
+        let addr = addr_for_port_env(Some(base.rsplit(':').next().expect("puerto")));
+        let announced = AtomicU32::new(0);
+
+        let started = std::time::Instant::now();
+        let outcome = stop_timed(&data, &addr, &Inert::new(), FAST_TIMING, &|| {
+            announced.fetch_add(1, Ordering::Relaxed);
+        })
+        .await;
+        let elapsed = started.elapsed();
+        server.await.expect("el servidor termina");
+
+        assert!(outcome.stopped, "el daemon terminó tras vaciar la sesión");
+        assert!(
+            elapsed > FAST_TIMING.global + FAST_TIMING.post_shutdown_wait,
+            "la parada no esperó el vaciado: {elapsed:?}"
+        );
+        assert_eq!(announced.load(Ordering::Relaxed), 1);
+    }
+
+    /// Sin avance del progreso, la parada corta tras el tope más el margen y
+    /// reclama el árbol: el daemon que sigue respondiendo no se da por parado.
+    #[tokio::test]
+    async fn stop_gives_up_after_the_stall_cap_without_progress() {
+        use crate::test_support::serve_responses;
+        let data = scratch("stop-draining-stalls");
+        let mut responses = stop_preamble();
+        responses.extend((0..400).map(|_| health_response("draining", 7)));
+        let (base, _, server) = serve_responses(responses).await;
+        let addr = addr_for_port_env(Some(base.rsplit(':').next().expect("puerto")));
+
+        let started = std::time::Instant::now();
+        let outcome = stop_timed(&data, &addr, &Inert::new(), FAST_TIMING, &|| {}).await;
+        let elapsed = started.elapsed();
+        server.abort();
+
+        assert!(
+            elapsed >= FAST_TIMING.drain_stall_cap + FAST_TIMING.post_shutdown_wait,
+            "la parada cortó antes del tope: {elapsed:?}"
+        );
+        assert!(
+            elapsed < Duration::from_secs(5),
+            "la parada no cortó: {elapsed:?}"
+        );
+        assert!(
+            !outcome.stopped,
+            "el daemon seguía respondiendo, no está parado"
+        );
     }
 }

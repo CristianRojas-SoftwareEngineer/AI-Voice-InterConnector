@@ -79,6 +79,8 @@ pub const WARMING: Stage = permanent("warming", "Calentando el motor…", Some("
 pub const REMOVING: Stage = permanent("removing", "Borrando…", None);
 /// Transitoria: los recorridos que paran el daemon la declaran, y solo cuando había un daemon activo.
 pub const STOPPING: Stage = transient("stopping", "Deteniendo el daemon…", Some("Daemon detenido"));
+/// Transitoria: la parada del daemon la anuncia mientras él vacía y finaliza la sesión en vivo.
+pub const DRAINING: Stage = transient("draining", "Finalizando la sesión en vivo…", None);
 pub const STARTING: Stage = permanent("starting", "Iniciando el daemon…", Some("Daemon iniciado"));
 pub const DOWNLOADING: Stage = permanent(
     "downloading",
@@ -115,7 +117,7 @@ mod tests {
     use super::*;
 
     /// Todas las etapas del catálogo.
-    fn all() -> [Stage; 30] {
+    fn all() -> [Stage; 31] {
         [
             VALIDATING,
             STARTED,
@@ -134,6 +136,7 @@ mod tests {
             WARMING,
             REMOVING,
             STOPPING,
+            DRAINING,
             STARTING,
             DOWNLOADING,
             VERIFYING,
@@ -187,7 +190,7 @@ mod tests {
         assert_eq!(SAVING_AUDIO.label, SAVING_VOICE.label);
     }
 
-    /// Solo las siete entradas transitorias del catálogo lo son, y solo cinco
+    /// Solo las ocho entradas transitorias del catálogo lo son, y solo seis
     /// etapas carecen de participio.
     #[test]
     fn catalog_transient_flags_and_done_texts() {
@@ -205,7 +208,8 @@ mod tests {
                 "saving",
                 "saving",
                 "checking",
-                "stopping"
+                "stopping",
+                "draining"
             ]
         );
         let without_done: Vec<&str> = all()
@@ -220,7 +224,8 @@ mod tests {
                 "started",
                 "denoise_queue",
                 "checking",
-                "removing"
+                "removing",
+                "draining"
             ]
         );
     }

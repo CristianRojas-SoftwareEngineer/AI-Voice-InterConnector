@@ -37,6 +37,11 @@ pub const TOKEN_HEADER: &str = "x-avi-token";
 /// control.
 pub(crate) const SESSION_HANDSHAKE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
 
+/// Tiempo máximo sin progreso que la parada ordenada espera a que la sesión en
+/// vivo vacíe su salida pendiente y se finalice. Superado el tope, el daemon se
+/// apaga con la sesión sin finalizar y el siguiente arranque la recupera.
+pub(crate) const SESSION_DRAIN_STALL_CAP: std::time::Duration = std::time::Duration::from_secs(30);
+
 /// Token aleatorio de 32 bytes, en hexadecimal, que vive lo que el proceso.
 pub struct GraphicToken(String);
 

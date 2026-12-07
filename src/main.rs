@@ -4991,10 +4991,11 @@ async fn handle_daemon(
             let progress = PhaseProgress::new();
             if let Some(degradation) = degradation {
                 progress.phase(&stage::STOPPING);
-                let outcome = lifecycle::daemon_stop::stop(
+                let outcome = lifecycle::daemon_stop::stop_announcing(
                     &data_dir,
                     &lifecycle::daemon_stop::default_addr(),
                     &ProductProcesses,
+                    &|| progress.phase(&stage::DRAINING),
                 )
                 .await;
                 if let Err(failure) = lifecycle::daemon_stop::require_stopped(&outcome) {
@@ -5057,10 +5058,11 @@ async fn handle_daemon(
             );
             let progress = PhaseProgress::new().single_stage();
             progress.phase(&stage::STOPPING);
-            let outcome = lifecycle::daemon_stop::stop(
+            let outcome = lifecycle::daemon_stop::stop_announcing(
                 &effective_data_dir()?,
                 &lifecycle::daemon_stop::default_addr(),
                 &ProductProcesses,
+                &|| progress.phase(&stage::DRAINING),
             )
             .await;
             if outcome.stopped {
@@ -5144,10 +5146,11 @@ async fn handle_daemon(
             // silencio antes de la primera fase.
             let progress = PhaseProgress::new();
             progress.phase(&stage::STOPPING);
-            let outcome = lifecycle::daemon_stop::stop(
+            let outcome = lifecycle::daemon_stop::stop_announcing(
                 &effective_data_dir()?,
                 &lifecycle::daemon_stop::default_addr(),
                 &ProductProcesses,
+                &|| progress.phase(&stage::DRAINING),
             )
             .await;
             // Si la parada no concluye queda un daemon vivo: no se arranca otro.
@@ -6054,10 +6057,11 @@ async fn handle_self(json_mode: bool, action: SelfSub) -> Result<Outcome, CliErr
             if daemon_active {
                 progress.phase(&stage::STOPPING);
             }
-            let daemon = lifecycle::daemon_stop::stop(
+            let daemon = lifecycle::daemon_stop::stop_announcing(
                 &roots.data_dir,
                 &lifecycle::daemon_stop::default_addr(),
                 &ProductProcesses,
+                &|| progress.phase(&stage::DRAINING),
             )
             .await;
             if let Err(failure) = lifecycle::daemon_stop::require_stopped(&daemon) {

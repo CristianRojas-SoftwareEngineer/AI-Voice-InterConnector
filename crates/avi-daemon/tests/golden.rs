@@ -391,6 +391,9 @@ async fn health_matches_fixture() {
     );
     // Las claves aditivas `ct2` y `stt` no cambian `schema_version`.
     assert_eq!(actual["engine"], fixture_val["engine"]);
+    // Sin sesión en vivo, la parada ordenada no tiene progreso que observar.
+    assert_eq!(actual["session"], fixture_val["session"]);
+    assert_eq!(actual["drain_progress"], fixture_val["drain_progress"]);
 }
 
 #[cfg(feature = "native-stt")]
