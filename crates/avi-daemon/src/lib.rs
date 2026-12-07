@@ -4632,6 +4632,8 @@ mod tests {
             include_str!("../../avi-session/src/segmenter.rs"),
             include_str!("../../avi-session/src/merge.rs"),
             include_str!("../../avi-session/src/events.rs"),
+            include_str!("../../avi-session/src/pipeline.rs"),
+            include_str!("../../avi-session/src/live.rs"),
         ] {
             for line in source.lines() {
                 let Some((_, rest)) = line.split_once("\"message\":") else {
@@ -4662,6 +4664,8 @@ mod tests {
             include_str!("../../avi-session/src/segmenter.rs"),
             include_str!("../../avi-session/src/merge.rs"),
             include_str!("../../avi-session/src/events.rs"),
+            include_str!("../../avi-session/src/pipeline.rs"),
+            include_str!("../../avi-session/src/live.rs"),
         ] {
             let production = source
                 .split("#[cfg(test)]")

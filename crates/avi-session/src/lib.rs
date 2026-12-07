@@ -17,7 +17,16 @@
 //!   forzado, alineando las palabras por su texto normalizado.
 //! - [`events`]: mensajes JSON y tramas binarias del protocolo de la sesión, con
 //!   su codificación y decodificación.
+//!
+//! Sobre ellas se apoyan dos piezas con hilos:
+//!
+//! - [`pipeline`]: recorrido de un segmento (transcripción, unión del texto,
+//!   traducción y síntesis), que sirve a la sesión en vivo y a un segmento suelto.
+//! - [`live`]: la sesión en vivo, que recibe el audio, lo segmenta, lo entrega al
+//!   recorrido y registra todo en el almacén de la sesión.
 
 pub mod events;
+pub mod live;
 pub mod merge;
+pub mod pipeline;
 pub mod segmenter;

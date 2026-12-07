@@ -148,6 +148,12 @@ impl AudioSegmenter {
         self.mode = mode;
     }
 
+    /// Identificador que recibirá el próximo segmento que se abra, y por tanto
+    /// el primero al que se aplica un modo solicitado ahora.
+    pub fn next_segment_id(&self) -> u32 {
+        self.next_id
+    }
+
     /// Procesa la siguiente ventana, que empieza en `start_sample_16k`, y
     /// devuelve el segmento que esa ventana cierra, si lo hay.
     pub fn push_window(

@@ -1,0 +1,981 @@
+// This Source Code Form is subject to the terms of the Mozilla Public License, v. 2.0.
+// If a copy of the MPL was not distributed with this file, You can obtain one at https://mozilla.org/MPL/2.0/.
+//
+// Copyright (c) 2026 Cristián Rojas Arredondo.
+// SPDX-License-Identifier: MPL-2.0
+
+//! Sesión en vivo, independiente del transporte.
+//!
+//! [`LiveSession`] recibe el audio capturado a la frecuencia nativa del
+//! dispositivo, lo conserva íntegro, lo lleva a 16 kHz, lo puntúa con el detector
+//! de actividad vocal y entrega los segmentos al recorrido de
+//! [`crate::pipeline`]. Todo lo que ocurre en la sesión sale por un
+//! [`SessionSink`] como mensajes del catálogo v1 y bloques `audio.out`, y se
+//! registra en `events.jsonl`.
+//!
+//! El reloj de sesión cuenta las muestras nativas recibidas, desde 0. El
+//! remuestreador descarta su retardo propio al inicio, de modo que la muestra
+//! `j` de 16 kHz corresponde exactamente al instante de la muestra nativa
+//! `j * frecuencia_nativa / 16000`. Las posiciones de los segmentos se
+//! convierten con esa razón. Si el transporte pierde o reordena bloques, el reloj
+//! sigue la secuencia de muestras recibidas, que es la que conserva
+//! `original.pcm`, y la discontinuidad queda registrada.
+
+use std::collections::VecDeque;
+use std::sync::atomic::{AtomicBool, AtomicU64};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::Instant;
+
+use anyhow::{bail, ensure, Context};
+use avi_audio::AntialiasStreamResampler;
+use avi_core::{VadModel, VoiceActivityDetector, VoiceSelection};
+use avi_store::{SessionStatus, SessionWriter};
+use serde_json::{json, Value};
+
+use crate::events::{
+    AudioOut, ClientMessage, InputLanguage, OutputMode, OutputStatus, ServerMessage, TakeAction,
+};
+pub use crate::pipeline::SessionEngines;
+use crate::pipeline::{
+    PipelineConfig, PipelineEvent, PipelineSink, SegmentJob, SegmentPipeline, SYNTHESIS_SAMPLE_RATE,
+};
+use crate::segmenter::{AudioSegmenter, ClosedSegment, SegmenterParams, SAMPLE_RATE};
+
+/// Historial de audio a 16 kHz que se conserva para extraer segmentos: cubre el
+/// segmento máximo, el solape de un corte forzado, el margen previo y holgura.
+const HISTORY_SECONDS: u64 = 12;
+
+/// Parámetros de una sesión.
+#[derive(Debug, Clone)]
+pub struct SessionConfig {
+    /// Idioma que se habla en la entrada.
+    pub input_language: InputLanguage,
+    /// Voz con la que se sintetiza.
+    pub voice: VoiceSelection,
+    /// Frecuencia nativa, en Hz, del audio que se recibe.
+    pub native_sample_rate: u32,
+    /// Modo de salida con el que empieza la sesión.
+    pub initial_mode: OutputMode,
+}
+
+/// Destino de lo que produce la sesión. Se invoca con el estado de la sesión
+/// tomado, un mensaje tras otro en el orden en que se registran: no debe
+/// bloquear ni volver a llamar a la sesión.
+pub trait SessionSink: Send + Sync {
+    /// Mensaje JSON del catálogo, hacia el navegador.
+    fn message(&self, message: ServerMessage);
+    /// Bloque de audio sintetizado, hacia el navegador.
+    fn audio(&self, block: AudioOut);
+}
+
+/// Resultado de una sesión terminada.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SessionEnd {
+    /// Muestras nativas recibidas en total.
+    pub final_input_sample: u64,
+    /// Segmentos completos o parciales.
+    pub emitted: u32,
+    /// Segmentos omitidos.
+    pub omitted: u32,
+}
+
+/// Segmento cerrado que aún no termina su recorrido.
+struct Pending {
+    segment_id: u32,
+    mode: OutputMode,
+    enqueued: Instant,
+}
+
+/// Estado compartido entre el hilo que recibe el audio y los del recorrido.
+struct Shared {
+    writer: Option<SessionWriter>,
+    sink: Arc<dyn SessionSink>,
+    pending: VecDeque<Pending>,
+    /// Segmento cuya salida ya anunció `output.started`.
+    started: Option<u32>,
+    emitted: u32,
+    omitted: u32,
+    /// Muestras nativas recibidas hasta ahora.
+    input_sample: u64,
+    /// Bytes acumulados de `live-output.pcm`.
+    live_output_bytes: u64,
+    /// Primer fallo de escritura del almacén, que se devuelve al llamador.
+    failure: Option<anyhow::Error>,
+}
+
+impl Shared {
+    /// Anota un evento en `events.jsonl` con la posición de entrada y el tamaño
+    /// de la salida en vivo en ese instante.
+    fn log(&mut self, mut event: Value) {
+        if let Value::Object(fields) = &mut event {
+            fields.insert("input_sample".into(), json!(self.input_sample));
+            fields.insert("live_output_bytes".into(), json!(self.live_output_bytes));
+        }
+        let Some(writer) = self.writer.as_mut() else {
+            return;
+        };
+        if let Err(e) = writer.log(&event) {
+            self.failure.get_or_insert(e);
+        }
+    }
+
+    /// Registra un mensaje del catálogo y lo entrega al destino.
+    fn send(&mut self, message: ServerMessage) {
+        let value = serde_json::to_value(&message).expect("un mensaje del protocolo se serializa");
+        self.log(value);
+        self.sink.message(message);
+    }
+
+    /// Informa de la cola tras un cambio.
+    fn publish_backlog(&mut self) {
+        let oldest_wait_ms = self
+            .pending
+            .front()
+            .map_or(0, |p| p.enqueued.elapsed().as_millis() as u64);
+        let pending_segments = self.pending.len() as u32;
+        self.send(ServerMessage::Backlog {
+            pending_segments,
+            oldest_wait_ms,
+        });
+    }
+
+    fn mode_of(&self, segment_id: u32) -> Option<OutputMode> {
+        self.pending
+            .iter()
+            .find(|p| p.segment_id == segment_id)
+            .map(|p| p.mode)
+    }
+}
+
+fn lock(shared: &Mutex<Shared>) -> MutexGuard<'_, Shared> {
+    shared.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Traduce los eventos del recorrido a mensajes del catálogo y a la salida en
+/// vivo.
+struct LiveSink {
+    shared: Arc<Mutex<Shared>>,
+}
+
+impl PipelineSink for LiveSink {
+    fn emit(&self, event: PipelineEvent) {
+        let mut shared = lock(&self.shared);
+        match event {
+            PipelineEvent::Transcribed { .. } | PipelineEvent::Translated { .. } => {}
+            PipelineEvent::AudioChunk {
+                segment_id,
+                seq,
+                pcm,
+            } => {
+                if shared.started != Some(segment_id) {
+                    shared.started = Some(segment_id);
+                    if let Some(mode) = shared.mode_of(segment_id) {
+                        shared.send(ServerMessage::OutputStarted { segment_id, mode });
+                    }
+                }
+                if let Some(writer) = shared.writer.as_mut() {
+                    match writer.append_live_output(&pcm) {
+                        Ok(bytes) => shared.live_output_bytes = bytes,
+                        Err(e) => {
+                            shared.failure.get_or_insert(e);
+                        }
+                    }
+                }
+                shared.sink.audio(AudioOut {
+                    segment_id,
+                    seq,
+                    pcm,
+                });
+            }
+            PipelineEvent::Incident {
+                segment_id,
+                stage,
+                reason,
+            } => shared.send(ServerMessage::Incident {
+                segment_id,
+                stage,
+                reason,
+            }),
+            PipelineEvent::Completed { segment_id, status } => {
+                // El modo original no sintetiza: suena en cuanto su turno llega.
+                if shared.started != Some(segment_id)
+                    && shared.mode_of(segment_id) == Some(OutputMode::Original)
+                {
+                    shared.started = Some(segment_id);
+                    shared.send(ServerMessage::OutputStarted {
+                        segment_id,
+                        mode: OutputMode::Original,
+                    });
+                }
+                match status {
+                    OutputStatus::Omitted => shared.omitted += 1,
+                    OutputStatus::Complete | OutputStatus::Partial => shared.emitted += 1,
+                }
+                shared.send(ServerMessage::OutputEnded { segment_id, status });
+                shared.pending.retain(|p| p.segment_id != segment_id);
+                shared.publish_backlog();
+            }
+        }
+    }
+}
+
+/// Sesión en vivo. Sus métodos los invoca un solo hilo a la vez, el que atiende
+/// el canal de audio y control.
+pub struct LiveSession {
+    native_rate: u32,
+    shared: Arc<Mutex<Shared>>,
+    pipeline: SegmentPipeline,
+    resampler: AntialiasStreamResampler,
+    detector: Box<dyn VoiceActivityDetector>,
+    segmenter: Option<AudioSegmenter>,
+    /// Muestras a 16 kHz que aún no completan una ventana.
+    window_buf: Vec<f32>,
+    window_len: usize,
+    next_window_start: u64,
+    /// Últimos segundos de audio a 16 kHz y la posición de su primera muestra.
+    history: Vec<i16>,
+    history_base: u64,
+    expected_seq: Option<u32>,
+    /// Muestras nativas recibidas.
+    received: u64,
+    take_open: bool,
+    stopped: bool,
+}
+
+impl LiveSession {
+    /// Arranca la sesión: crea el detector, el remuestreador y el recorrido de
+    /// segmentos. Falla si el sintetizador no entrega audio a 24 kHz.
+    pub fn start(
+        config: SessionConfig,
+        engines: SessionEngines,
+        vad_model: Arc<dyn VadModel>,
+        writer: SessionWriter,
+        sink: Arc<dyn SessionSink>,
+    ) -> anyhow::Result<Self> {
+        ensure!(
+            engines.synthesizer.sample_rate() == SYNTHESIS_SAMPLE_RATE,
+            "el sintetizador entrega audio a {} Hz y la sesión espera {} Hz",
+            engines.synthesizer.sample_rate(),
+            SYNTHESIS_SAMPLE_RATE
+        );
+        let detector = vad_model
+            .detector()
+            .context("no se pudo crear el detector de actividad vocal")?;
+        let window_len = detector.window_len();
+        let resampler =
+            AntialiasStreamResampler::new(config.native_sample_rate, SAMPLE_RATE as u32)
+                .context("no se pudo crear el remuestreador de entrada")?;
+        let shared = Arc::new(Mutex::new(Shared {
+            writer: Some(writer),
+            sink,
+            pending: VecDeque::new(),
+            started: None,
+            emitted: 0,
+            omitted: 0,
+            input_sample: 0,
+            live_output_bytes: 0,
+            failure: None,
+        }));
+        let pipeline = SegmentPipeline::start(
+            PipelineConfig {
+                input_language: config.input_language,
+                voice: config.voice,
+            },
+            engines,
+            Arc::new(LiveSink {
+                shared: shared.clone(),
+            }),
+        )?;
+        Ok(Self {
+            native_rate: config.native_sample_rate,
+            shared,
+            pipeline,
+            resampler,
+            detector,
+            segmenter: Some(AudioSegmenter::new(
+                SegmenterParams::default(),
+                window_len,
+                config.initial_mode,
+            )),
+            window_buf: Vec::new(),
+            window_len,
+            next_window_start: 0,
+            history: Vec::new(),
+            history_base: 0,
+            expected_seq: None,
+            received: 0,
+            take_open: false,
+            stopped: false,
+        })
+    }
+
+    /// Recibe un bloque de audio nativo: lo conserva en `original.pcm`, registra
+    /// las discontinuidades de secuencia o de posición, lo lleva a 16 kHz y
+    /// alimenta al segmentador. Devuelve el primer fallo de escritura del almacén
+    /// o del detector.
+    pub fn push_audio(
+        &mut self,
+        seq: u32,
+        first_sample: u64,
+        pcm_native: &[i16],
+    ) -> anyhow::Result<()> {
+        ensure!(!self.stopped, "la sesión ya no acepta audio");
+        {
+            let mut shared = lock(&self.shared);
+            if let Some(failure) = shared.failure.take() {
+                return Err(failure);
+            }
+            if let Some(expected) = self.expected_seq.filter(|expected| *expected != seq) {
+                shared.log(json!({
+                    "type": "discontinuity",
+                    "kind": "seq",
+                    "expected": expected,
+                    "got": seq,
+                }));
+            }
+            if first_sample != self.received {
+                shared.log(json!({
+                    "type": "discontinuity",
+                    "kind": "position",
+                    "expected": self.received,
+                    "got": first_sample,
+                }));
+            }
+            if let Some(writer) = shared.writer.as_mut() {
+                writer.append_original(pcm_native)?;
+            }
+            shared.input_sample += pcm_native.len() as u64;
+        }
+        self.expected_seq = Some(seq.wrapping_add(1));
+        self.received += pcm_native.len() as u64;
+
+        let native: Vec<f32> = pcm_native.iter().map(|s| f32::from(*s) / 32768.0).collect();
+        let resampled = self.resampler.push(&native)?;
+        self.feed_16k(&resampled)
+    }
+
+    /// Solicita un modo de salida. Rige desde el siguiente segmento que se abra
+    /// y se informa de inmediato con `mode.applied`.
+    pub fn request_mode(&mut self, mode: OutputMode) -> anyhow::Result<()> {
+        ensure!(!self.stopped, "la sesión ya no acepta solicitudes");
+        let segmenter = self.segmenter.as_mut().expect("la sesión sigue abierta");
+        segmenter.request_mode(mode);
+        let from_segment_id = segmenter.next_segment_id();
+        lock(&self.shared).send(ServerMessage::ModeApplied {
+            mode,
+            from_segment_id,
+        });
+        Ok(())
+    }
+
+    /// Registra el inicio o el fin de una toma. Abrir una toma abierta o cerrar
+    /// una que no lo está es un error.
+    pub fn mark_take(&mut self, action: TakeAction) -> anyhow::Result<()> {
+        ensure!(!self.stopped, "la sesión ya no acepta marcas de toma");
+        match (action, self.take_open) {
+            (TakeAction::Start, false) => self.take_open = true,
+            (TakeAction::End, true) => self.take_open = false,
+            (TakeAction::Start, true) => bail!("ya hay una toma abierta"),
+            (TakeAction::End, false) => bail!("no hay una toma abierta"),
+        }
+        self.log_client(&ClientMessage::TakeMark { action });
+        Ok(())
+    }
+
+    /// Registra la muestra de entrada en que empezó a sonar una salida.
+    pub fn output_played(&mut self, segment_id: u32, input_sample: u64) {
+        self.log_client(&ClientMessage::OutputPlayed {
+            segment_id,
+            input_sample,
+        });
+    }
+
+    /// Contador de progreso del recorrido: avanza con cada segmento completado
+    /// y con cada bloque de audio emitido.
+    pub fn progress(&self) -> u64 {
+        self.pipeline.progress()
+    }
+
+    /// Mismo contador que [`LiveSession::progress`], para consultarlo desde otro
+    /// hilo, por ejemplo durante una parada ordenada.
+    pub fn progress_counter(&self) -> Arc<AtomicU64> {
+        self.pipeline.progress_counter()
+    }
+
+    /// Indicador que aborta el recorrido: se corta la síntesis en curso y se
+    /// descartan los segmentos pendientes.
+    pub fn cancel_flag(&self) -> Arc<AtomicBool> {
+        self.pipeline.cancel_flag()
+    }
+
+    /// Termina la sesión: cierra la toma abierta y el segmento abierto, vacía la
+    /// cola, emite `session.draining` y `session.ended` y finaliza el almacén.
+    pub fn stop(mut self) -> anyhow::Result<SessionEnd> {
+        self.stopped = true;
+        let rest = self.resampler.finish()?;
+        self.feed_16k(&rest)?;
+        if self.take_open {
+            self.take_open = false;
+            self.log_client(&ClientMessage::TakeMark {
+                action: TakeAction::End,
+            });
+        }
+        let segmenter = self.segmenter.take().expect("la sesión sigue abierta");
+        if let Some(closed) = segmenter.finish() {
+            self.handle_closed(closed)?;
+        }
+        lock(&self.shared).send(ServerMessage::SessionDraining {});
+        self.pipeline.finish()?;
+
+        let mut shared = lock(&self.shared);
+        let end = SessionEnd {
+            final_input_sample: self.received,
+            emitted: shared.emitted,
+            omitted: shared.omitted,
+        };
+        shared.send(ServerMessage::SessionEnded {
+            final_input_sample: end.final_input_sample,
+            emitted: end.emitted,
+            omitted: end.omitted,
+        });
+        if let Some(failure) = shared.failure.take() {
+            return Err(failure);
+        }
+        if let Some(writer) = shared.writer.take() {
+            writer.finalize(SessionStatus::Finalized)?;
+        }
+        Ok(end)
+    }
+
+    /// Registra un mensaje del navegador tal como llegó.
+    fn log_client(&self, message: &ClientMessage) {
+        let value = serde_json::to_value(message).expect("un mensaje del protocolo se serializa");
+        lock(&self.shared).log(value);
+    }
+
+    /// Convierte una posición de 16 kHz en muestras nativas, redondeando.
+    fn to_native(&self, position_16k: u64) -> u64 {
+        let rate = u128::from(self.native_rate);
+        let rounded = (u128::from(position_16k) * rate + u128::from(SAMPLE_RATE) / 2)
+            / u128::from(SAMPLE_RATE);
+        rounded as u64
+    }
+
+    /// Añade audio a 16 kHz al historial y puntúa las ventanas completas.
+    fn feed_16k(&mut self, samples: &[f32]) -> anyhow::Result<()> {
+        self.history.extend(
+            samples
+                .iter()
+                .map(|s| (s * 32768.0).round().clamp(-32768.0, 32767.0) as i16),
+        );
+        self.window_buf.extend_from_slice(samples);
+        while self.window_buf.len() >= self.window_len {
+            let window: Vec<f32> = self.window_buf.drain(..self.window_len).collect();
+            let probability = self.detector.speech_probability(&window)?;
+            let start = self.next_window_start;
+            self.next_window_start += self.window_len as u64;
+            let closed = self
+                .segmenter
+                .as_mut()
+                .expect("la sesión sigue abierta")
+                .push_window(probability, start);
+            if let Some(closed) = closed {
+                self.handle_closed(closed)?;
+            }
+        }
+        let keep = (HISTORY_SECONDS * SAMPLE_RATE) as usize;
+        if self.history.len() > keep {
+            let excess = self.history.len() - keep;
+            self.history.drain(..excess);
+            self.history_base += excess as u64;
+        }
+        Ok(())
+    }
+
+    /// Anuncia un segmento cerrado y lo entrega al recorrido.
+    fn handle_closed(&mut self, closed: ClosedSegment) -> anyhow::Result<()> {
+        let start_sample = self.to_native(closed.own_start);
+        let end_sample = self.to_native(closed.own_end);
+        {
+            let mut shared = lock(&self.shared);
+            shared.send(ServerMessage::SegmentClosed {
+                segment_id: closed.id,
+                start_sample,
+                end_sample,
+                mode: closed.mode,
+            });
+            shared.pending.push_back(Pending {
+                segment_id: closed.id,
+                mode: closed.mode,
+                enqueued: Instant::now(),
+            });
+            shared.publish_backlog();
+        }
+        let audio = if closed.mode == OutputMode::Original {
+            Vec::new()
+        } else {
+            let from = (closed.context_start - self.history_base) as usize;
+            let to = (closed.own_end - self.history_base) as usize;
+            self.history[from..to].to_vec()
+        };
+        self.pipeline.submit(SegmentJob {
+            segment_id: closed.id,
+            mode: closed.mode,
+            forced_cut: closed.forced_cut,
+            audio,
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::events::IncidentStage;
+    use crate::pipeline::test_doubles::{engines, voice, ScriptedStt};
+    use avi_store::{SessionId, SessionMeta, SessionStore};
+
+    const WINDOW: usize = 512;
+
+    /// Detector doble: la probabilidad de cada ventana sale de un guion y, pasado
+    /// el guion, es silencio.
+    struct ScriptedVad(Vec<f32>);
+
+    struct ScriptedDetector {
+        script: Vec<f32>,
+        next: usize,
+    }
+
+    impl VadModel for ScriptedVad {
+        fn detector(&self) -> anyhow::Result<Box<dyn VoiceActivityDetector>> {
+            Ok(Box::new(ScriptedDetector {
+                script: self.0.clone(),
+                next: 0,
+            }))
+        }
+    }
+
+    impl VoiceActivityDetector for ScriptedDetector {
+        fn window_len(&self) -> usize {
+            WINDOW
+        }
+
+        fn speech_probability(&mut self, _window: &[f32]) -> anyhow::Result<f32> {
+            let p = self.script.get(self.next).copied().unwrap_or(0.0);
+            self.next += 1;
+            Ok(p)
+        }
+
+        fn reset(&mut self) {
+            self.next = 0;
+        }
+    }
+
+    /// Guion con habla en las ventanas `[from, to)` y silencio en el resto.
+    fn script(len: usize, speech: &[(usize, usize)]) -> Vec<f32> {
+        (0..len)
+            .map(|i| {
+                if speech.iter().any(|(from, to)| (*from..*to).contains(&i)) {
+                    0.9
+                } else {
+                    0.1
+                }
+            })
+            .collect()
+    }
+
+    #[derive(Default)]
+    struct Recorder {
+        messages: Mutex<Vec<ServerMessage>>,
+        blocks: Mutex<Vec<AudioOut>>,
+    }
+
+    impl SessionSink for Recorder {
+        fn message(&self, message: ServerMessage) {
+            self.messages.lock().unwrap().push(message);
+        }
+
+        fn audio(&self, block: AudioOut) {
+            self.blocks.lock().unwrap().push(block);
+        }
+    }
+
+    impl Recorder {
+        fn messages(&self) -> Vec<ServerMessage> {
+            self.messages.lock().unwrap().clone()
+        }
+
+        fn blocks(&self) -> Vec<AudioOut> {
+            self.blocks.lock().unwrap().clone()
+        }
+    }
+
+    struct Fixture {
+        dir: tempfile::TempDir,
+        id: SessionId,
+        recorder: Arc<Recorder>,
+        session: Option<LiveSession>,
+    }
+
+    fn fixture(rate: u32, mode: OutputMode, vad: Vec<f32>, stt: Arc<ScriptedStt>) -> Fixture {
+        let dir = tempfile::tempdir().unwrap();
+        let store = SessionStore::at(dir.path().to_path_buf());
+        let id = SessionId::parse("sesion-de-prueba").unwrap();
+        let writer = store
+            .create(SessionMeta {
+                id: id.clone(),
+                input_language: "es".into(),
+                voice: "default".into(),
+                status: SessionStatus::Recording,
+                sample_rate: rate,
+                video_mime: "video/webm".into(),
+                created_at: "2026-01-01T00:00:00Z".into(),
+                versions: Vec::new(),
+            })
+            .unwrap();
+        let recorder = Arc::new(Recorder::default());
+        let session = LiveSession::start(
+            SessionConfig {
+                input_language: InputLanguage::Es,
+                voice: voice(),
+                native_sample_rate: rate,
+                initial_mode: mode,
+            },
+            engines(stt),
+            Arc::new(ScriptedVad(vad)),
+            writer,
+            recorder.clone(),
+        )
+        .unwrap();
+        Fixture {
+            dir,
+            id,
+            recorder,
+            session: Some(session),
+        }
+    }
+
+    impl Fixture {
+        fn session(&mut self) -> &mut LiveSession {
+            self.session.as_mut().expect("la sesión sigue abierta")
+        }
+
+        /// Detiene la sesión; deja disponibles el almacén y el registro.
+        fn stop(&mut self) -> anyhow::Result<SessionEnd> {
+            self.session.take().expect("la sesión sigue abierta").stop()
+        }
+
+        /// Entrega `windows` ventanas de audio nativo en bloques de una ventana.
+        fn push_windows(&mut self, first_window: usize, windows: usize, rate: u32) {
+            // Frontera nativa de cada ventana: con 44,1 kHz no es un entero por
+            // ventana, así que se reparte por posición acumulada.
+            let boundary = |window: usize| (window * WINDOW * rate as usize / 16_000) as u64;
+            for i in first_window..first_window + windows {
+                let first = boundary(i);
+                let len = (boundary(i + 1) - first) as usize;
+                self.session()
+                    .push_audio(i as u32, first, &vec![100i16; len])
+                    .unwrap();
+            }
+        }
+
+        fn events_log(&self) -> Vec<Value> {
+            let path = SessionStore::at(self.dir.path().to_path_buf())
+                .session_dir(&self.id)
+                .join("events.jsonl");
+            std::fs::read_to_string(path)
+                .unwrap()
+                .lines()
+                .map(|l| serde_json::from_str(l).unwrap())
+                .collect()
+        }
+
+        fn file_len(&self, name: &str) -> u64 {
+            let path = SessionStore::at(self.dir.path().to_path_buf())
+                .session_dir(&self.id)
+                .join(name);
+            std::fs::metadata(path).unwrap().len()
+        }
+    }
+
+    fn types(messages: &[ServerMessage]) -> Vec<String> {
+        messages
+            .iter()
+            .map(|m| {
+                serde_json::to_value(m).unwrap()["type"]
+                    .as_str()
+                    .unwrap()
+                    .to_string()
+            })
+            .collect()
+    }
+
+    #[test]
+    fn dubs_two_segments_in_order_and_records_everything() {
+        let vad = script(120, &[(10, 30), (70, 90)]);
+        let stt = ScriptedStt::new(&[Ok("hola uno"), Ok("hola dos")]);
+        let mut fx = fixture(16_000, OutputMode::En, vad, stt);
+        fx.push_windows(0, 120, 16_000);
+        let end = fx.stop().unwrap();
+        assert_eq!(
+            end,
+            SessionEnd {
+                final_input_sample: 120 * 512,
+                emitted: 2,
+                omitted: 0
+            }
+        );
+
+        let messages = fx.recorder.messages();
+        let kinds = types(&messages);
+        // Los segmentos suenan en orden, uno tras otro, y el cierre de la
+        // sesión va al final.
+        let flow: Vec<&str> = kinds
+            .iter()
+            .map(String::as_str)
+            .filter(|k| matches!(*k, "output.started" | "output.ended"))
+            .collect();
+        assert_eq!(
+            flow,
+            vec![
+                "output.started",
+                "output.ended",
+                "output.started",
+                "output.ended"
+            ]
+        );
+        let tail: Vec<&str> = kinds
+            .iter()
+            .map(String::as_str)
+            .filter(|k| *k != "backlog")
+            .rev()
+            .take(2)
+            .collect();
+        assert_eq!(tail, vec!["session.ended", "session.draining"]);
+        let blocks = fx.recorder.blocks();
+        let order: Vec<(u32, u32)> = blocks.iter().map(|b| (b.segment_id, b.seq)).collect();
+        assert_eq!(order, vec![(0, 0), (0, 1), (1, 0), (1, 1)]);
+        // 4 bloques de 3 muestras de 16 bits en la salida en vivo.
+        assert_eq!(fx.file_len("live-output.pcm"), 24);
+        assert_eq!(fx.file_len("original.pcm"), 120 * 512 * 2);
+
+        let log = fx.events_log();
+        let logged: Vec<&str> = log.iter().map(|e| e["type"].as_str().unwrap()).collect();
+        assert!(logged.contains(&"segment.closed"));
+        assert_eq!(logged.last(), Some(&"session.ended"));
+        assert!(log.iter().all(|e| e.get("input_sample").is_some()));
+        assert!(log
+            .iter()
+            .any(|e| e["type"] == "output.ended" && e["live_output_bytes"] == 12));
+    }
+
+    #[test]
+    fn mode_applies_to_the_next_segment_only() {
+        let vad = script(120, &[(10, 30), (70, 90)]);
+        // Solo el segundo segmento se transcribe: el primero es original.
+        let stt = ScriptedStt::new(&[Ok("segundo")]);
+        let mut fx = fixture(16_000, OutputMode::Original, vad, stt.clone());
+        fx.push_windows(0, 15, 16_000);
+        fx.session().request_mode(OutputMode::En).unwrap();
+        fx.push_windows(15, 105, 16_000);
+        fx.stop().unwrap();
+
+        let messages = fx.recorder.messages();
+        assert!(messages.contains(&ServerMessage::ModeApplied {
+            mode: OutputMode::En,
+            from_segment_id: 1
+        }));
+        let closed: Vec<(u32, OutputMode)> = messages
+            .iter()
+            .filter_map(|m| match m {
+                ServerMessage::SegmentClosed {
+                    segment_id, mode, ..
+                } => Some((*segment_id, *mode)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(closed, vec![(0, OutputMode::Original), (1, OutputMode::En)]);
+        assert!(messages.contains(&ServerMessage::OutputEnded {
+            segment_id: 0,
+            status: OutputStatus::Complete
+        }));
+        assert!(messages.contains(&ServerMessage::OutputStarted {
+            segment_id: 0,
+            mode: OutputMode::Original
+        }));
+        assert_eq!(stt.calls_left(), 0);
+        assert!(fx.recorder.blocks().iter().all(|b| b.segment_id == 1));
+    }
+
+    #[test]
+    fn failures_do_not_block_following_segments() {
+        let vad = script(200, &[(10, 30), (70, 90), (130, 150)]);
+        let stt = ScriptedStt::new(&[Err("motor caído"), Ok("falla-despues"), Ok("sigue bien")]);
+        let mut fx = fixture(16_000, OutputMode::Es, vad, stt);
+        fx.push_windows(0, 200, 16_000);
+        let end = fx.stop().unwrap();
+        assert_eq!(end.emitted, 2);
+        assert_eq!(end.omitted, 1);
+
+        let messages = fx.recorder.messages();
+        let ended: Vec<(u32, OutputStatus)> = messages
+            .iter()
+            .filter_map(|m| match m {
+                ServerMessage::OutputEnded { segment_id, status } => Some((*segment_id, *status)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            ended,
+            vec![
+                (0, OutputStatus::Omitted),
+                (1, OutputStatus::Partial),
+                (2, OutputStatus::Complete)
+            ]
+        );
+        let incidents: Vec<(u32, IncidentStage, String)> = messages
+            .iter()
+            .filter_map(|m| match m {
+                ServerMessage::Incident {
+                    segment_id,
+                    stage,
+                    reason,
+                } => Some((*segment_id, *stage, reason.clone())),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            incidents,
+            vec![
+                (
+                    0,
+                    IncidentStage::Transcription,
+                    "transcription_failed".into()
+                ),
+                (1, IncidentStage::Synthesis, "synthesis_failed".into()),
+            ]
+        );
+    }
+
+    #[test]
+    fn stop_closes_open_segment_and_take_and_drains() {
+        // El habla no termina antes de detener.
+        let vad = script(60, &[(10, 60)]);
+        let stt = ScriptedStt::new(&[Ok("frase sin terminar")]);
+        let mut fx = fixture(16_000, OutputMode::Es, vad, stt);
+        fx.session().mark_take(TakeAction::Start).unwrap();
+        fx.push_windows(0, 60, 16_000);
+        assert!(fx.session().mark_take(TakeAction::Start).is_err());
+        let end = fx.stop().unwrap();
+        assert_eq!(end.emitted, 1);
+
+        let messages = fx.recorder.messages();
+        let kinds = types(&messages);
+        let draining = kinds.iter().position(|k| k == "session.draining").unwrap();
+        let ended_output = kinds.iter().position(|k| k == "output.ended").unwrap();
+        let ended = kinds.iter().position(|k| k == "session.ended").unwrap();
+        assert!(draining < ended_output && ended_output < ended);
+        assert!(messages.contains(&ServerMessage::SegmentClosed {
+            segment_id: 0,
+            start_sample: 10 * 512 - 3200,
+            end_sample: 60 * 512,
+            mode: OutputMode::Es
+        }));
+
+        let log = fx.events_log();
+        let takes: Vec<&str> = log
+            .iter()
+            .filter(|e| e["type"] == "take.mark")
+            .map(|e| e["action"].as_str().unwrap())
+            .collect();
+        assert_eq!(takes, vec!["start", "end"]);
+        let meta = SessionStore::at(fx.dir.path().to_path_buf())
+            .load(&fx.id)
+            .unwrap();
+        assert_eq!(meta.status, SessionStatus::Finalized);
+    }
+
+    #[test]
+    fn sequence_and_position_gaps_are_logged_as_discontinuities() {
+        let stt = ScriptedStt::new(&[]);
+        let mut fx = fixture(16_000, OutputMode::Original, Vec::new(), stt);
+        let block = vec![0i16; 512];
+        fx.session().push_audio(0, 0, &block).unwrap();
+        // Falta el bloque 1: salta la secuencia y también la posición.
+        fx.session().push_audio(2, 1_024, &block).unwrap();
+        // La secuencia es la esperada, pero la posición no.
+        fx.session().push_audio(3, 9_999, &block).unwrap();
+        fx.session().output_played(0, 4_000);
+        fx.stop().unwrap();
+
+        let log = fx.events_log();
+        let gaps: Vec<(String, u64, u64)> = log
+            .iter()
+            .filter(|e| e["type"] == "discontinuity")
+            .map(|e| {
+                (
+                    e["kind"].as_str().unwrap().to_string(),
+                    e["expected"].as_u64().unwrap(),
+                    e["got"].as_u64().unwrap(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            gaps,
+            vec![
+                ("seq".to_string(), 1, 2),
+                ("position".to_string(), 512, 1_024),
+                ("position".to_string(), 1_024, 9_999),
+            ]
+        );
+        assert!(log
+            .iter()
+            .any(|e| e["type"] == "output.played" && e["input_sample"] == 3 * 512));
+        // El audio original conserva todo lo recibido, sin huecos.
+        assert_eq!(fx.file_len("original.pcm"), 3 * 512 * 2);
+    }
+
+    /// Los intervalos de los segmentos se expresan en muestras nativas: la razón
+    /// con 16 kHz es exacta y el retardo del filtro no desplaza el reloj.
+    fn assert_clock_mapping(rate: u32) {
+        let vad = script(80, &[(10, 30)]);
+        let stt = ScriptedStt::new(&[Ok("mapa del reloj")]);
+        let mut fx = fixture(rate, OutputMode::Es, vad, stt);
+        fx.push_windows(0, 80, rate);
+        fx.stop().unwrap();
+
+        // Habla de 10 a 30 ventanas, 200 ms de margen previo y cierre en la
+        // mitad del silencio que alcanza los 400 ms (13 ventanas).
+        let own_start_16k = 10 * 512 - 3_200;
+        let own_end_16k = 30 * 512 + 13 * 512 / 2;
+        let expected = |p: u64| (p * u64::from(rate) + 8_000) / 16_000;
+        let closed = fx
+            .recorder
+            .messages()
+            .into_iter()
+            .find_map(|m| match m {
+                ServerMessage::SegmentClosed {
+                    start_sample,
+                    end_sample,
+                    ..
+                } => Some((start_sample, end_sample)),
+                _ => None,
+            })
+            .expect("hay un segmento cerrado");
+        assert_eq!(closed, (expected(own_start_16k), expected(own_end_16k)));
+        // El último bloque nativo recibido es el contador final de la sesión.
+        assert_eq!(
+            fx.events_log().last().unwrap()["final_input_sample"],
+            80 * 512 * u64::from(rate) / 16_000
+        );
+    }
+
+    #[test]
+    fn clock_maps_native_samples_at_48_khz() {
+        assert_clock_mapping(48_000);
+    }
+
+    #[test]
+    fn clock_maps_native_samples_at_44_1_khz() {
+        assert_clock_mapping(44_100);
+    }
+}
