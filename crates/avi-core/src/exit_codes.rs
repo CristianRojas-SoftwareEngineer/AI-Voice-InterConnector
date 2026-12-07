@@ -190,6 +190,8 @@ pub const REASON_CODES: &[(&str, ExitCode)] = &[
     ("speech_metadata_corrupt", ExitCode::Error),
     ("output_exists", ExitCode::InvalidInput),
     ("interrupted", ExitCode::Interrupted),
+    ("invalid_frame", ExitCode::Error),
+    ("unsupported_version", ExitCode::Error),
 ];
 
 /// Solución de cada `reason`, en el mismo orden y con el mismo conjunto que
@@ -428,6 +430,14 @@ pub const REASON_SOLUTIONS: &[(&str, Option<&str>)] = &[
         Some("Añade `--overwrite` para reemplazarlo, `--skip-existing` para saltarlo o elige otra carpeta con `--output-dir`."),
     ),
     ("interrupted", None),
+    (
+        "invalid_frame",
+        Some("Actualiza la interfaz y el programa a la misma versión y abre una sesión nueva."),
+    ),
+    (
+        "unsupported_version",
+        Some("Actualiza la interfaz y el programa a la misma versión y abre una sesión nueva."),
+    ),
 ];
 
 /// Solución de un `reason`, o `None` si no tiene una orden concreta que
@@ -548,6 +558,8 @@ mod tests {
         ("speech_metadata_corrupt", 1),
         ("output_exists", 2),
         ("interrupted", 130),
+        ("invalid_frame", 1),
+        ("unsupported_version", 1),
     ];
 
     #[test]

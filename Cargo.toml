@@ -37,6 +37,7 @@ avi-daemon = { path = "crates/avi-daemon" }
 avi-process = { path = "crates/avi-process" }
 avi-stt = { path = "crates/avi-stt" }
 avi-translation = { path = "crates/avi-translation" }
+avi-session = { path = "crates/avi-session" }
 # Motor del ciclo de vida del usuario: `self install`, `self uninstall`,
 # `cleanup` y la sección de ciclo de vida de `doctor`. **Sin el feature `faults`**,
 # que solo se activa en los builds de prueba de más abajo, de modo que el binario

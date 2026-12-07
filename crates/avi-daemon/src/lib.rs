@@ -4621,20 +4621,29 @@ mod tests {
     }
 
     /// Ningún mensaje del daemon lleva el prefijo que el cliente ya añade al
-    /// imprimirlo: se revisa cada literal `"message"` del código fuente.
+    /// imprimirlo: se revisa cada literal `"message"` del código fuente del daemon
+    /// y del crate de sesión.
     #[test]
     fn no_message_literal_starts_with_error_prefix() {
         let prefix = format!("{}:", "Error");
-        for line in include_str!("lib.rs").lines() {
-            let Some((_, rest)) = line.split_once("\"message\":") else {
-                continue;
-            };
-            let rest = rest.trim_start();
-            let rest = rest.strip_prefix("format!(").unwrap_or(rest);
-            assert!(
-                !rest.starts_with(&format!("\"{prefix}")),
-                "mensaje con prefijo duplicado: {line}"
-            );
+        for source in [
+            include_str!("lib.rs"),
+            include_str!("../../avi-session/src/lib.rs"),
+            include_str!("../../avi-session/src/segmenter.rs"),
+            include_str!("../../avi-session/src/merge.rs"),
+            include_str!("../../avi-session/src/events.rs"),
+        ] {
+            for line in source.lines() {
+                let Some((_, rest)) = line.split_once("\"message\":") else {
+                    continue;
+                };
+                let rest = rest.trim_start();
+                let rest = rest.strip_prefix("format!(").unwrap_or(rest);
+                assert!(
+                    !rest.starts_with(&format!("\"{prefix}")),
+                    "mensaje con prefijo duplicado: {line}"
+                );
+            }
         }
     }
 
@@ -4643,34 +4652,42 @@ mod tests {
     /// clave `"reason"` y su espejo `"error"` de los envelopes, el campo `reason:` de
     /// los errores tipados y la línea `error=<reason>` del fichero ready. Un `reason`
     /// con código 1 también debe estar declarado: la tabla no se infiere por defecto.
+    /// También se escanea el código de producción del crate de sesión.
     #[test]
     fn every_daemon_reason_is_in_exit_code_table() {
-        let source = include_str!("lib.rs");
-        let production = source
-            .split("#[cfg(test)]")
-            .next()
-            .expect("el código de producción precede al módulo de pruebas");
         let mut found = 0;
-        for key in ["\"reason\": \"", "\"error\": \"", "reason: \"", "error="] {
-            for (i, _) in production.match_indices(key) {
-                let rest = &production[i + key.len()..];
-                let reason: String = rest
-                    .chars()
-                    .take_while(|c| c.is_ascii_lowercase() || *c == '_')
-                    .collect();
-                if reason.is_empty() {
-                    continue;
+        for source in [
+            include_str!("lib.rs"),
+            include_str!("../../avi-session/src/lib.rs"),
+            include_str!("../../avi-session/src/segmenter.rs"),
+            include_str!("../../avi-session/src/merge.rs"),
+            include_str!("../../avi-session/src/events.rs"),
+        ] {
+            let production = source
+                .split("#[cfg(test)]")
+                .next()
+                .expect("el código de producción precede al módulo de pruebas");
+            for key in ["\"reason\": \"", "\"error\": \"", "reason: \"", "error="] {
+                for (i, _) in production.match_indices(key) {
+                    let rest = &production[i + key.len()..];
+                    let reason: String = rest
+                        .chars()
+                        .take_while(|c| c.is_ascii_lowercase() || *c == '_')
+                        .collect();
+                    if reason.is_empty() {
+                        continue;
+                    }
+                    // Los literales entre comillas deben cerrar justo tras el nombre; en
+                    // `error=` el nombre lo cierra cualquier carácter que no sea del reason.
+                    if key.ends_with('"') && !rest[reason.len()..].starts_with('"') {
+                        continue;
+                    }
+                    found += 1;
+                    assert!(
+                        avi_core::exit_codes::ExitCode::is_declared_reason(&reason),
+                        "el reason {reason} que emite el daemon no está en la tabla"
+                    );
                 }
-                // Los literales entre comillas deben cerrar justo tras el nombre; en
-                // `error=` el nombre lo cierra cualquier carácter que no sea del reason.
-                if key.ends_with('"') && !rest[reason.len()..].starts_with('"') {
-                    continue;
-                }
-                found += 1;
-                assert!(
-                    avi_core::exit_codes::ExitCode::is_declared_reason(&reason),
-                    "el reason {reason} que emite el daemon no está en la tabla"
-                );
             }
         }
         assert!(

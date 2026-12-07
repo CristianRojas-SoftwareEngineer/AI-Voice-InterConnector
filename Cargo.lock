@@ -41,6 +41,7 @@ dependencies = [
  "avi-daemon",
  "avi-lifecycle",
  "avi-process",
+ "avi-session",
  "avi-shared",
  "avi-store",
  "avi-stt",
@@ -298,6 +299,20 @@ dependencies = [
  "socket2",
  "tempfile",
  "windows-sys 0.52.0",
+]
+
+[[package]]
+name = "avi-session"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "avi-audio",
+ "avi-core",
+ "avi-shared",
+ "avi-store",
+ "serde",
+ "serde_json",
+ "thiserror 1.0.69",
 ]
 
 [[package]]

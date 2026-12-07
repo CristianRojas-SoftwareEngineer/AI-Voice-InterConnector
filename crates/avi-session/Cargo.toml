@@ -1,0 +1,22 @@
+# This Source Code Form is subject to the terms of the Mozilla Public License, v. 2.0.
+# If a copy of the MPL was not distributed with this file, You can obtain one at https://mozilla.org/MPL/2.0/.
+#
+# Copyright (c) 2026 Cristián Rojas Arredondo.
+# SPDX-License-Identifier: MPL-2.0
+
+[package]
+name = "avi-session"
+version = "0.1.0"
+edition = "2021"
+license = "MPL-2.0"
+publish = false
+
+[dependencies]
+anyhow = "1.0"
+avi-core = { path = "../avi-core" }
+avi-audio = { path = "../avi-audio" }
+avi-store = { path = "../avi-store" }
+avi-shared = { path = "../avi-shared" }
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+thiserror = "1.0"
