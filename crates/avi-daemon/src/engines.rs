@@ -104,7 +104,27 @@ impl SpeechSynthesizer for DaemonSynthesizer {
         sink: &mut dyn FnMut(&[i16]) -> anyhow::Result<()>,
         on_step: &mut dyn FnMut(SynthesisStep),
     ) -> anyhow::Result<()> {
-        SpeechSynthesizer::synthesize_streaming(&self.0.tts_engine, request, cancel, sink, on_step)
+        // El motor necesita la referencia de la voz, que la sesión solo conoce
+        // por su nombre: se resuelve aquí, igual que hace `/dub`.
+        let mut request = request.clone();
+        if request.voice.reference.is_none() {
+            let name = VoiceName::parse(&request.voice.name).map_err(|e| {
+                CliError::new(
+                    ExitCode::from_reason("invalid_voice_name"),
+                    "invalid_voice_name",
+                    e.to_string(),
+                )
+            })?;
+            let reference = self.0.voice_store.resolve(&name).map_err(|e| {
+                CliError::new(
+                    ExitCode::from_reason("io_error"),
+                    "io_error",
+                    format!("Error resolviendo la voz '{name}': {e}"),
+                )
+            })?;
+            request.voice.reference = reference.map(|r| (r.path, r.fingerprint));
+        }
+        SpeechSynthesizer::synthesize_streaming(&self.0.tts_engine, &request, cancel, sink, on_step)
             .map_err(crate::typed_synthesis_error)
     }
 
