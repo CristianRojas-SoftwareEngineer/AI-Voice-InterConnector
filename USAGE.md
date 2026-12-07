@@ -1779,6 +1779,7 @@ Estas variables ajustan el comportamiento de la CLI. Todas son opcionales.
 | `AVI_PUSH_TO_TALK_MAX_SECS` | Techo de seguridad de la grabación push-to-talk, en segundos (default 300). Al alcanzarlo, la grabación se detiene y se devuelve lo grabado con exit 0. |
 | `AVI_DAEMON_PORT` | Puerto en el que escucha el daemon. `0` elige un puerto efímero. |
 | `AVI_DATA_DIR` | Directorio de datos de la instancia, para aislar varios equipos en la misma máquina. Una variable de ruta, dirección o URL con bytes no UTF-8 sale con `usage_error` (2) y su nombre; no se ignora en silencio. |
+| `AVI_VIDEOS_DIR` | Carpeta donde la interfaz gráfica guarda los videos exportados. Por defecto es `AI Voice-InterConnector` dentro de la carpeta Videos del usuario. |
 | `AVI_INSTALL_DIR` | Directorio de programa: dónde se instala el ejecutable con sus recursos. La instalación registra el valor efectivo en el recibo, así que la actualización y la desinstalación operan sobre la misma ubicación aunque la variable ya no esté definida. |
 | `AVI_BIN_DIR` | Directorio del enlace que pone el comando en el PATH (solo Unix). Se registra en el recibo igual que `AVI_INSTALL_DIR`. |
 | `AVI_CACHE_DIR` | Contenedor de caché: los modelos van a `$AVI_CACHE_DIR/models` y los temporales a `$AVI_CACHE_DIR/tmp`. |
