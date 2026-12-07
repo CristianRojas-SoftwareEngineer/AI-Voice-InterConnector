@@ -707,12 +707,14 @@ fn pending_pin_detected_and_obsolete_pruned() {
         .iter()
         .find(|pin| pin.name == names[0])
         .expect("el primer seleccionado tiene pin");
+    let (pin_repo, pin_revision) = avi_store::ModelStore::revision_of(pin.name)
+        .expect("el primer seleccionado es de HuggingFace");
     let snapshots = sandbox
         .models_dir
-        .join(repo::repo_dir(pin.repo))
+        .join(repo::repo_dir(pin_repo))
         .join("snapshots");
     support::write(
-        &snapshots.join(pin.revision).join("weights.bin"),
+        &snapshots.join(pin_revision).join("weights.bin"),
         "pin vigente",
     );
     support::write(
@@ -726,7 +728,7 @@ fn pending_pin_detected_and_obsolete_pruned() {
         "la poda elimina solo la revisión obsoleta"
     );
     assert!(
-        snapshots.join(pin.revision).is_dir(),
+        snapshots.join(pin_revision).is_dir(),
         "y conserva la del pin vigente"
     );
     assert!(outcome.is_clean(), "y no informa fallos: {outcome:?}");
@@ -737,10 +739,10 @@ fn pending_pin_detected_and_obsolete_pruned() {
     shared.seed_env();
     let snapshots = shared
         .models_dir
-        .join(repo::repo_dir(pin.repo))
+        .join(repo::repo_dir(pin_repo))
         .join("snapshots");
     support::write(
-        &snapshots.join(pin.revision).join("weights.bin"),
+        &snapshots.join(pin_revision).join("weights.bin"),
         "pin vigente",
     );
     support::write(
@@ -752,7 +754,7 @@ fn pending_pin_detected_and_obsolete_pruned() {
         &shared
             .models_dir
             .join(".locks")
-            .join(repo::repo_dir(pin.repo))
+            .join(repo::repo_dir(pin_repo))
             .join("lock"),
         "",
     );

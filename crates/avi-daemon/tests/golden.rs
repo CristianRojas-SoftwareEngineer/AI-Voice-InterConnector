@@ -27,7 +27,7 @@
 //!
 //! Las pruebas de contrato usan `DaemonState::for_contract_tests`: arma el
 //! estado común sin cargar inferencia STT ni CT2. El constructor de producción
-//! `DaemonState::with_stores` exige los cinco modelos y carga los motores; solo
+//! `DaemonState::with_stores` exige los modelos obligatorios y carga los motores; solo
 //! las pruebas de recursos llaman a `resource_state`, que comprueba Parakeet
 //! antes de construir el estado de producción y declara los recursos. El evento
 //! `started` de `/dub` precede a la transcripción, por lo que su contrato puede

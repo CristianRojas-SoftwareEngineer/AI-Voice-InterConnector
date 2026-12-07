@@ -1590,11 +1590,11 @@ mod tests {
             (ModelsState::AlreadyProvisioned, "ya estaban provisionados"),
             (
                 ModelsState::Provisioned {
-                    count: 5,
-                    bytes: 5_850_187_279,
+                    count: 6,
+                    bytes: 5_852_391_382,
                     elapsed: std::time::Duration::from_secs(119),
                 },
-                "se descargaron 5 modelos, 5,9 GB en 1 min 59 s",
+                "se descargaron 6 modelos, 5,9 GB en 1 min 59 s",
             ),
             (
                 ModelsState::Provisioned {

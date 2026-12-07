@@ -2,8 +2,11 @@
   "models": [
     {
       "name": "opus-mt-es-en",
-      "repo": "CristianRojaas/opus-mt-es-en-ct2-int8",
-      "revision": "6eabf2f7d9f92dd52e38fe95c9da29f219613c19",
+      "source": {
+        "type": "huggingface",
+        "repo": "CristianRojaas/opus-mt-es-en-ct2-int8",
+        "revision": "6eabf2f7d9f92dd52e38fe95c9da29f219613c19"
+      },
       "approx_bytes": 82536565,
       "files": [
         "config.json",
@@ -15,8 +18,11 @@
     },
     {
       "name": "opus-mt-en-es",
-      "repo": "CristianRojaas/opus-mt-en-es-ct2-int8",
-      "revision": "452971fec59e5a4093f8630e55022909dc5beceb",
+      "source": {
+        "type": "huggingface",
+        "repo": "CristianRojaas/opus-mt-en-es-ct2-int8",
+        "revision": "452971fec59e5a4093f8630e55022909dc5beceb"
+      },
       "approx_bytes": 82536565,
       "files": [
         "config.json",
@@ -28,8 +34,11 @@
     },
     {
       "name": "parakeet-tdt-v3",
-      "repo": "istupakov/parakeet-tdt-0.6b-v3-onnx",
-      "revision": "8f23f0c03c8761650bdb5b40aaf3e40d2c15f1ce",
+      "source": {
+        "type": "huggingface",
+        "repo": "istupakov/parakeet-tdt-0.6b-v3-onnx",
+        "revision": "8f23f0c03c8761650bdb5b40aaf3e40d2c15f1ce"
+      },
       "approx_bytes": 670619706,
       "files": [
         "encoder-model.int8.onnx",
@@ -40,8 +49,11 @@
     },
     {
       "name": "dpdfnet8",
-      "repo": "Ceva-IP/DPDFNet",
-      "revision": "dd6818d00f50c836fed43a6243ebe49116de5964",
+      "source": {
+        "type": "huggingface",
+        "repo": "Ceva-IP/DPDFNet",
+        "revision": "dd6818d00f50c836fed43a6243ebe49116de5964"
+      },
       "approx_bytes": 14857107,
       "files": [
         "onnx/dpdfnet8_48khz_hr.onnx"
@@ -49,8 +61,11 @@
     },
     {
       "name": "qwen3-tts-0.6b-base",
-      "repo": "Qwen/Qwen3-TTS-12Hz-0.6B-Base",
-      "revision": "5d83992436eae1d760afd27aff78a71d676296fc",
+      "source": {
+        "type": "huggingface",
+        "repo": "Qwen/Qwen3-TTS-12Hz-0.6B-Base",
+        "revision": "5d83992436eae1d760afd27aff78a71d676296fc"
+      },
       "approx_bytes": 2516106051,
       "files": [
         "config.json",
@@ -64,6 +79,18 @@
         "speech_tokenizer/preprocessor_config.json",
         "tokenizer_config.json",
         "vocab.json"
+      ]
+    },
+    {
+      "name": "silero-vad-v6.3",
+      "source": {
+        "type": "url",
+        "url": "https://raw.githubusercontent.com/snakers4/silero-vad/63d4a2a7bfce8cd9bb39ed8fa0afcb5236d73e01/src/silero_vad/data/silero_vad.onnx",
+        "sha256": "f6f4407b41e05e277e7f5cfd9b9ae957b1dfe763c6076a934734c0b448e09b31"
+      },
+      "approx_bytes": 2204103,
+      "files": [
+        "silero_vad.onnx"
       ]
     }
   ]

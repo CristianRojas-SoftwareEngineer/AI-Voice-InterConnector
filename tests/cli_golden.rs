@@ -1529,8 +1529,8 @@ fn version_matches_fixture() {
 }
 
 /// `tests/golden/model_pins.json` es la copia de los modelos fijados que lee el
-/// E2E de Windows: nombre, repo, revisión, bytes aproximados y ficheros
-/// obligatorios de cada pin, en el orden de `MODEL_REVISIONS`. El CLI no expone
+/// E2E de Windows: nombre, origen (repo y revisión de HuggingFace, o URL y
+/// SHA-256), bytes aproximados y ficheros obligatorios de cada pin, en el orden de `MODEL_REVISIONS`. El CLI no expone
 /// esa tabla, así que este test es lo que impide que la copia se desfase del
 /// código cuando cambia un modelo.
 #[test]
@@ -1538,10 +1538,21 @@ fn model_pins_match_fixture() {
     let models: Vec<Value> = avi_shared::paths::MODEL_REVISIONS
         .iter()
         .map(|pin| {
+            let source = match pin.source {
+                avi_shared::paths::ModelSource::HuggingFace { repo, revision } => {
+                    serde_json::json!({
+                        "type": "huggingface",
+                        "repo": repo,
+                        "revision": revision,
+                    })
+                }
+                avi_shared::paths::ModelSource::Url { url, sha256 } => {
+                    serde_json::json!({ "type": "url", "url": url, "sha256": sha256 })
+                }
+            };
             serde_json::json!({
                 "name": pin.name,
-                "repo": pin.repo,
-                "revision": pin.revision,
+                "source": source,
                 "approx_bytes": pin.approx_bytes,
                 "files": pin.files,
             })
@@ -3619,8 +3630,11 @@ fn doctor_reports_corrupt_models_and_hints_force_update() {
         .path()
         .join("cache")
         .join(avi_shared::paths::MODELS_SUBDIR);
+    // Solo los modelos de HuggingFace: el contenido sembrado nunca tiene la
+    // SHA-256 de un pin de origen URL, que saldría siempre corrupto.
     let names: Vec<&str> = avi_shared::paths::MODEL_REVISIONS
         .iter()
+        .filter(|pin| avi_store::ModelStore::revision_of(pin.name).is_some())
         .map(|pin| pin.name)
         .collect();
     seed_pinned_models(&models_root, &names);
@@ -3628,18 +3642,18 @@ fn doctor_reports_corrupt_models_and_hints_force_update() {
     let (_, value) = run_json_env(&["--json", "doctor"], &envs);
     let failed = value["failed"].as_array().cloned().unwrap_or_default();
     assert!(
-        !failed
-            .iter()
-            .any(|f| f == "models_intact" || f == "models_provisioned"),
-        "con los modelos íntegros no fallan sus comprobaciones: {failed:?}"
+        !failed.iter().any(|f| f == "models_intact"),
+        "con los modelos íntegros no falla su comprobación: {failed:?}"
     );
     assert_eq!(value["models"]["corrupt"], serde_json::json!([]));
 
     let pin = &avi_shared::paths::MODEL_REVISIONS[0];
+    let (repo, revision) =
+        avi_store::ModelStore::revision_of(pin.name).expect("el primer pin es de HuggingFace");
     let file = models_root
-        .join(format!("models--{}", pin.repo.replace('/', "--")))
+        .join(format!("models--{}", repo.replace('/', "--")))
         .join("snapshots")
-        .join(pin.revision)
+        .join(revision)
         .join(pin.files[0]);
     std::fs::write(&file, b"alterado").expect("alterar el fichero del modelo");
 

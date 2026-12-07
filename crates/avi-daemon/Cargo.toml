@@ -51,3 +51,6 @@ native-denoise = ["denoise"]
 # sin abrir un socket TCP real (tower::ServiceExt::oneshot).
 tower = { version = "0.5", features = ["util"] }
 http-body-util = "0.1"
+# Sembrador de modelos con la estructura real del almacén, para la prueba del
+# arranque con un modelo opcional ausente.
+avi-store = { path = "../avi-store", features = ["test-support"] }

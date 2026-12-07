@@ -136,6 +136,17 @@ impl std::fmt::Display for MissingModel {
 
 impl std::error::Error for MissingModel {}
 
+/// Primer modelo fijado y no provisionado que el arranque exige. Los pines
+/// `startup_optional` no cuentan: sus operaciones fallan si faltan y el resto
+/// del servicio sigue disponible.
+fn first_missing_required_model(model_store: &ModelStore) -> Option<&'static str> {
+    avi_shared::paths::MODEL_REVISIONS
+        .iter()
+        .filter(|pin| !pin.startup_optional)
+        .find(|pin| !model_store.is_provisioned(pin.name))
+        .map(|pin| pin.name)
+}
+
 #[cfg(any(feature = "native-stt", feature = "native-translation"))]
 struct InferenceEngines {
     #[cfg(feature = "native-stt")]
@@ -169,13 +180,8 @@ impl DaemonState {
     /// ejecutar `setup`, salvo los pines `startup_optional`: sus operaciones
     /// fallan si faltan y el resto del servicio sigue disponible.
     fn load_engines(model_store: &ModelStore) -> anyhow::Result<DaemonEngines> {
-        for pin in avi_shared::paths::MODEL_REVISIONS {
-            if pin.startup_optional {
-                continue;
-            }
-            if !model_store.is_provisioned(pin.name) {
-                return Err(MissingModel(pin.name).into());
-            }
+        if let Some(name) = first_missing_required_model(model_store) {
+            return Err(MissingModel(name).into());
         }
         #[cfg(feature = "native-stt")]
         let stt_engine = {
@@ -3334,12 +3340,38 @@ pub async fn run_supervised(
 ///
 /// Las pruebas de contrato usan un estado sin motores y validan entradas antes
 /// de inferencia; las pruebas de recursos usan un constructor que comprueba
-/// Parakeet antes de cargar el estado de producción, que exige los cinco modelos.
+/// Parakeet antes de cargar el estado de producción, que exige los modelos obligatorios.
 /// Las pruebas con recursos externos declaran `#[ignore = "requiere …"]`.
 /// Activar un feature no convierte una prueba de contrato en prueba de recursos.
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Con todos los modelos obligatorios provisionados y Silero VAD, opcional al
+    /// arrancar, ausente, el arranque no echa nada en falta; si falta uno
+    /// obligatorio, lo nombra.
+    #[test]
+    fn startup_does_not_require_the_optional_silero_model() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = ModelStore::at(dir.path().to_path_buf());
+        for pin in avi_shared::paths::MODEL_REVISIONS
+            .iter()
+            .filter(|pin| !pin.startup_optional)
+        {
+            for file in pin.files {
+                avi_store::test_support::seed_model_file(dir.path(), pin.name, file, b"pesos");
+            }
+        }
+        assert!(!store.is_provisioned(avi_shared::paths::SILERO_VAD_MODEL));
+        assert_eq!(first_missing_required_model(&store), None);
+
+        let empty = tempfile::tempdir().unwrap();
+        let empty_store = ModelStore::at(empty.path().to_path_buf());
+        assert_eq!(
+            first_missing_required_model(&empty_store),
+            Some(avi_shared::paths::MODEL_REVISIONS[0].name)
+        );
+    }
 
     /// `Warming` → `Warm`: la etiqueta cambia y no hay causa de error.
     #[test]

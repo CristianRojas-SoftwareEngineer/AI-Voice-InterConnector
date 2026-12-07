@@ -2411,12 +2411,13 @@ mod tests {
         assert_eq!(ticks.load(Ordering::Relaxed), 1);
     }
 
-    const FIVE: [&str; 5] = [
+    const SIX: [&str; 6] = [
         "opus-mt-es-en",
         "opus-mt-en-es",
         "parakeet-tdt-v3",
         "dpdfnet8",
         "qwen3-tts-0.6b-base",
+        "silero-vad-v6.3",
     ];
 
     /// Muestra con 4,9 s transcurridos.
@@ -2429,8 +2430,8 @@ mod tests {
         }
     }
 
-    fn five_models() -> Vec<DownloadModel<'static>> {
-        FIVE.iter()
+    fn six_models() -> Vec<DownloadModel<'static>> {
+        SIX.iter()
             .map(|name| DownloadModel {
                 name,
                 expected_bytes: None,
@@ -2438,50 +2439,47 @@ mod tests {
             .collect()
     }
 
-    /// Indicador con terminal de 100 columnas, donde la tabla de cinco modelos
-    /// (98 columnas) cabe.
+    /// Indicador con terminal de 100 columnas, donde la tabla de seis modelos
+    /// cabe.
     fn table_progress() -> PhaseProgress {
         let mut progress = PhaseProgress::for_test(None, true);
         progress.width = Some(100);
         progress
     }
 
-    /// Declara cinco etapas de descarga numeradas, una por modelo.
-    fn declare_five() {
+    /// Declara seis etapas de descarga numeradas, una por modelo.
+    fn declare_six() {
         report::declare(Pipeline::new(vec![PhaseSpec {
             id: "models",
             title: "Modelos",
-            stages: vec![&stage::DOWNLOADING; 5],
+            stages: vec![&stage::DOWNLOADING; 6],
         }]));
-        let names = FIVE.map(String::from);
+        let names = SIX.map(String::from);
         report::declare_items(&stage::DOWNLOADING, &names);
     }
 
-    /// Con un recorrido que antepone la parada del daemon a las cinco descargas,
+    /// Con un recorrido que antepone la parada del daemon a las seis descargas,
     /// las filas de la tabla llevan el mismo `n/N` que sus líneas de etapa: de
-    /// `2/6` a `6/6`.
+    /// `2/7` a `7/7`.
     #[test]
     fn rows_follow_the_numbering_of_the_declared_journey() {
         let _g = report::test_guard();
         let mut stages = vec![&stage::STOPPING];
-        stages.extend(std::iter::repeat_n(&stage::DOWNLOADING, 5));
+        stages.extend(std::iter::repeat_n(&stage::DOWNLOADING, 6));
         report::declare(Pipeline::new(vec![PhaseSpec {
             id: "models",
             title: "Modelos",
             stages,
         }]));
-        report::declare_items(&stage::DOWNLOADING, &FIVE.map(String::from));
+        report::declare_items(&stage::DOWNLOADING, &SIX.map(String::from));
         let progress = table_progress();
-        progress.download_block(&five_models());
-        progress.download_sample(FIVE[0], DownloadSample::default());
-        progress.phase_item(&stage::DOWNLOADING, FIVE[0], "descargando");
+        progress.download_block(&six_models());
+        progress.download_sample(SIX[0], DownloadSample::default());
+        progress.phase_item(&stage::DOWNLOADING, SIX[0], "descargando");
         let text = progress.captured();
         let lines: Vec<&str> = text.split("\r\n").collect();
-        assert!(lines[3].starts_with("│ 2/6 │ opus-mt-es-en"), "{lines:?}");
-        assert!(
-            lines[7].starts_with("│ 6/6 │ qwen3-tts-0.6b-base"),
-            "{lines:?}"
-        );
+        assert!(lines[3].starts_with("│ 2/7 │ opus-mt-es-en"), "{lines:?}");
+        assert!(lines[8].starts_with("│ 7/7 │ silero-vad-v6.3"), "{lines:?}");
     }
 
     /// Fotograma que corresponde al estado actual de la tabla, con sus líneas
@@ -2508,14 +2506,14 @@ mod tests {
     fn the_first_frame_ends_above_the_cursor() {
         let _g = report::test_guard();
         let progress = table_progress();
-        progress.download_block(&five_models());
-        progress.download_sample(FIVE[0], DownloadSample::default());
-        progress.phase_item(&stage::DOWNLOADING, FIVE[0], "descargando");
+        progress.download_block(&six_models());
+        progress.download_sample(SIX[0], DownloadSample::default());
+        progress.phase_item(&stage::DOWNLOADING, SIX[0], "descargando");
         let text = progress.captured();
-        assert_eq!(text, format!("\n{}\x1b[8A\r", expected_frame(&progress)));
-        assert_eq!(text.matches('\n').count(), 9);
+        assert_eq!(text, format!("\n{}\x1b[9A\r", expected_frame(&progress)));
+        assert_eq!(text.matches('\n').count(), 10);
         let text = text.trim_start_matches('\n').to_string();
-        assert_eq!(surface(), OpenSurface::Block { rows: 9 });
+        assert_eq!(surface(), OpenSurface::Block { rows: 10 });
         let lines: Vec<&str> = text.split("\r\n").collect();
         assert!(
             lines[3].contains("…") && lines[3].contains("0,0 s"),
@@ -2529,10 +2527,10 @@ mod tests {
     fn a_tick_erases_from_the_top_and_redraws() {
         let _g = report::test_guard();
         let progress = table_progress();
-        progress.download_block(&five_models());
-        progress.phase_item(&stage::DOWNLOADING, FIVE[0], "descargando");
+        progress.download_block(&six_models());
+        progress.phase_item(&stage::DOWNLOADING, SIX[0], "descargando");
         let before = progress.captured().len();
-        progress.download_sample(FIVE[0], sample(1_000_000, 10_000_000, 2_000_000));
+        progress.download_sample(SIX[0], sample(1_000_000, 10_000_000, 2_000_000));
         progress.tick();
         let text = progress.captured();
         let added = &text[before..];
@@ -2540,12 +2538,12 @@ mod tests {
         assert_eq!(
             added,
             format!(
-                "{}{}\x1b[8A\r",
+                "{}{}\x1b[9A\r",
                 line::ERASE_FROM_TOP,
                 expected_frame(&progress)
             )
         );
-        assert_eq!(surface(), OpenSurface::Block { rows: 9 });
+        assert_eq!(surface(), OpenSurface::Block { rows: 10 });
     }
 
     /// Sin contenido nuevo, el repintado no escribe nada.
@@ -2553,13 +2551,13 @@ mod tests {
     fn a_clean_tick_writes_nothing() {
         let _g = report::test_guard();
         let progress = table_progress();
-        progress.download_block(&five_models());
-        progress.phase_item(&stage::DOWNLOADING, FIVE[0], "descargando");
-        progress.download_sample(FIVE[0], sample(1_000_000, 10_000_000, 2_000_000));
+        progress.download_block(&six_models());
+        progress.phase_item(&stage::DOWNLOADING, SIX[0], "descargando");
+        progress.download_sample(SIX[0], sample(1_000_000, 10_000_000, 2_000_000));
         progress.tick();
         let before = progress.captured();
         progress.tick();
-        progress.download_sample(FIVE[0], sample(1_000_000, 10_000_000, 2_000_000));
+        progress.download_sample(SIX[0], sample(1_000_000, 10_000_000, 2_000_000));
         progress.tick();
         assert_eq!(progress.captured(), before);
     }
@@ -2570,12 +2568,12 @@ mod tests {
     fn closing_a_row_keeps_the_block() {
         let _g = report::test_guard();
         let progress = table_progress();
-        progress.download_block(&five_models());
-        progress.phase_item(&stage::DOWNLOADING, FIVE[0], "descargando");
-        progress.download_settled(FIVE[0], sample(82_500_000, 82_500_000, 16_900_000));
+        progress.download_block(&six_models());
+        progress.phase_item(&stage::DOWNLOADING, SIX[0], "descargando");
+        progress.download_settled(SIX[0], sample(82_500_000, 82_500_000, 16_900_000));
         progress.end_stage();
-        progress.download_sample(FIVE[1], sample(0, 0, 0));
-        progress.phase_item(&stage::DOWNLOADING, FIVE[1], "descargando");
+        progress.download_sample(SIX[1], sample(0, 0, 0));
+        progress.phase_item(&stage::DOWNLOADING, SIX[1], "descargando");
         let text = progress.captured();
         assert!(!text.contains(CLEAR_LINE), "{text:?}");
         assert!(!text.contains("✓ opus-mt-es-en"), "{text:?}");
@@ -2586,7 +2584,7 @@ mod tests {
             "{lines:?}"
         );
         assert!(lines[4].contains('…'), "{lines:?}");
-        assert_eq!(surface(), OpenSurface::Block { rows: 9 });
+        assert_eq!(surface(), OpenSurface::Block { rows: 10 });
     }
 
     /// Una fila intermedia cerrada con `end_stage`, sin haber sido asentada,
@@ -2595,9 +2593,9 @@ mod tests {
     fn ending_an_unsettled_row_repaints_it_as_done() {
         let _g = report::test_guard();
         let progress = table_progress();
-        progress.download_block(&five_models());
-        progress.download_sample(FIVE[0], sample(5_000_000, 5_000_000, 1_000_000));
-        progress.phase_item(&stage::DOWNLOADING, FIVE[0], "descargando");
+        progress.download_block(&six_models());
+        progress.download_sample(SIX[0], sample(5_000_000, 5_000_000, 1_000_000));
+        progress.phase_item(&stage::DOWNLOADING, SIX[0], "descargando");
         progress.end_stage();
         let text = progress.captured();
         let lines: Vec<&str> = last_frame(&text).split("\r\n").collect();
@@ -2606,7 +2604,7 @@ mod tests {
             "{lines:?}"
         );
         assert!(!text.contains(CLEAR_LINE), "{text:?}");
-        assert_eq!(surface(), OpenSurface::Block { rows: 9 });
+        assert_eq!(surface(), OpenSurface::Block { rows: 10 });
     }
 
     /// Asentar la última fila congela la tabla y deja el cursor debajo.
@@ -2614,9 +2612,9 @@ mod tests {
     fn the_last_row_freezes() {
         let _g = report::test_guard();
         let progress = table_progress();
-        progress.download_block(&five_models());
-        progress.phase_item(&stage::DOWNLOADING, FIVE[4], "descargando");
-        progress.download_settled(FIVE[4], sample(82_500_000, 82_500_000, 16_900_000));
+        progress.download_block(&six_models());
+        progress.phase_item(&stage::DOWNLOADING, SIX[5], "descargando");
+        progress.download_settled(SIX[5], sample(82_500_000, 82_500_000, 16_900_000));
         let text = progress.captured();
         assert!(text.ends_with('\n'), "{text:?}");
         assert_eq!(surface(), OpenSurface::None);
@@ -2624,7 +2622,7 @@ mod tests {
         assert_eq!(last, format!("{}\n", expected_frame(&progress)));
         let lines: Vec<&str> = last.split("\r\n").collect();
         assert!(
-            lines[7].contains('✓') && lines[7].contains("100 %"),
+            lines[8].contains('✓') && lines[8].contains("100 %"),
             "{lines:?}"
         );
         progress.tick();
@@ -2637,9 +2635,9 @@ mod tests {
     fn a_failed_row_freezes_with_the_cross() {
         let _g = report::test_guard();
         let progress = table_progress();
-        progress.download_block(&five_models());
-        progress.download_sample(FIVE[1], sample(1_000_000, 10_000_000, 2_000_000));
-        progress.phase_item(&stage::DOWNLOADING, FIVE[1], "descargando");
+        progress.download_block(&six_models());
+        progress.download_sample(SIX[1], sample(1_000_000, 10_000_000, 2_000_000));
+        progress.phase_item(&stage::DOWNLOADING, SIX[1], "descargando");
         progress.fail_current();
         let text = progress.captured();
         assert!(text.ends_with('\n'), "{text:?}");
@@ -2656,12 +2654,12 @@ mod tests {
     fn a_warning_takes_the_block_and_tick_redraws_it() {
         let _g = report::test_guard();
         let progress = table_progress();
-        progress.download_block(&five_models());
-        progress.phase_item(&stage::DOWNLOADING, FIVE[0], "descargando");
+        progress.download_block(&six_models());
+        progress.phase_item(&stage::DOWNLOADING, SIX[0], "descargando");
         line::warn("prueba de aviso");
         assert_eq!(surface(), OpenSurface::None);
         progress.tick();
-        assert_eq!(surface(), OpenSurface::Block { rows: 9 });
+        assert_eq!(surface(), OpenSurface::Block { rows: 10 });
         let text = progress.captured();
         let first = text.find('╭').expect("primer fotograma");
         let erase = text.find(line::ERASE_FROM_TOP).expect("borrado del aviso");
@@ -2669,7 +2667,7 @@ mod tests {
             .split_once("prueba de aviso.\n")
             .expect("el aviso se escribe");
         assert!(first < erase, "{text:?}");
-        assert_eq!(tail, format!("{}\x1b[8A\r", expected_frame(&progress)));
+        assert_eq!(tail, format!("{}\x1b[9A\r", expected_frame(&progress)));
     }
 
     /// `finish` cede la tabla viva antes de escribir la línea en blanco que
@@ -2677,12 +2675,12 @@ mod tests {
     #[test]
     fn finish_takes_the_block_before_the_closing() {
         let _g = report::test_guard();
-        declare_five();
+        declare_six();
         let progress = table_progress();
-        progress.download_block(&five_models());
-        progress.phase_item(&stage::DOWNLOADING, FIVE[0], "descargando");
+        progress.download_block(&six_models());
+        progress.phase_item(&stage::DOWNLOADING, SIX[0], "descargando");
         progress.end_stage();
-        progress.phase_item(&stage::DOWNLOADING, FIVE[1], "descargando");
+        progress.phase_item(&stage::DOWNLOADING, SIX[1], "descargando");
         progress.finish("Listo", &[]);
         let text = err();
         assert!(
@@ -2697,11 +2695,11 @@ mod tests {
     #[test]
     fn a_frozen_table_is_followed_by_a_blank_line_and_the_closing() {
         let _g = report::test_guard();
-        declare_five();
+        declare_six();
         let progress = table_progress();
-        progress.download_block(&five_models());
-        progress.phase_item(&stage::DOWNLOADING, FIVE[4], "descargando");
-        progress.download_settled(FIVE[4], sample(82_500_000, 82_500_000, 16_900_000));
+        progress.download_block(&six_models());
+        progress.phase_item(&stage::DOWNLOADING, SIX[5], "descargando");
+        progress.download_settled(SIX[5], sample(82_500_000, 82_500_000, 16_900_000));
         progress.finish("Listo", &[]);
         let text = err();
         assert!(text.ends_with("╯\n\n✓ Listo en 0,0 s\n"), "{text:?}");
@@ -2712,17 +2710,17 @@ mod tests {
     #[test]
     fn the_compact_form_keeps_the_rule_and_adds_no_blank_lines() {
         let _g = report::test_guard();
-        declare_five();
+        declare_six();
         let mut progress = PhaseProgress::for_test(None, true);
         progress.width = Some(80);
-        progress.download_block(&five_models());
-        for name in FIVE {
+        progress.download_block(&six_models());
+        for name in SIX {
             progress.phase_item(&stage::DOWNLOADING, name, "descargando");
             progress.download_settled(name, sample(82_500_000, 82_500_000, 16_900_000));
             progress.end_stage();
         }
         assert!(
-            progress.captured().starts_with("1/5 opus-mt-es-en"),
+            progress.captured().starts_with("1/6 opus-mt-es-en"),
             "{:?}",
             progress.captured()
         );
@@ -2739,20 +2737,20 @@ mod tests {
     #[test]
     fn narrow_terminal_never_emits_the_block() {
         let _g = report::test_guard();
-        declare_five();
+        declare_six();
         let mut progress = PhaseProgress::for_test(None, true);
         progress.width = Some(65);
-        progress.download_block(&five_models());
-        progress.phase_item(&stage::DOWNLOADING, FIVE[0], "descargando");
+        progress.download_block(&six_models());
+        progress.phase_item(&stage::DOWNLOADING, SIX[0], "descargando");
         let text = progress.captured();
         assert!(!text.contains('╭'), "{text:?}");
         assert!(text.contains(CLEAR_LINE), "{text:?}");
-        assert!(text.contains("[1/5] ● opus-mt-es-en"), "{text:?}");
-        progress.download_settled(FIVE[0], sample(82_500_000, 82_500_000, 16_900_000));
+        assert!(text.contains("[1/6] ● opus-mt-es-en"), "{text:?}");
+        progress.download_settled(SIX[0], sample(82_500_000, 82_500_000, 16_900_000));
         progress.end_stage();
         let text = normalize(&progress.captured());
         assert!(
-            text.contains("[1/5] ✓ opus-mt-es-en") && text.contains("82,5 MB · 16,9 MB/s"),
+            text.contains("[1/6] ✓ opus-mt-es-en") && text.contains("82,5 MB · 16,9 MB/s"),
             "{text:?}"
         );
         assert!(!text.contains('╭'), "{text:?}");
@@ -2765,8 +2763,8 @@ mod tests {
         line::set_nested(true);
         let mut nested = PhaseProgress::for_test(None, true);
         nested.width = Some(200);
-        nested.download_block(&five_models());
-        nested.phase_item(&stage::DOWNLOADING, FIVE[0], "descargando");
+        nested.download_block(&six_models());
+        nested.phase_item(&stage::DOWNLOADING, SIX[0], "descargando");
         let text = nested.captured();
         assert!(!text.contains('╭'), "{text:?}");
         assert!(!text.contains(line::ERASE_FROM_TOP), "{text:?}");
@@ -2778,11 +2776,11 @@ mod tests {
         line::reset_for_tests();
         let mut silenced = PhaseProgress::for_test(Some("1"), true);
         silenced.width = Some(200);
-        silenced.download_block(&five_models());
-        silenced.phase_item(&stage::DOWNLOADING, FIVE[0], "descargando");
-        silenced.download_sample(FIVE[0], sample(1, 2, 3));
+        silenced.download_block(&six_models());
+        silenced.phase_item(&stage::DOWNLOADING, SIX[0], "descargando");
+        silenced.download_sample(SIX[0], sample(1, 2, 3));
         silenced.tick();
-        silenced.download_settled(FIVE[4], sample(82_500_000, 82_500_000, 16_900_000));
+        silenced.download_settled(SIX[5], sample(82_500_000, 82_500_000, 16_900_000));
         assert_eq!(err(), "");
     }
 
@@ -2791,15 +2789,15 @@ mod tests {
     fn pending_rows_show_the_expected_size() {
         let _g = report::test_guard();
         let progress = table_progress();
-        let models: Vec<DownloadModel<'_>> = FIVE
+        let models: Vec<DownloadModel<'_>> = SIX
             .iter()
             .map(|name| DownloadModel {
                 name,
-                expected_bytes: (*name == FIVE[4]).then_some(2_516_106_051),
+                expected_bytes: (*name == SIX[4]).then_some(2_516_106_051),
             })
             .collect();
         progress.download_block(&models);
-        progress.phase_item(&stage::DOWNLOADING, FIVE[4], "descargando");
+        progress.phase_item(&stage::DOWNLOADING, SIX[4], "descargando");
         let text = progress.captured();
         let lines: Vec<&str> = text.split("\r\n").collect();
         assert!(lines[7].contains("— / 2,5 GB"), "{lines:?}");
@@ -2826,8 +2824,8 @@ mod tests {
         report::lock().reset();
         line::reset_for_tests();
         let block = table_progress();
-        block.download_block(&five_models());
-        block.phase_item(&stage::DOWNLOADING, FIVE[0], "descargando");
+        block.download_block(&six_models());
+        block.phase_item(&stage::DOWNLOADING, SIX[0], "descargando");
         let before = block.captured();
         block.climb_echoed_enter();
         assert_eq!(block.captured(), before);

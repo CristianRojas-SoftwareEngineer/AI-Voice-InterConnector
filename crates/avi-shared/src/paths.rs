@@ -258,11 +258,32 @@ pub const CLONING_MODEL: &str = "qwen3-tts-0.6b-base";
 pub const DPDFNET_MODEL: &str = "dpdfnet8";
 pub const DPDFNET_MODEL_FILE: &str = "onnx/dpdfnet8_48khz_hr.onnx";
 
-/// Pin de un modelo: nombre lógico, repo de HuggingFace, revisión y tamaño.
+/// Nombre lógico del modelo de detección de voz Silero VAD y del único
+/// artefacto que consume. Se publica solo en GitHub, así que su pin es de
+/// origen URL.
+pub const SILERO_VAD_MODEL: &str = "silero-vad-v6.3";
+pub const SILERO_VAD_MODEL_FILE: &str = "silero_vad.onnx";
+
+/// Origen de un modelo fijado.
 ///
-/// La revisión es un **commit hash** de HuggingFace: mismo binario → mismos
-/// bytes (reproducibilidad); actualizar un pin es una acción deliberada y
+/// `HuggingFace` fija un repo en una revisión que es un **commit hash**: mismo
+/// binario → mismos bytes (reproducibilidad). `Url` fija un único fichero
+/// descargable por HTTPS y su SHA-256, que se verifica al descargar y al
+/// comprobar la integridad. Actualizar un pin es una acción deliberada y
 /// auditable en THIRD-PARTY-LICENSES.md.
+#[derive(Debug, Clone, Copy)]
+pub enum ModelSource {
+    HuggingFace {
+        repo: &'static str,
+        revision: &'static str,
+    },
+    Url {
+        url: &'static str,
+        sha256: &'static str,
+    },
+}
+
+/// Pin de un modelo: nombre lógico, origen y tamaño.
 ///
 /// `approx_bytes` es lo que se descarga, y por tanto lo que ocupa en disco, en
 /// la revisión fijada: la suma de los ficheros de `files`. Hay que actualizarlo
@@ -278,8 +299,7 @@ pub const DPDFNET_MODEL_FILE: &str = "onnx/dpdfnet8_48khz_hr.onnx";
 #[derive(Debug, Clone, Copy)]
 pub struct ModelPin {
     pub name: &'static str,
-    pub repo: &'static str,
-    pub revision: &'static str,
+    pub source: ModelSource,
     pub approx_bytes: u64,
     pub files: &'static [&'static str],
     pub startup_optional: bool,
@@ -306,16 +326,20 @@ pub const MODEL_REVISIONS: &[ModelPin] = &[
     // directamente del snapshot, sin conversión local.
     ModelPin {
         name: "opus-mt-es-en",
-        repo: "CristianRojaas/opus-mt-es-en-ct2-int8",
-        revision: "6eabf2f7d9f92dd52e38fe95c9da29f219613c19",
+        source: ModelSource::HuggingFace {
+            repo: "CristianRojaas/opus-mt-es-en-ct2-int8",
+            revision: "6eabf2f7d9f92dd52e38fe95c9da29f219613c19",
+        },
         approx_bytes: 82_536_565,
         files: OPUS_MT_FILES,
         startup_optional: false,
     },
     ModelPin {
         name: "opus-mt-en-es",
-        repo: "CristianRojaas/opus-mt-en-es-ct2-int8",
-        revision: "452971fec59e5a4093f8630e55022909dc5beceb",
+        source: ModelSource::HuggingFace {
+            repo: "CristianRojaas/opus-mt-en-es-ct2-int8",
+            revision: "452971fec59e5a4093f8630e55022909dc5beceb",
+        },
         approx_bytes: 82_536_565,
         files: OPUS_MT_FILES,
         startup_optional: false,
@@ -324,8 +348,10 @@ pub const MODEL_REVISIONS: &[ModelPin] = &[
     // canónicos — el repo upstream completo pesa decenas de GB)
     ModelPin {
         name: "parakeet-tdt-v3",
-        repo: "istupakov/parakeet-tdt-0.6b-v3-onnx",
-        revision: "8f23f0c03c8761650bdb5b40aaf3e40d2c15f1ce",
+        source: ModelSource::HuggingFace {
+            repo: "istupakov/parakeet-tdt-0.6b-v3-onnx",
+            revision: "8f23f0c03c8761650bdb5b40aaf3e40d2c15f1ce",
+        },
         approx_bytes: 670_619_706,
         files: &[
             "encoder-model.int8.onnx",
@@ -341,8 +367,10 @@ pub const MODEL_REVISIONS: &[ModelPin] = &[
     // haber dos rutas para el mismo artefacto.
     ModelPin {
         name: DPDFNET_MODEL,
-        repo: "Ceva-IP/DPDFNet",
-        revision: "dd6818d00f50c836fed43a6243ebe49116de5964",
+        source: ModelSource::HuggingFace {
+            repo: "Ceva-IP/DPDFNet",
+            revision: "dd6818d00f50c836fed43a6243ebe49116de5964",
+        },
         approx_bytes: 14_857_107,
         files: &[DPDFNET_MODEL_FILE],
         startup_optional: true,
@@ -353,11 +381,25 @@ pub const MODEL_REVISIONS: &[ModelPin] = &[
     // model.safetensors + speech_tokenizer/model.safetensors.
     ModelPin {
         name: "qwen3-tts-0.6b-base",
-        repo: "Qwen/Qwen3-TTS-12Hz-0.6B-Base",
-        revision: "5d83992436eae1d760afd27aff78a71d676296fc",
+        source: ModelSource::HuggingFace {
+            repo: "Qwen/Qwen3-TTS-12Hz-0.6B-Base",
+            revision: "5d83992436eae1d760afd27aff78a71d676296fc",
+        },
         approx_bytes: 2_516_106_051,
         files: QWEN3_TTS_SNAPSHOT_FILES,
         startup_optional: false,
+    },
+    // Detección de voz Silero VAD v6.3 (MIT). Solo se publica en GitHub: el pin
+    // es un fichero por URL del commit fijado, con su SHA-256.
+    ModelPin {
+        name: SILERO_VAD_MODEL,
+        source: ModelSource::Url {
+            url: "https://raw.githubusercontent.com/snakers4/silero-vad/63d4a2a7bfce8cd9bb39ed8fa0afcb5236d73e01/src/silero_vad/data/silero_vad.onnx",
+            sha256: "f6f4407b41e05e277e7f5cfd9b9ae957b1dfe763c6076a934734c0b448e09b31",
+        },
+        approx_bytes: 2_204_103,
+        files: &[SILERO_VAD_MODEL_FILE],
+        startup_optional: true,
     },
 ];
 
@@ -929,8 +971,15 @@ mod tests {
                 .iter()
                 .find(|p| p.name == name)
                 .unwrap_or_else(|| panic!("falta el pin {name}"));
-            assert_eq!(pin.repo, repo);
-            assert_eq!(pin.revision, revision);
+            let ModelSource::HuggingFace {
+                repo: pin_repo,
+                revision: pin_revision,
+            } = pin.source
+            else {
+                panic!("el pin {name} debe ser de HuggingFace");
+            };
+            assert_eq!(pin_repo, repo);
+            assert_eq!(pin_revision, revision);
             assert_eq!(pin.approx_bytes, 82_536_565);
             assert_eq!(
                 pin.files,

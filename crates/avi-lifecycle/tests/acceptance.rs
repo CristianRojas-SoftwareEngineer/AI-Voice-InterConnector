@@ -600,11 +600,9 @@ fn setup_failure_keeps_install() {
 
     // Un solo pin sin sembrar y el endpoint de HuggingFace en un endpoint local que
     // cierra la conexión: la descarga falla sin tocar la red real.
-    let unseeded = MODEL_REVISIONS
-        .iter()
-        .find(|pin| pin.name == UNSEEDED_PIN)
-        .expect("el pin sin sembrar existe");
-    std::fs::remove_dir_all(sandbox.models_dir.join(repo::repo_dir(unseeded.repo)))
+    let (unseeded_repo, _) =
+        ModelStore::revision_of(UNSEEDED_PIN).expect("el pin sin sembrar existe");
+    std::fs::remove_dir_all(sandbox.models_dir.join(repo::repo_dir(unseeded_repo)))
         .expect("se quita el snapshot del pin");
     std::env::set_var("HF_ENDPOINT", net::closing_endpoint());
 
@@ -1026,11 +1024,9 @@ fn keep_data_preserves_state() {
         inspect::exists(&sandbox.models_dir.join("xet"))
             && inspect::exists(
                 &sandbox.models_dir.join(repo::repo_dir(
-                    MODEL_REVISIONS
-                        .iter()
-                        .find(|pin| pin.name == "opus-mt-es-en")
+                    ModelStore::revision_of("opus-mt-es-en")
                         .expect("el modelo de traducción está fijado")
-                        .repo
+                        .0
                 ))
             ),
         "los modelos se quedan: {:?}",
@@ -1699,10 +1695,8 @@ fn shared_resources_survive() {
     let own_temp = seed_orphan_scratch(&sandbox);
 
     // Lo que es atribuible a la aplicación, y lo que nunca lo es.
-    let (repo, rev) = MODEL_REVISIONS
-        .iter()
-        .find(|pin| pin.name == "opus-mt-es-en")
-        .map(|pin| (pin.repo.to_string(), pin.revision.to_string()))
+    let (repo, rev) = ModelStore::revision_of("opus-mt-es-en")
+        .map(|(repo, rev)| (repo.to_string(), rev.to_string()))
         .expect("el repo de traducción está fijado");
     let our_repo = sandbox.models_dir.join(repo::repo_dir(&repo));
     let our_snapshot = our_repo.join("snapshots").join(&rev);
@@ -2522,10 +2516,8 @@ fn hf_cache_set_after_install_keeps_exclusive_leaf_removable() {
         // El usuario fija su caché HF después de instalar: sin `AVI_CACHE_DIR` en el
         // entorno, que es lo que hace vigente la variable.
         let hub = s.root.join("late-hub");
-        let (repo, rev) = MODEL_REVISIONS
-            .iter()
-            .find(|pin| pin.name == "opus-mt-es-en")
-            .map(|pin| (pin.repo.to_string(), pin.revision.to_string()))
+        let (repo, rev) = ModelStore::revision_of("opus-mt-es-en")
+            .map(|(repo, rev)| (repo.to_string(), rev.to_string()))
             .expect("el repo de traducción está fijado");
         let our_repo = hub.join(repo::repo_dir(&repo));
         let foreign = hub.join("models--other--tool");

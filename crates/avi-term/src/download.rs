@@ -480,12 +480,13 @@ fn digits(n: usize) -> usize {
 mod tests {
     use super::*;
 
-    const REAL_NAMES: [&str; 5] = [
+    const REAL_NAMES: [&str; 6] = [
         "opus-mt-es-en",
         "opus-mt-en-es",
         "parakeet-tdt-v3",
         "dpdfnet8",
         "qwen3-tts-0.6b-base",
+        "silero-vad-v6.3",
     ];
 
     fn block_of(names: &[&str], expected: &[Option<u64>]) -> DownloadBlock {
@@ -509,6 +510,7 @@ mod tests {
                 Some(670_600_000),
                 Some(14_900_000),
                 Some(2_500_000_000),
+                Some(2_200_000),
             ],
         )
     }
@@ -518,34 +520,34 @@ mod tests {
     /// propia numeración.
     #[test]
     fn rows_follow_the_numbering_of_the_journey() {
-        let block = pending_real_block().numbered(&[2, 3, 4, 5, 6], 6);
+        let block = pending_real_block().numbered(&[2, 3, 4, 5, 6, 7], 7);
         let table = frame(&block, 120).expect("tabla");
         assert!(
-            table[3].starts_with("│ 2/6 │ opus-mt-es-en"),
+            table[3].starts_with("│ 2/7 │ opus-mt-es-en"),
             "{}",
             table[3]
         );
         assert!(
-            table[7].starts_with("│ 6/6 │ qwen3-tts-0.6b-base"),
+            table[7].starts_with("│ 6/7 │ qwen3-tts-0.6b-base"),
             "{}",
             table[7]
         );
         let compact = frame(&block, 90).expect("compacto");
         assert!(
-            compact[0].starts_with("2/6 opus-mt-es-en"),
+            compact[0].starts_with("2/7 opus-mt-es-en"),
             "{}",
             compact[0]
         );
         assert!(
-            compact[4].starts_with("6/6 qwen3-tts-0.6b-base"),
+            compact[4].starts_with("6/7 qwen3-tts-0.6b-base"),
             "{}",
             compact[4]
         );
 
-        let own = pending_real_block().numbered(&[2, 3], 6);
+        let own = pending_real_block().numbered(&[2, 3], 7);
         let table = frame(&own, 120).expect("tabla");
         assert!(
-            table[3].starts_with("│ 1/5 │ opus-mt-es-en"),
+            table[3].starts_with("│ 1/6 │ opus-mt-es-en"),
             "{}",
             table[3]
         );
@@ -606,10 +608,10 @@ mod tests {
     #[test]
     fn the_frame_has_fixed_height_and_uniform_table_width() {
         let lines = frame(&pending_real_block(), 120).expect("la tabla cabe en 120 columnas");
-        assert_eq!(lines.len(), 9);
+        assert_eq!(lines.len(), 10);
         assert!(lines.iter().all(|line| line.chars().count() == 98));
         assert!(lines[0].starts_with('╭'));
-        assert!(lines[8].starts_with('╰'));
+        assert!(lines[9].starts_with('╰'));
     }
 
     #[test]
@@ -628,11 +630,12 @@ mod tests {
             "╭─────┬─────────────────────┬────────┬──────────┬────────────┬─────────────┬─────────────────────╮",
             "│ N°  │ MODELO              │ ESTADO │ PROGRESO │ VELOCIDAD  │   TIEMPO    │      DESCARGA       │",
             "├─────┼─────────────────────┼────────┼──────────┼────────────┼─────────────┼─────────────────────┤",
-            "│ 1/5 │ opus-mt-es-en       │   ✓    │  100 %   │ 16,9 MB/s  │    4,9 s    │       82,5 MB       │",
-            "│ 2/5 │ opus-mt-en-es       │   ✓    │  100 %   │ 18,2 MB/s  │    4,5 s    │       82,5 MB       │",
-            "│ 3/5 │ parakeet-tdt-v3     │   …    │   67 %   │ 61,1 MB/s  │   10,1 s    │ 453,7 MB / 670,6 MB │",
-            "│ 4/5 │ dpdfnet8            │   -    │    —     │     —      │      —      │     — / 14,9 MB     │",
-            "│ 5/5 │ qwen3-tts-0.6b-base │   -    │    —     │     —      │      —      │     — / 2,5 GB      │",
+            "│ 1/6 │ opus-mt-es-en       │   ✓    │  100 %   │ 16,9 MB/s  │    4,9 s    │       82,5 MB       │",
+            "│ 2/6 │ opus-mt-en-es       │   ✓    │  100 %   │ 18,2 MB/s  │    4,5 s    │       82,5 MB       │",
+            "│ 3/6 │ parakeet-tdt-v3     │   …    │   67 %   │ 61,1 MB/s  │   10,1 s    │ 453,7 MB / 670,6 MB │",
+            "│ 4/6 │ dpdfnet8            │   -    │    —     │     —      │      —      │     — / 14,9 MB     │",
+            "│ 5/6 │ qwen3-tts-0.6b-base │   -    │    —     │     —      │      —      │     — / 2,5 GB      │",
+            "│ 6/6 │ silero-vad-v6.3     │   -    │    —     │     —      │      —      │     — / 2,2 MB      │",
             "╰─────┴─────────────────────┴────────┴──────────┴────────────┴─────────────┴─────────────────────╯",
         ];
         assert_eq!(lines, expected);
@@ -650,7 +653,7 @@ mod tests {
         };
         let header = borders(&lines[1]);
         assert_eq!(header.len(), 8);
-        for line in &lines[3..8] {
+        for line in &lines[3..9] {
             assert_eq!(borders(line), header, "{line}");
         }
     }
@@ -720,13 +723,13 @@ mod tests {
         let block = pending_real_block();
 
         let worst = frame(&block, 74).expect("compacto");
-        assert_eq!(worst.len(), 5);
-        assert_eq!(worst[0], "1/5 opus-mt-es-en - — — — — / 82,5 MB");
-        assert_eq!(worst[4], "5/5 qwen3-tts-0.6b-ba… - — — — — / 2,5 GB");
+        assert_eq!(worst.len(), 6);
+        assert_eq!(worst[0], "1/6 opus-mt-es-en - — — — — / 82,5 MB");
+        assert_eq!(worst[4], "5/6 qwen3-tts-0.6b-ba… - — — — — / 2,5 GB");
         assert!(worst.iter().all(|line| line.chars().count() <= 74));
 
         let minimum = frame(&block, 66).expect("compacto con hueco mínimo");
-        assert_eq!(minimum[4], "5/5 qwen3-tts… - — — — — / 2,5 GB");
+        assert_eq!(minimum[4], "5/6 qwen3-tts… - — — — — / 2,5 GB");
         assert!(minimum.iter().all(|line| line.chars().count() <= 66));
 
         assert_eq!(frame(&block, 65), None);
@@ -735,7 +738,7 @@ mod tests {
     #[test]
     fn compact_keeps_whole_names_when_the_worst_case_fits() {
         let lines = frame(&pending_real_block(), 98).expect("compacto");
-        assert_eq!(lines[4], "5/5 qwen3-tts-0.6b-base - — — — — / 2,5 GB");
+        assert_eq!(lines[4], "5/6 qwen3-tts-0.6b-base - — — — — / 2,5 GB");
     }
 
     #[test]

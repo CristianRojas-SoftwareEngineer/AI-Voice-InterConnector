@@ -481,7 +481,8 @@ pub(crate) fn scratch_target(roots: &Roots) -> Option<Target> {
 /// que acertar y no queda residuo. Se borra siempre, haya o no una caché compartida
 /// vigente.
 ///
-/// **Raíz compartida vigente**: además, solo los repos fijados y sus locks. `xet` y
+/// **Raíz compartida vigente**: además, solo los repos fijados, sus locks y `url/`
+/// (los modelos de origen URL). `xet` y
 /// el `.locks` completo se conservan y se anuncian como compartidos.
 fn collect_model(roots: &Roots, collected: &mut Vec<Target>, preserved: &mut Vec<Preserved>) {
     if roots.models_dir.is_dir() {
@@ -494,17 +495,22 @@ fn collect_model(roots: &Roots, collected: &mut Vec<Target>, preserved: &mut Vec
         return;
     }
     for pin in avi_shared::paths::MODEL_REVISIONS {
-        let repo_dir = models.join(format!("models--{}", pin.repo.replace('/', "--")));
+        let avi_shared::paths::ModelSource::HuggingFace { repo, .. } = pin.source else {
+            continue;
+        };
+        let repo_dir = models.join(format!("models--{}", repo.replace('/', "--")));
         push(collected, repo_dir.clone(), Category::Model);
         // Los locks de cada repo propio son atribuibles a la aplicación, así que caen con su repo. El `.locks` completo no.
         push(
             collected,
             models
                 .join(".locks")
-                .join(format!("models--{}", pin.repo.replace('/', "--"))),
+                .join(format!("models--{}", repo.replace('/', "--"))),
             Category::Model,
         );
     }
+    // Los modelos de origen URL viven todos bajo `url/`, que es de la aplicación.
+    push(collected, models.join("url"), Category::Model);
     // Lo que se conserva se anuncia por **regla**, no entrada por entrada: una caché
     // HF compartida puede tener cientos de repos de otras herramientas, y listarlos uno
     // a uno convertiría el resumen en ruido sin decir más que la regla. Se nombra la

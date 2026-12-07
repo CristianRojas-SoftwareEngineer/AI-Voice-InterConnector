@@ -161,10 +161,13 @@ pub fn prune_obsolete_at(models_root: &Path, exclusive: bool) -> PruneOutcome {
         prune_unpinned_repos(models_root, &mut outcome);
     }
     for pin in avi_shared::paths::MODEL_REVISIONS {
+        let avi_shared::paths::ModelSource::HuggingFace { repo, revision } = pin.source else {
+            continue;
+        };
         let snapshots = models_root
-            .join(format!("models--{}", pin.repo.replace('/', "--")))
+            .join(format!("models--{}", repo.replace('/', "--")))
             .join("snapshots");
-        let live = live_snapshot_name(&snapshots, pin.revision);
+        let live = live_snapshot_name(&snapshots, revision);
         let entries = match std::fs::read_dir(&snapshots) {
             Ok(entries) => entries,
             Err(_) => continue,
@@ -195,7 +198,12 @@ pub fn prune_obsolete_at(models_root: &Path, exclusive: bool) -> PruneOutcome {
 fn prune_unpinned_repos(models_root: &Path, outcome: &mut PruneOutcome) {
     let pinned: Vec<String> = avi_shared::paths::MODEL_REVISIONS
         .iter()
-        .map(|pin| format!("models--{}", pin.repo.replace('/', "--")))
+        .filter_map(|pin| match pin.source {
+            avi_shared::paths::ModelSource::HuggingFace { repo, .. } => {
+                Some(format!("models--{}", repo.replace('/', "--")))
+            }
+            avi_shared::paths::ModelSource::Url { .. } => None,
+        })
         .collect();
     let Ok(entries) = std::fs::read_dir(models_root) else {
         return;
@@ -997,9 +1005,10 @@ pub(crate) mod tests {
             _force: bool,
             observer: Arc<dyn TransferObserver>,
         ) -> anyhow::Result<()> {
-            let (repo, revision) = avi_store::ModelStore::revision_of(name)
-                .ok_or_else(|| anyhow::anyhow!("sin pin: {name}"))?;
-            let dir = fake_snapshot(&repo.replace('/', "--"), revision);
+            if !MODEL_REVISIONS.iter().any(|pin| pin.name == name) {
+                anyhow::bail!("sin pin: {name}");
+            }
+            let dir = fake_snapshot(name);
             let written = crate::test_support::snapshot(&dir)
                 .iter()
                 .map(|(_, size)| size)
@@ -1077,7 +1086,7 @@ pub(crate) mod tests {
     fn seed_all_except(missing: &[&str]) {
         for pin in MODEL_REVISIONS {
             if !missing.contains(&pin.name) {
-                fake_snapshot(&pin.repo.replace('/', "--"), pin.revision);
+                fake_snapshot(pin.name);
             }
         }
     }
@@ -1195,16 +1204,18 @@ pub(crate) mod tests {
         (guard, dir)
     }
 
-    /// Crea un snapshot falso del repo `repo` en la revisión fijada.
+    /// Crea un snapshot falso del modelo `name` en su ubicación fijada.
     ///
-    /// Lleva los ficheros que declara el pin de ese repo, con la estructura real
-    /// de la caché HF (blob más fichero del snapshot), de modo que el snapshot
-    /// satisface el contrato del repo y supera la verificación de integridad.
-    pub(crate) fn fake_snapshot(repo: &str, revision: &str) -> PathBuf {
+    /// Lleva los ficheros que declara el pin, con la estructura real del
+    /// almacén, de modo que el snapshot satisface el contrato del modelo. En los
+    /// modelos de HuggingFace supera además la verificación de integridad; en
+    /// los de origen URL no, porque el contenido sembrado no tiene la SHA-256
+    /// del pin.
+    pub(crate) fn fake_snapshot(name: &str) -> PathBuf {
         let pin = MODEL_REVISIONS
             .iter()
-            .find(|pin| pin.repo.replace('/', "--") == repo)
-            .expect("el repo simulado tiene pin");
+            .find(|pin| pin.name == name)
+            .expect("el modelo simulado tiene pin");
         let root = crate::models_cache_dir().unwrap();
         for file in pin.files {
             avi_store::test_support::seed_model_file(
@@ -1214,9 +1225,9 @@ pub(crate) mod tests {
                 format!("fixture {} {file}", pin.name).as_bytes(),
             );
         }
-        root.join(format!("models--{repo}"))
-            .join("snapshots")
-            .join(revision)
+        avi_store::ModelStore::at(root)
+            .model_snapshot_path(name)
+            .expect("el modelo simulado tiene snapshot resoluble")
     }
 
     /// Lo necesario suma los tamaños fijados de lo ausente y, solo con `force`,
@@ -1229,7 +1240,7 @@ pub(crate) mod tests {
             .iter()
             .find(|pin| pin.name == "opus-mt-es-en")
             .unwrap();
-        fake_snapshot(&seeded.repo.replace('/', "--"), seeded.revision);
+        fake_snapshot(seeded.name);
         let pending = selection();
         let absent: u64 = MODEL_REVISIONS
             .iter()
@@ -1275,14 +1286,18 @@ pub(crate) mod tests {
 
     /// El párrafo de apertura anuncia el número de modelos de la selección y la
     /// suma de los tamaños fijados en la tabla de pines, en escala decimal:
-    /// 3 366 655 994 bytes los 5 modelos, el Base de clonado y DPDFNet incluidos.
+    /// 3 368 860 097 bytes los 6 modelos, el Base de clonado, DPDFNet y Silero VAD
+    /// incluidos.
     #[test]
     fn opening_paragraph_announces_the_total_of_the_selection() {
-        assert_eq!(full_selection().estimated_bytes(), 3_366_655_994);
+        assert_eq!(
+            full_selection().estimated_bytes(),
+            3_366_655_994 + 2_204_103
+        );
         assert_eq!(
             opening_paragraph(),
             [
-                "Esta aplicación necesita 5 modelos de IA que colaboran en distintas funciones;",
+                "Esta aplicación necesita 6 modelos de IA que colaboran en distintas funciones;",
                 "en total suman unos 3,4 GB de espacio en disco.",
             ]
         );
@@ -1345,7 +1360,7 @@ pub(crate) mod tests {
         assert_eq!(
             summary,
             [
-                "Se volverán a descargar los 5 modelos y se detendrá el daemon si está en marcha;",
+                "Se volverán a descargar los 6 modelos y se detendrá el daemon si está en marcha;",
                 "en total suman unos 3,4 GB de espacio en disco.",
             ]
         );
@@ -1404,9 +1419,7 @@ pub(crate) mod tests {
 
         // 2. Se provisiona todo lo de la selección: `pending` queda vacío.
         for name in selection() {
-            let (repo, revision) = avi_store::ModelStore::revision_of(name)
-                .expect("todo repo pinneado tiene revisión");
-            fake_snapshot(&repo.replace('/', "--"), revision);
+            fake_snapshot(name);
         }
         let after = pending(&store);
         assert!(
@@ -1425,7 +1438,7 @@ pub(crate) mod tests {
         let (_guard, _root) = cache_relocated("setup-cloning-pending");
         for pin in MODEL_REVISIONS {
             if pin.name != CLONING_MODEL {
-                fake_snapshot(&pin.repo.replace('/', "--"), pin.revision);
+                fake_snapshot(pin.name);
             }
         }
         let store = avi_store::ModelStore::new().unwrap();
@@ -1439,7 +1452,7 @@ pub(crate) mod tests {
     fn nothing_is_pending_when_every_pin_is_provisioned() {
         let (_guard, _root) = cache_relocated("setup-all-pinned");
         for pin in MODEL_REVISIONS {
-            fake_snapshot(&pin.repo.replace('/', "--"), pin.revision);
+            fake_snapshot(pin.name);
         }
         let store = avi_store::ModelStore::new().unwrap();
         let plan = pending(&store);
@@ -1702,9 +1715,7 @@ pub(crate) mod tests {
         let (_guard, _root) = cache_relocated("setup-run-offline");
         let store = avi_store::ModelStore::new().unwrap();
         for name in selection() {
-            let (repo, revision) = avi_store::ModelStore::revision_of(name)
-                .expect("todo repo pinneado tiene revisión");
-            fake_snapshot(&repo.replace('/', "--"), revision);
+            fake_snapshot(name);
         }
         let options = Options {
             force_update: false,

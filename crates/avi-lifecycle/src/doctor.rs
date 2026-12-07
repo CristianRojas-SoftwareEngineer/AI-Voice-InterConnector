@@ -1007,14 +1007,12 @@ mod tests {
         let (_scratch, mut env) = env("models-cloning");
         env.roots.models_dir = env.roots.cache_container.join(crate::MODELS_SUBDIR);
         set_all_models(&env);
-        let base = avi_shared::paths::MODEL_REVISIONS
-            .iter()
-            .find(|pin| pin.name == avi_shared::paths::CLONING_MODEL)
-            .unwrap();
+        let (base_repo, _) = avi_store::ModelStore::revision_of(avi_shared::paths::CLONING_MODEL)
+            .expect("el modelo Base es de HuggingFace");
         let base_repo = env
             .roots
             .models_dir
-            .join(format!("models--{}", base.repo.replace('/', "--")));
+            .join(format!("models--{}", base_repo.replace('/', "--")));
         std::fs::remove_dir_all(base_repo).unwrap();
         let report = report(&env, &env.roots.program_dir.join(exe_name()), "0.24.0");
         assert!(!models_check(&report).ok);
@@ -1044,7 +1042,15 @@ mod tests {
         let report = report(&env, &env.roots.program_dir.join(exe_name()), "0.24.0");
 
         let name = avi_shared::paths::DPDFNET_MODEL.to_string();
-        assert_eq!(report.models.corrupt, vec![name.clone()]);
+        // El contenido sembrado nunca tiene la SHA-256 del pin de Silero VAD
+        // (origen URL), así que ese modelo figura corrupto siempre.
+        assert_eq!(
+            report.models.corrupt,
+            vec![
+                name.clone(),
+                avi_shared::paths::SILERO_VAD_MODEL.to_string()
+            ]
+        );
         assert!(!report.models.missing.contains(&name));
         assert!(!report.models.provisioned.contains(&name));
         assert!(report.failed.iter().any(|c| c == "models_intact"));
