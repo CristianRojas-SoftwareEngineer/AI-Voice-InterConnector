@@ -138,9 +138,8 @@ Quedan por formular criterios verificables para el punto de corte del segmentado
 
 ## Decisiones pendientes
 
-- Parámetros del segmentador (silencio de cierre, duración máxima, margen previo y solape) y validación de la unión de ventanas por alineación de texto con más voces y bordes de consonante oclusiva. El detector de actividad vocal está elegido: Silero VAD v6.3.
+- Validación de la unión de ventanas por alineación de texto con más voces y bordes de consonante oclusiva. El detector, Silero VAD v6.3, y los parámetros iniciales del segmentador están fijados en el diseño.
 - Integración local de navegador y motor respetando las protecciones actuales del daemon.
 - Límites del ajuste de velocidad y resolución de solapamientos en versiones artificiales completas.
 - Método y alcance de la detección de frases cortadas al seleccionar fragmentos.
-- Experimento de un decisor que espere el final de una idea antes de traducir: se adopta solo si cumple los criterios fijados en el diseño técnico.
 - Criterios de evaluación de latencia, continuidad y calidad derivados de pruebas reales.
