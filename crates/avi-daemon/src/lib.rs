@@ -20,6 +20,7 @@ use std::sync::Arc;
 use tokio::net::TcpListener;
 use tokio::sync::Mutex;
 
+mod app;
 #[cfg(feature = "native-denoise")]
 mod denoise_adapter;
 #[cfg(feature = "native-stt")]
@@ -112,6 +113,12 @@ pub struct DaemonState {
     /// vivo o una generación de videos. Se toma mediante las guardas de
     /// `reservation`.
     engine_reservation: std::sync::Mutex<reservation::EngineReservation>,
+    /// Token impredecible de este proceso que exigen las rutas gráficas.
+    graphic_token: app::GraphicToken,
+    /// Puerto en el que escucha el servicio, que fija el `Host` y el `Origin`
+    /// exactos de la interfaz gráfica. Vale 0 hasta que el servidor lo publica;
+    /// mientras tanto las rutas gráficas rechazan toda petición.
+    graphic_port: std::sync::atomic::AtomicU16,
     /// Admisión del preprocesamiento DPDFNet: una inferencia activa y a lo
     /// sumo una solicitud esperando 30 s. Solo existe con `native-denoise`.
     #[cfg(feature = "native-denoise")]
@@ -264,6 +271,8 @@ impl DaemonState {
             shutdown_notify: Arc::new(tokio::sync::Notify::new()),
             registry: engines.registry,
             engine_reservation: std::sync::Mutex::new(reservation::EngineReservation::Idle),
+            graphic_token: app::GraphicToken::generate()?,
+            graphic_port: std::sync::atomic::AtomicU16::new(0),
             #[cfg(feature = "native-denoise")]
             denoise_gate: DenoiseGate::new(),
         })
@@ -1615,6 +1624,52 @@ async fn voices_clone_handler(
     let Ok(lease) = state.cli_lease() else {
         return engines_reserved_response();
     };
+    clone_voice_response(state, lease, &payload, || {
+        let audio_b64 = payload
+            .get("audio_b64")
+            .and_then(|v| v.as_str())
+            .ok_or_else(|| {
+                Box::new(
+                    (
+                        StatusCode::BAD_REQUEST,
+                        Json(with_sv(json!({
+                            "error": "usage_error",
+                            "reason": "usage_error",
+                            "message": "La petición no incluye el campo 'audio_b64'.",
+                        }))),
+                    )
+                        .into_response(),
+                )
+            })?;
+        base64::engine::general_purpose::STANDARD
+            .decode(audio_b64)
+            .map_err(|e| {
+                Box::new(
+                    (
+                        StatusCode::BAD_REQUEST,
+                        Json(with_sv(json!({
+                            "error": "invalid_audio",
+                            "reason": "invalid_audio",
+                            "message": format!("audio_b64 no decodificable como base64: {}", e),
+                        }))),
+                    )
+                        .into_response(),
+                )
+            })
+    })
+}
+
+/// Clonado de voz común a la ruta de la CLI y a la gráfica. `payload` aporta
+/// `name`, `force` y `denoise`; `audio` entrega los bytes del WAV de referencia
+/// y se invoca tras las validaciones de nombre, `force` y colisión, de modo que
+/// el orden de los rechazos no depende de dónde venga el audio. La reserva de
+/// motores `lease` vive hasta que termina el trabajo del stream.
+fn clone_voice_response(
+    state: SharedState,
+    lease: reservation::CliLease,
+    payload: &Value,
+    audio: impl FnOnce() -> Result<Vec<u8>, Box<Response>>,
+) -> Response {
     let name = match VoiceName::parse(payload.get("name").and_then(|v| v.as_str()).unwrap_or("")) {
         Ok(name) => name,
         Err(e) => {
@@ -1660,7 +1715,7 @@ async fn voices_clone_handler(
         },
     };
     // `denoise` es opcional (ausente = sin limpiar); si viene, debe ser booleano.
-    let denoise = match optional_denoise(&payload) {
+    let denoise = match optional_denoise(payload) {
         Ok(denoise) => denoise,
         Err(e) => {
             return (
@@ -1703,33 +1758,9 @@ async fn voices_clone_handler(
         )
             .into_response();
     }
-    let audio_b64 = match payload.get("audio_b64").and_then(|v| v.as_str()) {
-        Some(s) => s,
-        None => {
-            return (
-                StatusCode::BAD_REQUEST,
-                Json(with_sv(json!({
-                    "error": "usage_error",
-                    "reason": "usage_error",
-                    "message": "La petición no incluye el campo 'audio_b64'.",
-                }))),
-            )
-                .into_response();
-        }
-    };
-    let audio_bytes = match base64::engine::general_purpose::STANDARD.decode(audio_b64) {
-        Ok(b) => b,
-        Err(e) => {
-            return (
-                StatusCode::BAD_REQUEST,
-                Json(with_sv(json!({
-                    "error": "invalid_audio",
-                    "reason": "invalid_audio",
-                    "message": format!("audio_b64 no decodificable como base64: {}", e),
-                }))),
-            )
-                .into_response();
-        }
+    let audio_bytes = match audio() {
+        Ok(bytes) => bytes,
+        Err(response) => return *response,
     };
     // Validar que es un WAV legible y que su duración no supera el tope, ANTES de
     // crear el directorio temporal ni tocar el modelo. Un WAV ilegible se rechaza
@@ -2459,15 +2490,16 @@ async fn shutdown_handler(State(state): State<SharedState>) -> impl IntoResponse
 
 // ─── Servidor ────────────────────────────────────────────────────────────
 
+/// Peor caso de la referencia de clonado: el daemon no restringe su formato
+/// (cualquier WAV que lea `hound`), así que se dimensiona para 96 kHz, estéreo,
+/// 32 bits; un WAV más pesado se rechaza con 413 aunque esté dentro del tope.
+const CLONE_REFERENCE_BYTES_PER_SEC: u64 = 96_000 * 2 * 4;
+
 /// Construye el `Router` de Axum a partir de un `Arc<DaemonState>` ya construido
 /// externamente. Extraído de `build_router()` para testeabilidad: permite
 /// ejercer las rutas en tests de integración inyectando un estado con rutas de
 /// modelo apuntando a `CARGO_MANIFEST_DIR`.
 pub fn build_router_with_state(state: Arc<DaemonState>) -> Router {
-    // Peor caso de la referencia de clonado: el daemon no restringe su formato
-    // (cualquier WAV que lea `hound`), así que se dimensiona para 96 kHz, estéreo,
-    // 32 bits; un WAV más pesado se rechaza con 413 aunque esté dentro del tope.
-    const CLONE_REFERENCE_BYTES_PER_SEC: u64 = 96_000 * 2 * 4;
     let router = Router::new()
         .route("/health", get(health_handler))
         .route(
@@ -2505,10 +2537,15 @@ pub fn build_router_with_state(state: Arc<DaemonState>) -> Router {
     // propio framework (413 por cuerpo, 404, 405), lleva la versión del protocolo
     // para que la CLI detecte un daemon de otra versión.
     // El filtro de origen va dentro del sello: sus rechazos también llevan la
-    // cabecera.
-    router
-        .with_state(state)
-        .layer(axum::middleware::from_fn(reject_foreign_origin))
+    // cabecera. Las rutas gráficas `/app` llevan su propia autorización y no
+    // pasan por el filtro de origen; el resto de rutas, y los caminos sin ruta,
+    // lo conservan: al fusionar dos routers con la respuesta por defecto
+    // prevalece la del segundo, por eso el router de la CLI va el último.
+    let cli_router = router
+        .with_state(state.clone())
+        .layer(axum::middleware::from_fn(reject_foreign_origin));
+    app::graphic_router(state)
+        .merge(cli_router)
         .layer(axum::middleware::map_response(stamp_schema_version))
 }
 
@@ -2994,6 +3031,7 @@ pub async fn run_daemon_server(
         })
         .map_err(anyhow::Error::new)?;
     drop(guard);
+    state.set_graphic_port(bound.port());
     let app = build_router_with_state(state.clone());
     avi_term::line::write_out_line(&format!("Daemon nativo escuchando en http://{bound}"));
 
@@ -4550,6 +4588,8 @@ mod tests {
         let prefix = format!("{}:", "Error");
         for source in [
             include_str!("lib.rs"),
+            include_str!("app/mod.rs"),
+            include_str!("app/api.rs"),
             include_str!("../../avi-session/src/lib.rs"),
             include_str!("../../avi-session/src/segmenter.rs"),
             include_str!("../../avi-session/src/merge.rs"),
@@ -4582,6 +4622,8 @@ mod tests {
         let mut found = 0;
         for source in [
             include_str!("lib.rs"),
+            include_str!("app/mod.rs"),
+            include_str!("app/api.rs"),
             include_str!("../../avi-session/src/lib.rs"),
             include_str!("../../avi-session/src/segmenter.rs"),
             include_str!("../../avi-session/src/merge.rs"),

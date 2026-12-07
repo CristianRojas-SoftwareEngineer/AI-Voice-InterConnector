@@ -1,0 +1,354 @@
+// This Source Code Form is subject to the terms of the Mozilla Public License, v. 2.0.
+// If a copy of the MPL was not distributed with this file, You can obtain one at https://mozilla.org/MPL/2.0/.
+//
+// Copyright (c) 2026 Cristián Rojas Arredondo.
+// SPDX-License-Identifier: MPL-2.0
+
+//! Rutas gráficas del daemon, montadas bajo `/app`.
+//!
+//! El navegador envía `Origin` en todas sus peticiones, así que estas rutas no
+//! pasan por el rechazo de cualquier `Origin` de las rutas de la CLI. En su
+//! lugar, las de `/app/api` exigen tres comprobaciones exactas: el `Host`, el
+//! `Origin` (obligatorio en las peticiones que cambian estado) y un token
+//! impredecible generado por proceso. No se abre CORS: ninguna respuesta lleva
+//! cabeceras `Access-Control-*`.
+
+mod api;
+
+use std::sync::atomic::Ordering;
+use std::sync::Arc;
+
+use axum::extract::{Request, State};
+use axum::http::{header, Method, StatusCode};
+use axum::middleware::Next;
+use axum::response::{IntoResponse, Response};
+use axum::{Json, Router};
+use serde_json::json;
+
+use crate::{with_sv, DaemonState};
+
+/// Cabecera que lleva el token de la interfaz gráfica.
+pub const TOKEN_HEADER: &str = "x-avi-token";
+
+/// Token aleatorio de 32 bytes, en hexadecimal, que vive lo que el proceso.
+pub struct GraphicToken(String);
+
+impl GraphicToken {
+    /// Genera un token nuevo con el generador aleatorio del sistema operativo.
+    pub fn generate() -> anyhow::Result<Self> {
+        let mut bytes = [0u8; 32];
+        getrandom::fill(&mut bytes).map_err(|e| {
+            anyhow::anyhow!("No se pudo generar el token de la interfaz gráfica: {e}")
+        })?;
+        Ok(Self(bytes.iter().map(|b| format!("{b:02x}")).collect()))
+    }
+
+    /// Valor hexadecimal del token.
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl DaemonState {
+    /// Token vigente de la interfaz gráfica de este proceso.
+    pub fn graphic_token(&self) -> &GraphicToken {
+        &self.graphic_token
+    }
+
+    /// Publica el puerto en el que escucha el servicio; desde entonces las
+    /// rutas gráficas aceptan el `Host` y el `Origin` de ese puerto.
+    pub fn set_graphic_port(&self, port: u16) {
+        self.graphic_port.store(port, Ordering::Relaxed);
+    }
+}
+
+/// Router de las rutas gráficas. Solo `/app/api` exige la autorización; los
+/// recursos estáticos y los WebSocket que se montan bajo `/app` la resuelven
+/// por su cuenta.
+pub fn graphic_router(state: Arc<DaemonState>) -> Router {
+    let api = api::router()
+        .fallback(api_not_found)
+        .layer(axum::middleware::from_fn_with_state(
+            state.clone(),
+            require_graphic_auth,
+        ));
+    Router::new().nest("/app/api", api).with_state(state)
+}
+
+/// Camino sin ruta bajo `/app/api`: existe para que la autorización también lo
+/// cubra, de modo que un anónimo no distinga rutas existentes de inexistentes.
+async fn api_not_found() -> StatusCode {
+    StatusCode::NOT_FOUND
+}
+
+/// Comparación en tiempo constante para los bytes del token: no se corta en la
+/// primera diferencia.
+fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
+    a.len() == b.len() && a.iter().zip(b).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
+}
+
+/// Exige `Host`, `Origin` y token exactos. Cualquier fallo responde 403 con el
+/// mismo cuerpo, sin indicar cuál comprobación falló.
+async fn require_graphic_auth(
+    State(state): State<Arc<DaemonState>>,
+    request: Request,
+    next: Next,
+) -> Response {
+    if is_authorized(&state, &request) {
+        next.run(request).await
+    } else {
+        (
+            StatusCode::FORBIDDEN,
+            Json(with_sv(json!({
+                "status": "error",
+                "reason": "unauthorized",
+                "message": "La petición no está autorizada para las rutas de la interfaz gráfica.",
+            }))),
+        )
+            .into_response()
+    }
+}
+
+fn is_authorized(state: &DaemonState, request: &Request) -> bool {
+    let port = state.graphic_port.load(Ordering::Relaxed);
+    if port == 0 {
+        return false;
+    }
+    let headers = request.headers();
+    let header_str = |name: &str| headers.get(name).and_then(|v| v.to_str().ok());
+    if header_str("host") != Some(format!("127.0.0.1:{port}").as_str()) {
+        return false;
+    }
+    let changes_state = matches!(
+        *request.method(),
+        Method::POST | Method::PUT | Method::DELETE | Method::PATCH
+    );
+    match header_str("origin") {
+        Some(origin) => {
+            if origin != format!("http://127.0.0.1:{port}") {
+                return false;
+            }
+        }
+        // Una cabecera presente pero no textual no es el origen esperado.
+        None if headers.contains_key(header::ORIGIN) => return false,
+        None if changes_state => return false,
+        None => {}
+    }
+    match header_str(TOKEN_HEADER) {
+        Some(token) => constant_time_eq(token.as_bytes(), state.graphic_token.as_str().as_bytes()),
+        None => false,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::build_router_with_state;
+    use avi_store::{SpeechStore, VoiceStore};
+    use axum::body::Body;
+    use http_body_util::BodyExt;
+    use tower::ServiceExt;
+
+    const PORT: u16 = 8765;
+
+    fn state() -> (tempfile::TempDir, Arc<DaemonState>) {
+        let dir = tempfile::tempdir().expect("directorio temporal");
+        let state = DaemonState::for_contract_tests(
+            VoiceStore::at(dir.path().join("voices")),
+            SpeechStore::at(dir.path().join("speech")),
+        )
+        .expect("estado de contrato");
+        state.set_graphic_port(PORT);
+        (dir, Arc::new(state))
+    }
+
+    /// Envía una petición al router completo y devuelve estado, cabeceras y cuerpo JSON.
+    async fn send(
+        state: &Arc<DaemonState>,
+        method: Method,
+        uri: &str,
+        headers: &[(&str, &str)],
+    ) -> (StatusCode, axum::http::HeaderMap, serde_json::Value) {
+        let mut builder = axum::http::Request::builder().uri(uri).method(method);
+        for (name, value) in headers {
+            builder = builder.header(*name, *value);
+        }
+        let response = build_router_with_state(state.clone())
+            .oneshot(builder.body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        let status = response.status();
+        let response_headers = response.headers().clone();
+        let bytes = response.into_body().collect().await.unwrap().to_bytes();
+        let body = serde_json::from_slice(&bytes).unwrap_or(serde_json::Value::Null);
+        (status, response_headers, body)
+    }
+
+    fn valid_headers(state: &DaemonState) -> Vec<(String, String)> {
+        vec![
+            ("host".into(), format!("127.0.0.1:{PORT}")),
+            ("origin".into(), format!("http://127.0.0.1:{PORT}")),
+            (TOKEN_HEADER.into(), state.graphic_token().as_str().into()),
+        ]
+    }
+
+    async fn send_with(
+        state: &Arc<DaemonState>,
+        method: Method,
+        headers: Vec<(String, String)>,
+    ) -> (StatusCode, axum::http::HeaderMap, serde_json::Value) {
+        let pairs: Vec<(&str, &str)> = headers
+            .iter()
+            .map(|(k, v)| (k.as_str(), v.as_str()))
+            .collect();
+        send(state, method, "/app/api/voices", &pairs).await
+    }
+
+    fn assert_unauthorized(result: &(StatusCode, axum::http::HeaderMap, serde_json::Value)) {
+        assert_eq!(result.0, StatusCode::FORBIDDEN, "{}", result.2);
+        assert_eq!(result.2["reason"], "unauthorized");
+    }
+
+    fn assert_no_cors(headers: &axum::http::HeaderMap) {
+        assert!(
+            headers
+                .keys()
+                .all(|name| !name.as_str().starts_with("access-control-")),
+            "la respuesta no debe llevar cabeceras CORS: {headers:?}"
+        );
+    }
+
+    #[test]
+    fn token_is_64_hex_chars_and_differs_per_generation() {
+        let first = GraphicToken::generate().unwrap();
+        let second = GraphicToken::generate().unwrap();
+        assert_eq!(first.as_str().len(), 64);
+        assert!(first.as_str().bytes().all(|b| b.is_ascii_hexdigit()));
+        assert_ne!(first.as_str(), second.as_str());
+    }
+
+    #[test]
+    fn constant_time_eq_matches_only_equal_slices() {
+        assert!(constant_time_eq(b"abc", b"abc"));
+        assert!(!constant_time_eq(b"abc", b"abd"));
+        assert!(!constant_time_eq(b"abc", b"abcd"));
+    }
+
+    /// CA-20: origen exacto y token válidos pasan, en lectura y en escritura.
+    #[tokio::test]
+    async fn exact_origin_and_token_are_accepted() {
+        let (_dir, state) = state();
+        let get = send_with(&state, Method::GET, valid_headers(&state)).await;
+        assert_eq!(get.0, StatusCode::OK, "{}", get.2);
+        assert!(get.2["voices"].is_array());
+        assert_no_cors(&get.1);
+        // Sin cuerpo ni nombre la petición llega al handler y este la rechaza
+        // por su nombre de voz, no por autorización.
+        let post = send_with(&state, Method::POST, valid_headers(&state)).await;
+        assert_eq!(post.0, StatusCode::BAD_REQUEST, "{}", post.2);
+        assert_eq!(post.2["reason"], "invalid_voice_name");
+        assert_no_cors(&post.1);
+    }
+
+    #[tokio::test]
+    async fn foreign_origin_is_rejected() {
+        let (_dir, state) = state();
+        let mut headers = valid_headers(&state);
+        headers[1].1 = "https://evil.example".into();
+        let result = send_with(&state, Method::GET, headers).await;
+        assert_unauthorized(&result);
+        assert_no_cors(&result.1);
+    }
+
+    #[tokio::test]
+    async fn origin_with_another_port_is_rejected() {
+        let (_dir, state) = state();
+        let mut headers = valid_headers(&state);
+        headers[1].1 = format!("http://127.0.0.1:{}", PORT + 1);
+        assert_unauthorized(&send_with(&state, Method::GET, headers).await);
+    }
+
+    #[tokio::test]
+    async fn missing_token_is_rejected() {
+        let (_dir, state) = state();
+        let mut headers = valid_headers(&state);
+        headers.pop();
+        let result = send_with(&state, Method::GET, headers).await;
+        assert_unauthorized(&result);
+        assert_no_cors(&result.1);
+    }
+
+    #[tokio::test]
+    async fn wrong_token_is_rejected() {
+        let (_dir, state) = state();
+        let mut headers = valid_headers(&state);
+        headers[2].1 = "0".repeat(64);
+        assert_unauthorized(&send_with(&state, Method::GET, headers).await);
+    }
+
+    #[tokio::test]
+    async fn foreign_host_is_rejected() {
+        let (_dir, state) = state();
+        for host in ["evil.example:8765", "localhost:8765", "127.0.0.1:9999"] {
+            let mut headers = valid_headers(&state);
+            headers[0].1 = host.into();
+            assert_unauthorized(&send_with(&state, Method::GET, headers).await);
+        }
+    }
+
+    #[tokio::test]
+    async fn state_changing_request_without_origin_is_rejected() {
+        let (_dir, state) = state();
+        let mut headers = valid_headers(&state);
+        headers.remove(1);
+        assert_unauthorized(&send_with(&state, Method::POST, headers.clone()).await);
+        // La lectura sin Origin sí se admite: la navegación del mismo origen
+        // no siempre lo envía.
+        let get = send_with(&state, Method::GET, headers).await;
+        assert_eq!(get.0, StatusCode::OK, "{}", get.2);
+    }
+
+    #[tokio::test]
+    async fn unknown_api_path_requires_authorization() {
+        let (_dir, state) = state();
+        let anonymous = send(&state, Method::GET, "/app/api/nope", &[]).await;
+        assert_unauthorized(&anonymous);
+        let pairs = valid_headers(&state);
+        let pairs: Vec<(&str, &str)> = pairs
+            .iter()
+            .map(|(k, v)| (k.as_str(), v.as_str()))
+            .collect();
+        let known = send(&state, Method::GET, "/app/api/nope", &pairs).await;
+        assert_eq!(known.0, StatusCode::NOT_FOUND);
+    }
+
+    #[tokio::test]
+    async fn port_not_published_rejects_everything() {
+        let (_dir, state) = state();
+        state.set_graphic_port(0);
+        let headers = vec![
+            ("host".to_string(), "127.0.0.1:0".to_string()),
+            ("origin".to_string(), "http://127.0.0.1:0".to_string()),
+            (
+                TOKEN_HEADER.to_string(),
+                state.graphic_token().as_str().into(),
+            ),
+        ];
+        assert_unauthorized(&send_with(&state, Method::GET, headers).await);
+    }
+
+    /// Las rutas de la CLI siguen rechazando cualquier `Origin`, también con
+    /// credenciales gráficas válidas.
+    #[tokio::test]
+    async fn cli_routes_keep_rejecting_origin() {
+        let (_dir, state) = state();
+        let headers = valid_headers(&state);
+        let pairs: Vec<(&str, &str)> = headers
+            .iter()
+            .map(|(k, v)| (k.as_str(), v.as_str()))
+            .collect();
+        let (status, _, body) = send(&state, Method::GET, "/health", &pairs).await;
+        assert_eq!(status, StatusCode::FORBIDDEN);
+        assert_eq!(body["reason"], "request_origin_rejected");
+    }
+}
