@@ -534,6 +534,51 @@ El tiempo de servicio de un segmento fue menor que su duración en todos los cas
 
 **No se midió:** el tiempo hasta el primer audio, el solape entre etapas de segmentos distintos, la contención entre motores que trabajan a la vez ni el recorrido con el segmentador real. Esta medición no sustituye a la prueba de integración del tramo 2, pero acota lo que cabe esperar de ella.
 
+#### Prueba de integración del tramo 2
+
+El 7 de diciembre de 2026 se midió el recorrido completo —captura, segmentación, transcripción, traducción y síntesis— con el canal de sesión real y el audio reproducido a ritmo de tiempo real. Se usó el corpus de habla continua del repositorio, sintetizado con la voz `default` y la semilla 4, y enviado en bloques de 20 ms a 48 kHz. Cada dirección se repitió tres veces. Equipo: AMD Ryzen 7 5825U, 31,4 GB de RAM, Windows 10.0.26300, Rust 1.96.0.
+
+**Condiciones:** el equipo no estaba limpio. Tailscale estaba activo y RustDesk instalado sin transmisión de video, por decisión del mantenedor, que trabajaba en remoto. La CPU de fondo antes de medir fue del 5,6 % de media y 13,0 % de máxima. Estas condiciones hacen que los tiempos sean una cota superior.
+
+**Criterio de cola, fijado antes de medir:** en cinco minutos de habla continua, la mediana de segmentos pendientes en los últimos 60 s no debía superar en más del 20 % la de los primeros 60 s, evaluado sobre la mediana de tres repeticiones por dirección. **Criterio de unión, fijado antes de medir:** como máximo un 2 % de palabras afectadas y ninguna palabra con oclusiva inicial perdida en un borde.
+
+| Dirección | Rep. | Segmentos | Cortes forzados | Incidencias | Primer audio (s) | Demora fin→salida mediana / p95 / máx. (s) | Cola primeros 60 s | Cola últimos 60 s | Palabras afectadas | Oclusivas perdidas | CPU media / máx. (%) |
+|---|---:|---:|---:|---:|---:|---|---:|---:|---:|---:|---:|
+| es→en | 1 | 90 | 60 | 2 | 6,87 | 6,11 / 8,51 / 11,38 | 1,0 | 2,0 | 48 (4,96 %) | 29 | 47 / 95 |
+| es→en | 2 | 90 | 60 | 2 | 6,69 | 6,09 / 8,43 / 10,98 | 1,0 | 2,0 | 48 (4,96 %) | 29 | 46 / 96 |
+| es→en | 3 | 90 | 60 | 2 | 6,76 | 6,15 / 7,85 / 8,68 | 2,0 | 2,0 | 48 (4,96 %) | 29 | 50 / 95 |
+| en→es | 1 | 87 | 55 | 1 | 6,84 | 14,72 / 24,63 / 26,02 | 3,0 | 7,0 | 48 (4,78 %) | 20 | 55 / 96 |
+| en→es | 2 | 87 | 55 | 1 | 6,73 | 11,13 / 20,32 / 21,55 | 2,0 | 6,0 | 48 (4,78 %) | 20 | 51 / 92 |
+| en→es | 3 | 87 | 55 | 1 | 6,77 | 16,11 / 27,02 / 28,17 | 3,0 | 8,0 | 48 (4,78 %) | 20 | 55 / 97 |
+
+**Veredicto: no cumple ninguno de los dos criterios, en ninguna de las dos direcciones.** En español→inglés la cola pasa de mediana 1,0 a 2,0 segmentos pendientes frente al tope de 1,2, y la dirección sostiene el ritmo con una demora de 6,1 s. En inglés→español la cola pasa de 3,0 a 7,0 y la demora alcanza 28,2 s en el peor caso: el sistema no sostiene el ritmo del habla. La pérdida de palabras es del 4,96 % y del 4,78 % frente al 2 % admitido, con 87 y 60 oclusivas iniciales perdidas frente al cero admitido.
+
+**Método de las métricas.** Las palabras se cuentan normalizando el texto, alineando el texto origen contra el texto que el sistema confirmó segmento a segmento por distancia de edición a nivel de palabra, y contando como afectadas las que quedan a tres palabras o menos de un borde de corte forzado. La demora fin→salida es el tiempo entre el envío del bloque que contiene el fin de habla de un segmento y su primera muestra de audio doblado. El error global de la transcripción fue del 5,17 % y del 5,28 %, prácticamente igual al de las zonas de borde, lo que sitúa el problema en la costura entre segmentos y no en la transcripción repartida.
+
+**Reproducibilidad.** La segmentación y las palabras perdidas son idénticas en las tres repeticiones de cada dirección, incluidas las palabras concretas que desaparecen. Esa constancia indica un comportamiento determinista del sistema, no una fluctuación por carga del equipo. Lo que sí varía entre repeticiones es la cola y la demora, que dependen del tiempo de servicio de los motores.
+
+**Límites.** El audio es voz sintetizada, sin respiraciones ni vacilaciones, y el corpus se escribió sin pausas intencionales para forzar el peor caso. La medición no incluye la confirmación con voz real leída por el mantenedor, que queda pendiente de que se grabe el audio. La atribución de errores a los bordes usa una vecindad de tres palabras, y el recuento se informa también sin deletrear los números para descartar ese artefacto de normalización.
+
+#### Diagnóstico de la segmentación
+
+Tras el veredicto se midió por qué dos de cada tres segmentos se cierran por corte forzado. Sobre el audio del corpus español, con 328,6 s y un 10,6 % de no habla, se contaron los tramos sin habla por duración: 90 tramos de al menos 100 ms, 75 de al menos 200 ms, 54 de al menos 300 ms y solo 34 de al menos 400 ms. La pausa mediana dura 336 ms, por debajo del silencio de cierre de 400 ms, de modo que 56 de las 90 pausas quedan por debajo del umbral y el segmentador las atraviesa.
+
+Alimentando esas mismas probabilidades al segmentador con otros parámetros se separan dos efectos:
+
+| Silencio de cierre | Máximo de segmento | Segmentos | Cerrados por silencio | Cortes forzados | De los forzados, en mitad de palabra |
+|---:|---:|---:|---:|---:|---:|
+| 400 ms | 5 s | 90 | 30 | 60 | 7 |
+| 300 ms | 5 s | 96 | 53 | 43 | 7 |
+| 250 ms | 5 s | 99 | 68 | 31 | 7 |
+| 200 ms | 5 s | 100 | 73 | 27 | 7 |
+| 400 ms | 8 s | 61 | 34 | 27 | 0 |
+| 400 ms | 12 s | 48 | 35 | 13 | 0 |
+| 300 ms | 12 s | 62 | 55 | 7 | 0 |
+
+El silencio de cierre de 400 ms descarta pausas que existen: bajarlo a 300 ms casi duplica los cierres por silencio y recorta los cortes forzados de 60 a 43; a 250 ms los reduce a la mitad. El máximo de 5 s es un efecto independiente y es el que explica los cortes dentro de habla: con 8 o 12 segundos de margen el segmentador puede esperar a la pausa siguiente y los cortes en mitad de palabra pasan de siete a cero. Con ambos ajustes a la vez, los cortes forzados bajan de 60 a 7 y ninguno parte una palabra.
+
+De los 60 cortes forzados con los parámetros actuales, 53 caen dentro de una pausa y 7 dentro de habla, así que el corte en mitad de palabra no explica por sí solo las 48 palabras perdidas. Falta por determinar en qué punto del segmento se pierden esas palabras, al principio, al final o en medio, para atribuir la pérdida al empalme entre segmentos o al motor de transcripción. Mientras no se mida, el recorrido no sostiene el criterio de unión y el modo simultáneo no está justificado por estos resultados.
+
 ## Condiciones para aprobar este diseño
 
 El diseño debe concretar las decisiones anteriores, los contratos entre componentes, la asignación de modo a cada segmento y los escenarios de aceptación, con evidencia y restricciones conocidas. Debe resolver la distribución y el alcance de plataformas de manera coherente con el objetivo general del proyecto. Hasta entonces no constituye una especificación de implementación completa.
