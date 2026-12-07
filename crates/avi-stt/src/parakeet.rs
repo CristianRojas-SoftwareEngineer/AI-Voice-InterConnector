@@ -435,24 +435,6 @@ fn session(path: impl AsRef<Path>) -> anyhow::Result<Session> {
     Ok(s)
 }
 
-/// Normaliza texto: minúsculas, plegado de diacríticos (á→a, …) y `ñ`→`n`,
-/// eliminando puntuación. Compartida con el módulo de tests.
-pub fn normalize_text(text: &str) -> String {
-    text.to_lowercase()
-        .chars()
-        .map(|c| match c {
-            'á' | 'ä' => 'a',
-            'é' | 'ë' => 'e',
-            'í' | 'ï' => 'i',
-            'ó' | 'ö' => 'o',
-            'ú' | 'ü' => 'u',
-            'ñ' => 'n',
-            c if c.is_ascii_alphanumeric() => c,
-            _ => ' ',
-        })
-        .collect()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

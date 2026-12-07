@@ -116,8 +116,8 @@ fn levenshtein_words(reference: &[&str], hypothesis: &[&str]) -> usize {
 }
 
 fn word_error_rate_text(reference: &str, hypothesis: &str) -> f64 {
-    let ref_normalized = avi_stt::normalize_text(reference);
-    let hyp_normalized = avi_stt::normalize_text(hypothesis);
+    let ref_normalized = avi_core::engine::normalize_text(reference);
+    let hyp_normalized = avi_core::engine::normalize_text(hypothesis);
     let r: Vec<&str> = ref_normalized.split_whitespace().collect();
     let h: Vec<&str> = hyp_normalized.split_whitespace().collect();
     if r == h {

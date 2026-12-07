@@ -215,12 +215,12 @@ fn synthesize_wav_directly(
 /// Refleja en el detalle de la fila `synthesizing` el paso que avisa el motor
 /// local: cargar la voz (con detalle) o sintetizar (sin detalle). Es la misma
 /// etapa y el mismo reloj.
-fn show_synthesis_step(progress: &PhaseProgress, step: avi_tts::SynthesisStep) {
+fn show_synthesis_step(progress: &PhaseProgress, step: avi_core::engine::SynthesisStep) {
     match step {
-        avi_tts::SynthesisStep::LoadingVoice => {
+        avi_core::engine::SynthesisStep::LoadingVoice => {
             progress.phase_detail(&stage::SYNTHESIZING, stage::SYNTHESIS_LOADING_VOICE_DETAIL);
         }
-        avi_tts::SynthesisStep::Synthesizing => progress.phase(&stage::SYNTHESIZING),
+        avi_core::engine::SynthesisStep::Synthesizing => progress.phase(&stage::SYNTHESIZING),
     }
 }
 

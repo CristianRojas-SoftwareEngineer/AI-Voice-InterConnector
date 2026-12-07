@@ -7,6 +7,7 @@
 #![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]
 
 use anyhow::{anyhow, Result};
+use avi_core::engine::{SpeechSynthesizer, SynthesisRequest, SynthesisStep};
 use avi_process::loopback::Connection;
 use serde::{Deserialize, Serialize};
 use std::io::{Read, Write};
@@ -118,19 +119,6 @@ pub struct GenerationOptions {
     /// 1.05).
     pub rep_penalty: f32,
     pub seed: Option<u64>,
-}
-
-/// Paso de la síntesis que el motor avisa a quien lo llama.
-///
-/// - `LoadingVoice`: el motor está arrancando un residente (primer uso, cambio
-///   de voz o rearranque de un residente degradado); la síntesis aún no empezó
-///   y tarda varios segundos.
-/// - `Synthesizing`: el residente recién arrancado está sano y el motor
-///   empieza a sintetizar. Solo se avisa después de un `LoadingVoice`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum SynthesisStep {
-    LoadingVoice,
-    Synthesizing,
 }
 
 /// Traduce un token de idioma del producto al nombre completo que acepta el
@@ -668,6 +656,49 @@ impl Qwen3TtsEngine {
         let wav = avi_audio::encode_pcm_mono_wav(&pcm, ENGINE_SAMPLE_RATE)?;
         std::fs::write(output_path, wav)?;
         Ok(())
+    }
+}
+
+/// Convierte la petición neutral del núcleo en el perfil de voz y las opciones
+/// de generación del motor: la referencia se reconstruye con su ruta y su
+/// huella; sin temperatura ni semilla rigen los valores de producción.
+fn request_to_engine_inputs(request: &SynthesisRequest) -> (VoiceProfile, GenerationOptions) {
+    let profile = VoiceProfile {
+        name: request.voice.name.clone(),
+        reference: request.voice.reference.as_ref().map(|(path, fingerprint)| {
+            avi_store::VoiceReference {
+                path: path.clone(),
+                fingerprint: fingerprint.clone(),
+            }
+        }),
+    };
+    let options = GenerationOptions::with_temperature(request.temperature, &request.language)
+        .with_seed_override(request.seed);
+    (profile, options)
+}
+
+impl SpeechSynthesizer for Qwen3TtsEngine {
+    fn synthesize_streaming(
+        &self,
+        request: &SynthesisRequest,
+        cancel: &AtomicBool,
+        sink: &mut dyn FnMut(&[i16]) -> Result<()>,
+        on_step: &mut dyn FnMut(SynthesisStep),
+    ) -> Result<()> {
+        let (profile, options) = request_to_engine_inputs(request);
+        Qwen3TtsEngine::synthesize_streaming(
+            self,
+            &request.text,
+            &profile,
+            &options,
+            cancel,
+            sink,
+            on_step,
+        )
+    }
+
+    fn sample_rate(&self) -> u32 {
+        ENGINE_SAMPLE_RATE
     }
 }
 
@@ -1662,6 +1693,47 @@ mod tests {
     use std::sync::Arc;
     use std::thread;
     use std::time::Duration;
+
+    /// La petición neutral se convierte en perfil y opciones del motor con el
+    /// idioma, la temperatura, la semilla y la referencia pedidos.
+    #[test]
+    fn request_converts_to_voice_profile_and_generation_options() {
+        let request = SynthesisRequest {
+            text: "hola".to_string(),
+            voice: avi_core::engine::VoiceSelection {
+                name: "mia".to_string(),
+                reference: Some((
+                    PathBuf::from("voces/mia/reference.qvoice"),
+                    "abc123".to_string(),
+                )),
+            },
+            language: "en".to_string(),
+            temperature: Some(0.7),
+            seed: Some(9),
+        };
+        let (profile, options) = request_to_engine_inputs(&request);
+        assert_eq!(profile.name, "mia");
+        let reference = profile.reference.expect("la referencia se reconstruye");
+        assert_eq!(reference.path, PathBuf::from("voces/mia/reference.qvoice"));
+        assert_eq!(reference.fingerprint, "abc123");
+        assert_eq!(options.language, "en");
+        assert_eq!(options.temperature, 0.7);
+        assert_eq!(options.seed, Some(9));
+
+        let defaults = SynthesisRequest {
+            voice: avi_core::engine::VoiceSelection {
+                name: "mia".to_string(),
+                reference: None,
+            },
+            temperature: None,
+            seed: None,
+            ..request
+        };
+        let (profile, options) = request_to_engine_inputs(&defaults);
+        assert!(profile.reference.is_none());
+        assert_eq!(options.temperature, DEFAULT_TEMPERATURE);
+        assert_eq!(options.seed, Some(PRODUCTION_SEED));
+    }
 
     /// Registro doble: anota las llamadas y puede fallar al registrar.
     #[derive(Default)]

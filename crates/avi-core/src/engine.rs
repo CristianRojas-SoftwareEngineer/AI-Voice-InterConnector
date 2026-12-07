@@ -5,6 +5,8 @@
 // SPDX-License-Identifier: MPL-2.0
 
 use crate::exit_codes::{CliError, ExitCode};
+use std::path::PathBuf;
+use std::sync::atomic::AtomicBool;
 
 /// Palabra reconocida con su intervalo temporal dentro del audio transcrito.
 /// Los tiempos se expresan en segundos desde el inicio del audio.
@@ -101,6 +103,76 @@ pub fn transcribe_speech_with_words(
 
 pub trait TranslationEngine: Send + Sync {
     fn translate(&self, text: &str) -> anyhow::Result<String>;
+}
+
+/// Paso de la síntesis que el sintetizador avisa a quien lo llama.
+///
+/// - `LoadingVoice`: se está arrancando el motor con la voz pedida (primer uso,
+///   cambio de voz o rearranque de un residente degradado); la síntesis aún no
+///   empezó y tarda varios segundos.
+/// - `Synthesizing`: el motor recién arrancado está sano y empieza a sintetizar.
+///   Solo se avisa después de un `LoadingVoice`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SynthesisStep {
+    LoadingVoice,
+    Synthesizing,
+}
+
+/// Voz elegida para una síntesis: su nombre y, si la tiene, la ruta de su
+/// referencia `.qvoice` junto con la huella de su contenido.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct VoiceSelection {
+    pub name: String,
+    pub reference: Option<(PathBuf, String)>,
+}
+
+/// Petición de síntesis independiente del motor concreto. `temperature` y
+/// `seed` en `None` dejan los valores de producción del sintetizador.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SynthesisRequest {
+    pub text: String,
+    pub voice: VoiceSelection,
+    /// Idioma de destino en token del producto (`es` o `en`).
+    pub language: String,
+    pub temperature: Option<f32>,
+    pub seed: Option<u64>,
+}
+
+/// Sintetizador de voz con entrega en streaming de PCM mono de 16 bits.
+pub trait SpeechSynthesizer: Send + Sync {
+    /// Sintetiza `request` entregando los fragmentos de audio a `sink` a medida
+    /// que se generan. Al activarse `cancel` la entrega se aborta con error; si
+    /// `sink` falla, la síntesis se detiene y propaga ese error. `on_step` avisa
+    /// cuándo el motor arranca con la voz pedida.
+    fn synthesize_streaming(
+        &self,
+        request: &SynthesisRequest,
+        cancel: &AtomicBool,
+        sink: &mut dyn FnMut(&[i16]) -> anyhow::Result<()>,
+        on_step: &mut dyn FnMut(SynthesisStep),
+    ) -> anyhow::Result<()>;
+
+    /// Frecuencia de muestreo, en Hz, del audio que entrega `synthesize_streaming`.
+    fn sample_rate(&self) -> u32;
+}
+
+/// Detector de actividad de voz con estado propio, para una sola secuencia de
+/// audio.
+pub trait VoiceActivityDetector: Send {
+    /// Número de muestras (mono, f32) que debe tener cada ventana.
+    fn window_len(&self) -> usize;
+
+    /// Probabilidad, entre 0 y 1, de que la ventana contenga voz.
+    fn speech_probability(&mut self, window: &[f32]) -> anyhow::Result<f32>;
+
+    /// Descarta el estado acumulado para empezar una secuencia nueva.
+    fn reset(&mut self);
+}
+
+/// Modelo de detección de voz ya cargado; crea detectores independientes que
+/// comparten sus pesos.
+pub trait VadModel: Send + Sync {
+    fn detector(&self) -> anyhow::Result<Box<dyn VoiceActivityDetector>>;
 }
 
 pub trait Segmenter: Send + Sync {
@@ -256,6 +328,24 @@ pub fn available_threads() -> usize {
     num_cpus::get_physical().max(1)
 }
 
+/// Normaliza texto: minúsculas, plegado de diacríticos (á→a, …) y `ñ`→`n`,
+/// eliminando puntuación.
+pub fn normalize_text(text: &str) -> String {
+    text.to_lowercase()
+        .chars()
+        .map(|c| match c {
+            'á' | 'ä' => 'a',
+            'é' | 'ë' => 'e',
+            'í' | 'ï' => 'i',
+            'ó' | 'ö' => 'o',
+            'ú' | 'ü' => 'u',
+            'ñ' => 'n',
+            c if c.is_ascii_alphanumeric() => c,
+            _ => ' ',
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -292,6 +382,11 @@ mod tests {
         assert_eq!(err.message, "No se pudo transcribir el audio.");
         let detail = err.detail.expect("el fallo del motor lleva detalle");
         assert!(detail.contains("causa interna"), "detalle: {detail}");
+    }
+
+    #[test]
+    fn normalize_text_folds_diacritics_and_punctuation() {
+        assert_eq!(normalize_text("¡Canción, ÁÉÍÓÚ üñ!"), " cancion  aeiou un ");
     }
 
     #[test]

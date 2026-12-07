@@ -355,7 +355,7 @@ fn synthesize_to_events(
         },
         &mut |step| {
             signal.loading_voice.store(
-                step == avi_tts::SynthesisStep::LoadingVoice,
+                step == avi_core::engine::SynthesisStep::LoadingVoice,
                 std::sync::atomic::Ordering::SeqCst,
             );
             signal.changed.notify_one();

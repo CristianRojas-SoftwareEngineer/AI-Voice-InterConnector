@@ -16,12 +16,12 @@
 #[cfg(feature = "native-stt")]
 pub mod parakeet;
 #[cfg(feature = "native-stt")]
-pub use parakeet::{normalize_text, EngineHolder, ParakeetEngine};
+pub use parakeet::{EngineHolder, ParakeetEngine};
 
 #[cfg(all(test, feature = "native-stt"))]
 mod tests {
-    use crate::{normalize_text, EngineHolder, ParakeetEngine};
-    use avi_core::engine::SttEngine;
+    use crate::{EngineHolder, ParakeetEngine};
+    use avi_core::engine::{normalize_text, SttEngine};
 
     /// Un lock envenenado por un pánico con el guard vivo se recupera: la
     /// siguiente toma devuelve el guard con el valor intacto en vez de fallar
