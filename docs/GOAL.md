@@ -6,6 +6,8 @@ Este documento es la **especificación ideal** de `ai-voice-interconnector`: des
 
 El producto cubre síntesis con clonación, transcripción, traducción `es↔en` y doblaje voz→voz. Este documento describe el ideal **vigente**.
 
+La propuesta de interfaz gráfica local y doblaje continuo se encuentra en [su especificación en borrador](specs/GRAPHICAL_USER_INTERFACE.md). Mientras esa propuesta no esté aprobada, no modifica el alcance ni las restricciones vigentes de este goal, incluida la equivalencia entre plataformas. La propuesta establece como requisito de la GUI un navegador compatible previamente instalado; el canal nativo no lo instalaría y la CLI conservaría su contrato actual. Esa distinción deberá incorporarse al goal y a la matriz de distribución al aprobar la especificación.
+
 Es la fuente de verdad contra la que se evalúa cualquier cambio: si una propuesta acerca el proyecto a lo aquí especificado, avanza el goal; si no, queda fuera de alcance. Para mantener esa función sin frenar el desarrollo, el documento se declara en **dos partes**:
 
 - **[Goal inmediato](#goal-inmediato)** — la especificación y el diseño del objetivo completo, redactados como el ideal que se sigue **como si ya estuviese implementado**. Todo cambio sin impedimentos se trabaja contra esta parte, de forma inmediata.

@@ -28,6 +28,8 @@ binario Rust con el motor TTS, ONNX Runtime y los documentos de licencia MPL-2.0
 | **Publicación en CI** | `publish-release` → GitHub Release; `publish-metadata` → Cask del tap |
 | **Reversibilidad de la publicación** | El Release es público al publicarse: revertir implica borrar un Release ya público |
 
+La propuesta de interfaz gráfica local requiere un navegador compatible ya instalado, pero el canal nativo no instalará ni distribuirá un navegador. Ese requisito corresponde únicamente a la GUI; la CLI conserva su dependencia de sistema actual. La compatibilidad de navegadores y versiones para esa interfaz debe definirse y validarse antes de declarar disponible el canal gráfico. La interfaz sigue en diseño y no forma parte del artefacto publicado actualmente.
+
 `setup` provisiona los modelos en la raíz de modelos **exclusiva de la
 aplicación** (`models_cache_dir()`: `%LOCALAPPDATA%\ai-voice-interconnector\cache\models`
 en Windows, `~/Library/Caches/ai-voice-interconnector/models` en macOS y

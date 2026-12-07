@@ -1,0 +1,129 @@
+# Especificación del MVP: sesión local de cámara y doblaje
+
+> Estado: borrador. Los requisitos y decisiones pendientes de esta especificación deben revisarse antes de aprobar el diseño o iniciar la implementación de producción.
+
+## Propósito
+
+Permitir que una persona se grabe frente a una cámara y experimente con su voz original o con voz artificial en español e inglés. La aplicación debe procesar el habla localmente y permitir conservar la sesión o fragmentos como videos. El objetivo de la demostración es mostrar la creación de una voz y su uso mientras la persona continúa hablando.
+
+## Alcance y restricciones
+
+La aplicación utiliza tecnología web para su interfaz gráfica, se abre en un navegador compatible ya instalado y ejecuta el procesamiento y almacenamiento en el equipo local. La interfaz gráfica requiere ese navegador como dependencia previamente instalada; el canal nativo no lo instala y la CLI no depende de él. El motor y cualquier VAD incorporado al proyecto se implementan en Rust. El MVP admite un único hablante y español e inglés como idiomas de entrada y salida. Los navegadores y versiones compatibles deben determinarse y validarse como parte del diseño de distribución.
+
+Quedan fuera las videollamadas, la comunicación entre participantes, la identificación de varios hablantes, el SaaS y la cancelación de eco acústico. Para la demostración se utilizan audífonos. El diseño debe contemplar Windows, Linux y macOS, de acuerdo con el objetivo de equivalencia del proyecto. La demostración puede presentarse tras validarse en Windows; la compatibilidad gráfica en Linux y macOS permanecerá pendiente hasta que se valide allí. La disponibilidad de la demo en Windows no demuestra por sí sola la paridad multiplataforma.
+
+## Conceptos
+
+- **Sesión:** intervalo desde el inicio de la captura de cámara y micrófono hasta su finalización, incluido el vaciado del doblaje pendiente.
+- **Toma:** intervalo de la sesión señalado por el usuario durante la captura.
+- **Fragmento:** intervalo de la sesión seleccionado durante la revisión.
+- **Segmento:** unidad de audio que el sistema cierra y asigna a un modo para su procesamiento. Puede contener parte de una frase.
+- **Salida en vivo:** secuencia lógica de audio producida durante la sesión, con sus cambios de modo, tiempos y eventuales omisiones. Se conserva aunque la monitorización esté silenciada.
+- **Monitorización:** reproducción local para que el hablante escuche la salida con sus audífonos. Silenciarla no silencia la salida en vivo conservada.
+
+## Recorrido previsto
+
+Una persona puede crear su voz a partir de una muestra y seleccionarla, o utilizar `default`. Antes de empezar elige si hablará español o inglés. Al iniciar la sesión se capturan cámara y micrófono; durante ella puede cambiar la salida y marcar tomas. La captura temporal comienza con la sesión, por lo que un fragmento no marcado también puede seleccionarse después.
+
+Al terminar de hablar solicita la detención: deja de capturarse el micrófono, continúa la cámara mientras se completa la salida pendiente y se conserva un segundo de video después de la última salida. En la revisión, la persona selecciona tomas, fragmentos libres o la sesión completa y elige las versiones que desea guardar. También decide si conserva la sesión para una revisión posterior o si se descarta cuando los videos solicitados estén listos.
+
+La versión original conserva la voz capturada. La versión en vivo de la sesión completa conserva la salida lógica con el retraso y los cambios que ocurrieron en la sesión, aun si el hablante silenció la monitorización. En la versión en vivo de una toma o fragmento, se conserva la salida asociada al contenido seleccionado y se excluye la asociada a intervenciones fuera de él; por ello, el audio exportado puede diferir de lo que sonó durante la misma extensión temporal. Las versiones artificiales completas se generan después de la sesión con la voz seleccionada al iniciarla; se intenta acercar cada intervención al momento en que se pronunció.
+
+### Idiomas de entrada y salida
+
+| Entrada hablada | Salida seleccionada | Contenido de la salida |
+|---|---|---|
+| Español | Original | Audio capturado en español. |
+| Español | Español artificial | Contenido en español generado con la voz seleccionada. |
+| Español | Inglés artificial | Traducción al inglés generada con la voz seleccionada. |
+| Inglés | Original | Audio capturado en inglés. |
+| Inglés | Español artificial | Traducción al español generada con la voz seleccionada. |
+| Inglés | Inglés artificial | Contenido en inglés generado con la voz seleccionada. |
+
+### Cambio con salida pendiente
+
+Si las intervenciones A y B se asignaron a inglés artificial y, mientras se procesa B, el usuario solicita español artificial, el segmento que esté abierto mantiene su modo. El nuevo modo se asigna a partir del siguiente segmento; A, B y los demás segmentos previos conservan su lugar en la salida. Por tanto, el indicador de modo aplicado a la entrada puede mostrar español mientras todavía se emite inglés. Si se solicitan varios cambios antes del mismo límite, solo se aplica la última selección pendiente.
+
+## Requisitos funcionales
+
+### Voz y preparación
+
+- RF-01. El usuario puede utilizar la voz `default` o crear una voz propia a partir de una muestra grabada localmente. La clonación es opcional.
+- RF-02. Una voz propia creada queda disponible localmente para seleccionarse en sesiones posteriores, sin requerir una cuenta.
+- RF-03. El usuario selecciona antes de la sesión la voz artificial que se utilizará durante toda ella y para las versiones artificiales derivadas. Si no selecciona una voz propia se utiliza `default`.
+- RF-04. El usuario selecciona español o inglés como idioma de entrada antes de iniciar la sesión; ese idioma se mantiene durante la sesión.
+
+### Captura y salida
+
+- RF-05. La aplicación captura cámara y micrófono y conserva temporalmente el material necesario para revisar la sesión completa, las tomas y los fragmentos.
+- RF-06. El usuario puede solicitar los modos original, español artificial e inglés artificial. El modo original utiliza audio capturado; los artificiales utilizan la voz seleccionada y traducen cuando difieren los idiomas de entrada y salida.
+- RF-07. Solo se asigna un modo a cada segmento. Una solicitud de cambio se aplica al segmento siguiente; el segmento en curso y los pendientes conservan sus modos y se reproducen en orden. Si llegan varias solicitudes antes de ese límite, se aplica únicamente la última. Si la solicitud ocurre durante silencio sin segmento abierto, se asigna al próximo segmento de habla; la salida anterior pendiente conserva su orden.
+- RF-08. La interfaz distingue el modo aplicado a la entrada del modo de la salida lógica cuando hay segmentos pendientes, incluso si la monitorización está silenciada.
+- RF-09. La captura continúa mientras se procesan y se emiten segmentos anteriores. La salida artificial debe poder reproducirse mientras el usuario sigue hablando; su latencia y sostenibilidad se validarán mediante medición.
+- RF-10. La segmentación intenta aprovechar pausas, pero puede dividir intervenciones prolongadas antes del fin de una frase. Sus reglas y el tratamiento de palabras en los límites deben especificarse y validarse en el diseño técnico.
+- RF-11. La escucha artificial está activada inicialmente y puede silenciarse sin detener la generación ni alterar la salida conservada. El modo original se conserva sin reproducirse al usuario por los audífonos.
+
+### Retraso, fallos y detención
+
+- RF-12. Ante acumulación normal de retraso, los segmentos se conservan y reproducen en orden. La aplicación avisa para que el usuario pueda hacer una pausa.
+- RF-13. Si falla la transcripción o la traducción de un segmento, se omite su salida artificial y se continúa con los segmentos siguientes sin bloquear la sesión. La aplicación puede emitir el audio de un segmento mientras continúa su síntesis; si esta falla, se conserva la parte ya emitida, se omite la parte faltante y se continúa. En todos esos fallos la aplicación conserva el original e indica el contenido faltante; la versión en vivo queda identificada como incompleta. No se cambia automáticamente al audio original.
+- RF-14. Al solicitar la detención, el micrófono deja de capturar y los segmentos ya recibidos se finalizan y procesan. La cámara sigue capturando hasta un segundo después del más tardío entre el cierre del micrófono y el final de la última salida pendiente; si no hay salida pendiente, sigue un segundo desde el cierre del micrófono. Después finaliza la sesión. Silenciar la monitorización no cancela el vaciado. El tratamiento de un fallo persistente durante el vaciado debe impedir una espera indefinida y conservar el material disponible.
+
+### Tomas, revisión y conservación
+
+- RF-15. El usuario puede marcar el inicio y el fin de tomas durante la sesión y, después, revisar las tomas, seleccionar fragmentos libres o elegir la sesión completa. Una toma que siga abierta al detener la sesión se cierra automáticamente en el momento en que se detiene la captura de micrófono; su versión en vivo puede extenderse para incluir el doblaje pendiente.
+- RF-16. Por cada elemento elegido puede solicitar una o varias versiones: original, español artificial, inglés artificial y salida en vivo. Las versiones completas artificiales se generan después de la sesión y utilizan la voz seleccionada para ella.
+- RF-17. La versión en vivo de la sesión completa conserva los tiempos de reproducción y los cambios de modo de la salida lógica. Una toma o fragmento se extiende cuando es necesario para incluir el doblaje pendiente de lo dicho dentro de la selección y excluye la salida asociada a intervenciones externas a ella. Por ese filtrado, su audio puede diferir de la salida oída durante la sesión. Si la aplicación no puede separar con precisión el audio doblado de la selección del audio externo, avisa y ofrece ajustar el límite. Si el usuario no acepta, se conserva la selección, pero esa versión en vivo no se genera hasta que se ajuste el límite; esta condición no bloquea por sí sola las demás versiones.
+- RF-18. La versión original respeta los límites seleccionados. Cuando la aplicación identifique un posible corte de frase, avisa y ofrece ajustar los límites, dejando la decisión al usuario; no se presupone detección perfecta y el método y comportamiento ante incertidumbre requieren definición.
+- RF-19. Las versiones completas artificiales intentan acercar cada frase a su momento en video, priorizando contenido íntegro y comprensión sin exigir sincronización labial perfecta. Si el audio no encaja, se puede ajustar moderadamente su velocidad cuando mantenga la comprensión y desplazar el audio siguiente cuando haga falta. Si la última frase doblada supera el final del video, se prolonga la imagen mostrando el último fotograma hasta que termine el audio. Los límites del ajuste de velocidad requieren diseño y evaluación.
+- RF-20. Al terminar la selección, el usuario elige conservar la sesión para después o descartarla cuando los videos elegidos se hayan guardado correctamente.
+- RF-21. Si falla una versión, se conservan las versiones guardadas y la sesión necesaria para reintentar. El usuario puede reintentar o abandonar la versión fallida.
+- RF-22. Tras un cierre inesperado, la aplicación ofrece recuperar o descartar el material temporal disponible; el último instante puede estar incompleto.
+- RF-23. El usuario puede terminar la revisión sin guardar videos y descartar la sesión temporal.
+- RF-24. Durante la sesión, cada segmento se procesa únicamente para el modo que tiene asignado. Las demás versiones artificiales seleccionadas para guardar se generan después de la sesión; no se exige producirlas simultáneamente durante la captura.
+
+## Requisitos de calidad y validación
+
+- RNF-01. La captura, inferencia, datos temporales y videos permanecen en el equipo local; el MVP no requiere servicios remotos de procesamiento.
+- RNF-02. La interfaz comunica el estado de captura, el modo seleccionado, el retraso y las omisiones, sin presentar una salida incompleta como completa.
+- RNF-03. Deben evaluarse la comprensión y continuidad de la transcripción, traducción y voz generada en español e inglés usando el recorrido completo.
+- RNF-04. La latencia y la capacidad sostenida se medirán en condiciones representativas; todavía no se establece un umbral numérico de aceptación.
+- RNF-05. Los datos temporales deben permitir recuperar la sesión disponible tras una interrupción, sin prometer recuperar muestras que no llegaron a conservarse.
+- RNF-06. El daemon permanece en loopback y valida `Host`. Las rutas gráficas aceptan únicamente el origen exacto de la interfaz y exigen un token de sesión impredecible en una cabecera propia para operaciones que cambian estado. Las rutas CLI mantienen el rechazo de solicitudes con `Origin`; no se habilita CORS general.
+
+## Criterios de aceptación
+
+Cada escenario debe comprobarse en la implementación integrada, en las plataformas que se definan para la entrega. Los ejemplos de contenido sirven para comprobar relaciones y orden; no fijan duraciones ni calidad perceptiva sin medición.
+
+| ID | Escenario y resultado observable | Requisitos |
+|---|---|---|
+| CA-01 | Sin voz propia seleccionada, iniciar una sesión y generar salida artificial: la aplicación identifica y usa `default`. Crear una voz, cerrar y volver a abrir la app: la voz creada sigue disponible y, al seleccionarla antes de otra sesión, se utiliza en sus salidas artificiales. | RF-01–RF-03 |
+| CA-02 | Iniciar una sesión con entrada española y otra con entrada inglesa; en cada una, seleccionar ambos idiomas artificiales. La entrada seleccionada se mantiene durante la sesión; cuando el destino difiere se traduce y cuando coincide no se traduce. El modo original conserva la voz capturada. | RF-04, RF-06 |
+| CA-03 | Solicitar varios cambios mientras hay un segmento abierto y salida anterior pendiente: el segmento abierto mantiene su modo, el siguiente utiliza la última selección pendiente y la salida permanece en orden. Solicitar un cambio durante silencio sin segmento abierto: el próximo segmento utiliza el nuevo modo. La interfaz distingue modo de entrada y modo de salida lógica, incluso con la monitorización silenciada. | RF-07–RF-08 |
+| CA-04 | Continuar hablando mientras se reproduce un segmento anterior: la captura de la nueva intervención continúa y la salida original permite recuperar lo hablado. La prueba registra el retraso y la evolución de la cola. | RF-05, RF-09, RNF-04 |
+| CA-05 | Silenciar la escucha artificial durante la sesión: deja de sonar para el usuario, pero la salida generada se conserva; reactivar la escucha no cambia el modo asignado. El modo original no se monitoriza. | RF-11 |
+| CA-06 | Acumular segmentos sin fallo: se mantiene el orden y se avisa del retraso. Provocar por separado un fallo de transcripción, traducción o síntesis: se indica el contenido faltante, los segmentos posteriores continúan, el original permanece disponible y no se cambia automáticamente a ese audio. Si la síntesis falla después de emitir audio, se conserva la parte emitida. | RF-12–RF-13 |
+| CA-07 | Detener con segmentos pendientes: el micrófono deja de incorporar audio, la cámara continúa, los resultados pendientes se emiten en orden en la salida lógica y la sesión termina un segundo después del más tardío entre el cierre del micrófono y el fin de la última salida. Sin salida pendiente, termina un segundo después del cierre del micrófono. Ambos casos se prueban también con monitorización silenciada. Si falla una síntesis se aplica CA-06. | RF-13–RF-14 |
+| CA-08 | Marcar dos tomas, dejar una abierta al detener y seleccionar un fragmento libre después: la toma abierta se cierra al detener el micrófono; se pueden revisar las selecciones y la sesión completa. Por cada elemento se pueden elegir varias versiones. | RF-15–RF-16 |
+| CA-09 | Seleccionar un intervalo cuyo último doblaje suena después del final y cuyo tramo extendido contiene salida asociada a una intervención posterior: la versión en vivo incluye el doblaje de la selección, conserva sus tiempos y excluye la intervención externa. Si no puede separar con precisión el audio que cruza el límite, la app avisa y ofrece ajustarlo. Si el usuario rechaza el ajuste, la selección se conserva, esa versión no se genera y las demás versiones no quedan bloqueadas por esa condición. | RF-17 |
+| CA-10 | Ante un límite identificado como corte de frase, la aplicación informa y permite aceptar o rechazar el ajuste. La versión original utiliza los límites finalmente elegidos. El alcance de detección requiere validación. | RF-18 |
+| CA-11 | Solicitar versiones completas en ambos idiomas: cada una usa la voz seleccionada para la sesión y se procesa después. Ante una frase demasiado larga para su intervalo, se comprueba que no se corte contenido y se evalúan el ajuste moderado de velocidad, el desplazamiento necesario y la comprensión, sin exigir sincronización labial perfecta. Si la última frase sobrepasa el final del video, la imagen muestra el último fotograma hasta que termina el audio. | RF-16, RF-19 |
+| CA-12 | Conservar una sesión para después permite volver a revisarla. Si se elige descartarla cuando los videos estén listos, el material necesario permanece hasta que las versiones solicitadas se guarden correctamente o se abandonen. | RF-20–RF-21 |
+| CA-13 | Si falla la generación de una de varias versiones, las ya guardadas permanecen disponibles; la fallida puede reintentarse o abandonarse y no se descarta el material que necesita mientras esté pendiente. | RF-21 |
+| CA-14 | Tras un cierre inesperado, al reabrir se ofrece recuperar o descartar el material temporal disponible, sin prometer recuperar el último instante no conservado. | RF-22, RNF-05 |
+| CA-15 | Con el sistema preparado y modelos disponibles, ejecutar el recorrido de captura, doblaje y generación sin servicio remoto de procesamiento; comprobar que los datos del recorrido permanecen en el equipo. | RNF-01 |
+| CA-16 | Utilizar intervenciones con pausas e intervenciones prolongadas: verificar que el sistema procesa segmentos sin exigir el fin gramatical de toda una intervención. Evaluar aparte pérdida, duplicación y continuidad de palabras en los límites. | RF-10, RNF-03 |
+| CA-17 | Durante captura, acumulación de salida y fallo de síntesis, comprobar que el estado, los modos y la incidencia son visibles; una salida con contenido omitido aparece identificada como incompleta. | RNF-02 |
+| CA-18 | Finalizar la revisión sin seleccionar versiones y elegir descartar: no se genera un video guardado y la sesión temporal deja de ofrecerse para revisión. | RF-23 |
+| CA-19 | Durante una sesión con salida artificial en inglés, observar las operaciones asignadas a un segmento: se genera esa salida y no se procesa ese mismo segmento para obtener simultáneamente la versión artificial en español. Después de la sesión, solicitar ambas versiones de una toma y comprobar que se generan. | RF-16, RF-24 |
+| CA-20 | Enviar a una ruta gráfica una operación de cambio de estado con el origen exacto y token de sesión válidos: se acepta. Repetir con origen ajeno, sin token, con token incorrecto y con `Host` ajeno: se rechaza. Enviar `Origin` a una ruta CLI: continúa rechazándose. Comprobar que no se habilitó CORS general. | RNF-06 |
+
+Quedan por formular criterios verificables para el punto de corte del segmentador, la detección de frases cortadas, la atribución de segmentos que cruzan una selección y las métricas de calidad y latencia. Estos criterios dependen de decisiones explícitas o de resultados medidos; CA-09 y CA-10 no pretenden resolver esas decisiones.
+
+## Decisiones pendientes
+
+- Método de VAD en Rust, segmentación, cortes forzados y reconciliación del texto entre ventanas.
+- Integración local de navegador y motor respetando las protecciones actuales del daemon.
+- Límites del ajuste de velocidad y resolución de solapamientos en versiones artificiales completas.
+- Método y alcance de la detección de frases cortadas al seleccionar fragmentos.
+- Criterios de evaluación de latencia, continuidad y calidad derivados de pruebas reales.
