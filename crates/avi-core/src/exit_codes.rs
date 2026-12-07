@@ -14,8 +14,8 @@ use thiserror::Error;
 /// - 0 al 6, 9 y 10: los comandos de uso (éxito, error genérico, entrada inválida,
 ///   recurso ausente, modelo ausente, daemon inalcanzable, conflicto de estado, y
 ///   fallo de traducción y de transcripción).
-/// - `denoise_busy` se traduce a `StateConflict` (6): conflicto transitorio de
-///   recurso, no fallo del DSP.
+/// - `denoise_busy` y `engines_reserved` se traducen a `StateConflict` (6):
+///   conflicto transitorio de recurso, no fallo del DSP ni del motor.
 /// - 11 al 17: el ciclo de vida (`setup`, `self install`, `self update`,
 ///   `self uninstall`, `cleanup`), una variante por `reason`: `setup_failed`,
 ///   `externally_managed`, `rolled_back`, `path_conflict`, `bundle_invalid`,
@@ -146,6 +146,7 @@ pub const REASON_CODES: &[(&str, ExitCode)] = &[
     ("voice_changed", ExitCode::StateConflict),
     ("port_in_use", ExitCode::StateConflict),
     ("denoise_busy", ExitCode::StateConflict),
+    ("engines_reserved", ExitCode::StateConflict),
     ("translation_failed", ExitCode::TranslationFailed),
     ("transcription_failed", ExitCode::TranscriptionFailed),
     ("setup_failed", ExitCode::SetupFailed),
@@ -289,6 +290,10 @@ pub const REASON_SOLUTIONS: &[(&str, Option<&str>)] = &[
     (
         "denoise_busy",
         Some("Espera a que termine la limpieza en curso y repite la orden."),
+    ),
+    (
+        "engines_reserved",
+        Some("Espera a que termine la sesión en vivo o la generación de videos, o detenla desde la interfaz, y repite el comando."),
     ),
     (
         "translation_failed",
@@ -514,6 +519,7 @@ mod tests {
         ("voice_changed", 6),
         ("port_in_use", 6),
         ("denoise_busy", 6),
+        ("engines_reserved", 6),
         ("translation_failed", 9),
         ("transcription_failed", 10),
         ("setup_failed", 11),

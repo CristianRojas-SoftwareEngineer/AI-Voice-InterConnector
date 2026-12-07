@@ -9373,6 +9373,20 @@ mod tests {
         assert_eq!(err.reason, "model_missing");
     }
 
+    /// Un 503 con `engines_reserved` sale con 6 y conserva el `reason`: la CLI no
+    /// reintenta la operación en el proceso local.
+    #[tokio::test]
+    async fn daemon_error_from_response_maps_engines_reserved() {
+        let resp = serve_status_json(
+            503,
+            json!({ "status": "error", "reason": "engines_reserved", "message": "reservados" }),
+        )
+        .await;
+        let err = daemon_error_from_response(resp).await;
+        assert_eq!(err.code.code(), 6);
+        assert_eq!(err.reason, "engines_reserved");
+    }
+
     /// Un 404 sin `reason` ni `error` es una ruta ausente (el daemon en marcha es de
     /// otro binario, o su build no incluye la función de la ruta): falla de forma
     /// explícita como `daemon_error` (exit 1) con un mensaje que nombra ambas causas.
@@ -9413,6 +9427,16 @@ mod tests {
         );
         assert_eq!(err.code.code(), 4);
         assert_eq!(err.reason, "model_missing");
+    }
+
+    /// Un evento `error` del stream con `engines_reserved` sale con 6.
+    #[test]
+    fn stream_error_event_maps_engines_reserved() {
+        let err = stream_error_event(
+            &json!({ "event": "error", "reason": "engines_reserved", "message": "reservados" }),
+        );
+        assert_eq!(err.code.code(), 6);
+        assert_eq!(err.reason, "engines_reserved");
     }
 
     /// El consumo entrega el evento final tras la secuencia

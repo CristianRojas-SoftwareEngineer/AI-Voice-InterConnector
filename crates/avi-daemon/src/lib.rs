@@ -25,6 +25,7 @@ mod denoise_adapter;
 #[cfg(feature = "native-stt")]
 mod engines;
 pub mod registry;
+pub mod reservation;
 pub mod spawn;
 #[cfg(feature = "native-denoise")]
 use denoise_adapter::{DenoiseGate, GateBegin, DENOISE_QUEUE_TIMEOUT};
@@ -107,6 +108,10 @@ pub struct DaemonState {
     /// Registro en disco del daemon y de su residente: el daemon es el único
     /// escritor de `daemon.pid`. Se ancla en la raíz de datos vigente.
     pub registry: Arc<registry::DaemonRegistry>,
+    /// Quién tiene reservados los motores: operaciones de la CLI, una sesión en
+    /// vivo o una generación de videos. Se toma mediante las guardas de
+    /// `reservation`.
+    engine_reservation: std::sync::Mutex<reservation::EngineReservation>,
     /// Admisión del preprocesamiento DPDFNet: una inferencia activa y a lo
     /// sumo una solicitud esperando 30 s. Solo existe con `native-denoise`.
     #[cfg(feature = "native-denoise")]
@@ -258,6 +263,7 @@ impl DaemonState {
             warm: std::sync::RwLock::new(WarmState::Warming),
             shutdown_notify: Arc::new(tokio::sync::Notify::new()),
             registry: engines.registry,
+            engine_reservation: std::sync::Mutex::new(reservation::EngineReservation::Idle),
             #[cfg(feature = "native-denoise")]
             denoise_gate: DenoiseGate::new(),
         })
@@ -716,6 +722,9 @@ async fn synthesize_handler(
     State(state): State<SharedState>,
     Json(payload): Json<Value>,
 ) -> Response {
+    let Ok(lease) = state.cli_lease() else {
+        return engines_reserved_response();
+    };
     let text = payload
         .get("text")
         .and_then(|v| v.as_str())
@@ -771,6 +780,8 @@ async fn synthesize_handler(
     let target_owned = target_raw.clone();
 
     tokio::spawn(async move {
+        // La reserva vive hasta que termina el trabajo del stream.
+        let _lease = lease;
         // `started` sale antes de esperar `synthesis_lock`: la espera en cola la
         // cubre `run_synthesis_phase` con latidos, así que el cliente nunca queda
         // en silencio mientras otra síntesis o el warmup retienen el lock.
@@ -995,6 +1006,9 @@ async fn transcribe_handler(
     State(state): State<SharedState>,
     Json(payload): Json<Value>,
 ) -> Response {
+    let Ok(lease) = state.cli_lease() else {
+        return engines_reserved_response();
+    };
     let pcm = match validate_transcribe_input(&payload) {
         Ok(pcm) => pcm,
         Err(e) => {
@@ -1066,6 +1080,8 @@ async fn transcribe_handler(
     // evento final `result` o `error`.
     let (tx, rx) = tokio::sync::mpsc::channel::<String>(32);
     tokio::spawn(async move {
+        // La reserva vive hasta que termina el trabajo del stream.
+        let _lease = lease;
         emit_ndjson(&tx, json!({ "event": "started" })).await;
         #[cfg(feature = "native-denoise")]
         let pcm = match denoise_admission {
@@ -1271,6 +1287,20 @@ fn denoise_unsupported_response() -> Response {
             "status": "error",
             "reason": "denoise_unsupported",
             "message": "Este binario se compiló sin soporte de limpieza de ruido (feature 'native-denoise').",
+        }))),
+    )
+        .into_response()
+}
+
+/// Rechazo inmediato de una petición que usa los motores mientras una sesión en
+/// vivo o una generación de videos los tiene reservados.
+fn engines_reserved_response() -> Response {
+    (
+        StatusCode::SERVICE_UNAVAILABLE,
+        Json(with_sv(json!({
+            "status": "error",
+            "reason": "engines_reserved",
+            "message": "Los motores están reservados por una sesión en vivo o una generación de videos; reintenta cuando termine.",
         }))),
     )
         .into_response()
@@ -1496,6 +1526,9 @@ async fn translate_handler(
     State(state): State<SharedState>,
     Json(payload): Json<Value>,
 ) -> Response {
+    let Ok(lease) = state.cli_lease() else {
+        return engines_reserved_response();
+    };
     let (source, target) = match validate_translate_input(&payload) {
         Err(e) => {
             return (
@@ -1523,8 +1556,13 @@ async fn translate_handler(
     // La inferencia es bloqueante: corre fuera del runtime async para no
     // detener a los demás handlers mientras traduce.
     let worker_state = state.clone();
-    let joined =
-        tokio::task::spawn_blocking(move || translate_resident(&worker_state, pair, &text)).await;
+    // La reserva viaja con el trabajo bloqueante: se libera cuando este termina,
+    // aunque el cliente se desconecte antes.
+    let joined = tokio::task::spawn_blocking(move || {
+        let _lease = lease;
+        translate_resident(&worker_state, pair, &text)
+    })
+    .await;
     let outcome = match joined {
         Ok(outcome) => outcome,
         Err(join_err) => {
@@ -1574,6 +1612,9 @@ async fn voices_clone_handler(
     State(state): State<SharedState>,
     Json(payload): Json<Value>,
 ) -> Response {
+    let Ok(lease) = state.cli_lease() else {
+        return engines_reserved_response();
+    };
     let name = match VoiceName::parse(payload.get("name").and_then(|v| v.as_str()).unwrap_or("")) {
         Ok(name) => name,
         Err(e) => {
@@ -1763,6 +1804,8 @@ async fn voices_clone_handler(
     // «precarga en caliente iniciada»). Sin almacén de trabajos ni expiración.
     let (tx, rx) = tokio::sync::mpsc::channel::<String>(32);
     tokio::spawn(async move {
+        // La reserva vive hasta que termina el trabajo del stream.
+        let _lease = lease;
         emit_ndjson(&tx, json!({ "event": "started", "name": name })).await;
         #[cfg(feature = "native-denoise")]
         let mut permit = match denoise_admission {
@@ -2043,10 +2086,12 @@ fn dub_fields(payload: &Value) -> Result<(VoiceName, String, String, Option<f32>
 /// `progress{loading_voice}` si arranca un residente, latidos con la etapa
 /// vigente, presupuesto proporcional al texto y cancelación del trabajo en el
 /// motor al vencer o al desconectarse el cliente.
-async fn dub_handler(
-    #[cfg(feature = "native-stt")] State(state): State<SharedState>,
-    Json(payload): Json<Value>,
-) -> Response {
+async fn dub_handler(State(state): State<SharedState>, Json(payload): Json<Value>) -> Response {
+    // Sin `native-stt` la reserva solo se comprueba: no hay trabajo que la retenga.
+    #[cfg_attr(not(feature = "native-stt"), allow(unused_variables))]
+    let Ok(lease) = state.cli_lease() else {
+        return engines_reserved_response();
+    };
     // Transcripción — requiere `native-stt`; sin el feature el pipeline no puede arrancar.
     #[cfg(not(feature = "native-stt"))]
     {
@@ -2188,6 +2233,8 @@ async fn dub_handler(
         // contractual actual (`status: "dubbed"`). Sin almacén de trabajos.
         let (tx, rx) = tokio::sync::mpsc::channel::<String>(32);
         tokio::spawn(async move {
+            // La reserva vive hasta que termina el trabajo del stream.
+            let _lease = lease;
             emit_ndjson(&tx, json!({ "event": "started", "voice": voice })).await;
             // Limpieza de ruido DPDFNet (opt-in) antes de STT: toma de turno,
             // conversión a 48 kHz, inferencia y vuelta a 16 kHz. El turno cubre

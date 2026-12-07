@@ -1,0 +1,6 @@
+{
+  "schema_version": "8",
+  "status": "error",
+  "reason": "engines_reserved",
+  "message": "Los motores están reservados por una sesión en vivo o una generación de videos; reintenta cuando termine."
+}

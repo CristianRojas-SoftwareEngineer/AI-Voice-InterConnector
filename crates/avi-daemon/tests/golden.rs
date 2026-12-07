@@ -471,6 +471,50 @@ async fn synthesize_text_too_long_is_contract_error() {
     assert_eq!(actual, fixture("daemon_synthesize_too_long.json"));
 }
 
+/// Con una sesión en vivo reservando los motores, las rutas que los usan se
+/// rechazan de inmediato con `engines_reserved`, `/health` sigue respondiendo y,
+/// al soltar la reserva, la petición vuelve a admitirse.
+#[tokio::test]
+async fn engines_reserved_rejects_engine_routes_while_a_session_holds_them() {
+    prepare_shared_env();
+    let state = Arc::new(contract_state(&process_root().join("engines_reserved")));
+    let session = state
+        .session_lease("sesion-de-prueba".to_string())
+        .expect("la sesión reserva los motores");
+    let expected = fixture("daemon_engines_reserved.json");
+
+    let mut routes = vec!["/synthesize", "/dub", "/voices/clone"];
+    if cfg!(feature = "native-stt") {
+        routes.push("/transcribe");
+    }
+    if cfg!(feature = "native-translation") {
+        routes.push("/translate");
+    }
+    for route in routes {
+        let (status, bytes) = send_to(
+            state.clone(),
+            post_json(route, serde_json::json!({ "text": "" })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{route}");
+        let actual: Value = serde_json::from_slice(&bytes).expect("respuesta JSON");
+        assert_eq!(actual, expected, "{route}");
+    }
+
+    let (status, _) = send_to(state.clone(), get("/health")).await;
+    assert_eq!(status, StatusCode::OK);
+
+    drop(session);
+    let (status, bytes) = send_to(
+        state,
+        post_json("/synthesize", serde_json::json!({ "text": "" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let actual: Value = serde_json::from_slice(&bytes).expect("respuesta JSON");
+    assert_eq!(actual, fixture("daemon_synthesize_empty.json"));
+}
+
 /// El texto se valida antes que los demás campos: un payload mínimo con texto
 /// vacío recibe el error de contrato de texto vacío.
 #[tokio::test]

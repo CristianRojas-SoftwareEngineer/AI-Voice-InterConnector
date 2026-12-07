@@ -573,7 +573,7 @@ La tabla se deriva del eje de dos preguntas. La segunda es la que reparte los en
 | `3` | `voice_not_found`, `warm_voice_missing`, `audio_not_found`, `speech_not_found`, `not_installed`, `no_input_device`, `no_output_device`, `audio_backend_unavailable` |
 | `4` | `model_missing` |
 | `5` | `daemon_unreachable`, `daemon_version_mismatch` |
-| `6` | `voice_exists`, `label_exists`, `voice_changed`, `port_in_use`, `denoise_busy` |
+| `6` | `voice_exists`, `label_exists`, `voice_changed`, `port_in_use`, `denoise_busy`, `engines_reserved` |
 | `9` | `translation_failed` |
 | `10` | `transcription_failed` |
 | `11` a `24` | `setup_failed`, `externally_managed`, `rolled_back`, `path_conflict`, `bundle_invalid`, `daemon_stop_failed`, `lifecycle_locked`, `unsupported_platform`, `binary_incompatible`, `network_error`, `checksum_mismatch`, `program_dir_kept`, `cleanup_incomplete`, `uninstall_incomplete`, en ese orden |
