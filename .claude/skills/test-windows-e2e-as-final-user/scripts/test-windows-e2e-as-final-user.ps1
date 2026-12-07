@@ -179,7 +179,16 @@ function Initialize-Run {
     if(!$modelsProperty -or $modelsProperty.Value -isnot [array] -or !@($modelsProperty.Value).Count){throw 'BLOCKED: tests/golden/model_pins.json no define models como lista no vacía.'}
     foreach($pin in @($modelsProperty.Value)){
         if($pin -isnot [pscustomobject]){throw 'BLOCKED: tests/golden/model_pins.json contiene un modelo que no es objeto.'}
-        foreach($key in @('name','repo','revision')){$property=$pin.PSObject.Properties[$key];if(!$property -or $property.Value -isnot [string] -or [string]::IsNullOrWhiteSpace($property.Value)){throw ('BLOCKED: tests/golden/model_pins.json contiene un modelo sin {0} como texto.' -f $key)}}
+        $nameProperty=$pin.PSObject.Properties['name']
+        if(!$nameProperty -or $nameProperty.Value -isnot [string] -or [string]::IsNullOrWhiteSpace($nameProperty.Value)){throw 'BLOCKED: tests/golden/model_pins.json contiene un modelo sin name como texto.'}
+        # Cada modelo declara su origen: repositorio de HuggingFace con revisión, o URL fijada con su SHA-256.
+        $sourceProperty=$pin.PSObject.Properties['source']
+        if(!$sourceProperty -or $sourceProperty.Value -isnot [pscustomobject]){throw ('BLOCKED: el modelo {0} de tests/golden/model_pins.json no define source como objeto.' -f $pin.name)}
+        $sourceKind=[string]$sourceProperty.Value.type
+        if($sourceKind -eq 'huggingface'){$sourceKeys=@('repo','revision')}
+        elseif($sourceKind -eq 'url'){$sourceKeys=@('url','sha256')}
+        else{throw ('BLOCKED: el modelo {0} de tests/golden/model_pins.json declara un origen desconocido: {1}' -f $pin.name,$sourceKind)}
+        foreach($key in $sourceKeys){$property=$sourceProperty.Value.PSObject.Properties[$key];if(!$property -or $property.Value -isnot [string] -or [string]::IsNullOrWhiteSpace($property.Value)){throw ('BLOCKED: el modelo {0} de tests/golden/model_pins.json no define source.{1} como texto.' -f $pin.name,$key)}}
         $bytesProperty=$pin.PSObject.Properties['approx_bytes']
         if(!$bytesProperty -or !($bytesProperty.Value -is [int] -or $bytesProperty.Value -is [long]) -or [long]$bytesProperty.Value -le 0){throw ('BLOCKED: el modelo {0} de tests/golden/model_pins.json no define approx_bytes como entero positivo.' -f $pin.name)}
         $filesProperty=$pin.PSObject.Properties['files']
@@ -414,9 +423,14 @@ function Test-NativeSttCapability {
 }
 
 function Get-ModelSnapshot {
-    param([string]$ModelName,[string]$Repo,[string]$Revision,[string[]]$RequiredFiles)
-    $repoPath='models--'+($Repo -replace '/','--')
-    $snapshot=Join-Path (Join-Path (Join-Path $script:ModelsDir $repoPath) ('snapshots\'+$Revision)) ''
+    param([string]$ModelName,[pscustomobject]$Source,[string[]]$RequiredFiles)
+    # Un modelo de HuggingFace vive bajo models--<repo>/snapshots/<revisión>; uno de URL, bajo url/<nombre>/<sha256>.
+    if([string]$Source.type -eq 'url'){
+        $snapshot=Join-Path (Join-Path (Join-Path $script:ModelsDir 'url') $ModelName) ([string]$Source.sha256)
+    }else{
+        $repoPath='models--'+([string]$Source.repo -replace '/','--')
+        $snapshot=Join-Path (Join-Path (Join-Path $script:ModelsDir $repoPath) ('snapshots\'+[string]$Source.revision)) ''
+    }
     if(!(Test-Path -LiteralPath $snapshot -PathType Container)){throw ('Snapshot pinneado ausente para {0}: {1}' -f $ModelName,$snapshot)}
     foreach($relative in $RequiredFiles){$file=Join-Path $snapshot $relative;if(!(Test-Path -LiteralPath $file -PathType Leaf)-or (Get-Item -LiteralPath $file).Length -le 0){throw ('Archivo requerido ausente/vacío para {0}: {1}' -f $ModelName,$file)}}
     return $snapshot
@@ -424,10 +438,10 @@ function Get-ModelSnapshot {
 
 function Test-PinnedModel {
     param([Parameter(Mandatory)][string]$ModelName)
-    # El repo, la revisión y los ficheros obligatorios salen de tests/golden/model_pins.json, no de copias locales.
+    # El origen y los ficheros obligatorios salen de tests/golden/model_pins.json, no de copias locales.
     $pin=@($script:ModelPins|Where-Object name -eq $ModelName)
     if(!$pin.Count){throw ('tests/golden/model_pins.json no fija el modelo {0}.' -f $ModelName)}
-    try{$null=Get-ModelSnapshot $pin[0].name $pin[0].repo $pin[0].revision @($pin[0].files);return $true}catch{return $false}
+    try{$null=Get-ModelSnapshot $pin[0].name $pin[0].source @($pin[0].files);return $true}catch{return $false}
 }
 
 function Set-SubcaseResult {
@@ -962,7 +976,7 @@ function Run-E2E {
         Save-Event @{type='audio_capability';input_available=$script:InputAvailable;default_input=$devices.Payload.default_input;output_available=$script:OutputAvailable;default_output=$devices.Payload.default_output;output_devices=$script:Devices}
         $receipt=Get-RegisteredRoots;$script:DataDir=[string]$receipt.roots.data_dir;$script:CacheDir=[string]$receipt.roots.cache_dir;$script:ModelsDir=Join-Path $script:CacheDir 'models'
         Assert-True ($doctor.Payload.models.root -eq $script:ModelsDir) 'Doctor no está verificando la raíz de modelos del receipt.'
-        foreach($pin in $script:ModelPins){$null=Get-ModelSnapshot $pin.name $pin.repo $pin.revision @($pin.files)}
+        foreach($pin in $script:ModelPins){$null=Get-ModelSnapshot $pin.name $pin.source @($pin.files)}
         Save-Event @{type='setup';models=$setup.Payload.models_provisioned;model_root=$script:ModelsDir;receipt=$receipt}
     }
 
