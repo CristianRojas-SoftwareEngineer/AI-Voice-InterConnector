@@ -320,6 +320,7 @@ dependencies = [
  "avi-process",
  "avi-shared",
  "chrono",
+ "getrandom 0.3.4",
  "hf-hub",
  "hf-xet",
  "hound",

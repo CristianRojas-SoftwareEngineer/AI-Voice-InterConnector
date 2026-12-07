@@ -41,6 +41,7 @@ const UNICODE_ENV_VARS: &[&str] = &[
     "AVI_DATA_DIR",
     "AVI_INSTALL_DIR",
     "AVI_BIN_DIR",
+    "AVI_VIDEOS_DIR",
     "AVI_CACHE_DIR",
     "XDG_CACHE_HOME",
     "LOCALAPPDATA",
@@ -193,6 +194,25 @@ pub fn logs_dir_in(data_dir: &Path) -> PathBuf {
 /// (ver `logs`).
 pub fn logs_dir() -> io::Result<PathBuf> {
     Ok(logs_dir_in(&data_dir()?))
+}
+
+/// Directorio de sesiones bajo una raíz de datos dada: es la única definición de
+/// `<datos>/sessions`.
+pub fn sessions_dir_in(data_dir: &Path) -> PathBuf {
+    data_dir.join("sessions")
+}
+
+/// Carpeta de exportación de videos: sobrevive a la limpieza de los datos del
+/// producto. `AVI_VIDEOS_DIR` la desvía; sin la variable es la carpeta de videos
+/// del usuario, con la subcarpeta `AI Voice-InterConnector`.
+pub fn videos_dir() -> io::Result<PathBuf> {
+    if let Some(dir) = relocated_dir("AVI_VIDEOS_DIR") {
+        return Ok(dir);
+    }
+    directories::UserDirs::new()
+        .and_then(|d| d.video_dir().map(Path::to_path_buf))
+        .map(|dir| dir.join("AI Voice-InterConnector"))
+        .ok_or_else(|| unresolved("la carpeta de videos del usuario", "defina AVI_VIDEOS_DIR"))
 }
 
 /// Directorio de programa: el bundle completo y el recibo. Existe en los
@@ -690,6 +710,7 @@ mod tests {
         "XDG_CACHE_HOME",
         "AVI_INSTALL_DIR",
         "AVI_BIN_DIR",
+        "AVI_VIDEOS_DIR",
         "HF_XET_CACHE",
         "ZDOTDIR",
         "AVI_DAEMON_PORT",
@@ -843,6 +864,31 @@ mod tests {
         expected[SCRATCH] = leaf(reloc.join("tmp"));
         assert_eq!(ownership_tree().unwrap(), expected);
         assert_eq!(cache_container().unwrap(), reloc);
+    }
+
+    /// `sessions_dir_in` cuelga las sesiones de la raíz de datos dada.
+    #[test]
+    fn sessions_dir_hangs_from_the_data_root() {
+        let root = Path::new("raiz").join("datos");
+        assert_eq!(sessions_dir_in(&root), root.join("sessions"));
+    }
+
+    /// `AVI_VIDEOS_DIR` manda sobre la carpeta de videos del usuario; sin ella
+    /// la subcarpeta del producto cuelga de la carpeta de videos, o el error
+    /// nombra la variable que lo remedia.
+    #[test]
+    fn videos_dir_honors_the_override_and_the_product_subfolder() {
+        let base = std::env::temp_dir().join("avi-paths-videos");
+        let _env = EnvSandbox::new(&base);
+        let reloc = base.join("videos_reubicados");
+        std::env::set_var("AVI_VIDEOS_DIR", &reloc);
+        assert_eq!(videos_dir().unwrap(), reloc);
+
+        std::env::remove_var("AVI_VIDEOS_DIR");
+        match videos_dir() {
+            Ok(dir) => assert!(dir.ends_with("AI Voice-InterConnector"), "{dir:?}"),
+            Err(error) => assert!(error.to_string().contains("AVI_VIDEOS_DIR"), "{error}"),
+        }
     }
 
     /// `AVI_DATA_DIR` mueve solo la hoja de datos. Con las dos raíces

@@ -39,6 +39,8 @@ hf-xet = { version = "=1.6.0", default-features = false }
 # sin features, no suma nada a la unión ya compilada (TLS lo aporta `hf-hub`).
 reqwest = { version = "0.13", default-features = false }
 tracing = "0.1"
+# Sufijo aleatorio del identificador de sesión.
+getrandom = "0.3"
 
 [features]
 # Sembrador de ficheros de modelo con la estructura real de la caché HF, para

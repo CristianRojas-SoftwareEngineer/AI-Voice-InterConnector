@@ -1931,6 +1931,432 @@ impl hf_hub::progress::ProgressHandler for TrackerHandler {
     }
 }
 
+// ─── SessionStore ────────────────────────────────────────────────────
+
+/// Identificador de sesión validado y normalizado a minúsculas. Solo se
+/// construye con `parse` (el único validador de nombres) o con `generate`, así
+/// que nunca puede sacar una ruta del almacén.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct SessionId(String);
+
+impl SessionId {
+    pub fn parse(raw: &str) -> Result<Self, InvalidName> {
+        validated_name(NameKind::Label, raw).map(Self)
+    }
+
+    /// Identificador nuevo: fecha y hora UTC más 6 caracteres aleatorios, de modo
+    /// que el orden alfabético es el cronológico.
+    pub fn generate() -> Result<Self> {
+        const ALPHABET: &[u8] = b"abcdefghijklmnopqrstuvwxyz0123456789";
+        let mut random = [0u8; 6];
+        getrandom::fill(&mut random)
+            .map_err(|e| anyhow::anyhow!("no se pudo obtener aleatoriedad del sistema: {e}"))?;
+        let suffix: String = random
+            .iter()
+            .map(|b| char::from(ALPHABET[usize::from(*b) % ALPHABET.len()]))
+            .collect();
+        let raw = format!("{}-{suffix}", chrono::Utc::now().format("%Y%m%dt%H%M%Sz"));
+        Ok(Self::parse(&raw)?)
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl std::fmt::Display for SessionId {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl Serialize for SessionId {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> std::result::Result<S::Ok, S::Error> {
+        s.serialize_str(&self.0)
+    }
+}
+
+impl<'de> Deserialize<'de> for SessionId {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> std::result::Result<Self, D::Error> {
+        let raw = String::deserialize(d)?;
+        Self::parse(&raw).map_err(serde::de::Error::custom)
+    }
+}
+
+/// Estado de una sesión en disco.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SessionStatus {
+    Recording,
+    Draining,
+    Finalized,
+    Recoverable,
+}
+
+/// Una versión producida de la sesión: qué variante es, qué selección la generó,
+/// en qué estado está y dónde quedó su archivo.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SessionVersion {
+    pub variant: String,
+    pub selection: String,
+    pub status: String,
+    pub path: PathBuf,
+}
+
+/// Contenido de `session.json`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SessionMeta {
+    pub id: SessionId,
+    pub input_language: String,
+    pub voice: String,
+    pub status: SessionStatus,
+    pub sample_rate: u32,
+    pub video_mime: String,
+    pub created_at: String,
+    pub versions: Vec<SessionVersion>,
+}
+
+const SESSION_FILE: &str = "session.json";
+const ORIGINAL_FILE: &str = "original.pcm";
+const LIVE_OUTPUT_FILE: &str = "live-output.pcm";
+const EVENTS_FILE: &str = "events.jsonl";
+
+/// Extensión del archivo de video según su tipo MIME (sin parámetros). Un tipo
+/// desconocido es un error: no se adivina un contenedor.
+fn video_extension(mime: &str) -> Result<&'static str> {
+    let essence = mime.split(';').next().unwrap_or("").trim().to_lowercase();
+    match essence.as_str() {
+        "video/webm" => Ok("webm"),
+        "video/mp4" => Ok("mp4"),
+        "video/x-matroska" => Ok("mkv"),
+        "video/ogg" => Ok("ogv"),
+        _ => anyhow::bail!("el tipo de video '{mime}' no está soportado"),
+    }
+}
+
+fn video_file_name(meta: &SessionMeta) -> Result<String> {
+    Ok(format!("video.{}", video_extension(&meta.video_mime)?))
+}
+
+/// Publica `session.json` con temporal propio y renombrado: un lector ve el
+/// contenido anterior o el nuevo, nunca uno a medias.
+fn publish_session_meta(dir: &Path, meta: &SessionMeta) -> Result<()> {
+    let dest = dir.join(SESSION_FILE);
+    let tmp = owned_temp_path(&dest)?;
+    let published = serde_json::to_vec_pretty(meta)
+        .map_err(anyhow::Error::from)
+        .and_then(|bytes| {
+            let mut file = std::fs::File::create(&tmp)?;
+            std::io::Write::write_all(&mut file, &bytes)?;
+            file.sync_all()?;
+            Ok(())
+        })
+        .and_then(|()| std::fs::rename(&tmp, &dest).map_err(Into::into));
+    if published.is_err() {
+        avi_shared::best_effort(
+            std::fs::remove_file(&tmp),
+            format_args!("no se pudo borrar el temporal {}", tmp.display()),
+        );
+    }
+    published.with_context(|| format!("no se pudo publicar {}", dest.display()))
+}
+
+/// Añade `bytes` al final de `file` y los vuelca a disco.
+fn append_synced(file: &mut std::fs::File, bytes: &[u8]) -> std::io::Result<()> {
+    std::io::Write::write_all(file, bytes)?;
+    file.sync_data()
+}
+
+fn samples_to_le_bytes(samples: &[i16]) -> Vec<u8> {
+    samples.iter().flat_map(|s| s.to_le_bytes()).collect()
+}
+
+/// Almacén de sesiones: una carpeta por sesión con archivos de solo añadir.
+/// Layout en disco: `<data_dir>/sessions/<id>/` con `session.json`,
+/// `original.pcm`, `video.<ext>`, `live-output.pcm` y `events.jsonl`.
+#[derive(Clone)]
+pub struct SessionStore {
+    base_dir: PathBuf,
+}
+
+impl SessionStore {
+    /// Ancla el almacén en `<data_dir>/sessions`; falla si la raíz de datos no se
+    /// puede resolver.
+    pub fn new() -> Result<Self> {
+        Ok(Self::at(avi_shared::paths::sessions_dir_in(&data_dir()?)))
+    }
+
+    /// Ancla el almacén de sesiones en el directorio indicado (el del propio
+    /// almacén, no la raíz de datos).
+    pub fn at(base_dir: PathBuf) -> Self {
+        Self { base_dir }
+    }
+
+    /// Directorio donde el almacén guarda las sesiones.
+    pub fn root(&self) -> &Path {
+        &self.base_dir
+    }
+
+    pub fn ensure_initialized(&self) -> Result<()> {
+        std::fs::create_dir_all(&self.base_dir)?;
+        Ok(())
+    }
+
+    /// Carpeta de una sesión.
+    pub fn session_dir(&self, id: &SessionId) -> PathBuf {
+        self.base_dir.join(id.as_str())
+    }
+
+    /// Crea la carpeta de la sesión con sus archivos vacíos y publica
+    /// `session.json`. Falla si la sesión ya existe o si el tipo de video no está
+    /// soportado.
+    pub fn create(&self, meta: SessionMeta) -> Result<SessionWriter> {
+        let video_name = video_file_name(&meta)?;
+        self.ensure_initialized()?;
+        let dir = self.session_dir(&meta.id);
+        std::fs::create_dir(&dir)
+            .with_context(|| format!("no se pudo crear la sesión {}", dir.display()))?;
+        let open = |name: &str| {
+            std::fs::OpenOptions::new()
+                .create_new(true)
+                .append(true)
+                .open(dir.join(name))
+                .with_context(|| format!("no se pudo crear {name} de la sesión"))
+        };
+        let original = open(ORIGINAL_FILE)?;
+        let video = open(&video_name)?;
+        let live_output = open(LIVE_OUTPUT_FILE)?;
+        let events = open(EVENTS_FILE)?;
+        publish_session_meta(&dir, &meta)?;
+        Ok(SessionWriter {
+            dir,
+            meta,
+            original,
+            video,
+            live_output,
+            events,
+            video_bytes: 0,
+            live_output_bytes: 0,
+        })
+    }
+
+    /// Lee `session.json` de una sesión.
+    pub fn load(&self, id: &SessionId) -> Result<SessionMeta> {
+        let path = self.session_dir(id).join(SESSION_FILE);
+        let bytes =
+            std::fs::read(&path).with_context(|| format!("no se pudo leer {}", path.display()))?;
+        let meta: SessionMeta = serde_json::from_slice(&bytes)
+            .with_context(|| format!("{} no es una ficha de sesión válida", path.display()))?;
+        anyhow::ensure!(
+            meta.id == *id,
+            "{} declara la sesión '{}' y no '{}'",
+            path.display(),
+            meta.id,
+            id
+        );
+        Ok(meta)
+    }
+
+    /// Fichas de todas las sesiones, ordenadas por identificador (cronológico).
+    /// Un directorio cuyo nombre no es un identificador válido no es una sesión.
+    pub fn list(&self) -> Result<Vec<SessionMeta>> {
+        self.ensure_initialized()?;
+        let mut metas = Vec::new();
+        for entry in std::fs::read_dir(&self.base_dir)? {
+            let entry = entry?;
+            if !entry.file_type()?.is_dir() {
+                continue;
+            }
+            if let Ok(id) = SessionId::parse(&entry.file_name().to_string_lossy()) {
+                metas.push(self.load(&id)?);
+            }
+        }
+        metas.sort_by(|a, b| a.id.cmp(&b.id));
+        Ok(metas)
+    }
+
+    /// Borra la carpeta completa de una sesión existente.
+    pub fn remove(&self, id: &SessionId) -> Result<()> {
+        let dir = self.session_dir(id);
+        anyhow::ensure!(dir.is_dir(), "La sesión '{id}' no existe.");
+        std::fs::remove_dir_all(&dir)
+            .with_context(|| format!("no se pudo borrar la sesión {}", dir.display()))
+    }
+
+    /// Aplica `f` a la ficha de la sesión y la publica de forma atómica. `f` no
+    /// puede cambiar el identificador.
+    pub fn update_meta(
+        &self,
+        id: &SessionId,
+        f: impl FnOnce(&mut SessionMeta),
+    ) -> Result<SessionMeta> {
+        let mut meta = self.load(id)?;
+        f(&mut meta);
+        anyhow::ensure!(
+            meta.id == *id,
+            "update_meta no puede cambiar el identificador de la sesión '{id}'"
+        );
+        publish_session_meta(&self.session_dir(id), &meta)?;
+        Ok(meta)
+    }
+
+    /// Recupera las sesiones que quedaron en `Recording` o `Draining` tras un
+    /// cierre inesperado y las marca `Recoverable`. Por sesión, en orden: descarta
+    /// la última línea de `events.jsonl` si está incompleta o no es JSON; trunca
+    /// el video al último `cumulative_bytes` anotado en un evento
+    /// `video.chunk_written` (o a 0 si no hay ninguno); trunca los PCM a un número
+    /// par de bytes; y publica el estado. Es idempotente. Devuelve los
+    /// identificadores recuperados.
+    pub fn recover_unfinished(&self) -> Result<Vec<SessionId>> {
+        let mut recovered = Vec::new();
+        for meta in self.list()? {
+            if !matches!(
+                meta.status,
+                SessionStatus::Recording | SessionStatus::Draining
+            ) {
+                continue;
+            }
+            let dir = self.session_dir(&meta.id);
+            let chunk_bytes = Self::repair_events(&dir.join(EVENTS_FILE))?;
+            Self::truncate_file(&dir.join(video_file_name(&meta)?), chunk_bytes, true)?;
+            for name in [ORIGINAL_FILE, LIVE_OUTPUT_FILE] {
+                let path = dir.join(name);
+                let len = std::fs::metadata(&path)
+                    .with_context(|| format!("no se pudo leer {}", path.display()))?
+                    .len();
+                Self::truncate_file(&path, len & !1, false)?;
+            }
+            let mut fixed = meta;
+            fixed.status = SessionStatus::Recoverable;
+            publish_session_meta(&dir, &fixed)?;
+            recovered.push(fixed.id);
+        }
+        Ok(recovered)
+    }
+
+    /// Deja `events.jsonl` sin su última línea si está incompleta o corrupta, y
+    /// devuelve el último `cumulative_bytes` anotado (0 si no hay ninguno).
+    fn repair_events(path: &Path) -> Result<u64> {
+        let mut bytes =
+            std::fs::read(path).with_context(|| format!("no se pudo leer {}", path.display()))?;
+        if !bytes.is_empty() {
+            let terminated = bytes.ends_with(b"\n");
+            let body_end = if terminated {
+                bytes.len() - 1
+            } else {
+                bytes.len()
+            };
+            let last_start = bytes[..body_end]
+                .iter()
+                .rposition(|b| *b == b'\n')
+                .map_or(0, |i| i + 1);
+            let valid = terminated
+                && serde_json::from_slice::<serde_json::Value>(&bytes[last_start..body_end])
+                    .is_ok();
+            if !valid {
+                Self::truncate_file(path, last_start as u64, false)?;
+                bytes.truncate(last_start);
+            }
+        }
+        let mut cumulative = 0;
+        for line in bytes.split(|b| *b == b'\n').filter(|l| !l.is_empty()) {
+            let event: serde_json::Value = serde_json::from_slice(line)
+                .with_context(|| format!("{} contiene una línea que no es JSON", path.display()))?;
+            if event["type"] == "video.chunk_written" {
+                cumulative = event["cumulative_bytes"].as_u64().with_context(|| {
+                    format!(
+                        "{} tiene un video.chunk_written sin cumulative_bytes",
+                        path.display()
+                    )
+                })?;
+            }
+        }
+        Ok(cumulative)
+    }
+
+    /// Trunca `path` a `len` bytes y lo vuelca a disco. Con `strict`, un archivo
+    /// más corto que `len` es un error: ampliarlo con ceros inventaría datos.
+    fn truncate_file(path: &Path, len: u64, strict: bool) -> Result<()> {
+        let file = std::fs::OpenOptions::new()
+            .write(true)
+            .open(path)
+            .with_context(|| format!("no se pudo abrir {}", path.display()))?;
+        let current = file.metadata()?.len();
+        if current < len {
+            anyhow::ensure!(
+                !strict,
+                "{} mide {current} bytes y los eventos anotan {len}",
+                path.display()
+            );
+            return Ok(());
+        }
+        if current > len {
+            file.set_len(len)?;
+            file.sync_all()?;
+        }
+        Ok(())
+    }
+}
+
+/// Escritor de una sesión en curso: cada escritura se vuelca a disco antes de
+/// volver, de modo que un cierre inesperado solo pierde lo que no se confirmó.
+pub struct SessionWriter {
+    dir: PathBuf,
+    meta: SessionMeta,
+    original: std::fs::File,
+    video: std::fs::File,
+    live_output: std::fs::File,
+    events: std::fs::File,
+    video_bytes: u64,
+    live_output_bytes: u64,
+}
+
+impl SessionWriter {
+    /// Añade muestras del audio original (PCM `i16` little-endian).
+    pub fn append_original(&mut self, samples: &[i16]) -> Result<()> {
+        append_synced(&mut self.original, &samples_to_le_bytes(samples))
+            .context("no se pudo escribir original.pcm")
+    }
+
+    /// Añade muestras de la salida en vivo (PCM `i16` little-endian) y devuelve
+    /// los bytes acumulados del archivo.
+    pub fn append_live_output(&mut self, samples: &[i16]) -> Result<u64> {
+        let bytes = samples_to_le_bytes(samples);
+        append_synced(&mut self.live_output, &bytes)
+            .context("no se pudo escribir live-output.pcm")?;
+        self.live_output_bytes += bytes.len() as u64;
+        Ok(self.live_output_bytes)
+    }
+
+    /// Añade un fragmento de video, lo vuelca a disco y anota después el evento
+    /// `video.chunk_written` con el tamaño acumulado: el evento nunca promete más
+    /// bytes de los que hay en el archivo. Devuelve el tamaño acumulado.
+    pub fn append_video(&mut self, seq: u64, chunk: &[u8]) -> Result<u64> {
+        append_synced(&mut self.video, chunk).context("no se pudo escribir el video")?;
+        self.video_bytes += chunk.len() as u64;
+        self.log(&serde_json::json!({
+            "type": "video.chunk_written",
+            "seq": seq,
+            "cumulative_bytes": self.video_bytes,
+        }))?;
+        Ok(self.video_bytes)
+    }
+
+    /// Anota un evento como una línea de `events.jsonl`, escrita de una vez y
+    /// terminada en `\n`.
+    pub fn log(&mut self, event: &serde_json::Value) -> Result<()> {
+        let mut line = serde_json::to_vec(event)?;
+        line.push(b'\n');
+        append_synced(&mut self.events, &line).context("no se pudo escribir events.jsonl")
+    }
+
+    /// Cierra la sesión publicando su estado final.
+    pub fn finalize(mut self, status: SessionStatus) -> Result<()> {
+        self.meta.status = status;
+        publish_session_meta(&self.dir, &self.meta)
+    }
+}
+
 /// Sembrador de ficheros de modelo para las pruebas, con la estructura real de
 /// la caché de HuggingFace: `blobs/<sha256(contenido)>` más el fichero del
 /// snapshot del pin vigente. Es la única forma de construir un modelo de prueba.
@@ -3462,6 +3888,223 @@ mod tests {
         assert!(
             speech.find(&v("otra"), &l("c")).unwrap().is_some(),
             "otras voces intactas"
+        );
+    }
+
+    fn session_meta(id: &str) -> SessionMeta {
+        SessionMeta {
+            id: SessionId::parse(id).unwrap(),
+            input_language: "es".to_string(),
+            voice: "default".to_string(),
+            status: SessionStatus::Recording,
+            sample_rate: 16_000,
+            video_mime: "video/webm;codecs=vp9".to_string(),
+            created_at: "2026-01-01T00:00:00+00:00".to_string(),
+            versions: vec![SessionVersion {
+                variant: "en".to_string(),
+                selection: "todo".to_string(),
+                status: "pending".to_string(),
+                path: PathBuf::from("out.wav"),
+            }],
+        }
+    }
+
+    /// El identificador de sesión pasa por el único validador y el generado es
+    /// válido, único y cronológico.
+    #[test]
+    fn session_id_is_validated_and_generated() {
+        assert_eq!(SessionId::parse("ABC-1.x_2").unwrap().as_str(), "abc-1.x_2");
+        for bad in ["", ".", "..", "a/b", "a b", "ñ"] {
+            assert!(SessionId::parse(bad).is_err(), "{bad:?}");
+        }
+        let a = SessionId::generate().unwrap();
+        let b = SessionId::generate().unwrap();
+        assert_ne!(a, b);
+        assert_eq!(SessionId::parse(a.as_str()).unwrap(), a);
+        assert_eq!(a.as_str().len(), "20260101t000000z-".len() + 6);
+        assert!(serde_json::from_str::<SessionId>("\"../x\"").is_err());
+    }
+
+    /// Crear una sesión deja la carpeta con sus cinco archivos, y cada
+    /// escritura queda en disco con el formato esperado.
+    #[test]
+    fn session_create_and_append_write_expected_files() {
+        let dir = temp_dir("session_create");
+        let store = SessionStore::at(dir.join("sessions"));
+        let meta = session_meta("s1");
+        let mut writer = store.create(meta.clone()).unwrap();
+        let sdir = store.session_dir(&meta.id);
+        for name in [
+            "session.json",
+            "original.pcm",
+            "video.webm",
+            "live-output.pcm",
+            "events.jsonl",
+        ] {
+            assert!(sdir.join(name).is_file(), "{name}");
+        }
+        assert!(store.create(meta.clone()).is_err(), "no se recrea");
+
+        writer.append_original(&[1, -2]).unwrap();
+        assert_eq!(writer.append_live_output(&[3]).unwrap(), 2);
+        assert_eq!(writer.append_live_output(&[4, 5]).unwrap(), 6);
+        assert_eq!(writer.append_video(0, b"abc").unwrap(), 3);
+        assert_eq!(writer.append_video(1, b"de").unwrap(), 5);
+        writer.log(&serde_json::json!({"type": "x"})).unwrap();
+        assert_eq!(
+            std::fs::read(sdir.join("original.pcm")).unwrap(),
+            [1, 0, 0xFE, 0xFF]
+        );
+        assert_eq!(std::fs::read(sdir.join("video.webm")).unwrap(), b"abcde");
+        let events = std::fs::read_to_string(sdir.join("events.jsonl")).unwrap();
+        assert_eq!(
+            events,
+            "{\"cumulative_bytes\":3,\"seq\":0,\"type\":\"video.chunk_written\"}\n\
+             {\"cumulative_bytes\":5,\"seq\":1,\"type\":\"video.chunk_written\"}\n\
+             {\"type\":\"x\"}\n"
+        );
+
+        writer.finalize(SessionStatus::Finalized).unwrap();
+        assert_eq!(
+            store.load(&meta.id).unwrap().status,
+            SessionStatus::Finalized
+        );
+        let mut bad = session_meta("s2");
+        bad.video_mime = "audio/ogg".to_string();
+        assert!(store.create(bad).is_err());
+    }
+
+    /// Tras un cierre inesperado se descarta la línea final incompleta, se
+    /// trunca el video al último tamaño anotado y los PCM a par; las sesiones
+    /// terminadas no se tocan.
+    #[test]
+    fn session_recovery_repairs_unfinished_sessions() {
+        let dir = temp_dir("session_recover");
+        let store = SessionStore::at(dir.join("sessions"));
+        let meta = session_meta("rec");
+        let mut writer = store.create(meta.clone()).unwrap();
+        writer.append_original(&[7, 8]).unwrap();
+        writer.append_video(0, b"abcd").unwrap();
+        drop(writer);
+        let sdir = store.session_dir(&meta.id);
+        let append = |name: &str, bytes: &[u8]| {
+            let mut f = std::fs::OpenOptions::new()
+                .append(true)
+                .open(sdir.join(name))
+                .unwrap();
+            std::io::Write::write_all(&mut f, bytes).unwrap();
+        };
+        append("events.jsonl", b"{\"type\":\"video.chunk_wri");
+        append("video.webm", b"sobrante");
+        append("original.pcm", &[9]);
+        append("live-output.pcm", &[1, 2, 3]);
+
+        let done = session_meta("done");
+        let done_writer = store.create(done.clone()).unwrap();
+        done_writer.finalize(SessionStatus::Finalized).unwrap();
+
+        assert_eq!(store.recover_unfinished().unwrap(), vec![meta.id.clone()]);
+        assert_eq!(
+            std::fs::read_to_string(sdir.join("events.jsonl")).unwrap(),
+            "{\"cumulative_bytes\":4,\"seq\":0,\"type\":\"video.chunk_written\"}\n"
+        );
+        assert_eq!(std::fs::read(sdir.join("video.webm")).unwrap(), b"abcd");
+        assert_eq!(std::fs::read(sdir.join("original.pcm")).unwrap().len(), 4);
+        assert_eq!(
+            std::fs::read(sdir.join("live-output.pcm")).unwrap().len(),
+            2
+        );
+        assert_eq!(
+            store.load(&meta.id).unwrap().status,
+            SessionStatus::Recoverable
+        );
+        assert_eq!(
+            store.load(&done.id).unwrap().status,
+            SessionStatus::Finalized
+        );
+        assert!(store.recover_unfinished().unwrap().is_empty());
+    }
+
+    /// Una línea final terminada en `\n` pero no JSON también se descarta, y sin
+    /// eventos de video el video queda vacío.
+    #[test]
+    fn session_recovery_drops_corrupt_last_line_and_empties_video_without_events() {
+        let dir = temp_dir("session_recover2");
+        let store = SessionStore::at(dir.join("sessions"));
+        let meta = session_meta("rec2");
+        let mut writer = store.create(meta.clone()).unwrap();
+        writer.log(&serde_json::json!({"type": "ok"})).unwrap();
+        drop(writer);
+        let sdir = store.session_dir(&meta.id);
+        std::fs::write(sdir.join("video.webm"), b"huerfano").unwrap();
+        let mut events = std::fs::read(sdir.join("events.jsonl")).unwrap();
+        events.extend_from_slice(b"{roto\n");
+        std::fs::write(sdir.join("events.jsonl"), events).unwrap();
+
+        store.recover_unfinished().unwrap();
+        assert_eq!(
+            std::fs::read_to_string(sdir.join("events.jsonl")).unwrap(),
+            "{\"type\":\"ok\"}\n"
+        );
+        assert!(std::fs::read(sdir.join("video.webm")).unwrap().is_empty());
+    }
+
+    /// Listado ordenado, actualización de la ficha y borrado de sesiones.
+    #[test]
+    fn session_list_update_and_remove() {
+        let dir = temp_dir("session_list");
+        let store = SessionStore::at(dir.join("sessions"));
+        assert!(store.list().unwrap().is_empty());
+        store.create(session_meta("b")).unwrap();
+        store.create(session_meta("a")).unwrap();
+        std::fs::create_dir_all(store.root().join("no valido")).unwrap();
+        let ids: Vec<String> = store
+            .list()
+            .unwrap()
+            .iter()
+            .map(|m| m.id.to_string())
+            .collect();
+        assert_eq!(ids, ["a", "b"]);
+
+        let id = SessionId::parse("a").unwrap();
+        let updated = store
+            .update_meta(&id, |m| m.status = SessionStatus::Draining)
+            .unwrap();
+        assert_eq!(updated.status, SessionStatus::Draining);
+        assert_eq!(store.load(&id).unwrap().status, SessionStatus::Draining);
+        assert!(store
+            .update_meta(&id, |m| m.id = SessionId::parse("z").unwrap())
+            .is_err());
+
+        store.remove(&id).unwrap();
+        assert!(!store.session_dir(&id).exists());
+        assert!(store.remove(&id).is_err());
+        assert_eq!(store.list().unwrap().len(), 1);
+    }
+
+    /// Borrar o reemplazar una voz no toca `sessions/`.
+    #[test]
+    fn voice_removal_and_replacement_leave_sessions_untouched() {
+        let dir = temp_dir("voice_sessions");
+        let voices = VoiceStore::with_base_dir(dir.join("voices"));
+        let speech = SpeechStore::with_base_dir(dir.join("speech"));
+        let sessions = SessionStore::at(dir.join("sessions"));
+        let mut writer = sessions.create(session_meta("keep")).unwrap();
+        writer.append_original(&[1, 2, 3]).unwrap();
+        let src = dir.join("a.qvoice");
+        std::fs::write(&src, b"QVCE-a").unwrap();
+
+        replace_voice(&voices, &speech, &v("locutor"), &src).unwrap();
+        replace_voice(&voices, &speech, &v("locutor"), &src).unwrap();
+        remove_voice(&voices, &speech, &v("locutor")).unwrap();
+
+        let id = SessionId::parse("keep").unwrap();
+        assert_eq!(sessions.load(&id).unwrap().voice, "default");
+        assert_eq!(
+            std::fs::read(sessions.session_dir(&id).join("original.pcm"))
+                .unwrap()
+                .len(),
+            6
         );
     }
 
