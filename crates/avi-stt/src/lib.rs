@@ -17,6 +17,10 @@
 pub mod parakeet;
 #[cfg(feature = "native-stt")]
 pub use parakeet::{EngineHolder, ParakeetEngine};
+#[cfg(feature = "native-stt")]
+mod silero;
+#[cfg(feature = "native-stt")]
+pub use silero::SileroVadModel;
 
 #[cfg(all(test, feature = "native-stt"))]
 mod tests {
