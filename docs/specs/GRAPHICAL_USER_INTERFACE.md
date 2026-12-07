@@ -60,7 +60,7 @@ Si las intervenciones A y B se asignaron a inglés artificial y, mientras se pro
 - RF-07. Solo se asigna un modo a cada segmento. Una solicitud de cambio se aplica al segmento siguiente; el segmento en curso y los pendientes conservan sus modos y se reproducen en orden. Si llegan varias solicitudes antes de ese límite, se aplica únicamente la última. Si la solicitud ocurre durante silencio sin segmento abierto, se asigna al próximo segmento de habla; la salida anterior pendiente conserva su orden.
 - RF-08. La interfaz distingue el modo aplicado a la entrada del modo de la salida lógica cuando hay segmentos pendientes, incluso si la monitorización está silenciada.
 - RF-09. La captura continúa mientras se procesan y se emiten segmentos anteriores. La salida artificial debe poder reproducirse mientras el usuario sigue hablando; su latencia y sostenibilidad se validarán mediante medición.
-- RF-10. La segmentación intenta aprovechar pausas, pero puede dividir intervenciones prolongadas antes del fin de una frase. Sus reglas y el tratamiento de palabras en los límites deben especificarse y validarse en el diseño técnico.
+- RF-10. La segmentación intenta aprovechar pausas, pero puede dividir intervenciones prolongadas antes del fin de una frase. Cada segmento se traduce y se sintetiza al cerrarse, aunque no complete una frase. Sus reglas y el tratamiento de palabras en los límites deben especificarse y validarse en el diseño técnico.
 - RF-11. La escucha artificial está activada inicialmente y puede silenciarse sin detener la generación ni alterar la salida conservada. El modo original se conserva sin reproducirse al usuario por los audífonos.
 
 ### Retraso, fallos y detención
@@ -68,6 +68,10 @@ Si las intervenciones A y B se asignaron a inglés artificial y, mientras se pro
 - RF-12. Ante acumulación normal de retraso, los segmentos se conservan y reproducen en orden. La aplicación avisa para que el usuario pueda hacer una pausa.
 - RF-13. Si falla la transcripción o la traducción de un segmento, se omite su salida artificial y se continúa con los segmentos siguientes sin bloquear la sesión. La aplicación puede emitir el audio de un segmento mientras continúa su síntesis; si esta falla, se conserva la parte ya emitida, se omite la parte faltante y se continúa. En todos esos fallos la aplicación conserva el original e indica el contenido faltante; la versión en vivo queda identificada como incompleta. No se cambia automáticamente al audio original.
 - RF-14. Al solicitar la detención, el micrófono deja de capturar y los segmentos ya recibidos se finalizan y procesan. La cámara sigue capturando hasta un segundo después del más tardío entre el cierre del micrófono y el final de la última salida pendiente; si no hay salida pendiente, sigue un segundo desde el cierre del micrófono. Después finaliza la sesión. Silenciar la monitorización no cancela el vaciado. El tratamiento de un fallo persistente durante el vaciado debe impedir una espera indefinida y conservar el material disponible.
+
+- RF-26. Si la conexión de la sesión se corta sin haber pedido detenerla, por ejemplo al cerrar la pestaña, se trata como una solicitud de detener: se vacía la salida pendiente, se finaliza la sesión y se liberan los motores. En esta versión no hay reconexión. Una solicitud `daemon stop` con una sesión activa se comporta igual y apaga el daemon al terminar, con un tope de espera tras el cual se conserva lo guardado hasta ese momento.
+- RF-27. Si se solicita iniciar una sesión mientras otra operación usa los motores, incluida la generación de videos de una sesión anterior, el inicio se rechaza con un error de motor ocupado y la interfaz informa el motivo.
+- RF-29. Las versiones solicitadas tras una sesión se generan una a la vez, en el orden en que se pidieron. La revisión sigue disponible durante la generación y las solicitudes nuevas se añaden a la cola. Abandonar la versión en curso libera los motores.
 
 ### Tomas, revisión y conservación
 
@@ -82,6 +86,11 @@ Si las intervenciones A y B se asignaron a inglés artificial y, mientras se pro
 - RF-23. El usuario puede terminar la revisión sin guardar videos y descartar la sesión temporal.
 - RF-24. Durante la sesión, cada segmento se procesa únicamente para el modo que tiene asignado. Las demás versiones artificiales seleccionadas para guardar se generan después de la sesión; no se exige producirlas simultáneamente durante la captura.
 
+### Apertura de la aplicación
+
+- RF-25. La aplicación se abre con un único comando de la CLI, `app`, que inicia el motor local si no está en marcha y abre la interfaz en el navegador predeterminado. Si no puede abrir el navegador, termina con error e informa la dirección para abrirla a mano. Cerrar la pestaña no detiene el motor.
+- RF-28. La interfaz funciona en Chrome y Edge. En un navegador no soportado muestra un mensaje claro y no inicia la sesión.
+
 ## Requisitos de calidad y validación
 
 - RNF-01. La captura, inferencia, datos temporales y videos permanecen en el equipo local; el MVP no requiere servicios remotos de procesamiento.
@@ -89,7 +98,8 @@ Si las intervenciones A y B se asignaron a inglés artificial y, mientras se pro
 - RNF-03. Deben evaluarse la comprensión y continuidad de la transcripción, traducción y voz generada en español e inglés usando el recorrido completo.
 - RNF-04. La latencia y la capacidad sostenida se medirán en condiciones representativas; todavía no se establece un umbral numérico de aceptación.
 - RNF-05. Los datos temporales deben permitir recuperar la sesión disponible tras una interrupción, sin prometer recuperar muestras que no llegaron a conservarse.
-- RNF-06. El daemon permanece en loopback y valida `Host`. Las rutas gráficas aceptan únicamente el origen exacto de la interfaz y exigen un token de sesión impredecible en una cabecera propia para operaciones que cambian estado. Las rutas CLI mantienen el rechazo de solicitudes con `Origin`; no se habilita CORS general.
+- RNF-06. El daemon permanece en loopback y valida `Host`. Las rutas gráficas aceptan únicamente el origen exacto de la interfaz y exigen un token de sesión impredecible en una cabecera propia para operaciones que cambian estado. En los canales WebSocket, donde el navegador no permite cabeceras propias, el token va en el primer mensaje del canal y se rechaza todo mensaje anterior. Las rutas CLI mantienen el rechazo de solicitudes con `Origin`; no se habilita CORS general.
+- RNF-07. Mientras hay una sesión en vivo activa, el daemon reserva los motores de transcripción, traducción y síntesis para ella y rechaza con un error tipado las demás peticiones que los necesiten. Las operaciones de solo lectura, como el estado y la lista de voces, siguen disponibles. El rechazo queda documentado en el contrato de la CLI.
 
 ## Criterios de aceptación
 
@@ -116,14 +126,21 @@ Cada escenario debe comprobarse en la implementación integrada, en las platafor
 | CA-17 | Durante captura, acumulación de salida y fallo de síntesis, comprobar que el estado, los modos y la incidencia son visibles; una salida con contenido omitido aparece identificada como incompleta. | RNF-02 |
 | CA-18 | Finalizar la revisión sin seleccionar versiones y elegir descartar: no se genera un video guardado y la sesión temporal deja de ofrecerse para revisión. | RF-23 |
 | CA-19 | Durante una sesión con salida artificial en inglés, observar las operaciones asignadas a un segmento: se genera esa salida y no se procesa ese mismo segmento para obtener simultáneamente la versión artificial en español. Después de la sesión, solicitar ambas versiones de una toma y comprobar que se generan. | RF-16, RF-24 |
-| CA-20 | Enviar a una ruta gráfica una operación de cambio de estado con el origen exacto y token de sesión válidos: se acepta. Repetir con origen ajeno, sin token, con token incorrecto y con `Host` ajeno: se rechaza. Enviar `Origin` a una ruta CLI: continúa rechazándose. Comprobar que no se habilitó CORS general. | RNF-06 |
+| CA-20 | Enviar a una ruta gráfica una operación de cambio de estado con el origen exacto y token de sesión válidos: se acepta. Repetir con origen ajeno, sin token, con token incorrecto y con `Host` ajeno: se rechaza. Enviar `Origin` a una ruta CLI: continúa rechazándose. Comprobar que no se habilitó CORS general. En un WebSocket, enviar cualquier mensaje antes de un primer mensaje con token válido, o no enviar ese primer mensaje en el plazo fijado: se rechaza y se cierra la conexión. | RNF-06 |
+| CA-21 | Con una sesión en vivo activa, enviar una petición de síntesis, de traducción o de doblaje desde la CLI: se rechaza con el error tipado documentado y no altera el orden ni el retraso de la salida de la sesión. Consultar el estado y la lista de voces: se responde con normalidad. Al terminar la sesión, la misma petición se acepta. | RNF-07 |
+| CA-22 | Con el motor detenido, ejecutar `app`: el motor arranca, el navegador abre la interfaz y la salida informa la dirección. Con el motor en marcha: se reutiliza sin reiniciarlo. Sin navegador disponible: termina con error `browser_unavailable` y muestra la dirección. Cerrar la pestaña: el motor sigue en marcha. | RF-25 |
+| CA-23 | Cerrar la pestaña con una sesión activa y salida pendiente: el daemon vacía la salida, finaliza la sesión, libera los motores y la sesión puede revisarse. Ejecutar `daemon stop` con una sesión activa: se vacía y finaliza antes de apagarse; si el vaciado supera el tope, el daemon se apaga conservando lo guardado y la sesión es recuperable. | RF-26 |
+| CA-24 | Iniciar una sesión mientras una síntesis de la CLI está en curso: el inicio se rechaza con el error de motor ocupado y la interfaz muestra el motivo. Lo mismo mientras se generan los videos de una sesión anterior. Al terminar esa operación, el inicio se acepta. | RF-27 |
+| CA-25 | Abrir la interfaz en Chrome o Edge: funciona. Abrirla en un navegador no soportado: muestra un mensaje claro y no inicia la sesión. | RF-28 |
+| CA-26 | Solicitar dos versiones de una toma: se generan una tras otra en el orden pedido. Mientras se genera la primera, solicitar una tercera la añade a la cola y la revisión sigue disponible. Abandonar la versión en curso libera los motores: la cola continúa o, si no quedan versiones, se puede iniciar una sesión. | RF-29 |
 
 Quedan por formular criterios verificables para el punto de corte del segmentador, la detección de frases cortadas, la atribución de segmentos que cruzan una selección y las métricas de calidad y latencia. Estos criterios dependen de decisiones explícitas o de resultados medidos; CA-09 y CA-10 no pretenden resolver esas decisiones.
 
 ## Decisiones pendientes
 
-- Método de VAD en Rust, segmentación, cortes forzados y reconciliación del texto entre ventanas.
+- Parámetros del segmentador (silencio de cierre, duración máxima, margen previo y solape) y validación de la unión de ventanas por alineación de texto con más voces y bordes de consonante oclusiva. El detector de actividad vocal está elegido: Silero VAD v6.3.
 - Integración local de navegador y motor respetando las protecciones actuales del daemon.
 - Límites del ajuste de velocidad y resolución de solapamientos en versiones artificiales completas.
 - Método y alcance de la detección de frases cortadas al seleccionar fragmentos.
+- Experimento de un decisor que espere el final de una idea antes de traducir: se adopta solo si cumple los criterios fijados en el diseño técnico.
 - Criterios de evaluación de latencia, continuidad y calidad derivados de pruebas reales.

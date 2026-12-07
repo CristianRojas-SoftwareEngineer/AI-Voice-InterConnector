@@ -55,7 +55,7 @@ Los estados funcionales mínimos son preparación, sesión en captura, finalizac
 | Revisión | Revisar sesión y tomas, elegir fragmentos y solicitar versiones o descartar. | La persona realiza una selección o descarta el material temporal. | Lo necesario para generar las versiones solicitadas y, si se elige, revisar después la sesión. |
 | Generación | Producir y guardar las versiones solicitadas. | Cada versión concluye correctamente, falla o es abandonada por el usuario. | Las versiones correctas y el material necesario para trabajos fallidos que sigan pendientes. |
 
-Esta tabla describe estados observables, no exige que cada uno corresponda a un proceso o pantalla. La política de salida sin segmentos pendientes y las operaciones que pueden coincidir durante revisión y generación requieren especificación adicional. En particular, una selección o generación no debe interpretarse como autorización para descartar la sesión antes de cumplir la decisión de conservación del usuario.
+Esta tabla describe estados observables, no exige que cada uno corresponda a un proceso o pantalla. Las versiones solicitadas se generan una a la vez y la revisión sigue disponible mientras se genera, como indica la generación de versiones. En particular, una selección o generación no debe interpretarse como autorización para descartar la sesión antes de cumplir la decisión de conservación del usuario.
 
 Cada segmento necesita un identificador ordenado, los límites temporales de su audio de entrada, el modo y la voz asignados, el estado del procesamiento y, si existe salida, sus posiciones de inicio y fin en la línea temporal de la sesión. Los eventos de fallo deben asociarse al segmento afectado; una omisión no debe confundirse con un silencio intencional. Las tomas y selecciones conservan sus límites de entrada y deben relacionarse con los segmentos que los cruzan. La representación física y el reloj compartido son decisiones de implementación, no capacidades ya existentes.
 
@@ -123,7 +123,7 @@ Si un tramo de audio es continuo y tiene frecuencia de muestreo `f`, la distanci
 
 **Evidencia necesaria:** muestras representativas en español e inglés, habla continua y con pausas, y cortes cercanos a palabras; medir pérdidas y duplicaciones de palabras, demora hasta producir texto estable y carga del equipo. Registrar método, condiciones y resultados; decidir cómo conservar contexto y confirmar texto. Las marcas por palabra son candidatas para orientar la reconciliación, no una garantía de exactitud.
 
-**Decisión sobre el proceso de selección:** comparar candidatos con Parakeet y elegir el VAD según la evidencia obtenida antes de cerrar el diseño. [Earshot](https://github.com/pykeio/earshot) ofrece detección continua implementada en Rust; [Silero VAD](https://github.com/snakers4/silero-vad) ofrece un modelo ONNX que podría evaluarse con el runtime ya usado por el proyecto. Son candidatos identificados, no seleccionados. Su existencia no demuestra que funcionen con las restricciones del producto. Antes de adoptar cualquiera deben comprobarse versiones, licencias de código y modelos, compatibilidad de plataformas, calidad, distribución y carga junto con STT y TTS.
+**Decisión sobre el proceso de selección:** comparar candidatos con Parakeet y elegir el VAD según la evidencia obtenida antes de cerrar el diseño. [Earshot](https://github.com/pykeio/earshot) ofrece detección continua implementada en Rust; [Silero VAD](https://github.com/snakers4/silero-vad) ofrece un modelo ONNX que podría evaluarse con el runtime ya usado por el proyecto. Eran candidatos identificados; la comparación de la sección «Comparación con referencia programada» eligió Silero VAD v6.3. Licencias verificadas: Silero VAD v6.3, MIT según el archivo `LICENSE` de su repositorio, y Earshot 1.2.2, MIT o Apache-2.0 según su `Cargo.toml`. Quedan por comprobar la distribución del modelo y la carga junto con STT y TTS.
 
 La documentación consultada de Earshot ejemplifica ventanas de 256 muestras a 16 kHz; la implementación de referencia consultada de Silero ONNX recibe 512 muestras a 16 kHz y mantiene estado y contexto entre llamadas. Esas ventanas representan 16 y 32 milisegundos de audio, respectivamente; **no son la latencia del doblaje ni determinan cuándo cerrar un segmento**. Fuentes: [ejemplo de Earshot](https://github.com/pykeio/earshot) y [adaptador de referencia de Silero](https://github.com/snakers4/silero-vad/blob/master/src/silero_vad/utils_vad.py). Las fuentes enlazadas pueden cambiar: cualquier evaluación debe registrar la versión exacta, el modelo y las opciones empleados.
 
@@ -161,7 +161,7 @@ Los contadores deben avanzar según la duración de las muestras procesadas, no 
 
 **Límites y contexto:** el margen previo y un eventual solapamiento pueden volver a enviar muestras a Parakeet como contexto. Eso no significa que deban asignarse dos veces a la salida: el diseño definitivo debe distinguir el intervalo propio de cada unidad del audio adicional utilizado para reconocerla. Como `decode_tdt` reinicia el estado del predictor por llamada y devuelve resultados para un bloque completo, las ventanas solapadas pueden producir hipótesis distintas o repetidas; las marcas de palabra ayudan a compararlas, pero no determinan de forma infalible qué texto confirmar. Véase `crates/avi-stt/src/parakeet.rs`, `decode_tdt` y `group_word_timestamps`.
 
-El corte forzado puede partir una palabra. Conservar muestras posteriores no basta para garantizar que Parakeet la transcriba una sola vez: se requiere una regla de reconciliación y evidencia de sus errores. También queda por definir el tratamiento de una candidata de inicio todavía no confirmada al detener la captura.
+El corte forzado puede partir una palabra. Conservar muestras posteriores no basta para garantizar que Parakeet la transcriba una sola vez: se requiere una regla de reconciliación y evidencia de sus errores. Al detener la captura, una candidata de inicio todavía no confirmada se descarta, como en la fila correspondiente de la tabla anterior: no genera un segmento y sus muestras permanecen en la grabación original.
 
 **Qué debe demostrar la evaluación:** que, para grabaciones y parámetros identificados, el algoritmo produce límites y asignaciones ordenadas; conserva el original; y permite medir errores de inicio, cortes forzados, omisiones, duplicaciones y retraso. Un resultado favorable en un conjunto de pruebas no garantiza detección perfecta en todas las condiciones.
 
@@ -272,6 +272,74 @@ Estos ensayos ilustran riesgos concretos, no miden una tasa de fallos: utilizan 
 
 **Conclusión y límite:** en estas condiciones Earshot puntuó las ventanas en menos tiempo y ambos detectores modificaron sus clasificaciones al introducir ruido. Una sola grabación real, dos muestras sintéticas y un umbral exploratorio no permiten establecer cuál detecta mejor el habla ni elegir el VAD. Para cerrar la decisión faltan intervalos anotados, evaluación representativa en español e inglés, cortes y reconciliación con Parakeet, y carga del pipeline completo. Los tiempos de puntuación de audio ya capturado no son la latencia del doblaje en vivo.
 
+#### Prueba exploratoria de unión de ventanas con habla continua
+
+El 7 de diciembre de 2026 se ejecutó, en el mismo equipo y con el ejecutable 0.52.0 instalado (no se verificó que sea idéntico al compilado desde la rama), una prueba de corte y recomposición sobre habla continua. Se usaron tres audios sin pausas intencionales: un pasaje sintético en español con la voz `default` (30,08 s, 97 palabras), uno en inglés (31,12 s, 92 palabras) y una lectura de voz real de una persona en español (18,00 s, 40 palabras, en silencio). La referencia es el texto que se sintetizó o se leyó, no una transcripción.
+
+Cada audio se cortó en ventanas que se transcribieron por separado con marcas de palabra: 8 s para los sintéticos y 5 s para la voz real. En la unión con solape el paso fue de 6,5 s y 4 s, es decir, 1,5 s y 1 s compartidos. Todos los cortes cayeron dentro de una palabra: «tiempo», «y» y «artificial» en español; «almost», «cloning» y «Spanish» en inglés; «cámara», «mismo» y «datos» en voz real. Las reglas de unión comparadas, con las mismas ventanas, fueron:
+
+1. **Directa:** concatenar las transcripciones de ventanas contiguas sin solape.
+2. **Solape con deduplicación por tiempo:** cada ventana aporta las palabras cuyo punto medio queda antes del punto medio de la zona compartida.
+3. **Retención del borde:** la última palabra de cada ventana no se confirma y la ventana siguiente aporta desde donde terminó lo confirmado, según los tiempos estimados.
+4. **Solape con alineación por texto:** se alinean las últimas 10 palabras acumuladas con las primeras 12 de la ventana nueva; se toma el último bloque coincidente de al menos 2 palabras (de 1 si no hay otro), se descarta lo acumulado tras ese bloque y se añade el resto de la ventana nueva.
+
+Una **palabra afectada** es una palabra del texto de referencia que, en el texto recompuesto, falta, aparece repetida o fue sustituida.
+
+| Condición | Español sintético (97) | Inglés sintético (92) | Voz real, español (40) |
+|---|---:|---:|---:|
+| Archivo completo sin cortar | 0 | 0 | 0 |
+| 1. Directa | 3 (3,1 %) | 2 (2,2 %) | 1 (2,5 %) |
+| 2. Solape con deduplicación por tiempo | 6 (6,2 %) | 4 (4,3 %) | 2 (5,0 %) |
+| 3. Retención del borde | 6 (6,2 %) | 4 (4,3 %) | 4 (10,0 %) |
+| 4. Solape con alineación por texto | 0 | 0 | 0 |
+
+En ninguna condición se perdieron palabras: todos los errores fueron palabras de más. Cortar y concatenar sin regla introduce palabras repetidas o inventadas cerca del borde, y los tiempos por palabra de cada ventana no bastan para deduplicarlas, porque cada ventana los estima por separado; esto confirma el límite ya descrito para las marcas de Parakeet. La alineación por texto de la regla 4 no produjo ninguna palabra afectada en los tres audios.
+
+**Límites de esta evidencia:**
+
+- La regla 4 se formuló después de observar el fallo de las reglas 2 y 3 y se evaluó sobre los mismos audios; no es una validación independiente. Se trata de una regla candidata, no adoptada.
+- Hubo 4 cortes por pasaje sintético y 3 en la voz real. Sirve para mostrar que el mecanismo puede funcionar, no para estimar una tasa ni para acreditar el criterio de 2 %.
+- Ningún corte coincidió con el inicio de una consonante oclusiva. Ese caso no se evaluó.
+- Una sola toma, una sola persona, sin ruido de fondo y con el micrófono del equipo. Los sintéticos usaron una sola voz.
+- La prueba recompone el texto cuando ya están todas las ventanas. En operación continua, las últimas palabras de una ventana no se pueden traducir hasta transcribir la siguiente, lo que añade espera en cada frontera. Esa espera no se midió.
+- No se midió la traducción de fragmentos que cortan una frase, la síntesis ni la capacidad sostenida del conjunto. No se ejecutó la comparación de detectores sobre estos audios: los cortes fueron a tiempo fijo.
+
+Con esta evidencia no hay motivo para descartar el modo simultáneo, y la alineación por texto es la regla a implementar primero. La decisión del detector de actividad vocal y la medición del recorrido completo siguen abiertas.
+
+#### Comparación con referencia programada
+
+El 7 de diciembre de 2026 se compararon, en el mismo equipo, Earshot 1.2.2 y Silero VAD v6.3 con un comparador temporal en Rust compilado en perfil `release`. El modelo de Silero es el mismo de la comparación preliminar (SHA-256 `f6f4407b41e05e277e7f5cfd9b9ae957b1dfe763c6076a934734c0b448e09b31`) y se ejecutó sobre ONNX Runtime 1.28.0 con un hilo. Cada detector tuvo un calentamiento y tres pasadas medidas.
+
+**Corpus.** Por idioma, español e inglés, diez frases cortas sintetizadas con la voz `default`, sin comas, con los silencios de borde recortados por un umbral de energía (2 % del RMS máximo por tramo de 10 ms) y concatenadas con silencios de longitud exacta de 150, 300, 600 y 1000 ms, en ese orden cíclico. Eso da 9 pausas por archivo y 36 en total. Cada archivo se generó en dos condiciones: ruido de fondo gaussiano a −55 dBFS y ruido blanco a 10 dB de relación señal-ruido respecto de la habla. En total, 86,8 s de audio. Como la referencia son las posiciones programadas, no hubo anotación manual. Sus bordes son aproximados, por lo que se excluyen 30 ms en cada extremo de cada intervalo.
+
+**Criterios fijados antes de medir.**
+- **Pausa perdida:** una pausa programada cuyo interior queda menos del 80 % clasificado como no habla.
+- **Falsa pausa:** un tramo de no habla de al menos 100 ms completamente dentro de una frase.
+- **Habla perdida:** tiempo de habla de referencia clasificado como no habla. Un detector que pierde más del 2 % del tiempo de habla queda descalificado.
+- **Umbral:** cada detector usa el mejor de 0,3, 0,5 y 0,7 entre los no descalificados. Es optimista, porque se elige sobre los mismos datos, y lo es igual para ambos.
+- **Ganador:** el que acumula menos eventos, pausas perdidas más falsas pausas. Si la diferencia es de 2 eventos o menos, gana el más rápido.
+
+**Resultados.**
+
+| Detector | Umbral | Pausas perdidas (de 36) | Falsas pausas | Habla perdida |
+|---|---:|---:|---:|---:|
+| Earshot | 0,3 | 33 | 0 | 0,03 s (0,05 %) |
+| Earshot | 0,5 | 14 | 2 | 0,59 s (0,88 %) |
+| Earshot | 0,7 | 0 | 9 | 3,94 s (5,84 %), descalificado |
+| Silero | 0,3 | 11 | 2 | 0,54 s (0,81 %) |
+| Silero | 0,5 | 4 | 3 | 0,90 s (1,33 %) |
+| Silero | 0,7 | 2 | 4 | 1,44 s (2,14 %), descalificado |
+
+Con el mejor umbral permitido, 0,5 en ambos, Earshot acumula 16 eventos y Silero 7. La diferencia, de 9 eventos, supera el margen de 2, y gana Silero. Por longitud de pausa con umbral 0,5, Earshot perdió 11 de 12 pausas de 150 ms, 2 de 8 de 300 ms, 1 de 8 de 600 ms y ninguna de 1000 ms. Silero perdió 4 de 12 de 150 ms y ninguna de las demás. Esto se mantuvo en los cuatro archivos: Earshot perdió entre 3 y 4 de 9 pausas por archivo y Silero perdió 1 de 9 en todos. Excluidas las pausas de 150 ms, Silero perdió 0 de 24 y Earshot 3 de 24, así que la conclusión no depende de las pausas más cortas.
+
+**Velocidad.** El tiempo total de puntuación fue de 41 ms para Earshot y de 425 ms para Silero sobre 86,8 s de audio, es decir, el 0,05 % y el 0,5 % del tiempo real. Frente a Parakeet, medido con un RTF de entre 0,09 y 0,11, no es un factor de decisión.
+
+**Control con voz real.** Sobre la lectura de 18 s de una persona usada en la prueba de unión de ventanas, ambos detectores coinciden en el 98,3 % de los tramos de 16 ms y encuentran los mismos tres silencios de al menos 200 ms: un silencio inicial de 1,15 s y otros cerca de los 10,6 s y los 17,3 s. Esa toma no tiene referencia independiente, así que solo comprueba que no discrepan y no se usó para decidir.
+
+**Decisión: Silero VAD v6.3.**
+
+**Límites de esta evidencia:** la habla y las pausas son sintéticas; el ruido es blanco o gaussiano y no ruido de una habitación real; el umbral se eligió sobre los mismos datos; el control con voz real no tiene referencia; y no se midió la carga junto con STT y TTS ni el comportamiento con el segmentador completo.
+
 **Variables y forma de observación:**
 
 - Para reconocimiento, la variable independiente es el tratamiento del mismo audio: bloque completo o división en ventanas. La salida se compara con una transcripción humana fijada antes de ejecutar ambas condiciones. Se registran inserciones, omisiones y sustituciones; un cambio en el texto no se interpreta automáticamente como fallo del corte, porque el reconocimiento del bloque completo también puede equivocarse.
@@ -318,6 +386,86 @@ La alternativa elegida sigue siendo local y requiere definir dónde se ejecuta l
 El canal nativo distribuye el binario y sus dependencias declaradas; los modelos se aprovisionan por separado. La interfaz gráfica requiere un navegador compatible ya instalado y no distribuye uno embebido. Esta dependencia se limita a la GUI: el paquete no instala navegador y la CLI mantiene su contrato actual. El diseño debe identificar navegadores y versiones compatibles y el comportamiento cuando no haya uno disponible. La compatibilidad y el ciclo de instalación de los recursos gráficos siguen pendientes de validación.
 
 El diseño contempla Windows, Linux y macOS. La demo puede presentarse tras su validación en Windows; Linux y macOS siguen requiriendo comprobación para respaldar la equivalencia multiplataforma. La validación de la alternativa elegida debe comprobar en cada plataforma: carga de interfaz sin servicio remoto, solicitud y rechazo de permisos de cámara y micrófono, operación con permisos concedidos, límites ante un origen web ajeno, conservación de las rutas actuales del daemon y ciclo de instalación y desinstalación. La compatibilidad no se considera demostrada por la documentación general de la API del navegador.
+
+#### Decisiones de construcción
+
+- **Canal de audio:** un WebSocket entre el navegador y el daemon, en ambos sentidos: bloques de audio capturado hacia el motor y, hacia el navegador, el audio doblado, el estado y los avisos. Hay que habilitar esa capacidad en el servidor: `crates/avi-daemon/Cargo.toml` declara `axum = "0.7"` sin funciones adicionales, y debe confirmarse al compilar que WebSocket no viene activado. La reconexión, el orden de los bloques y el cierre seguro quedan por especificar.
+- **Video de la sesión:** lo graba el navegador y envía trozos al daemon, que los escribe de forma continua para poder recuperar la sesión tras un cierre. El audio original se conserva aparte con un reloj común. La alineación entre el reloj de la cámara y el del audio queda por especificar y verificar.
+- **Pantalla:** Preact con TypeScript y Vite. Las librerías gráficas independientes del framework, como wavesurfer.js con sus plugins de regiones y línea de tiempo para elegir fragmentos libres, se montan dentro de los componentes mediante envoltorios finos. No se ha probado esa integración.
+- **Compilación:** la pantalla se compila con un paso de `cargo xtask`; el resultado compilado no se versiona y no se compila desde `build.rs`. La interfaz queda tras una feature `app`: sin ella, compilar no requiere Node; con ella, si falta la interfaz compilada, la compilación falla con error. Los archivos compilados se incrustan en el binario. Debe comprobarse el encaje con `packaging/bundle-manifest.json`, la CI y los controles de coherencia de features.
+- **Detector de actividad vocal:** Silero VAD v6.3 sobre ONNX Runtime, que el proyecto ya usa para Parakeet, con un modelo de 2,2 MB (SHA-256 `f6f4407b41e05e277e7f5cfd9b9ae957b1dfe763c6076a934734c0b448e09b31`). Se eligió por la comparación con referencia programada y se integra detrás de una interfaz que permita sustituirlo. El umbral inicial de clasificación es 0,5. El modelo debe provisionarse como los demás, con su pin y su verificación de integridad, y su licencia debe añadirse al aviso de licencias de terceros.
+- **Arquitectura de la sesión:** la lógica de la sesión en vivo —segmentador de audio, unión del texto de las ventanas, procesamiento de cada segmento y orden de la salida— vive en un crate nuevo, independiente del transporte, que usa los motores solo a través de los contratos de `avi-core` (`SttEngine` y `TranslationEngine`). El daemon es un adaptador que expone ese crate por WebSocket y HTTP. El recorrido voz→voz de un segmento se implementa una sola vez en ese crate y `dub_handler` pasa a usarlo, de modo que no queda un recorrido duplicado. Esto modifica una ruta existente: sus pruebas actuales (las de doblaje del daemon, las golden y la conformidad de contrato) deben seguir en verde. `avi-core` ya define un `Segmenter` y un `HierarchicalSegmenter`; el segmentador de audio debe llevar un nombre distinto. El nombre del crate y su organización interna quedan por especificar.
+- **Concurrencia con otros clientes:** mientras hay una sesión en vivo activa, la sesión reserva los motores de transcripción, traducción y síntesis. Las demás peticiones que los necesiten se rechazan con un error tipado que debe añadirse al contrato de la CLI y documentarse; las operaciones de solo lectura, como el estado y la lista de voces, siguen disponibles. Hoy el daemon sintetiza una operación a la vez con un candado global, `synthesis_lock`, y una petición que llega con el candado ocupado espera y avisa con el estado `queued`; la sesión no usa esa cola. La reserva se libera siempre que la sesión finaliza, también si el canal se corta, como indica el ciclo de vida de la sesión. El nombre del código de error lo fija el contrato de la CLI al documentarlo.
+- **Unidad de traducción:** el segmento que cierra el segmentador es la unidad que se traduce y se sintetiza, aunque no complete una frase. Existe una espera inevitable en cada frontera: las últimas palabras de un segmento no son definitivas hasta transcribir la ventana siguiente y unir los textos. Esa espera y la calidad de traducir fragmentos que cortan una idea no están medidas; se evalúan en la medición del recorrido completo.
+- **Formato del audio:** el navegador envía el audio del micrófono como PCM de 16 bits mono a la frecuencia nativa del dispositivo, y el canal declara esa frecuencia al abrirse. El daemon convierte a 16 kHz mono para el detector de actividad vocal y para Parakeet con el remuestreo en Rust, y conserva el audio original a su frecuencia nativa. El audio sintetizado viaja de vuelta como PCM de 16 bits mono a la frecuencia de síntesis, 24 kHz según el contrato actual de `/synthesize`, sin conversión en el daemon. Por verificar en el primer tramo: que el remuestreo de `avi-audio` (`resample_linear`, `StreamResampler` y el posprocesado de captura) convierta desde las frecuencias habituales a 16 kHz sin perjudicar el reconocimiento; la prueba exploratoria usó otro remuestreador.
+- **Estructura de los mensajes:** un solo WebSocket. Los mensajes de control y los avisos son JSON; los bloques de audio son binarios y llevan una cabecera mínima con el tipo, el identificador de segmento y un número de secuencia. El protocolo es propio y lleva versión. El catálogo de la versión 1 está en la sección «Catálogo de mensajes».
+- **Reloj de sesión:** la referencia común es el contador de muestras del micrófono, que empieza en cero al iniciar la sesión. Cada segmento, toma y selección se expresa en esa unidad. El navegador informa, con `getOutputTimestamp`, en qué muestra de entrada empezó a sonar cada salida. El video se ancla al inicio de la sesión y debe grabarse con su pista de audio: al exportar se mide el desfase de arranque y la deriva comparando el audio original guardado con esa pista y se corrige. `MediaRecorder` no entrega marcas de tiempo por trozo y MDN describe `performanceTime` solo como una estimación, así que la precisión alcanzada debe medirse. Quedan por especificar el algoritmo de alineación y la tolerancia de desfase aceptable.
+- **Canal del video:** los trozos de video suben por un segundo WebSocket, distinto del de audio y control, para que un trozo grande no pueda retrasar los bloques de audio que fijan el retraso del doblaje. Como el video se alinea al exportar por calibración y no por el canal, ambos canales no necesitan sincronizarse entre sí. Ese segundo canal usa la misma autorización con token y la misma comprobación de origen. Cada trozo lleva el identificador de la sesión y un número de secuencia, y el daemon confirma cada trozo recibido; tras una reconexión, el navegador reenvía desde el último trozo confirmado y el daemon descarta duplicados. El formato de esos mensajes queda por especificar.
+- **Almacenamiento de la sesión:** cada sesión es una carpeta bajo el directorio de datos de la aplicación (`data/sessions/<id>/`), junto a las voces y los audios sintetizados. Contiene archivos de solo añadir: el audio original en PCM de 16 bits a su frecuencia nativa, el video como los trozos recibidos concatenados en orden, la salida en vivo en PCM de 16 bits a 24 kHz y un registro de eventos con un objeto JSON por línea. No hay base de datos. Cada evento se escribe y se vuelca a disco al producirse. Al reabrir, el daemon revisa las carpetas cuya sesión no está finalizada, descarta la última línea del registro si quedó incompleta y ofrece recuperar o descartar lo conservado. Las sesiones reciben el mismo tratamiento que las voces clonadas: son estado de la aplicación y la desinstalación las elimina con la confirmación que ya pide; esto exige añadir la categoría correspondiente a `cleanup` y documentar el cambio. El registro refleja los eventos del catálogo de mensajes. Quedan por especificar los nombres de los archivos, la frecuencia con que se fuerza la escritura y cómo se detecta un tramo de video incompleto.
+- **Apertura de la interfaz:** un comando nuevo de la CLI, `app`, arranca el daemon si no está en marcha, con el mismo procedimiento que `daemon start`, y abre el navegador predeterminado en la dirección de la interfaz. Si el daemon ya está en marcha, lo reutiliza sin reiniciarlo. Si no puede abrir el navegador, termina con error y muestra la dirección para abrirla a mano. Cerrar la pestaña no detiene el daemon; se detiene con `daemon stop`. Los fallos de arranque del daemon conservan sus códigos de salida (4 `model_missing`, 5 `daemon_unreachable`, 6 `port_in_use` y 16 `daemon_stop_failed`). La imposibilidad de abrir el navegador sale con 1 y el `reason` `browser_unavailable`, porque el contrato de la CLI reserva ese tratamiento a las precondiciones de entorno cuyo remedio no es un comando de la CLI. El sobre JSON reutiliza las claves comunes del contrato y añade `url` y el estado del daemon, `started` o `already_running`. Hay que implementar la apertura del navegador en Windows, macOS y Linux. Arrancar el daemon en una medición con esta rama tardó entre 9,7 y 11,5 s, casi todo por el calentamiento del motor; la primera apertura tarda lo mismo. El comando se añade al contrato de la CLI con su documentación y sus pruebas golden. La feature de compilación que incluye la interfaz se llama `app`, igual que el comando.
+- **Ciclo de vida de la sesión:** si el canal de audio y control se corta sin `session.stop`, por ejemplo al cerrar la pestaña, se trata como detener: se vacía la salida pendiente, se finaliza la sesión y se libera la reserva de los motores. No hay reconexión en la versión 1. `daemon stop` con una sesión activa es una parada ordenada: el daemon la trata como una solicitud de detener, vacía y finaliza antes de apagarse, con un tope de espera a fijar con la medición del vaciado; superado el tope, se apaga conservando lo guardado hasta ese momento y la sesión queda recuperable. Si se solicita iniciar una sesión con una operación de la CLI en curso, el inicio se rechaza con el error de motor ocupado y no espera.
+- **Navegadores:** Chrome y Edge, es decir, Chromium. Firefox y Safari no se validan en el MVP: la interfaz debe detectar un navegador no soportado, mostrar un mensaje claro y no iniciar la sesión. Por comprobar en el primer tramo, y fijar las versiones mínimas al validar: que `getUserMedia`, `AudioWorklet`, `MediaRecorder` y `WebSocket` funcionen en las versiones elegidas y qué contenedor y códec produce `MediaRecorder` en ellas.
+- **Generación de versiones:** las versiones solicitadas tras una sesión se generan una a la vez, en una cola secuencial en el orden en que se pidieron. La generación usa los motores de voz, de modo que mientras hay una en curso no se puede iniciar una sesión nueva: el inicio se rechaza con el error de motor ocupado. La revisión no usa los motores y sigue disponible; las solicitudes nuevas se añaden a la cola. Abandonar la versión en curso libera los motores para la siguiente de la cola o, si no quedan, para una sesión nueva. No existe pausa ni reanudación de una generación. La espera que esto impone entre dos sesiones consecutivas no está medida.
+
+#### Catálogo de mensajes
+
+Versión 1 del protocolo. Todas las posiciones de entrada son índices de muestra de 64 bits, contados desde el inicio de la sesión según el reloj de sesión. Los enteros de las cabeceras binarias van en little-endian y el audio es PCM de 16 bits con signo, también en little-endian.
+
+```
+CANAL DE AUDIO Y CONTROL (WebSocket 1)
+
+Navegador -> daemon (JSON)
+  session.start  {v, token, input_language: es|en, voice,
+                  mode: original|es|en, sample_rate}
+  mode.request   {mode}
+  take.mark      {action: start|end}
+  output.played  {segment_id, input_sample}
+                 muestra de entrada en que empezó a sonar una salida
+  session.stop   {}
+
+Navegador -> daemon (binario)
+  audio.in  [tipo=1][seq u32][primera_muestra u64]
+            + PCM16 mono, frecuencia nativa
+
+Daemon -> navegador (JSON)
+  session.ready    {session_id, v}
+  mode.applied     {mode, from_segment_id}   modo asignado a la entrada
+  segment.closed   {segment_id, start_sample, end_sample, mode}
+  output.started   {segment_id, mode}        modo que está sonando
+  output.ended     {segment_id, status: complete|partial|omitted}
+  incident         {segment_id, stage: transcription|translation|synthesis,
+                    reason}
+  backlog          {pending_segments, oldest_wait_ms}
+  session.draining {}
+  session.ended    {final_input_sample, emitted, omitted}
+  error            {reason, message}
+
+Daemon -> navegador (binario)
+  audio.out [tipo=2][segment_id u32][seq u32]
+            + PCM16 mono 24 kHz
+
+CANAL DE VIDEO (WebSocket 2)
+  video.start  {session_id, token, mime_type}
+  video.chunk  [tipo=3][seq u32] + bytes
+  video.ack    {seq}        (daemon -> navegador)
+  video.end    {last_seq}
+```
+
+**Autorización:** el primer mensaje de cada canal, `session.start` en el de audio y control y `video.start` en el de video, lleva el token. El navegador no permite cabeceras propias en un WebSocket: el constructor solo acepta la URL y los subprotocolos. El daemon valida `Host` y `Origin` en el saludo, rechaza cualquier mensaje anterior al primero con token válido y cierra la conexión si ese mensaje no llega en un plazo corto, a fijar. Por comprobar en el primer tramo: que el navegador envíe `Origin` en el saludo de un WebSocket, algo que la documentación del constructor no indica.
+
+**Registro de la sesión:** una línea JSON por evento, con los eventos del daemon `segment.closed`, `output.started`, `output.ended`, `incident`, `mode.applied` y `session.ended`, más `take.mark` y `output.played` enviados por el navegador.
+
+**Errores:** el campo `reason` reutiliza el vocabulario del contrato de la CLI y añade los de sesión `unauthorized`, `unsupported_version`, `invalid_frame` y el rechazo de otras peticiones mientras hay una sesión activa, que lleva el nombre que fije el contrato de la CLI al documentarlo.
+
+#### Experimento: decisor de frase completa
+
+Este experimento no cambia la decisión anterior: solo se integra si cumple los criterios de abajo. Cuando el segmentador cierra por una **pausa**, un decisor estima si el texto pendiente termina una idea. Si lo hace, se traduce de inmediato; si no, espera hasta un tiempo máximo y se traduce igualmente. Ante un **corte forzado**, sin pausa, no se consulta y se traduce el fragmento.
+
+**Candidato:** Smart Turn v3.2, un modelo de predicción de fin de frase que recibe audio PCM de 16 kHz mono, de hasta 8 s, con licencia BSD-2-Clause en código y pesos, 23 idiomas que incluyen español e inglés, y una versión cuantizada en int8 de unos 8 MB según su documentación. Está diseñado para ejecutarse después de que un VAD detecta silencio. Alternativas identificadas: Namo Turn Detector (texto, Apache 2.0, unos 295 MB) y el detector de turno de LiveKit, descartado mientras no se revisen los términos de su licencia. Fuentes: [Smart Turn](https://github.com/pipecat-ai/smart-turn), [Namo](https://huggingface.co/videosdk-live/Namo-Turn-Detector-v1-Multilingual) y [LiveKit](https://huggingface.co/livekit/turn-detector).
+
+**Sin verificar:** si existe una exportación ONNX oficial, si su entrada requiere extraer características de audio que habría que programar en Rust y cómo se interpreta su salida. Ninguno de estos modelos se entrenó para doblaje: predicen fin de turno en conversaciones, y sus cifras de precisión las informan sus propios autores.
+
+**Corpus y criterios, fijados antes de medir:** 20 pausas al final de una frase y 20 pausas de entre 300 y 600 ms a mitad de frase, con posiciones programadas, en español e inglés sintéticos y en voz real. Se aprueba si el decisor declara completa al menos el 80 % de los finales de frase y como máximo el 10 % de las pausas a mitad de frase. Si no cumple, no se integra. El tiempo máximo de espera y el umbral de decisión se fijan con los datos del experimento. Se ejecuta en el primer tramo de implementación.
 
 ### Línea temporal y exportación
 
