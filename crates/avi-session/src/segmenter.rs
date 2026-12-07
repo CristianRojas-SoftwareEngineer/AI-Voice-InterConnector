@@ -28,10 +28,18 @@ pub const SPEECH_THRESHOLD: f32 = 0.5;
 pub const START_CONFIRM_MS: u64 = 100;
 /// Audio previo al inicio del habla que se incluye en el segmento.
 pub const PRE_ROLL_MS: u64 = 200;
-/// Silencio consecutivo que cierra un segmento.
-pub const CLOSE_SILENCE_MS: u64 = 400;
-/// Duración máxima de un segmento antes de un corte forzado.
-pub const MAX_SEGMENT_MS: u64 = 5_000;
+/// Silencio consecutivo que cierra un segmento. Medido sobre habla continua, la
+/// pausa mediana ronda los 336 ms en voz sintetizada y los 352 ms en voz real, y
+/// solo un 38 % de las pausas llega a 400 ms: con ese umbral el segmentador
+/// atravesaba la mayoría de las pausas y acababa cortando por agotamiento. Con
+/// 300 ms los cortes forzados de cinco minutos y medio bajan de 60 a 43, y con
+/// el máximo de abajo, a 7.
+pub const CLOSE_SILENCE_MS: u64 = 300;
+/// Duración máxima de un segmento antes de un corte forzado. Un máximo corto
+/// obliga a partir palabras, y la palabra partida es lo que se pierde al rehacer
+/// la costura: con 5 s caían 7 cortes dentro de habla y se perdían 46 palabras de
+/// 968 en cinco minutos y medio; con 12 s no cae ninguno dentro de habla.
+pub const MAX_SEGMENT_MS: u64 = 12_000;
 /// Audio compartido como contexto con el segmento siguiente a un corte forzado.
 pub const FORCED_CUT_OVERLAP_MS: u64 = 1_000;
 
@@ -152,6 +160,16 @@ impl AudioSegmenter {
     /// el primero al que se aplica un modo solicitado ahora.
     pub fn next_segment_id(&self) -> u32 {
         self.next_id
+    }
+
+    /// Muestras que puede abarcar un segmento, desde su contexto hasta el fin de
+    /// la ventana que lo cierra. Un segmento dura como mucho el máximo; su
+    /// contexto retrocede el solape cuando viene de un corte forzado; y la
+    /// ventana que dispara el cierre puede empezar antes del máximo y terminar
+    /// después. Quien conserve audio para extraer segmentos ha de retener al
+    /// menos esta suma.
+    pub fn max_span_samples(&self) -> u64 {
+        self.params.max_segment_samples + self.params.overlap_samples + self.window_len
     }
 
     /// Procesa la siguiente ventana, que empieza en `start_sample_16k`, y
@@ -353,8 +371,8 @@ mod tests {
         assert_eq!(params.threshold, 0.5);
         assert_eq!(params.start_confirm_samples, 1_600);
         assert_eq!(params.pre_roll_samples, 3_200);
-        assert_eq!(params.close_silence_samples, 6_400);
-        assert_eq!(params.max_segment_samples, 80_000);
+        assert_eq!(params.close_silence_samples, 4_800);
+        assert_eq!(params.max_segment_samples, 192_000);
         assert_eq!(params.overlap_samples, 16_000);
     }
 
@@ -378,10 +396,10 @@ mod tests {
         h.feed(SPEECH, 10);
         assert!(h.closed.is_empty());
         h.feed(SILENCE, 14);
-        // El silencio empieza en la ventana 26 y alcanza 6 400 muestras con la
-        // ventana 38 (13 ventanas); se corta en la mitad de ese silencio.
+        // El silencio empieza en la ventana 26 y alcanza 4 800 muestras con la
+        // ventana 35 (10 ventanas); se corta en la mitad de ese silencio.
         let silence_start = window_end(26);
-        let silence_end = window_end(39);
+        let silence_end = window_end(36);
         assert_eq!(
             h.closed,
             vec![ClosedSegment {
@@ -402,8 +420,8 @@ mod tests {
         let mut h = Harness::new();
         h.feed(SILENCE, 10);
         h.feed(SPEECH, 20);
-        h.feed(SILENCE, 12);
-        // Doce ventanas son 6 144 muestras, menos que el cierre de 6 400.
+        h.feed(SILENCE, 9);
+        // Nueve ventanas son 4 608 muestras, menos que el cierre de 4 800.
         assert!(h.closed.is_empty());
         h.feed(SILENCE, 1);
         assert_eq!(h.closed.len(), 1);
@@ -413,7 +431,7 @@ mod tests {
         assert_eq!(segment.context_start, segment.own_start);
         assert!(!segment.forced_cut);
         let silence_start = window_end(30);
-        assert_eq!(segment.own_end, silence_start + window_end(13) / 2);
+        assert_eq!(segment.own_end, silence_start + window_end(10) / 2);
         h.feed(SILENCE, 50);
         assert_eq!(h.closed.len(), 1);
         assert_eq!(h.finish(), None);
@@ -424,23 +442,23 @@ mod tests {
     #[test]
     fn forced_cut_at_maximum_keeps_one_second_of_context() {
         let mut h = Harness::new();
-        h.feed(SPEECH, 400);
+        h.feed(SPEECH, 800);
         assert_eq!(h.closed.len(), 2);
         let first = h.closed[0];
         let second = h.closed[1];
         assert_eq!(first.own_start, 0);
-        assert_eq!(first.own_end, 80_000);
+        assert_eq!(first.own_end, 192_000);
         assert!(first.forced_cut);
         assert_eq!(second.id, 1);
-        assert_eq!(second.own_start, 80_000);
-        assert_eq!(second.context_start, 64_000);
-        assert_eq!(second.own_end, 160_000);
+        assert_eq!(second.own_start, 192_000);
+        assert_eq!(second.context_start, 176_000);
+        assert_eq!(second.own_end, 384_000);
         assert!(second.forced_cut);
         let last = h.finish().unwrap();
         assert_eq!(last.id, 2);
-        assert_eq!(last.own_start, 160_000);
-        assert_eq!(last.context_start, 144_000);
-        assert_eq!(last.own_end, window_end(400));
+        assert_eq!(last.own_start, 384_000);
+        assert_eq!(last.context_start, 368_000);
+        assert_eq!(last.own_end, window_end(800));
         assert!(!last.forced_cut);
     }
 
@@ -450,7 +468,7 @@ mod tests {
         let mut h = Harness::new();
         h.feed(SPEECH, 100);
         h.feed(SILENCE, 5);
-        h.feed(SPEECH, 60);
+        h.feed(SPEECH, 300);
         assert_eq!(h.closed.len(), 1);
         let first = h.closed[0];
         let silence_start = window_end(100);
@@ -463,7 +481,7 @@ mod tests {
         let last = h.finish().unwrap();
         assert_eq!(last.own_start, cut);
         assert_eq!(last.context_start, cut - 16_000);
-        assert_eq!(last.own_end, window_end(165));
+        assert_eq!(last.own_end, window_end(405));
     }
 
     /// Un corte forzado con silencio en curso deja la espera sin segmento hasta
@@ -471,8 +489,8 @@ mod tests {
     #[test]
     fn forced_cut_during_silence_waits_for_new_speech() {
         let mut h = Harness::new();
-        h.feed(SPEECH, 150);
-        h.feed(SILENCE, 7);
+        h.feed(SPEECH, 370);
+        h.feed(SILENCE, 10);
         assert_eq!(h.closed.len(), 1);
         assert!(h.closed[0].forced_cut);
         assert_eq!(h.finish(), None);
@@ -541,9 +559,9 @@ mod tests {
     #[test]
     fn mode_request_applies_at_a_forced_cut_boundary() {
         let mut h = Harness::new();
-        h.feed(SPEECH, 100);
+        h.feed(SPEECH, 200);
         h.request(OutputMode::En);
-        h.feed(SPEECH, 100);
+        h.feed(SPEECH, 200);
         assert_eq!(h.closed[0].mode, OutputMode::Original);
         assert!(h.closed[0].forced_cut);
         assert_eq!(h.finish().unwrap().mode, OutputMode::En);
@@ -561,16 +579,44 @@ mod tests {
             assert!(segmenter.push_window(SPEECH, start).is_none());
             start += 256;
         }
-        // 6 400 muestras de silencio son 25 ventanas de 256, no 13.
-        for call in 1..=25 {
+        // 4 800 muestras de silencio son 19 ventanas de 256, no 10.
+        for call in 1..=19 {
             let result = segmenter.push_window(SILENCE, start);
             start += 256;
-            if call < 25 {
+            if call < 19 {
                 assert!(result.is_none(), "cerró en la llamada {call}");
             } else {
                 closed = result;
             }
         }
         assert!(closed.is_some());
+    }
+
+    /// El historial de audio de la sesión se dimensiona con `max_span_samples`,
+    /// así que esa suma ha de cubrir de verdad el segmento que más abarca: el
+    /// corte forzado más largo posible, con el solape de contexto descontado.
+    #[test]
+    fn max_span_covers_every_closed_segment() {
+        let mut harness = Harness::new();
+        harness.feed(SPEECH, 800);
+        harness.feed(SILENCE, 40);
+        harness.feed(SPEECH, 800);
+        let span = harness
+            .segmenter
+            .as_ref()
+            .expect("el segmentador sigue abierto")
+            .max_span_samples();
+        if let Some(closed) = harness.finish() {
+            harness.closed.push(closed);
+        }
+        assert!(harness.closed.len() >= 2, "hacen falta varios segmentos");
+        for closed in &harness.closed {
+            let covered = closed.own_end - closed.context_start;
+            assert!(
+                covered <= span,
+                "el segmento {} abarca {covered} muestras y el tope es {span}",
+                closed.id
+            );
+        }
     }
 }

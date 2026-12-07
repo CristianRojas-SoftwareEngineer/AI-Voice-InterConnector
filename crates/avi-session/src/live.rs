@@ -41,10 +41,6 @@ use crate::pipeline::{
 };
 use crate::segmenter::{AudioSegmenter, ClosedSegment, SegmenterParams, SAMPLE_RATE};
 
-/// Historial de audio a 16 kHz que se conserva para extraer segmentos: cubre el
-/// segmento máximo, el solape de un corte forzado, el margen previo y holgura.
-const HISTORY_SECONDS: u64 = 12;
-
 /// Parámetros de una sesión.
 #[derive(Debug, Clone)]
 pub struct SessionConfig {
@@ -236,6 +232,9 @@ pub struct LiveSession {
     /// Últimos segundos de audio a 16 kHz y la posición de su primera muestra.
     history: Vec<i16>,
     history_base: u64,
+    /// Muestras que hay que conservar en `history` para poder extraer el audio
+    /// de cualquier segmento, derivadas de la geometría del segmentador.
+    history_keep: usize,
     expected_seq: Option<u32>,
     /// Muestras nativas recibidas.
     received: u64,
@@ -287,22 +286,27 @@ impl LiveSession {
                 shared: shared.clone(),
             }),
         )?;
+        let segmenter = AudioSegmenter::new(
+            SegmenterParams::default(),
+            window_len,
+            config.initial_mode,
+        );
+        // El historial ha de cubrir el segmento más largo posible; si no, la
+        // extracción del audio de un segmento se sale de él.
+        let history_keep = segmenter.max_span_samples() as usize;
         Ok(Self {
             native_rate: config.native_sample_rate,
             shared,
             pipeline,
             resampler,
             detector,
-            segmenter: Some(AudioSegmenter::new(
-                SegmenterParams::default(),
-                window_len,
-                config.initial_mode,
-            )),
+            segmenter: Some(segmenter),
             window_buf: Vec::new(),
             window_len,
             next_window_start: 0,
             history: Vec::new(),
             history_base: 0,
+            history_keep,
             expected_seq: None,
             received: 0,
             take_open: false,
@@ -484,7 +488,7 @@ impl LiveSession {
                 self.handle_closed(closed)?;
             }
         }
-        let keep = (HISTORY_SECONDS * SAMPLE_RATE) as usize;
+        let keep = self.history_keep;
         if self.history.len() > keep {
             let excess = self.history.len() - keep;
             self.history.drain(..excess);
@@ -945,9 +949,9 @@ mod tests {
         fx.stop().unwrap();
 
         // Habla de 10 a 30 ventanas, 200 ms de margen previo y cierre en la
-        // mitad del silencio que alcanza los 400 ms (13 ventanas).
+        // mitad del silencio que alcanza los 300 ms (10 ventanas).
         let own_start_16k = 10 * 512 - 3_200;
-        let own_end_16k = 30 * 512 + 13 * 512 / 2;
+        let own_end_16k = 30 * 512 + 10 * 512 / 2;
         let expected = |p: u64| (p * u64::from(rate) + 8_000) / 16_000;
         let closed = fx
             .recorder
