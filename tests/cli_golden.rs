@@ -2792,6 +2792,27 @@ fn cleanup_voices_dry_run_reports_planned() {
     );
 }
 
+/// `--sessions` en simulación emite el mismo envelope y el alcance de la categoría.
+#[test]
+fn cleanup_sessions_dry_run_reports_planned() {
+    let (code, actual) = run_json(&["--json", "cleanup", "--sessions", "--dry-run"]);
+    assert_eq!(code, 0);
+    assert_eq!(actual["status"], Value::String("planned".to_string()));
+    assert_eq!(actual["reason"], Value::Null);
+    assert_eq!(
+        payload_keys(&actual),
+        key_set(&CLEANUP_ENVELOPE_KEYS),
+        "{actual}"
+    );
+    assert!(actual["removed"].is_array());
+    assert!(actual["planned"].is_array());
+    assert_eq!(actual["removed"], serde_json::json!([]));
+    assert_eq!(
+        actual["schema_version"],
+        Value::String(avi_core::json_emitter::CLI_SCHEMA_VERSION.to_string())
+    );
+}
+
 /// `--synthetic-speech` en simulación emite el mismo envelope y el alcance de la categoría.
 #[test]
 fn cleanup_synthetic_speech_dry_run_reports_planned() {

@@ -620,7 +620,7 @@ pub fn compose_plan(
 ) -> Plan {
     let mut preserved = Vec::new();
     let mut targets = if options.keep_data {
-        // `--keep-data` conserva **modelos, voces y habla**, así que las tres
+        // `--keep-data` conserva **modelos, voces, sesiones y habla**, así que las cuatro
         // categorías de datos quedan fuera de la selección. De la de `cleanup --all`
         // solo se queda lo que es estado de ejecución: configuración, logs y pidfile.
         let (all, _) = cleanup::select(
@@ -638,6 +638,10 @@ pub fn compose_plan(
             (
                 roots.data_dir.join("voices"),
                 "`--keep-data` conserva las voces",
+            ),
+            (
+                avi_shared::paths::sessions_dir_in(&roots.data_dir),
+                "`--keep-data` conserva las sesiones",
             ),
             (
                 roots.data_dir.join("speech"),
@@ -659,7 +663,10 @@ pub fn compose_plan(
             .filter(|t| {
                 !matches!(
                     t.category,
-                    Category::Model | Category::Voices | Category::SyntheticSpeech
+                    Category::Model
+                        | Category::Voices
+                        | Category::Sessions
+                        | Category::SyntheticSpeech
                 )
             })
             .collect()

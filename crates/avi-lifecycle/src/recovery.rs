@@ -400,10 +400,10 @@ pub fn preview_with(
 }
 
 /// Directorios donde viven temporales con token y stagings de voz: datos,
-/// enlaces, y cada voz de los almacenes `voices` y `speech`.
+/// enlaces, y cada entrada de los almacenes `voices`, `speech` y `sessions`.
 fn family_dirs(roots: Roots<'_>, unreadable: &mut Vec<(PathBuf, String)>) -> Vec<PathBuf> {
     let mut dirs = vec![roots.data_dir.to_path_buf(), roots.bin_dir.to_path_buf()];
-    for store in ["voices", "speech"] {
+    for store in ["voices", "speech", "sessions"] {
         for entry in list_entries(&roots.data_dir.join(store), unreadable) {
             if entry.file_type().is_ok_and(|kind| kind.is_dir()) {
                 dirs.push(entry.path());

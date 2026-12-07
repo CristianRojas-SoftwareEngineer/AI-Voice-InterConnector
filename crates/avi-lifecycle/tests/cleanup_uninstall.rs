@@ -123,6 +123,23 @@ fn paths(plan: &cleanup::DeletionPlan) -> Vec<String> {
         .collect()
 }
 
+/// Siembra una sesión con su temporal huérfano y una carpeta de videos fuera de la raíz
+/// de datos, y devuelve la ruta de la carpeta de videos. Es lo que el usuario exporta:
+/// ninguna operación de ciclo de vida puede tocarla.
+fn seed_sessions_and_videos(sandbox: &Sandbox) -> PathBuf {
+    write(
+        &sandbox
+            .data_dir
+            .join("sessions")
+            .join("s1")
+            .join("session.json"),
+        "{}",
+    );
+    let videos = sandbox.root.join("videos-export");
+    write(&videos.join("clip.mp4"), "video");
+    videos
+}
+
 /// Un directorio del barrido que existe y no se puede listar (aquí, un fichero en lugar
 /// de la raíz del scratch) sale en `unreadable`, tanto en la simulación como en la
 /// ejecución real.
@@ -160,6 +177,8 @@ fn cleanup_categories_are_scoped() {
     let _registry = avi_term::report::test_guard();
     let sandbox = Sandbox::new("scoped");
     sandbox.seed_state();
+    let videos = seed_sessions_and_videos(&sandbox);
+    let sessions = sandbox.data_dir.join("sessions");
     // El programa instalado existe: `cleanup` lo conserva y lo dice.
     sandbox.install_registered(PathIntegration::none());
     let roots = sandbox.roots();
@@ -207,6 +226,16 @@ fn cleanup_categories_are_scoped() {
         "ni sus locuciones"
     );
 
+    // --sessions: solo la carpeta de sesiones.
+    let sessions_only = cleanup::plan(
+        &roots,
+        &CleanupOptions {
+            sessions: true,
+            ..Default::default()
+        },
+    );
+    assert_eq!(paths(&sessions_only), vec![sessions.display().to_string()]);
+
     // --synthetic-speech: la raíz de habla entera, `default` incluida.
     let speech_only = cleanup::plan(
         &roots,
@@ -229,6 +258,7 @@ fn cleanup_categories_are_scoped() {
     for expected in [
         sandbox.models_dir.display().to_string(),
         voices.join("mine").display().to_string(),
+        sessions.display().to_string(),
         speech.display().to_string(),
         sandbox.data_dir.join("config.json").display().to_string(),
         sandbox.data_dir.join("logs").display().to_string(),
@@ -270,11 +300,13 @@ fn cleanup_categories_are_scoped() {
     );
     assert!(!exists(&sandbox.models_dir), "los modelos se van enteros");
     assert!(!exists(&voices.join("mine")));
+    assert!(!exists(&sessions), "las sesiones se van");
     assert!(!exists(&speech));
     assert!(!exists(&sandbox.data_dir.join("config.json")));
     assert!(!exists(&sandbox.data_dir.join("logs")));
     assert!(!exists(&sandbox.data_dir.join("daemon.pid")));
     // Lo que no está en el alcance sobrevive.
+    assert!(exists(&videos.join("clip.mp4")), "los videos no se tocan");
     assert!(exists(&sandbox.program_dir), "el programa sobrevive");
     assert!(exists(&voices.join("default")));
 }
@@ -285,6 +317,7 @@ fn cleanup_without_category_is_usage_error() {
     let _registry = avi_term::report::test_guard();
     let sandbox = Sandbox::new("gate");
     sandbox.seed_state();
+    let videos = seed_sessions_and_videos(&sandbox);
     let before = sandbox.snapshot();
 
     let error = runtime()
@@ -311,6 +344,11 @@ fn cleanup_without_category_is_usage_error() {
         sandbox.snapshot(),
         before,
         "y no borra nada, ni siquiera el barrido"
+    );
+    assert!(exists(&videos.join("clip.mp4")), "los videos no se tocan");
+    assert!(
+        exists(&sandbox.data_dir.join("sessions").join("s1")),
+        "las sesiones tampoco"
     );
 }
 
@@ -725,13 +763,14 @@ fn destructive_operations_refuse_while_a_usage_command_runs() {
     drop(usage);
 }
 
-/// `--keep-data` conserva modelos, voces y habla.
+/// `--keep-data` conserva modelos, voces, sesiones y habla, y nunca toca los videos.
 #[test]
 fn uninstall_keep_data_preserves_models_voices_and_speech() {
     let _registry = avi_term::report::test_guard();
     let sandbox = Sandbox::new("keep-data");
     let receipt = sandbox.install_registered(PathIntegration::none());
     sandbox.seed_state();
+    let videos = seed_sessions_and_videos(&sandbox);
     let voices = sandbox.data_dir.join("voices");
 
     let outcome = runtime()
@@ -756,6 +795,11 @@ fn uninstall_keep_data_preserves_models_voices_and_speech() {
     );
     assert!(exists(&voices.join("mine")), "las voces se quedan");
     assert!(
+        exists(&sandbox.data_dir.join("sessions").join("s1")),
+        "las sesiones se quedan"
+    );
+    assert!(exists(&videos.join("clip.mp4")), "los videos no se tocan");
+    assert!(
         exists(&sandbox.data_dir.join("speech").join("default")),
         "el habla se queda"
     );
@@ -763,7 +807,7 @@ fn uninstall_keep_data_preserves_models_voices_and_speech() {
         !exists(&sandbox.data_dir.join("logs")),
         "pero la configuración y los logs sí caen: son estado de ejecución, no datos"
     );
-    for reason in ["modelos", "voces", "audios sintetizados"] {
+    for reason in ["modelos", "voces", "sesiones", "audios sintetizados"] {
         assert!(
             outcome.preserved.iter().any(|p| p.reason.contains(reason)),
             "`{reason}` se anuncia como conservado: {:?}",
@@ -1353,6 +1397,7 @@ fn cleanup_all_without_receipt_leaves_zero_state() {
     let _registry = avi_term::report::test_guard();
     let sandbox = Sandbox::new("without-receipt");
     sandbox.seed_state();
+    let videos = seed_sessions_and_videos(&sandbox);
     write(
         &sandbox.scratch_root.join("4294967000-1").join("clip.wav"),
         "x",
@@ -1406,6 +1451,7 @@ fn cleanup_all_without_receipt_leaves_zero_state() {
     ] {
         assert!(!exists(gone), "queda {}", gone.display());
     }
+    assert!(exists(&videos.join("clip.mp4")), "los videos no se tocan");
     for path in [&lock, &gate] {
         assert!(outcome.removed.contains(&path.display().to_string()));
     }

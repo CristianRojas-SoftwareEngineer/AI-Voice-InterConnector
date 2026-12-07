@@ -1049,10 +1049,12 @@ enum Commands {
         #[arg(long, short)]
         yes: bool,
     },
-    /// Limpia datos provisionados de forma granular; --all = unión de --voices/--synthetic-speech/--model, sin binario ni PATH
+    /// Limpia datos provisionados de forma granular; --all = unión de --voices/--sessions/--synthetic-speech/--model, sin binario ni PATH
     Cleanup {
         #[arg(long)]
         voices: bool,
+        #[arg(long)]
+        sessions: bool,
         #[arg(long)]
         synthetic_speech: bool,
         #[arg(long)]
@@ -1102,7 +1104,7 @@ enum SelfSub {
     },
     /// Elimina el programa, la integración de PATH y (por defecto) el estado
     Uninstall {
-        /// Conservar modelos, voces y audios sintetizados
+        /// Conservar modelos, voces, sesiones y audios sintetizados
         #[arg(long)]
         keep_data: bool,
         /// Mostrar el plan sin modificar el disco
@@ -1632,22 +1634,24 @@ async fn run_main() {
         }
         Some(Commands::Cleanup {
             voices,
+            sessions,
             synthetic_speech,
             model,
             all,
             dry_run,
             yes,
         }) => {
-            handle_cleanup(
-                json_mode,
-                voices,
-                synthetic_speech,
+            let options = lifecycle::cleanup::Options {
                 model,
+                voices,
+                sessions,
+                synthetic_speech,
                 all,
                 dry_run,
-                yes,
-            )
-            .await
+                assume_yes: yes,
+                without_installation: false,
+            };
+            handle_cleanup(json_mode, options).await
         }
         Some(Commands::SelfCmd { action }) => handle_self(json_mode, action).await,
         Some(Commands::Doctor { repair }) => handle_doctor(json_mode, repair),
@@ -5314,12 +5318,7 @@ async fn handle_setup(json_mode: bool, force_update: bool, yes: bool) -> Result<
 /// salen de `lifecycle::cleanup::plan`.
 async fn handle_cleanup(
     json_mode: bool,
-    voices: bool,
-    synthetic_speech: bool,
-    model: bool,
-    all: bool,
-    dry_run: bool,
-    yes: bool,
+    mut options: lifecycle::cleanup::Options,
 ) -> Result<Outcome, CliError> {
     let roots = lifecycle::cleanup::Roots::resolve().map_err(lifecycle_error_to_cli)?;
     // Sin recibo (descarga manual, binario de desarrollo o Cask de Homebrew) `--all` deja el
@@ -5328,15 +5327,7 @@ async fn handle_cleanup(
         lifecycle::channel::registered_program_dir().map_err(lifecycle_error_to_cli)?;
     let receipt =
         lifecycle::receipt::read_from(&registered_program_dir).map_err(lifecycle_error_to_cli)?;
-    let options = lifecycle::cleanup::Options {
-        model,
-        voices,
-        synthetic_speech,
-        all,
-        dry_run,
-        assume_yes: yes,
-        without_installation: receipt.is_none(),
-    };
+    options.without_installation = receipt.is_none();
     // El indicador **no** lo crea la CLI: la confirmación ocurre dentro de
     // `cleanup::run`, y un indicador abierto antes de ella dejaría el prompt
     // pegado a la fase. La librería lo abre tras la confirmación —la frontera— y
@@ -5349,11 +5340,11 @@ async fn handle_cleanup(
         avi_term::line::context_with(
             &format!(
                 "Limpieza · {label}{}",
-                if dry_run { " · simulación" } else { "" }
+                if options.dry_run { " · simulación" } else { "" }
             ),
             &[
                 ("categories", text_value(categories)),
-                ("dry_run", ContextValue::Bool(dry_run)),
+                ("dry_run", ContextValue::Bool(options.dry_run)),
             ],
         );
     }
@@ -5411,9 +5402,9 @@ async fn handle_cleanup(
     }
 }
 
-/// Categorías de `cleanup` para la cabecera (`voces, audios sintetizados,
+/// Categorías de `cleanup` para la cabecera (`voces, sesiones, audios sintetizados,
 /// modelos`, o `todo` con `--all`) y para el `context`
-/// (`voices,synthetic-speech,model` o `all`).
+/// (`voices,sessions,synthetic-speech,model` o `all`).
 fn cleanup_header_parts(options: &lifecycle::cleanup::Options) -> (String, String) {
     if options.all {
         return ("todo".to_string(), "all".to_string());
@@ -5422,6 +5413,7 @@ fn cleanup_header_parts(options: &lifecycle::cleanup::Options) -> (String, Strin
     let mut ids = Vec::new();
     for (selected, label, id) in [
         (options.voices, "voces", "voices"),
+        (options.sessions, "sesiones", "sessions"),
         (
             options.synthetic_speech,
             "audios sintetizados",

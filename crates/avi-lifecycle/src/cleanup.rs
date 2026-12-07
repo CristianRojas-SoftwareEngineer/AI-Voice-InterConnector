@@ -49,6 +49,8 @@ pub enum Category {
     Model,
     /// `--voices`: las voces que puede borrar y el arrastre de su habla.
     Voices,
+    /// `--sessions`: las sesiones guardadas, que contienen datos personales.
+    Sessions,
     /// `--synthetic-speech`: la raíz de habla sintetizada entera.
     SyntheticSpeech,
     /// `--all`: configuración persistida.
@@ -70,6 +72,7 @@ impl Category {
         match self {
             Self::Model => "modelos",
             Self::Voices => "voces",
+            Self::Sessions => "sesiones",
             Self::SyntheticSpeech => "audios sintetizados",
             Self::Config => "configuración",
             Self::Logs => "registros",
@@ -242,8 +245,9 @@ fn windows_app_container(data_dir: &Path, cache_container: &Path) -> Option<Path
 pub struct Options {
     pub model: bool,
     pub voices: bool,
+    pub sessions: bool,
     pub synthetic_speech: bool,
-    /// `--all`: la unión de las tres categorías más configuración, logs y el estado
+    /// `--all`: la unión de las cuatro categorías más configuración, logs y el estado
     /// del daemon.
     pub all: bool,
     pub dry_run: bool,
@@ -259,7 +263,7 @@ impl Options {
     /// `true` si se pidió alguna categoría. Sin ninguna, la operación devuelve
     /// `usage_error` sin borrar nada.
     pub fn any_category(&self) -> bool {
-        self.model || self.voices || self.synthetic_speech || self.all
+        self.model || self.voices || self.sessions || self.synthetic_speech || self.all
     }
 
     /// `true` si el modelo está en el alcance, por `--model` o por `--all`.
@@ -270,6 +274,11 @@ impl Options {
     /// `true` si las voces están en el alcance.
     pub fn wants_voices(&self) -> bool {
         self.voices || self.all
+    }
+
+    /// `true` si las sesiones están en el alcance.
+    pub fn wants_sessions(&self) -> bool {
+        self.sessions || self.all
     }
 
     /// `true` si el habla sintetizada está en el alcance.
@@ -413,6 +422,13 @@ pub(crate) fn select(roots: &Roots, options: &Options) -> (Vec<Target>, Vec<Pres
     }
     if options.wants_voices() && !whole_state {
         collect_voices(roots, options, &mut collected);
+    }
+    if options.wants_sessions() && !whole_state {
+        push(
+            &mut collected,
+            avi_shared::paths::sessions_dir_in(&roots.data_dir),
+            Category::Sessions,
+        );
     }
     if options.wants_speech() && !whole_state {
         push(
@@ -744,7 +760,7 @@ pub async fn run_with_progress(
     if !options.any_category() {
         return Err(LifecycleError::usage_error(
             "cleanup requiere al menos una categoría: --model, --voices, \
-             --synthetic-speech o --all",
+             --sessions, --synthetic-speech o --all",
         )
         .into());
     }
@@ -1135,9 +1151,10 @@ mod path_size_tests {
 mod plan_lines_tests {
     use super::*;
 
-    const ALL: [Category; 8] = [
+    const ALL: [Category; 9] = [
         Category::Model,
         Category::Voices,
+        Category::Sessions,
         Category::SyntheticSpeech,
         Category::Config,
         Category::Logs,
@@ -1176,6 +1193,7 @@ mod plan_lines_tests {
             [
                 "modelos",
                 "voces",
+                "sesiones",
                 "audios sintetizados",
                 "configuración",
                 "registros",
@@ -1208,7 +1226,7 @@ mod plan_lines_tests {
             lock_files: Vec::new(),
         };
         let lines = plan_lines(&plan, None);
-        assert_eq!(lines[0], "Se borrarán 8 rutas, 12,0 KB en total:");
+        assert_eq!(lines[0], "Se borrarán 9 rutas, 13,5 KB en total:");
         for (i, category) in ALL.iter().enumerate() {
             let path = format!("/raiz/destino-{i}");
             let shown = PathBuf::from(&path).display().to_string();
