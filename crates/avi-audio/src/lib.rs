@@ -1353,53 +1353,160 @@ pub fn resample_antialias(
     from_rate: u32,
     to_rate: u32,
 ) -> Result<Vec<f32>, WavLoadError> {
-    use rubato::{FftFixedIn, Resampler};
     if from_rate == to_rate || mono.is_empty() {
         return Ok(mono.to_vec());
     }
-    let fail = |e: &dyn std::fmt::Display| {
+    let mut resampler = AntialiasStreamResampler::new(from_rate, to_rate)?;
+    let mut out = resampler.push(mono)?;
+    out.extend(resampler.finish()?);
+    Ok(out)
+}
+
+/// Remuestreador antialias por bloques con estado: mismo algoritmo y misma
+/// longitud de salida que `resample_antialias`, pero la entrada llega en
+/// trozos de cualquier tamaño. Mantiene vivo un `rubato::FftFixedIn`, acumula
+/// la entrada hasta completar bloques de 1024 muestras y descarta una sola vez
+/// el retardo propio del filtro para que el audio no quede desplazado. Con
+/// frecuencias iguales es la identidad y no construye filtro.
+pub struct AntialiasStreamResampler {
+    from_rate: u32,
+    to_rate: u32,
+    /// `None` cuando las frecuencias coinciden (paso directo).
+    filter: Option<rubato::FftFixedIn<f32>>,
+    /// Entrada que aún no completa un bloque.
+    pending: Vec<f32>,
+    /// Total de muestras de entrada recibidas.
+    total_in: usize,
+    /// Muestras de retardo del filtro que faltan por descartar.
+    delay_left: usize,
+    /// Muestras de salida ya entregadas, sin contar el retardo descartado.
+    emitted: usize,
+    /// Muestras de salida producidas por el filtro, incluido el retardo.
+    produced: usize,
+}
+
+impl AntialiasStreamResampler {
+    const CHUNK: usize = 1024;
+
+    /// Construye el remuestreador; un ratio que el filtro no puede construir es
+    /// un `WavLoadError::Invalid`, sin degradar a otro método.
+    pub fn new(from_rate: u32, to_rate: u32) -> Result<Self, WavLoadError> {
+        let filter = if from_rate == to_rate {
+            None
+        } else {
+            Some(
+                rubato::FftFixedIn::<f32>::new(
+                    from_rate as usize,
+                    to_rate as usize,
+                    Self::CHUNK,
+                    2,
+                    1,
+                )
+                .map_err(|e| Self::fail(from_rate, to_rate, &e))?,
+            )
+        };
+        let delay_left = filter.as_ref().map_or(0, |f| {
+            use rubato::Resampler;
+            f.output_delay()
+        });
+        Ok(Self {
+            from_rate,
+            to_rate,
+            filter,
+            pending: Vec::new(),
+            total_in: 0,
+            delay_left,
+            emitted: 0,
+            produced: 0,
+        })
+    }
+
+    /// Retardo del filtro, en muestras de salida, que se descarta del inicio.
+    pub fn output_delay(&self) -> usize {
+        self.filter.as_ref().map_or(0, |f| {
+            use rubato::Resampler;
+            f.output_delay()
+        })
+    }
+
+    fn fail(from_rate: u32, to_rate: u32, e: &dyn std::fmt::Display) -> WavLoadError {
         WavLoadError::Invalid(format!(
             "no se pudo remuestrear de {from_rate} Hz a {to_rate} Hz: {e}"
         ))
-    };
-    const CHUNK: usize = 1024;
-    let mut resampler = FftFixedIn::<f32>::new(from_rate as usize, to_rate as usize, CHUNK, 2, 1)
-        .map_err(|e| fail(&e))?;
-    let mut out = Vec::new();
-    let mut pos = 0;
-    while pos + CHUNK <= mono.len() {
-        let w = resampler
-            .process(&[&mono[pos..pos + CHUNK]], None)
-            .map_err(|e| fail(&e))?;
-        out.extend_from_slice(&w[0]);
-        pos += CHUNK;
     }
-    // Remanente final + frames retenidos por el filtro. Un remanente vacío se
-    // entrega como `None`: el remuestreador rechaza una rebanada vacía.
-    let tail = &mono[pos..];
-    let w = resampler
-        .process_partial((!tail.is_empty()).then_some(&[tail][..]), None)
-        .map_err(|e| fail(&e))?;
-    out.extend_from_slice(&w[0]);
-    // Longitud exacta de la salida y retardo del filtro a compensar.
-    let expected = ((mono.len() as u128 * to_rate as u128 + from_rate as u128 / 2)
-        / from_rate as u128) as usize;
-    let delay = resampler.output_delay();
-    // Si el último bloque no alcanzó, se sigue vaciando el filtro con ceros.
-    while out.len() < delay + expected {
-        let w = resampler
-            .process_partial(None::<&[&[f32]]>, None)
-            .map_err(|e| fail(&e))?;
-        out.extend_from_slice(&w[0]);
+
+    /// Descarta el retardo pendiente y devuelve el resto de la salida del filtro.
+    fn take_output(&mut self, raw: &[f32]) -> Vec<f32> {
+        self.produced += raw.len();
+        let skip = self.delay_left.min(raw.len());
+        self.delay_left -= skip;
+        let kept = &raw[skip..];
+        self.emitted += kept.len();
+        kept.to_vec()
     }
-    out.drain(..delay);
-    out.truncate(expected);
-    Ok(out)
+
+    /// Entrega un trozo de entrada y devuelve la salida ya disponible, que
+    /// puede estar vacía mientras no se complete un bloque.
+    pub fn push(&mut self, samples: &[f32]) -> Result<Vec<f32>, WavLoadError> {
+        use rubato::Resampler;
+        let (from, to) = (self.from_rate, self.to_rate);
+        self.total_in += samples.len();
+        if self.filter.is_none() {
+            return Ok(samples.to_vec());
+        }
+        self.pending.extend_from_slice(samples);
+        let mut out = Vec::new();
+        let mut pos = 0;
+        while pos + Self::CHUNK <= self.pending.len() {
+            let filter = self.filter.as_mut().expect("filtro presente");
+            let w = filter
+                .process(&[&self.pending[pos..pos + Self::CHUNK]], None)
+                .map_err(|e| Self::fail(from, to, &e))?;
+            out.extend(self.take_output(&w[0]));
+            pos += Self::CHUNK;
+        }
+        self.pending.drain(..pos);
+        Ok(out)
+    }
+
+    /// Procesa la cola, vacía el filtro y devuelve el resto de la salida,
+    /// recortada para que el total mida exactamente
+    /// `round(entrada * to_rate / from_rate)` muestras.
+    pub fn finish(&mut self) -> Result<Vec<f32>, WavLoadError> {
+        use rubato::Resampler;
+        let (from, to) = (self.from_rate, self.to_rate);
+        if self.filter.is_none() || self.total_in == 0 {
+            return Ok(Vec::new());
+        }
+        let expected =
+            ((self.total_in as u128 * to as u128 + from as u128 / 2) / from as u128) as usize;
+        let tail = std::mem::take(&mut self.pending);
+        // Un remanente vacío se entrega como `None`: el filtro rechaza una
+        // rebanada vacía.
+        let filter = self.filter.as_mut().expect("filtro presente");
+        let w = filter
+            .process_partial((!tail.is_empty()).then_some(&[&tail[..]][..]), None)
+            .map_err(|e| Self::fail(from, to, &e))?;
+        let mut out = self.take_output(&w[0]);
+        // Si el último bloque no alcanzó, se sigue vaciando el filtro con ceros.
+        let filter_delay = self.output_delay();
+        while self.produced < filter_delay + expected {
+            let filter = self.filter.as_mut().expect("filtro presente");
+            let w = filter
+                .process_partial(None::<&[&[f32]]>, None)
+                .map_err(|e| Self::fail(from, to, &e))?;
+            out.extend(self.take_output(&w[0]));
+        }
+        // Se recorta el relleno de ceros del último bloque.
+        let room = expected.saturating_sub(self.emitted - out.len());
+        out.truncate(room);
+        Ok(out)
+    }
 }
 
 // ─── Helpers de AudioConverter ───────────────────────────────────────
 
-pub(crate) fn to_mono(samples: &[f32], channels: usize) -> Vec<f32> {
+pub fn to_mono(samples: &[f32], channels: usize) -> Vec<f32> {
     if channels == 1 {
         return samples.to_vec();
     }
@@ -1429,7 +1536,7 @@ pub(crate) fn resample_linear(samples: &[f32], from_rate: u32, to_rate: u32) -> 
     output
 }
 
-pub(crate) fn f32_to_i16(samples: &[f32]) -> Vec<i16> {
+pub fn f32_to_i16(samples: &[f32]) -> Vec<i16> {
     samples
         .iter()
         .map(|&s| {
@@ -2169,6 +2276,139 @@ mod tests {
                 filtered_rms * 10.0 < linear_rms,
                 "el antialias no atenuó {tone} Hz de {from} a {to}: {filtered_rms} vs {linear_rms}"
             );
+        }
+    }
+
+    /// Remuestrea con el remuestreador por bloques alimentándolo con tamaños de
+    /// bloque irregulares que se repiten cíclicamente.
+    fn resample_in_blocks(
+        input: &[f32],
+        from: u32,
+        to: u32,
+    ) -> Result<Vec<f32>, crate::WavLoadError> {
+        const BLOCK_SIZES: [usize; 5] = [1, 313, 1024, 77, 2500];
+        let mut resampler = crate::AntialiasStreamResampler::new(from, to)?;
+        let mut out = Vec::new();
+        let mut pos = 0;
+        let mut i = 0;
+        while pos < input.len() {
+            let end = (pos + BLOCK_SIZES[i % BLOCK_SIZES.len()]).min(input.len());
+            out.extend(resampler.push(&input[pos..end])?);
+            pos = end;
+            i += 1;
+        }
+        out.extend(resampler.finish()?);
+        Ok(out)
+    }
+
+    /// Un ratio que el remuestreador por bloques no puede construir es `Invalid`.
+    #[test]
+    fn test_stream_resampler_unbuildable_ratio_is_invalid() {
+        let err = crate::AntialiasStreamResampler::new(0, 16_000)
+            .err()
+            .expect("debe fallar");
+        assert!(
+            matches!(err, crate::WavLoadError::Invalid(_)),
+            "obtenido: {err:?}"
+        );
+    }
+
+    /// La salida por bloques mide exactamente `round(len * to_rate / from_rate)`.
+    #[test]
+    fn test_stream_resampler_output_length_is_exact() {
+        let cases: [(u32, u32, usize, usize); 9] = [
+            (16_000, 16_000, 100, 100),
+            (16_000, 24_000, 100, 150),
+            (16_000, 48_000, 1024, 3072),
+            (24_000, 16_000, 1000, 667),
+            (24_000, 48_000, 2500, 5000),
+            (44_100, 48_000, 1024, 1115),
+            (48_000, 16_000, 100, 33),
+            (48_000, 16_000, 2500, 833),
+            (48_000, 24_000, 4800, 2400),
+        ];
+        for (from, to, len, expected) in cases {
+            let out = resample_in_blocks(&vec![0.1; len], from, to).unwrap();
+            assert_eq!(out.len(), expected, "{len} muestras de {from} a {to} Hz");
+        }
+    }
+
+    /// El retardo del filtro se compensa también en modo por bloques.
+    #[test]
+    fn test_stream_resampler_does_not_shift_the_signal() {
+        let sine = |rate: u32, n: usize| {
+            (2.0 * std::f32::consts::PI * 440.0 * n as f32 / rate as f32).sin()
+        };
+        for from in [16_000u32, 44_100, 48_000] {
+            for to in [16_000u32, 24_000, 48_000] {
+                if from == to {
+                    continue;
+                }
+                let input: Vec<f32> = (0..4000).map(|n| sine(from, n)).collect();
+                let out = resample_in_blocks(&input, from, to).unwrap();
+                let mut max_error = 0.0f32;
+                for (n, &sample) in out.iter().enumerate().skip(600).take(out.len() - 800) {
+                    max_error = max_error.max((sample - sine(to, n)).abs());
+                }
+                assert!(
+                    max_error < 0.08,
+                    "error máximo {max_error} de {from} a {to} Hz"
+                );
+            }
+        }
+    }
+
+    /// Con frecuencias iguales el remuestreador por bloques es la identidad.
+    #[test]
+    fn test_stream_resampler_same_rate_is_identity() {
+        let input = vec![0.25, -0.5, 0.75];
+        for rate in [16_000u32, 24_000, 48_000] {
+            assert_eq!(
+                resample_in_blocks(&input, rate, rate).unwrap(),
+                input,
+                "{rate} Hz"
+            );
+        }
+    }
+
+    /// Al decimar por bloques el filtro también atenúa el tono por encima de
+    /// Nyquist.
+    #[test]
+    fn test_stream_resampler_rejects_aliasing() {
+        let rms = |samples: &[f32]| {
+            (samples.iter().map(|s| s * s).sum::<f32>() / samples.len() as f32).sqrt()
+        };
+        for (from, to, tone) in [
+            (48_000u32, 16_000u32, 12_000.0f32),
+            (48_000, 24_000, 15_000.0),
+        ] {
+            let input: Vec<f32> = (0..4800)
+                .map(|n| (2.0 * std::f32::consts::PI * tone * n as f32 / from as f32).sin())
+                .collect();
+            let filtered = resample_in_blocks(&input, from, to).unwrap();
+            let linear = crate::resample_linear(&input, from, to);
+            let filtered_rms = rms(&filtered);
+            let linear_rms = rms(&linear);
+            assert!(
+                filtered_rms * 10.0 < linear_rms,
+                "el antialias no atenuó {tone} Hz de {from} a {to}: {filtered_rms} vs {linear_rms}"
+            );
+        }
+    }
+
+    /// El resultado por bloques coincide con el de `resample_antialias`.
+    #[test]
+    fn test_stream_resampler_matches_resample_antialias() {
+        let input: Vec<f32> = (0..7000)
+            .map(|n| (2.0 * std::f32::consts::PI * 440.0 * n as f32 / 48_000.0).sin())
+            .collect();
+        for (from, to) in [(48_000u32, 16_000u32), (44_100, 16_000), (16_000, 24_000)] {
+            let whole = crate::resample_antialias(&input, from, to).unwrap();
+            let blocks = resample_in_blocks(&input, from, to).unwrap();
+            assert_eq!(whole.len(), blocks.len(), "{from} a {to} Hz");
+            for (a, b) in whole.iter().zip(&blocks) {
+                assert!((a - b).abs() < 1e-5, "{from} a {to} Hz: {a} vs {b}");
+            }
         }
     }
 
