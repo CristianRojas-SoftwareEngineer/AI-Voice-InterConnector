@@ -1,0 +1,534 @@
+// This Source Code Form is subject to the terms of the Mozilla Public License, v. 2.0.
+// If a copy of the MPL was not distributed with this file, You can obtain one at https://mozilla.org/MPL/2.0/.
+//
+// Copyright (c) 2026 Cristián Rojas Arredondo.
+// SPDX-License-Identifier: MPL-2.0
+
+//! Pruebas de contrato del canal de audio y control de la sesión en vivo
+//! (`GET /app/ws/session`).
+//!
+//! Cada prueba levanta el router real sobre un socket TCP local y se conecta con
+//! un cliente WebSocket. El estado es el de contrato, sin inferencia: los
+//! motores de transcripción, traducción y síntesis y el detector de actividad
+//! vocal son dobles deterministas inyectados con
+//! `DaemonState::with_session_doubles`, así que las pruebas no necesitan
+//! modelos ni las features nativas.
+
+use std::sync::atomic::AtomicBool;
+use std::sync::Arc;
+use std::time::Duration;
+
+use avi_core::engine::{SttEngine, TranslationEngine};
+use avi_core::{
+    SpeechSynthesizer, SynthesisRequest, SynthesisStep, VadModel, VoiceActivityDetector,
+};
+use avi_daemon::DaemonState;
+use avi_session::events::AudioIn;
+use avi_session::pipeline::SessionEngines;
+use avi_store::{SessionId, SessionStatus, SpeechStore, VoiceStore};
+use futures_util::{SinkExt, StreamExt};
+use serde_json::{json, Value};
+use tokio::net::TcpStream;
+use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+use tokio_tungstenite::tungstenite::Message;
+use tokio_tungstenite::{MaybeTlsStream, WebSocketStream};
+
+const WINDOW: usize = 512;
+
+/// Detector doble: la probabilidad de cada ventana sale de un guion y, pasado el
+/// guion, es silencio.
+struct ScriptedVad(Vec<f32>);
+
+struct ScriptedDetector {
+    script: Vec<f32>,
+    next: usize,
+}
+
+impl VadModel for ScriptedVad {
+    fn detector(&self) -> anyhow::Result<Box<dyn VoiceActivityDetector>> {
+        Ok(Box::new(ScriptedDetector {
+            script: self.0.clone(),
+            next: 0,
+        }))
+    }
+}
+
+impl VoiceActivityDetector for ScriptedDetector {
+    fn window_len(&self) -> usize {
+        WINDOW
+    }
+
+    fn speech_probability(&mut self, _window: &[f32]) -> anyhow::Result<f32> {
+        let p = self.script.get(self.next).copied().unwrap_or(0.0);
+        self.next += 1;
+        Ok(p)
+    }
+
+    fn reset(&mut self) {
+        self.next = 0;
+    }
+}
+
+/// Guion con habla en las ventanas `[from, to)` y silencio en el resto.
+fn script(len: usize, speech: &[(usize, usize)]) -> Vec<f32> {
+    (0..len)
+        .map(|i| {
+            if speech.iter().any(|(from, to)| (*from..*to).contains(&i)) {
+                0.9
+            } else {
+                0.1
+            }
+        })
+        .collect()
+}
+
+/// Transcribe siempre el mismo texto tras una espera.
+struct FixedStt(Duration);
+
+impl SttEngine for FixedStt {
+    fn transcribe(&self, _audio_pcm: &[i16]) -> anyhow::Result<String> {
+        std::thread::sleep(self.0);
+        Ok("hola".to_string())
+    }
+}
+
+struct PrefixTranslator(&'static str);
+
+impl TranslationEngine for PrefixTranslator {
+    fn translate(&self, text: &str) -> anyhow::Result<String> {
+        Ok(format!("{}{text}", self.0))
+    }
+}
+
+/// Sintetiza dos bloques de tres muestras.
+struct ChunkSynth;
+
+impl SpeechSynthesizer for ChunkSynth {
+    fn synthesize_streaming(
+        &self,
+        _request: &SynthesisRequest,
+        _cancel: &AtomicBool,
+        sink: &mut dyn FnMut(&[i16]) -> anyhow::Result<()>,
+        _on_step: &mut dyn FnMut(SynthesisStep),
+    ) -> anyhow::Result<()> {
+        sink(&[1, 2, 3])?;
+        sink(&[4, 5, 6])
+    }
+
+    fn sample_rate(&self) -> u32 {
+        24_000
+    }
+}
+
+fn engines(stt_delay: Duration) -> SessionEngines {
+    SessionEngines {
+        stt: Arc::new(FixedStt(stt_delay)),
+        es_to_en: Arc::new(PrefixTranslator("EN:")),
+        en_to_es: Arc::new(PrefixTranslator("ES:")),
+        synthesizer: Arc::new(ChunkSynth),
+    }
+}
+
+type Client = WebSocketStream<MaybeTlsStream<TcpStream>>;
+
+/// Servidor local con su estado y su carpeta temporal.
+struct Harness {
+    _dir: tempfile::TempDir,
+    state: Arc<DaemonState>,
+    port: u16,
+}
+
+/// Levanta el router real con el guion de detector indicado.
+async fn harness(vad: Vec<f32>, stt_delay: Duration, handshake: Option<Duration>) -> Harness {
+    let dir = tempfile::tempdir().expect("directorio temporal");
+    let mut state = DaemonState::for_contract_tests(
+        VoiceStore::at(dir.path().join("voices")),
+        SpeechStore::at(dir.path().join("speech")),
+    )
+    .expect("estado de contrato")
+    .with_session_doubles(engines(stt_delay), Arc::new(ScriptedVad(vad)));
+    if let Some(timeout) = handshake {
+        state = state.with_session_handshake_timeout(timeout);
+    }
+    let state = Arc::new(state);
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("puerto local");
+    let port = listener.local_addr().expect("dirección").port();
+    state.set_graphic_port(port);
+    let app = avi_daemon::build_router_with_state(state.clone());
+    tokio::spawn(async move {
+        axum::serve(listener, app).await.expect("servidor");
+    });
+    Harness {
+        _dir: dir,
+        state,
+        port,
+    }
+}
+
+impl Harness {
+    fn token(&self) -> String {
+        self.state.graphic_token().as_str().to_string()
+    }
+
+    /// Conecta con el `Origin` indicado; `None` envía el del propio servicio.
+    async fn connect_with_origin(
+        &self,
+        origin: Option<&str>,
+    ) -> Result<Client, tokio_tungstenite::tungstenite::Error> {
+        let mut request = format!("ws://127.0.0.1:{}/app/ws/session", self.port)
+            .into_client_request()
+            .expect("petición de saludo");
+        let origin = origin
+            .map(str::to_string)
+            .unwrap_or_else(|| format!("http://127.0.0.1:{}", self.port));
+        request
+            .headers_mut()
+            .insert("origin", origin.parse().expect("origen"));
+        let (client, _) = tokio_tungstenite::connect_async(request).await?;
+        Ok(client)
+    }
+
+    async fn connect(&self) -> Client {
+        self.connect_with_origin(None).await.expect("saludo")
+    }
+
+    fn start_message(&self, mode: &str) -> Value {
+        json!({
+            "type": "session.start", "v": 1, "token": self.token(),
+            "input_language": "es", "voice": "default",
+            "mode": mode, "sample_rate": 16000
+        })
+    }
+
+    /// Espera a que se libere la reserva de los motores y la sesión activa.
+    async fn wait_idle(&self) {
+        for _ in 0..500 {
+            if self.state.cli_lease().is_ok() && self.state.session_phase().label() == "idle" {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        panic!("la reserva de los motores no se liberó");
+    }
+}
+
+/// Lo que el servidor envía por el socket.
+#[derive(Debug)]
+enum Frame {
+    Json(Value),
+    Binary(Vec<u8>),
+    Closed,
+}
+
+impl Frame {
+    fn kind(&self) -> String {
+        match self {
+            Frame::Json(value) => value["type"].as_str().unwrap_or("?").to_string(),
+            Frame::Binary(_) => "binary".to_string(),
+            Frame::Closed => "closed".to_string(),
+        }
+    }
+}
+
+async fn next_frame(client: &mut Client) -> Frame {
+    loop {
+        let received = tokio::time::timeout(Duration::from_secs(20), client.next())
+            .await
+            .expect("el servidor respondió a tiempo");
+        match received {
+            None | Some(Err(_)) | Some(Ok(Message::Close(_))) => return Frame::Closed,
+            Some(Ok(Message::Text(text))) => {
+                return Frame::Json(serde_json::from_str(&text).expect("JSON del protocolo"))
+            }
+            Some(Ok(Message::Binary(bytes))) => return Frame::Binary(bytes),
+            Some(Ok(_)) => {}
+        }
+    }
+}
+
+/// Lee hasta el cierre y devuelve todo lo recibido, sin el cierre.
+async fn read_until_closed(client: &mut Client) -> Vec<Frame> {
+    let mut frames = Vec::new();
+    loop {
+        match next_frame(client).await {
+            Frame::Closed => return frames,
+            frame => frames.push(frame),
+        }
+    }
+}
+
+async fn send_json(client: &mut Client, value: Value) {
+    client
+        .send(Message::Text(value.to_string()))
+        .await
+        .expect("envío");
+}
+
+/// Entrega `count` ventanas de audio a 16 kHz desde la ventana `first`.
+async fn push_windows(client: &mut Client, first: usize, count: usize) {
+    for i in first..first + count {
+        let frame = AudioIn {
+            seq: i as u32,
+            first_sample: (i * WINDOW) as u64,
+            pcm: vec![100; WINDOW],
+        };
+        client
+            .send(Message::Binary(frame.encode()))
+            .await
+            .expect("envío de audio");
+    }
+}
+
+fn error_reason(frame: &Frame) -> String {
+    match frame {
+        Frame::Json(value) if value["type"] == "error" => {
+            value["reason"].as_str().unwrap().to_string()
+        }
+        other => panic!("se esperaba un error y llegó {other:?}"),
+    }
+}
+
+/// Un token incorrecto en el primer mensaje se rechaza y se cierra.
+#[tokio::test]
+async fn start_with_wrong_token_is_unauthorized() {
+    let h = harness(Vec::new(), Duration::ZERO, None).await;
+    let mut client = h.connect().await;
+    let mut start = h.start_message("original");
+    start["token"] = json!("0".repeat(64));
+    send_json(&mut client, start).await;
+    assert_eq!(error_reason(&next_frame(&mut client).await), "unauthorized");
+    assert!(matches!(next_frame(&mut client).await, Frame::Closed));
+    assert_eq!(h.state.session_phase().label(), "idle");
+}
+
+/// Cualquier mensaje anterior al `session.start` se rechaza sin atenderlo.
+#[tokio::test]
+async fn message_before_start_is_unauthorized() {
+    let h = harness(Vec::new(), Duration::ZERO, None).await;
+    let mut client = h.connect().await;
+    send_json(&mut client, json!({"type": "mode.request", "mode": "en"})).await;
+    assert_eq!(error_reason(&next_frame(&mut client).await), "unauthorized");
+    assert!(matches!(next_frame(&mut client).await, Frame::Closed));
+
+    let mut client = h.connect().await;
+    client
+        .send(Message::Binary(vec![1, 0, 0]))
+        .await
+        .expect("envío");
+    assert_eq!(error_reason(&next_frame(&mut client).await), "unauthorized");
+}
+
+/// Un saludo con un `Origin` ajeno no llega a abrir el WebSocket.
+#[tokio::test]
+async fn foreign_origin_is_refused_at_the_handshake() {
+    let h = harness(Vec::new(), Duration::ZERO, None).await;
+    let result = h.connect_with_origin(Some("https://evil.example")).await;
+    assert!(
+        matches!(
+            result,
+            Err(tokio_tungstenite::tungstenite::Error::Http(ref response))
+                if response.status() == 403
+        ),
+        "el saludo con origen ajeno debe responder 403"
+    );
+}
+
+/// Si el primer mensaje no llega en el plazo, el servidor cierra.
+#[tokio::test]
+async fn silent_connection_is_closed_after_the_deadline() {
+    let h = harness(Vec::new(), Duration::ZERO, Some(Duration::from_millis(300))).await;
+    let mut client = h.connect().await;
+    assert!(matches!(next_frame(&mut client).await, Frame::Closed));
+}
+
+#[tokio::test]
+async fn unsupported_version_is_reported_and_closed() {
+    let h = harness(Vec::new(), Duration::ZERO, None).await;
+    let mut client = h.connect().await;
+    let mut start = h.start_message("original");
+    start["v"] = json!(2);
+    send_json(&mut client, start).await;
+    assert_eq!(
+        error_reason(&next_frame(&mut client).await),
+        "unsupported_version"
+    );
+    assert!(matches!(next_frame(&mut client).await, Frame::Closed));
+}
+
+#[tokio::test]
+async fn unknown_voice_is_reported() {
+    let h = harness(Vec::new(), Duration::ZERO, None).await;
+    let mut client = h.connect().await;
+    let mut start = h.start_message("original");
+    start["voice"] = json!("nadie");
+    send_json(&mut client, start).await;
+    assert_eq!(
+        error_reason(&next_frame(&mut client).await),
+        "voice_not_found"
+    );
+    assert!(matches!(next_frame(&mut client).await, Frame::Closed));
+    h.wait_idle().await;
+}
+
+/// Una trama binaria corta es una trama inválida: se informa, se cierra y la
+/// sesión se finaliza igual.
+#[tokio::test]
+async fn short_binary_frame_is_invalid_and_closes_the_session() {
+    let h = harness(Vec::new(), Duration::ZERO, None).await;
+    let mut client = h.connect().await;
+    send_json(&mut client, h.start_message("original")).await;
+    let Frame::Json(ready) = next_frame(&mut client).await else {
+        panic!("se esperaba session.ready");
+    };
+    assert_eq!(ready["type"], "session.ready");
+    assert_eq!(ready["v"], 1);
+    client
+        .send(Message::Binary(vec![1, 0, 0]))
+        .await
+        .expect("envío");
+    let frames = read_until_closed(&mut client).await;
+    assert_eq!(error_reason(&frames[0]), "invalid_frame");
+    h.wait_idle().await;
+    let id = SessionId::parse(ready["session_id"].as_str().unwrap()).unwrap();
+    let meta = h.state.session_store().load(&id).expect("ficha");
+    assert_eq!(meta.status, SessionStatus::Finalized);
+}
+
+/// Con los motores reservados por otra operación el inicio se rechaza sin
+/// esperar y sin crear la sesión.
+#[tokio::test]
+async fn start_with_engines_reserved_is_rejected() {
+    let h = harness(Vec::new(), Duration::ZERO, None).await;
+    let lease = h.state.cli_lease().expect("reserva de la CLI");
+    let mut client = h.connect().await;
+    send_json(&mut client, h.start_message("original")).await;
+    assert_eq!(
+        error_reason(&next_frame(&mut client).await),
+        "engines_reserved"
+    );
+    assert!(matches!(next_frame(&mut client).await, Frame::Closed));
+    assert!(h.state.session_store().list().expect("lista").is_empty());
+    drop(lease);
+    // Liberada la reserva, la misma petición arranca.
+    let mut client = h.connect().await;
+    send_json(&mut client, h.start_message("original")).await;
+    assert_eq!(next_frame(&mut client).await.kind(), "session.ready");
+    assert_eq!(h.state.session_phase().label(), "active");
+    assert!(h.state.reserved_session_id().is_some());
+}
+
+/// CA-23: el corte del canal sin `session.stop` vacía la salida pendiente,
+/// finaliza la sesión y libera la reserva.
+#[tokio::test]
+async fn dropped_connection_drains_finalizes_and_releases() {
+    // La transcripción tarda, así que al cortar queda salida pendiente.
+    let h = harness(script(80, &[(10, 30)]), Duration::from_millis(400), None).await;
+    let mut client = h.connect().await;
+    send_json(&mut client, h.start_message("en")).await;
+    let Frame::Json(ready) = next_frame(&mut client).await else {
+        panic!("se esperaba session.ready");
+    };
+    push_windows(&mut client, 0, 60).await;
+    // Cortar sin `session.stop`.
+    drop(client);
+    h.wait_idle().await;
+
+    let id = SessionId::parse(ready["session_id"].as_str().unwrap()).unwrap();
+    let store = h.state.session_store();
+    let meta = store.load(&id).expect("ficha");
+    assert_eq!(meta.status, SessionStatus::Finalized);
+    // El segmento pendiente se sintetizó: dos bloques de tres muestras.
+    let live_output =
+        std::fs::metadata(store.session_dir(&id).join("live-output.pcm")).expect("salida en vivo");
+    assert_eq!(live_output.len(), 12);
+    let original =
+        std::fs::metadata(store.session_dir(&id).join("original.pcm")).expect("audio original");
+    assert_eq!(original.len(), 60 * WINDOW as u64 * 2);
+}
+
+/// CA-03: dos segmentos con un cambio de modo salen en orden, y el cierre de la
+/// sesión va al final.
+#[tokio::test]
+async fn two_segments_with_a_mode_change_keep_their_event_order() {
+    let h = harness(script(120, &[(10, 30), (70, 90)]), Duration::ZERO, None).await;
+    let mut client = h.connect().await;
+    send_json(&mut client, h.start_message("original")).await;
+    assert_eq!(next_frame(&mut client).await.kind(), "session.ready");
+    push_windows(&mut client, 0, 15).await;
+    send_json(&mut client, json!({"type": "mode.request", "mode": "en"})).await;
+    push_windows(&mut client, 15, 105).await;
+    send_json(&mut client, json!({"type": "session.stop"})).await;
+    let frames = read_until_closed(&mut client).await;
+    // La reserva ya está libre cuando llega el cierre.
+    assert!(h.state.cli_lease().is_ok());
+
+    let position = |kind: &str, segment_id: u64| {
+        frames
+            .iter()
+            .position(|f| {
+                matches!(f, Frame::Json(v) if v["type"] == kind && v["segment_id"] == segment_id)
+            })
+            .unwrap_or_else(|| panic!("falta {kind} del segmento {segment_id}"))
+    };
+    let applied = frames
+        .iter()
+        .position(|f| matches!(f, Frame::Json(v) if v["type"] == "mode.applied"))
+        .expect("falta mode.applied");
+    match &frames[applied] {
+        Frame::Json(v) => {
+            assert_eq!(v["mode"], "en");
+            assert_eq!(v["from_segment_id"], 1);
+        }
+        _ => unreachable!(),
+    }
+    assert!(applied < position("segment.closed", 1));
+    assert!(position("segment.closed", 0) < position("output.started", 0));
+    assert!(position("output.started", 0) < position("output.ended", 0));
+    assert!(position("output.ended", 0) < position("output.started", 1));
+    assert!(position("output.started", 1) < position("output.ended", 1));
+    match &frames[position("segment.closed", 0)] {
+        Frame::Json(v) => assert_eq!(v["mode"], "original"),
+        _ => unreachable!(),
+    }
+    match &frames[position("segment.closed", 1)] {
+        Frame::Json(v) => assert_eq!(v["mode"], "en"),
+        _ => unreachable!(),
+    }
+
+    // Solo el segundo segmento produce audio, entre su inicio y su fin.
+    let audio: Vec<(usize, &Vec<u8>)> = frames
+        .iter()
+        .enumerate()
+        .filter_map(|(i, f)| match f {
+            Frame::Binary(bytes) => Some((i, bytes)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(audio.len(), 2);
+    for (index, bytes) in &audio {
+        assert_eq!(bytes[0], 2);
+        assert_eq!(u32::from_le_bytes(bytes[1..5].try_into().unwrap()), 1);
+        assert!(*index > position("output.started", 1) && *index < position("output.ended", 1));
+    }
+
+    // El cierre: vaciado y fin, en ese orden y al final.
+    let tail: Vec<String> = frames
+        .iter()
+        .map(Frame::kind)
+        .filter(|kind| kind != "backlog")
+        .rev()
+        .take(2)
+        .collect();
+    assert_eq!(tail, vec!["session.ended", "session.draining"]);
+    let Some(Frame::Json(ended)) = frames
+        .iter()
+        .find(|f| matches!(f, Frame::Json(v) if v["type"] == "session.ended"))
+    else {
+        panic!("falta session.ended");
+    };
+    assert_eq!(ended["emitted"], 2);
+    assert_eq!(ended["omitted"], 0);
+    assert_eq!(ended["final_input_sample"], 120 * WINDOW as u64);
+}

@@ -25,7 +25,6 @@ pub(crate) enum EngineReservation {
     /// Operaciones de la CLI en curso (siempre al menos una).
     Cli(usize),
     /// Una sesión en vivo, identificada por su id.
-    #[expect(dead_code, reason = "el id aún no lo consulta ningún consumidor")]
     Session(String),
     /// Una generación de videos.
     Generation,
@@ -89,6 +88,14 @@ impl DaemonState {
         Ok(SessionLease {
             state: Arc::clone(self),
         })
+    }
+
+    /// Identificador de la sesión en vivo que tiene reservados los motores.
+    pub fn reserved_session_id(&self) -> Option<String> {
+        match &*self.reservation() {
+            EngineReservation::Session(id) => Some(id.clone()),
+            _ => None,
+        }
     }
 
     /// Reserva los motores para una generación de videos. Falla si hay

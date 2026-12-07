@@ -33,7 +33,7 @@ use denoise_adapter::{DenoiseGate, GateBegin, DENOISE_QUEUE_TIMEOUT};
 /// Familia de los logs por arranque del daemon (`daemon_<pid>_<ms>.log`).
 pub const DAEMON_LOG_FAMILY: &str = "daemon";
 use avi_core::json_emitter;
-use avi_store::{ModelStore, SpeechStore, VoiceName, VoiceStore};
+use avi_store::{ModelStore, SessionStore, SpeechStore, VoiceName, VoiceStore};
 #[cfg(feature = "native-stt")]
 use avi_stt::ParakeetEngine;
 #[cfg(feature = "native-translation")]
@@ -119,10 +119,26 @@ pub struct DaemonState {
     /// exactos de la interfaz gráfica. Vale 0 hasta que el servidor lo publica;
     /// mientras tanto las rutas gráficas rechazan toda petición.
     graphic_port: std::sync::atomic::AtomicU16,
+    /// Almacén de las sesiones en vivo.
+    session_store: SessionStore,
+    /// Sesión en vivo activa, si la hay.
+    active_session: std::sync::Mutex<Option<app::ActiveSession>>,
+    /// Plazo del primer mensaje del canal de audio y control.
+    session_handshake_timeout: std::time::Duration,
+    /// Motores y detector inyectados por las pruebas de contrato; en
+    /// producción es `None` y la sesión usa los motores residentes.
+    session_doubles: Option<SessionDoubles>,
     /// Admisión del preprocesamiento DPDFNet: una inferencia activa y a lo
     /// sumo una solicitud esperando 30 s. Solo existe con `native-denoise`.
     #[cfg(feature = "native-denoise")]
     denoise_gate: Arc<DenoiseGate>,
+}
+
+/// Motores y detector de actividad vocal que sustituyen a los residentes en una
+/// sesión en vivo. Solo los inyectan las pruebas de contrato.
+struct SessionDoubles {
+    engines: avi_session::pipeline::SessionEngines,
+    vad: Arc<dyn avi_core::VadModel>,
 }
 
 #[derive(Debug)]
@@ -187,7 +203,13 @@ impl DaemonState {
     pub fn with_stores(voice_store: VoiceStore, speech_store: SpeechStore) -> anyhow::Result<Self> {
         let model_store = ModelStore::new()?;
         let engines = Self::load_engines(&model_store)?;
-        Self::assemble(voice_store, speech_store, model_store, engines)
+        Self::assemble(
+            voice_store,
+            speech_store,
+            SessionStore::new()?,
+            model_store,
+            engines,
+        )
     }
 
     /// Carga los motores de producción. Toda ausencia de un modelo fijado exige
@@ -250,12 +272,46 @@ impl DaemonState {
             #[cfg(any(feature = "native-stt", feature = "native-translation"))]
             inference_engines: None,
         };
-        Self::assemble(voice_store, speech_store, model_store, engines)
+        let session_store = SessionStore::at(voice_store.root().join("contract-sessions"));
+        Self::assemble(
+            voice_store,
+            speech_store,
+            session_store,
+            model_store,
+            engines,
+        )
+    }
+
+    /// Sustituye los motores y el detector de actividad vocal de las sesiones en
+    /// vivo por dobles deterministas. Solo para pruebas de contrato.
+    #[doc(hidden)]
+    pub fn with_session_doubles(
+        mut self,
+        engines: avi_session::pipeline::SessionEngines,
+        vad: Arc<dyn avi_core::VadModel>,
+    ) -> Self {
+        self.session_doubles = Some(SessionDoubles { engines, vad });
+        self
+    }
+
+    /// Cambia el plazo del primer mensaje del canal de audio y control. Solo
+    /// para pruebas de contrato.
+    #[doc(hidden)]
+    pub fn with_session_handshake_timeout(mut self, timeout: std::time::Duration) -> Self {
+        self.session_handshake_timeout = timeout;
+        self
+    }
+
+    /// Almacén de las sesiones en vivo. Solo para pruebas de contrato.
+    #[doc(hidden)]
+    pub fn session_store(&self) -> &SessionStore {
+        &self.session_store
     }
 
     fn assemble(
         voice_store: VoiceStore,
         speech_store: SpeechStore,
+        session_store: SessionStore,
         model_store: ModelStore,
         engines: DaemonEngines,
     ) -> anyhow::Result<Self> {
@@ -273,6 +329,10 @@ impl DaemonState {
             engine_reservation: std::sync::Mutex::new(reservation::EngineReservation::Idle),
             graphic_token: app::GraphicToken::generate()?,
             graphic_port: std::sync::atomic::AtomicU16::new(0),
+            session_store,
+            active_session: std::sync::Mutex::new(None),
+            session_handshake_timeout: app::SESSION_HANDSHAKE_TIMEOUT,
+            session_doubles: None,
             #[cfg(feature = "native-denoise")]
             denoise_gate: DenoiseGate::new(),
         })
@@ -2977,6 +3037,11 @@ async fn prepare_server(
         }
     })?;
     avi_shared::diag_trace::mark("child.state_built");
+    // Las sesiones que quedaron sin finalizar tras un cierre inesperado pasan a
+    // recuperables. Un fallo de E/S no impide servir: queda en el log.
+    if let Err(e) = state.session_store.recover_unfinished() {
+        eprintln!("aviso: no se pudieron recuperar las sesiones sin finalizar: {e}");
+    }
     Ok((listener, bound, Arc::new(state)))
 }
 
@@ -3507,6 +3572,7 @@ mod tests {
             DaemonState::assemble(
                 VoiceStore::at(tmp.path().join("voices")),
                 SpeechStore::at(tmp.path().join("speech")),
+                SessionStore::at(tmp.path().join("sessions")),
                 store,
                 DaemonEngines {
                     tts_engine: Qwen3TtsEngine::new(None).expect("motor TTS sin binario"),
@@ -4340,6 +4406,7 @@ mod tests {
         let state = DaemonState::assemble(
             VoiceStore::at(dir.path().join("voices")),
             SpeechStore::at(dir.path().join("speech")),
+            SessionStore::at(dir.path().join("sessions")),
             ModelStore::new().unwrap(),
             engines,
         )
@@ -4590,6 +4657,7 @@ mod tests {
             include_str!("lib.rs"),
             include_str!("app/mod.rs"),
             include_str!("app/api.rs"),
+            include_str!("app/session_channel.rs"),
             include_str!("../../avi-session/src/lib.rs"),
             include_str!("../../avi-session/src/segmenter.rs"),
             include_str!("../../avi-session/src/merge.rs"),
@@ -4624,6 +4692,7 @@ mod tests {
             include_str!("lib.rs"),
             include_str!("app/mod.rs"),
             include_str!("app/api.rs"),
+            include_str!("app/session_channel.rs"),
             include_str!("../../avi-session/src/lib.rs"),
             include_str!("../../avi-session/src/segmenter.rs"),
             include_str!("../../avi-session/src/merge.rs"),

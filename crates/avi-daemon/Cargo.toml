@@ -34,6 +34,8 @@ avi-translation = { path = "../avi-translation", optional = true }
 # `denoise_unsupported` y nunca se omite en silencio.
 denoise = { path = "../denoise", optional = true }
 base64 = "0.22"
+chrono = "0.4"
+futures-util = { version = "0.3", features = ["sink"] }
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
@@ -53,6 +55,9 @@ native-denoise = ["denoise"]
 # sin abrir un socket TCP real (tower::ServiceExt::oneshot).
 tower = { version = "0.5", features = ["util"] }
 http-body-util = "0.1"
+# Cliente WebSocket para las pruebas del canal de audio y control de la sesión;
+# misma versión que el servidor de axum.
+tokio-tungstenite = "0.24"
 # Sembrador de modelos con la estructura real del almacén, para la prueba del
 # arranque con un modelo opcional ausente.
 avi-store = { path = "../avi-store", features = ["test-support"] }

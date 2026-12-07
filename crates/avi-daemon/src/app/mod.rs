@@ -14,9 +14,10 @@
 //! cabeceras `Access-Control-*`.
 
 mod api;
+mod session_channel;
 
-use std::sync::atomic::Ordering;
-use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, MutexGuard, PoisonError};
 
 use axum::extract::{Request, State};
 use axum::http::{header, Method, StatusCode};
@@ -24,11 +25,16 @@ use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 use axum::{Json, Router};
 use serde_json::json;
+use tokio::sync::Notify;
 
 use crate::{with_sv, DaemonState};
 
 /// Cabecera que lleva el token de la interfaz gráfica.
 pub const TOKEN_HEADER: &str = "x-avi-token";
+
+/// Plazo para que llegue el primer mensaje, con el token, del canal de audio y
+/// control.
+pub(crate) const SESSION_HANDSHAKE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
 
 /// Token aleatorio de 32 bytes, en hexadecimal, que vive lo que el proceso.
 pub struct GraphicToken(String);
@@ -72,7 +78,10 @@ pub fn graphic_router(state: Arc<DaemonState>) -> Router {
             state.clone(),
             require_graphic_auth,
         ));
-    Router::new().nest("/app/api", api).with_state(state)
+    Router::new()
+        .nest("/app/api", api)
+        .merge(session_channel::router())
+        .with_state(state)
 }
 
 /// Camino sin ruta bajo `/app/api`: existe para que la autorización también lo
@@ -97,46 +106,165 @@ async fn require_graphic_auth(
     if is_authorized(&state, &request) {
         next.run(request).await
     } else {
-        (
-            StatusCode::FORBIDDEN,
-            Json(with_sv(json!({
-                "status": "error",
-                "reason": "unauthorized",
-                "message": "La petición no está autorizada para las rutas de la interfaz gráfica.",
-            }))),
-        )
-            .into_response()
+        unauthorized_response()
     }
 }
 
+/// Respuesta 403 común a toda petición gráfica no autorizada.
+fn unauthorized_response() -> Response {
+    (
+        StatusCode::FORBIDDEN,
+        Json(with_sv(json!({
+            "status": "error",
+            "reason": "unauthorized",
+            "message": "La petición no está autorizada para las rutas de la interfaz gráfica.",
+        }))),
+    )
+        .into_response()
+}
+
 fn is_authorized(state: &DaemonState, request: &Request) -> bool {
-    let port = state.graphic_port.load(Ordering::Relaxed);
-    if port == 0 {
-        return false;
-    }
     let headers = request.headers();
-    let header_str = |name: &str| headers.get(name).and_then(|v| v.to_str().ok());
-    if header_str("host") != Some(format!("127.0.0.1:{port}").as_str()) {
-        return false;
-    }
     let changes_state = matches!(
         *request.method(),
         Method::POST | Method::PUT | Method::DELETE | Method::PATCH
     );
-    match header_str("origin") {
-        Some(origin) => {
-            if origin != format!("http://127.0.0.1:{port}") {
-                return false;
-            }
+    host_and_origin_valid(state, headers, changes_state)
+        && match headers.get(TOKEN_HEADER).and_then(|v| v.to_str().ok()) {
+            Some(token) => token_valid(state, token),
+            None => false,
         }
-        // Una cabecera presente pero no textual no es el origen esperado.
-        None if headers.contains_key(header::ORIGIN) => return false,
-        None if changes_state => return false,
-        None => {}
+}
+
+/// Compara un token recibido con el de este proceso.
+fn token_valid(state: &DaemonState, token: &str) -> bool {
+    constant_time_eq(token.as_bytes(), state.graphic_token.as_str().as_bytes())
+}
+
+/// Comprueba el `Host` y el `Origin` exactos del puerto publicado. Con
+/// `origin_required`, un `Origin` ausente se rechaza; uno presente se compara
+/// siempre. Mientras el puerto no está publicado todo se rechaza.
+fn host_and_origin_valid(
+    state: &DaemonState,
+    headers: &axum::http::HeaderMap,
+    origin_required: bool,
+) -> bool {
+    let port = state.graphic_port.load(Ordering::Relaxed);
+    if port == 0 {
+        return false;
     }
-    match header_str(TOKEN_HEADER) {
-        Some(token) => constant_time_eq(token.as_bytes(), state.graphic_token.as_str().as_bytes()),
-        None => false,
+    let header_str = |name: &str| headers.get(name).and_then(|v| v.to_str().ok());
+    if header_str("host") != Some(format!("127.0.0.1:{port}").as_str()) {
+        return false;
+    }
+    match header_str("origin") {
+        Some(origin) => origin == format!("http://127.0.0.1:{port}"),
+        // Una cabecera presente pero no textual no es el origen esperado.
+        None if headers.contains_key(header::ORIGIN) => false,
+        None => !origin_required,
+    }
+}
+
+/// Fase de la sesión en vivo del daemon.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SessionPhase {
+    /// No hay sesión en vivo.
+    Idle,
+    /// La sesión captura y procesa audio.
+    Active,
+    /// La sesión se detiene: vacía la salida pendiente y se finaliza.
+    Draining,
+}
+
+impl SessionPhase {
+    /// Etiqueta pública de la fase.
+    pub fn label(self) -> &'static str {
+        match self {
+            SessionPhase::Idle => "idle",
+            SessionPhase::Active => "active",
+            SessionPhase::Draining => "draining",
+        }
+    }
+}
+
+/// Registro de la sesión en vivo activa, que consultan la parada ordenada y el
+/// estado del daemon.
+pub(crate) struct ActiveSession {
+    /// Contador de progreso del recorrido de la sesión.
+    progress: Arc<AtomicU64>,
+    /// Ordena a la sesión detenerse como si el navegador lo pidiera.
+    stop: Arc<Notify>,
+    phase: SessionPhase,
+}
+
+/// Mantiene registrada la sesión activa mientras viva; al soltarse la retira.
+pub(crate) struct ActiveSessionGuard {
+    state: Arc<DaemonState>,
+}
+
+impl Drop for ActiveSessionGuard {
+    fn drop(&mut self) {
+        *self.state.active_session() = None;
+    }
+}
+
+impl DaemonState {
+    fn active_session(&self) -> MutexGuard<'_, Option<ActiveSession>> {
+        // El registro es un valor simple que nunca queda a medias: un hilo
+        // caído no lo invalida.
+        self.active_session
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Registra la sesión en vivo que acaba de arrancar.
+    pub(crate) fn register_session(
+        self: &Arc<Self>,
+        progress: Arc<AtomicU64>,
+        stop: Arc<Notify>,
+    ) -> ActiveSessionGuard {
+        *self.active_session() = Some(ActiveSession {
+            progress,
+            stop,
+            phase: SessionPhase::Active,
+        });
+        ActiveSessionGuard {
+            state: Arc::clone(self),
+        }
+    }
+
+    /// Marca la sesión activa como en vaciado.
+    pub(crate) fn mark_session_draining(&self) {
+        if let Some(session) = self.active_session().as_mut() {
+            session.phase = SessionPhase::Draining;
+        }
+    }
+
+    /// Fase de la sesión en vivo.
+    pub fn session_phase(&self) -> SessionPhase {
+        self.active_session()
+            .as_ref()
+            .map_or(SessionPhase::Idle, |session| session.phase)
+    }
+
+    /// Progreso del recorrido de la sesión activa: crece con cada segmento
+    /// completado y con cada bloque de audio emitido. `None` sin sesión.
+    pub fn session_progress(&self) -> Option<u64> {
+        self.active_session()
+            .as_ref()
+            .map(|session| session.progress.load(Ordering::Relaxed))
+    }
+
+    /// Pide a la sesión activa que se detenga, vacíe y finalice. Devuelve
+    /// `false` si no hay sesión.
+    pub fn request_session_stop(&self) -> bool {
+        match self.active_session().as_ref() {
+            Some(session) => {
+                session.stop.notify_one();
+                true
+            }
+            None => false,
+        }
     }
 }
 
