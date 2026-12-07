@@ -29,7 +29,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
 use avi_core::engine::{SttEngine, TranslationEngine, VadModel, WordTimestamp};
-use avi_core::{normalize_text, SpeechSynthesizer, SynthesisRequest, VoiceSelection};
+use avi_core::{normalize_text, SpeechSynthesizer, SynthesisRequest, SynthesisStep, VoiceSelection};
 use avi_daemon::DaemonState;
 use avi_session::events::{AudioOut, InputLanguage, OutputMode, ServerMessage};
 use avi_session::live::{LiveSession, SessionConfig, SessionSink};
@@ -66,15 +66,15 @@ fn corpus() -> BTreeMap<String, Vec<String>> {
 }
 
 /// Ruta del PCM cacheado en la raíz `target` del proyecto.
-fn cache_path() -> PathBuf {
+fn cache_path(language: &str) -> PathBuf {
     std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../..")
-        .join("target/diag/corpus_es_48k.pcm")
+        .join(format!("target/diag/corpus_{language}_48k.pcm"))
 }
 
 /// Sintetiza los párrafos con la voz `default` y la semilla fija, los concatena
 /// sin silencio añadido y los lleva a 48 kHz.
-fn synthesize_es(engines: &DaemonState, paragraphs: &[String]) -> Vec<i16> {
+fn synthesize_corpus(engines: &DaemonState, paragraphs: &[String], language: &str) -> Vec<i16> {
     let name = VoiceName::parse("default").expect("nombre de voz");
     let reference = engines
         .voice_store
@@ -90,7 +90,7 @@ fn synthesize_es(engines: &DaemonState, paragraphs: &[String]) -> Vec<i16> {
         let request = SynthesisRequest {
             text: paragraph.clone(),
             voice: voice.clone(),
-            language: "es".to_string(),
+            language: language.to_string(),
             temperature: None,
             seed: Some(CORPUS_SEED),
         };
@@ -114,10 +114,10 @@ fn synthesize_es(engines: &DaemonState, paragraphs: &[String]) -> Vec<i16> {
         .collect()
 }
 
-/// PCM de 48 kHz del corpus español: lo carga de la caché si existe y, si no,
-/// lo sintetiza con los motores reales y lo guarda.
-fn corpus_es_48k() -> Vec<i16> {
-    let path = cache_path();
+/// PCM de 48 kHz del corpus de un idioma: lo carga de la caché si existe y, si
+/// no, lo sintetiza con los motores reales y lo guarda.
+fn cached_corpus_48k(language: &str) -> Vec<i16> {
+    let path = cache_path(language);
     if let Ok(bytes) = std::fs::read(&path) {
         println!(
             "PCM en caché: {} ({} muestras a 48 kHz)",
@@ -143,11 +143,11 @@ fn corpus_es_48k() -> Vec<i16> {
     )
     .expect("motores de producción: ejecuta setup");
 
-    let paragraphs = corpus()["es"].clone();
+    let paragraphs = corpus()[language].clone();
     let started = Instant::now();
-    let pcm = synthesize_es(&engines, &paragraphs);
+    let pcm = synthesize_corpus(&engines, &paragraphs, language);
     println!(
-        "Corpus es sintetizado: {:.1} s de audio en {:.0} s",
+        "Corpus {language} sintetizado: {:.1} s de audio en {:.0} s",
         pcm.len() as f64 / f64::from(CACHE_RATE),
         started.elapsed().as_secs_f64()
     );
@@ -157,6 +157,11 @@ fn corpus_es_48k() -> Vec<i16> {
     let bytes: Vec<u8> = pcm.iter().flat_map(|s| s.to_le_bytes()).collect();
     std::fs::write(&path, bytes).expect("guardado del PCM");
     pcm
+}
+
+/// PCM de 48 kHz del corpus español.
+fn corpus_es_48k() -> Vec<i16> {
+    cached_corpus_48k("es")
 }
 
 // ─── Silero ─────────────────────────────────────────────────────────
@@ -1912,5 +1917,475 @@ fn diag_real_voice() {
         println!("  referencia alrededor: {context}");
         println!("  faltan: {}", words.join(" "));
     }
+    println!();
+}
+
+// ─── Prueba F: presupuesto de tiempo por etapa ──────────────────────
+
+/// Frecuencia del audio que entrega el sintetizador.
+const SYNTH_RATE: f64 = 24_000.0;
+
+/// Tiempos medidos por motor, en segundos, en el orden de las llamadas.
+#[derive(Default)]
+struct StageTimes {
+    stt: Mutex<Vec<f64>>,
+    translate: Mutex<Vec<f64>>,
+    synth: Mutex<Vec<f64>>,
+    /// Muestras sintetizadas por llamada (a 24 kHz).
+    synth_samples: Mutex<Vec<usize>>,
+}
+
+struct TimedStt {
+    inner: Arc<dyn SttEngine>,
+    times: Arc<StageTimes>,
+}
+
+impl SttEngine for TimedStt {
+    fn transcribe(&self, audio_pcm: &[i16]) -> anyhow::Result<String> {
+        let started = Instant::now();
+        let result = self.inner.transcribe(audio_pcm);
+        self.times
+            .stt
+            .lock()
+            .unwrap()
+            .push(started.elapsed().as_secs_f64());
+        result
+    }
+}
+
+struct TimedTranslator {
+    inner: Arc<dyn TranslationEngine>,
+    times: Arc<StageTimes>,
+}
+
+impl TranslationEngine for TimedTranslator {
+    fn translate(&self, text: &str) -> anyhow::Result<String> {
+        let started = Instant::now();
+        let result = self.inner.translate(text);
+        self.times
+            .translate
+            .lock()
+            .unwrap()
+            .push(started.elapsed().as_secs_f64());
+        result
+    }
+}
+
+struct TimedSynth {
+    inner: Arc<dyn SpeechSynthesizer>,
+    times: Arc<StageTimes>,
+}
+
+impl SpeechSynthesizer for TimedSynth {
+    fn synthesize_streaming(
+        &self,
+        request: &SynthesisRequest,
+        cancel: &AtomicBool,
+        sink: &mut dyn FnMut(&[i16]) -> anyhow::Result<()>,
+        on_step: &mut dyn FnMut(SynthesisStep),
+    ) -> anyhow::Result<()> {
+        let started = Instant::now();
+        let samples = std::cell::Cell::new(0usize);
+        let result = {
+            let mut wrapped = |chunk: &[i16]| -> anyhow::Result<()> {
+                samples.set(samples.get() + chunk.len());
+                sink(chunk)
+            };
+            self.inner
+                .synthesize_streaming(request, cancel, &mut wrapped, on_step)
+        };
+        self.times
+            .synth
+            .lock()
+            .unwrap()
+            .push(started.elapsed().as_secs_f64());
+        self.times
+            .synth_samples
+            .lock()
+            .unwrap()
+            .push(samples.get());
+        result
+    }
+
+    fn sample_rate(&self) -> u32 {
+        self.inner.sample_rate()
+    }
+}
+
+/// Resultado de una corrida instrumentada.
+struct StageRun {
+    closed: Vec<ClosedRecord>,
+    times: Arc<StageTimes>,
+    wall_secs: f64,
+}
+
+/// Corre la sesión fuera de línea (sin ritmo real) con los motores envueltos
+/// para medir el tiempo de cada etapa.
+fn stage_run(
+    engines: &Arc<DaemonState>,
+    pcm48: &[i16],
+    input_language: InputLanguage,
+    mode: OutputMode,
+) -> StageRun {
+    let times = Arc::new(StageTimes::default());
+    let reference = engines
+        .voice_store
+        .resolve(&VoiceName::parse("default").expect("nombre de voz"))
+        .expect("almacén de voces")
+        .expect("la voz default no tiene referencia");
+    let plain = engines.session_engines();
+    let session_engines = SessionEngines {
+        stt: Arc::new(TimedStt {
+            inner: plain.stt,
+            times: times.clone(),
+        }),
+        es_to_en: Arc::new(TimedTranslator {
+            inner: plain.es_to_en,
+            times: times.clone(),
+        }),
+        en_to_es: Arc::new(TimedTranslator {
+            inner: plain.en_to_es,
+            times: times.clone(),
+        }),
+        synthesizer: Arc::new(TimedSynth {
+            inner: plain.synthesizer,
+            times: times.clone(),
+        }),
+    };
+    let dir = tempfile::tempdir().expect("directorio de sesión");
+    let store = SessionStore::at(dir.path().to_path_buf());
+    let id = SessionId::parse("sesion-stage").expect("identificador");
+    let language = match input_language {
+        InputLanguage::Es => "es",
+        InputLanguage::En => "en",
+    };
+    let writer = store
+        .create(SessionMeta {
+            id: id.clone(),
+            input_language: language.into(),
+            voice: "default".into(),
+            status: SessionStatus::Recording,
+            sample_rate: NATIVE_RATE_U32,
+            video_mime: "video/webm".into(),
+            created_at: "2026-01-01T00:00:00Z".into(),
+            versions: Vec::new(),
+        })
+        .expect("sesión en el almacén");
+    let vad = Arc::new(
+        avi_stt::SileroVadModel::new(
+            ModelStore::new()
+                .expect("raíz de modelos")
+                .model_snapshot_path(avi_shared::paths::SILERO_VAD_MODEL)
+                .expect("falta el modelo de Silero: ejecuta setup")
+                .join(avi_shared::paths::SILERO_VAD_MODEL_FILE),
+        )
+        .expect("modelo de Silero"),
+    );
+    let mut live = LiveSession::start(
+        SessionConfig {
+            input_language,
+            voice: VoiceSelection {
+                name: "default".to_string(),
+                reference: Some((reference.path, reference.fingerprint)),
+            },
+            native_sample_rate: NATIVE_RATE_U32,
+            initial_mode: mode,
+        },
+        session_engines,
+        vad,
+        writer,
+        Arc::new(NullSink),
+    )
+    .expect("la sesión arranca");
+    let started = Instant::now();
+    for (index, block) in pcm48.chunks(NATIVE_BLOCK).enumerate() {
+        live.push_audio(index as u32, (index * NATIVE_BLOCK) as u64, block)
+            .expect("entrada de audio");
+    }
+    live.stop().expect("fin de la sesión");
+    let wall_secs = started.elapsed().as_secs_f64();
+    let log = std::fs::read_to_string(store.session_dir(&id).join("events.jsonl"))
+        .expect("registro de la sesión");
+    let closed: Vec<ClosedRecord> = log
+        .lines()
+        .map(|line| serde_json::from_str::<Value>(line).expect("línea JSON"))
+        .filter(|e| e["type"] == "segment.closed")
+        .map(|e| {
+            (
+                e["segment_id"].as_u64().unwrap() as u32,
+                e["start_sample"].as_u64().unwrap(),
+                e["end_sample"].as_u64().unwrap(),
+            )
+        })
+        .collect();
+    StageRun {
+        closed,
+        times,
+        wall_secs,
+    }
+}
+
+/// Calienta el sintetizador residente para que el coste fijo medido no incluya
+/// la carga inicial del motor.
+fn warm_synthesis(engines: &Arc<DaemonState>, language: &str) {
+    let reference = engines
+        .voice_store
+        .resolve(&VoiceName::parse("default").expect("nombre de voz"))
+        .expect("almacén de voces")
+        .expect("la voz default no tiene referencia");
+    let request = SynthesisRequest {
+        text: "hola".to_string(),
+        voice: VoiceSelection {
+            name: "default".to_string(),
+            reference: Some((reference.path, reference.fingerprint)),
+        },
+        language: language.to_string(),
+        temperature: None,
+        seed: Some(CORPUS_SEED),
+    };
+    SpeechSynthesizer::synthesize_streaming(
+        &engines.tts_engine,
+        &request,
+        &AtomicBool::new(false),
+        &mut |_| Ok(()),
+        &mut |_| {},
+    )
+    .expect("calentamiento de la síntesis");
+}
+
+/// Una fila del presupuesto por segmento, en segundos.
+struct StageRow {
+    id: u32,
+    own_s: f64,
+    stt_s: f64,
+    translate_s: f64,
+    synth_s: f64,
+    synth_audio_s: f64,
+}
+
+fn stage_rows(run: &StageRun) -> Vec<StageRow> {
+    let stt = run.times.stt.lock().unwrap().clone();
+    let translate = run.times.translate.lock().unwrap().clone();
+    let synth = run.times.synth.lock().unwrap().clone();
+    let samples = run.times.synth_samples.lock().unwrap().clone();
+    let count = run.closed.len().min(stt.len());
+    (0..count)
+        .map(|k| StageRow {
+            id: run.closed[k].0,
+            own_s: (run.closed[k].2 - run.closed[k].1) as f64 / f64::from(NATIVE_RATE_U32),
+            stt_s: stt[k],
+            translate_s: translate.get(k).copied().unwrap_or(f64::NAN),
+            synth_s: synth.get(k).copied().unwrap_or(f64::NAN),
+            synth_audio_s: samples
+                .get(k)
+                .map_or(f64::NAN, |s| *s as f64 / SYNTH_RATE),
+        })
+        .collect()
+}
+
+fn percentile(values: &[f64], fraction: f64) -> f64 {
+    if values.is_empty() {
+        return f64::NAN;
+    }
+    let mut sorted = values.to_vec();
+    sorted.sort_by(f64::total_cmp);
+    let rank = ((fraction * sorted.len() as f64).ceil() as usize).clamp(1, sorted.len());
+    sorted[rank - 1]
+}
+
+/// (mediana, p95, máximo).
+fn stat(values: &[f64]) -> (f64, f64, f64) {
+    if values.is_empty() {
+        return (f64::NAN, f64::NAN, f64::NAN);
+    }
+    (
+        median(values),
+        percentile(values, 0.95),
+        values.iter().copied().fold(f64::NAN, f64::max),
+    )
+}
+
+/// Ajuste lineal por mínimos cuadrados: `y = a + b·x`.
+fn linear_fit(x: &[f64], y: &[f64]) -> (f64, f64) {
+    let n = x.len() as f64;
+    if n < 2.0 {
+        return (f64::NAN, f64::NAN);
+    }
+    let sx: f64 = x.iter().sum();
+    let sy: f64 = y.iter().sum();
+    let sxx: f64 = x.iter().map(|v| v * v).sum();
+    let sxy: f64 = x.iter().zip(y).map(|(a, b)| a * b).sum();
+    let denom = n * sxx - sx * sx;
+    let b = if denom.abs() < f64::EPSILON {
+        0.0
+    } else {
+        (n * sxy - sx * sy) / denom
+    };
+    let a = (sy - b * sx) / n;
+    (a, b)
+}
+
+fn print_stage_summary(rows: &[StageRow]) {
+    println!("| Columna | Mediana (s) | p95 (s) | Máx (s) |");
+    println!("|---|---:|---:|---:|");
+    let columns: [(&str, Vec<f64>); 5] = [
+        ("Audio propio", rows.iter().map(|r| r.own_s).collect()),
+        ("Transcripción", rows.iter().map(|r| r.stt_s).collect()),
+        ("Traducción", rows.iter().map(|r| r.translate_s).collect()),
+        ("Síntesis", rows.iter().map(|r| r.synth_s).collect()),
+        (
+            "Audio sintetizado",
+            rows.iter().map(|r| r.synth_audio_s).collect(),
+        ),
+    ];
+    for (name, values) in &columns {
+        let (median, p95, max) = stat(values);
+        println!("| {name} | {median:.2} | {p95:.2} | {max:.2} |");
+    }
+}
+
+fn print_stage_factors(rows: &[StageRow]) {
+    println!("| Etapa | Factor mediano (t / audio propio) | Factor p95 |");
+    println!("|---|---:|---:|");
+    let factors = |f: fn(&StageRow) -> f64| -> Vec<f64> {
+        rows.iter()
+            .filter(|r| r.own_s > 0.05)
+            .map(|r| f(r) / r.own_s)
+            .collect()
+    };
+    let columns: [(&str, Vec<f64>); 3] = [
+        ("Transcripción", factors(|r| r.stt_s)),
+        ("Traducción", factors(|r| r.translate_s)),
+        ("Síntesis", factors(|r| r.synth_s)),
+    ];
+    for (name, values) in &columns {
+        let (median, p95, _) = stat(values);
+        println!("| {name} | {median:.2} | {p95:.2} |");
+    }
+}
+
+fn print_drift(rows: &[StageRow]) {
+    let own: f64 = rows.iter().map(|r| r.own_s).sum();
+    let process: f64 = rows
+        .iter()
+        .map(|r| r.stt_s + r.translate_s + r.synth_s)
+        .sum();
+    let drift = process - own;
+    let own_values: Vec<f64> = rows.iter().map(|r| r.own_s).collect();
+    let median_own = if own_values.is_empty() {
+        f64::NAN
+    } else {
+        median(&own_values)
+    };
+    println!(
+        "Deriva acumulada (proceso − audio propio): {drift:.1} s sobre {own:.1} s de audio propio; equivale a {:.1} segmentos (mediana {median_own:.2} s)",
+        drift / median_own
+    );
+}
+
+/// Compara el presupuesto de tiempo por etapa entre las dos direcciones.
+#[test]
+#[ignore = "requiere los modelos de setup, incluido Silero, y el equipo limpio"]
+fn diag_stage_budget() {
+    let real_voices = avi_shared::paths::data_dir()
+        .expect("directorio de datos")
+        .join("voices");
+    let scratch = tempfile::tempdir().expect("directorio temporal");
+    let data = scratch.path().join("data");
+    std::fs::create_dir_all(&data).expect("datos temporales");
+    std::env::set_var("AVI_DATA_DIR", &data);
+    let engines = Arc::new(
+        DaemonState::with_stores(
+            VoiceStore::at(real_voices),
+            SpeechStore::at(scratch.path().join("engine-speech")),
+        )
+        .expect("motores de producción: ejecuta setup"),
+    );
+    let pcm_en = cached_corpus_48k("en");
+    let pcm_es = cached_corpus_48k("es");
+
+    // ── en→es (dirección que falla la cola) ──
+    warm_synthesis(&engines, "es");
+    let en_to_es = stage_run(&engines, &pcm_en, InputLanguage::En, OutputMode::Es);
+    let rows = stage_rows(&en_to_es);
+    println!("\n=== en→es: {} segmentos, pared {:.1} s ===", rows.len(), en_to_es.wall_secs);
+    println!("\n1. Presupuesto por segmento");
+    println!(
+        "| Id | Audio propio (s) | Transcripción (s) | Traducción (s) | Síntesis (s) | Audio sintetizado (s) |"
+    );
+    println!("|---:|---:|---:|---:|---:|---:|");
+    for row in &rows {
+        println!(
+            "| S{} | {:.2} | {:.2} | {:.2} | {:.2} | {:.2} |",
+            row.id, row.own_s, row.stt_s, row.translate_s, row.synth_s, row.synth_audio_s,
+        );
+    }
+    println!("\nResumen en→es:");
+    print_stage_summary(&rows);
+
+    println!("\n2. Factor de tiempo real por etapa (en→es):");
+    print_stage_factors(&rows);
+
+    println!("\n3. Deriva acumulada (en→es):");
+    print_drift(&rows);
+
+    println!("\n4. Coste fijo por llamada (en→es), ajuste tiempo = a + b·duración:");
+    let finite = |pairs: Vec<(f64, f64)>| -> (Vec<f64>, Vec<f64>) {
+        pairs
+            .into_iter()
+            .filter(|(x, y)| x.is_finite() && y.is_finite())
+            .unzip()
+    };
+    let (sx, sy) = finite(
+        rows.iter()
+            .map(|r| (r.synth_audio_s, r.synth_s))
+            .collect(),
+    );
+    let (a, b) = linear_fit(&sx, &sy);
+    println!("| Etapa | a (s fijos por llamada) | b (s por segundo de audio) |");
+    println!("|---|---:|---:|");
+    println!("| Síntesis | {a:.3} | {b:.3} |");
+    let (tx, ty) = finite(rows.iter().map(|r| (r.own_s, r.stt_s)).collect());
+    let (a2, b2) = linear_fit(&tx, &ty);
+    println!("| Transcripción | {a2:.3} | {b2:.3} |");
+
+    println!("\n5. Ocupación de las etapas (en→es):");
+    let stt_busy: f64 = en_to_es.times.stt.lock().unwrap().iter().sum();
+    let translate_busy: f64 = en_to_es.times.translate.lock().unwrap().iter().sum();
+    let synth_busy: f64 = en_to_es.times.synth.lock().unwrap().iter().sum();
+    let confirm_busy = translate_busy + synth_busy;
+    let wall = en_to_es.wall_secs;
+    println!("| Hilo | Ocupado (s) | % de la pared |");
+    println!("|---|---:|---:|");
+    println!("| Transcripción | {stt_busy:.1} | {:.0} % |", 100.0 * stt_busy / wall);
+    println!("| Confirmación (traducción + síntesis) | {confirm_busy:.1} | {:.0} % |", 100.0 * confirm_busy / wall);
+    println!(
+        "  desglose de confirmación: traducción {translate_busy:.1} s, síntesis {synth_busy:.1} s"
+    );
+
+    // ── es→en (dirección que pasa) ──
+    warm_synthesis(&engines, "en");
+    let es_to_en = stage_run(&engines, &pcm_es, InputLanguage::Es, OutputMode::En);
+    let rows2 = stage_rows(&es_to_en);
+    println!(
+        "\n=== 6. es→en: {} segmentos, pared {:.1} s ===",
+        rows2.len(),
+        es_to_en.wall_secs
+    );
+    println!("\nResumen es→en:");
+    print_stage_summary(&rows2);
+    println!("\nFactor de tiempo real por etapa (es→en):");
+    print_stage_factors(&rows2);
+    println!("\nDeriva acumulada (es→en):");
+    print_drift(&rows2);
+    let stt2: f64 = es_to_en.times.stt.lock().unwrap().iter().sum();
+    let trans2: f64 = es_to_en.times.translate.lock().unwrap().iter().sum();
+    let synth2: f64 = es_to_en.times.synth.lock().unwrap().iter().sum();
+    println!(
+        "Ocupación (es→en): transcripción {stt2:.1} s ({:.0} %), confirmación {:.1} s ({:.0} %)",
+        stt2 / es_to_en.wall_secs * 100.0,
+        trans2 + synth2,
+        (trans2 + synth2) / es_to_en.wall_secs * 100.0
+    );
     println!();
 }
