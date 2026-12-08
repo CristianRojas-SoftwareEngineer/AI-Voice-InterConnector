@@ -397,10 +397,11 @@ pub async fn run(
         if daemon_active {
             progress.phase(&stage::STOPPING);
         }
-        let daemon = daemon_stop::stop_announcing(&roots.data_dir, &env.daemon_addr, control, &|| {
-            progress.phase(&stage::DRAINING)
-        })
-        .await;
+        let daemon =
+            daemon_stop::stop_announcing(&roots.data_dir, &env.daemon_addr, control, &|| {
+                progress.phase(&stage::DRAINING)
+            })
+            .await;
         daemon_stop::require_stopped(&daemon)?;
         if daemon_active {
             progress.end_stage();

@@ -29,7 +29,9 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use avi_core::engine::{SttEngine, TranslationEngine, VadModel, WordTimestamp};
-use avi_core::{normalize_text, SpeechSynthesizer, SynthesisRequest, SynthesisStep, VoiceSelection};
+use avi_core::{
+    normalize_text, SpeechSynthesizer, SynthesisRequest, SynthesisStep, VoiceSelection,
+};
 use avi_daemon::DaemonState;
 use avi_session::events::{AudioOut, InputLanguage, OutputMode, ServerMessage};
 use avi_session::live::{LiveSession, SessionConfig, SessionSink};
@@ -858,7 +860,11 @@ fn diag_word_loss_sites() {
     for segment in &segments {
         let len = segment.ref_words.len();
         let head = len.min(3);
-        let tail = if len > 6 { 3 } else { len.saturating_sub(3).min(len) };
+        let tail = if len > 6 {
+            3
+        } else {
+            len.saturating_sub(3).min(len)
+        };
         zone_words[0] += head;
         zone_words[2] += tail;
         zone_words[1] += len.saturating_sub(head + tail);
@@ -905,10 +911,7 @@ fn diag_word_loss_sites() {
     );
     println!("|---:|---|---:|---:|---:|---:|---:|---:|---|");
     for segment in &segments {
-        let confirmed_count = segment
-            .confirmed
-            .as_ref()
-            .map_or(0, |t| words_of(t).len());
+        let confirmed_count = segment.confirmed.as_ref().map_or(0, |t| words_of(t).len());
         println!(
             "| {} | {:.2}–{:.2} | {} | {} | {} | {} | {} | {} | {} |",
             segment.id,
@@ -1001,7 +1004,9 @@ fn diag_word_loss_sites() {
     let mut boundaries: Vec<usize> = Vec::new();
     let mut previous: Option<usize> = None;
     for k in 0..segments.len() {
-        let Some(text) = &confirmed_for[k] else { continue };
+        let Some(text) = &confirmed_for[k] else {
+            continue;
+        };
         if let Some(prev) = previous {
             if forced[prev..k].iter().any(|f| *f) {
                 boundaries.push(hypothesis.len());
@@ -1015,9 +1020,7 @@ fn diag_word_loss_sites() {
         .iter()
         .filter(|op| {
             !match_op(&source_words, &hypothesis, op)
-                && boundaries
-                    .iter()
-                    .any(|b| distance_to_boundary(op, *b) <= 3)
+                && boundaries.iter().any(|b| distance_to_boundary(op, *b) <= 3)
         })
         .count();
     println!("\n=== Verificación cruzada ===");
@@ -1118,9 +1121,7 @@ fn boundary_affected(source: &[String], confirmed: &[Option<String>], forced: &[
     ops.iter()
         .filter(|op| {
             !match_op(source, &hypothesis, op)
-                && boundaries
-                    .iter()
-                    .any(|b| distance_to_boundary(op, *b) <= 3)
+                && boundaries.iter().any(|b| distance_to_boundary(op, *b) <= 3)
         })
         .count()
 }
@@ -1503,7 +1504,9 @@ fn diag_seam_accounting() {
     // ── 3. Duplicaciones ──
     let mut duplications: Vec<(u32, String, usize, usize, usize)> = Vec::new();
     for (index, (id, start_sample, end_sample)) in closed.iter().enumerate() {
-        let Some(text) = &confirmed[index] else { continue };
+        let Some(text) = &confirmed[index] else {
+            continue;
+        };
         let conf_words = words_of(text);
         let ref_words = words_in_range(
             &source_words,
@@ -1512,8 +1515,8 @@ fn diag_seam_accounting() {
             *end_sample as f64 / f64::from(NATIVE_RATE_U32),
         );
         if conf_words.len() > ref_words.len() {
-            let point = duplication_point(&ref_words, &conf_words)
-                .unwrap_or_else(|| ("?".to_string(), 0));
+            let point =
+                duplication_point(&ref_words, &conf_words).unwrap_or_else(|| ("?".to_string(), 0));
             duplications.push((*id, point.0, point.1, ref_words.len(), conf_words.len()));
         }
     }
@@ -2002,11 +2005,7 @@ impl SpeechSynthesizer for TimedSynth {
             .lock()
             .unwrap()
             .push(started.elapsed().as_secs_f64());
-        self.times
-            .synth_samples
-            .lock()
-            .unwrap()
-            .push(samples.get());
+        self.times.synth_samples.lock().unwrap().push(samples.get());
         result
     }
 
@@ -2180,9 +2179,7 @@ fn stage_rows(run: &StageRun) -> Vec<StageRow> {
             stt_s: stt[k],
             translate_s: translate.get(k).copied().unwrap_or(f64::NAN),
             synth_s: synth.get(k).copied().unwrap_or(f64::NAN),
-            synth_audio_s: samples
-                .get(k)
-                .map_or(f64::NAN, |s| *s as f64 / SYNTH_RATE),
+            synth_audio_s: samples.get(k).map_or(f64::NAN, |s| *s as f64 / SYNTH_RATE),
         })
         .collect()
 }
@@ -2347,7 +2344,13 @@ fn diag_stage_budget() {
 
     // ── en→es (dirección que falla la cola) ──
     warm_synthesis(&engines, "es", "default");
-    let en_to_es = stage_run(&engines, &pcm_en, InputLanguage::En, OutputMode::Es, "default");
+    let en_to_es = stage_run(
+        &engines,
+        &pcm_en,
+        InputLanguage::En,
+        OutputMode::Es,
+        "default",
+    );
     let rows = stage_rows(&en_to_es);
     println!(
         "\n=== en→es: {} segmentos, pared {:.1} s ===",
@@ -2383,11 +2386,7 @@ fn diag_stage_budget() {
             .filter(|(x, y)| x.is_finite() && y.is_finite())
             .unzip()
     };
-    let (sx, sy) = finite(
-        rows.iter()
-            .map(|r| (r.synth_audio_s, r.synth_s))
-            .collect(),
-    );
+    let (sx, sy) = finite(rows.iter().map(|r| (r.synth_audio_s, r.synth_s)).collect());
     let (a, b) = linear_fit(&sx, &sy);
     println!("| Etapa | a (s fijos por llamada) | b (s por segundo de audio) |");
     println!("|---|---:|---:|");
@@ -2404,15 +2403,27 @@ fn diag_stage_budget() {
     let wall = en_to_es.wall_secs;
     println!("| Hilo | Ocupado (s) | % de la pared |");
     println!("|---|---:|---:|");
-    println!("| Transcripción | {stt_busy:.1} | {:.0} % |", 100.0 * stt_busy / wall);
-    println!("| Confirmación (traducción + síntesis) | {confirm_busy:.1} | {:.0} % |", 100.0 * confirm_busy / wall);
+    println!(
+        "| Transcripción | {stt_busy:.1} | {:.0} % |",
+        100.0 * stt_busy / wall
+    );
+    println!(
+        "| Confirmación (traducción + síntesis) | {confirm_busy:.1} | {:.0} % |",
+        100.0 * confirm_busy / wall
+    );
     println!(
         "  desglose de confirmación: traducción {translate_busy:.1} s, síntesis {synth_busy:.1} s"
     );
 
     // ── es→en (dirección que pasa) ──
     warm_synthesis(&engines, "en", "default");
-    let es_to_en = stage_run(&engines, &pcm_es, InputLanguage::Es, OutputMode::En, "default");
+    let es_to_en = stage_run(
+        &engines,
+        &pcm_es,
+        InputLanguage::Es,
+        OutputMode::En,
+        "default",
+    );
     let rows2 = stage_rows(&es_to_en);
     println!(
         "\n=== 6. es→en: {} segmentos, pared {:.1} s ===",
@@ -2588,7 +2599,11 @@ fn linear_fit_r2(x: &[f64], y: &[f64]) -> (f64, f64, f64) {
     let a = (sy - b * sx) / n;
     let mean_y = sy / n;
     let ss_tot: f64 = y.iter().map(|v| (v - mean_y).powi(2)).sum();
-    let ss_res: f64 = x.iter().zip(y).map(|(xv, yv)| (yv - (a + b * xv)).powi(2)).sum();
+    let ss_res: f64 = x
+        .iter()
+        .zip(y)
+        .map(|(xv, yv)| (yv - (a + b * xv)).powi(2))
+        .sum();
     let r2 = if ss_tot.abs() < f64::EPSILON {
         f64::NAN
     } else {
@@ -2629,7 +2644,11 @@ fn diag_synthesis_cost() {
     let english = corpus()["en"].clone();
     let spanish = english
         .iter()
-        .map(|paragraph| translator.translate(paragraph).expect("traducción de referencia"))
+        .map(|paragraph| {
+            translator
+                .translate(paragraph)
+                .expect("traducción de referencia")
+        })
         .collect::<Vec<_>>()
         .join(" ");
     let sentences: Vec<String> = spanish
@@ -2688,7 +2707,10 @@ fn diag_synthesis_cost() {
         .map(|r| (r.timing.samples as f64 / SYNTH_RATE, r.timing.total))
         .unzip();
     let (a, b, r2) = linear_fit_r2(&audio, &total);
-    println!("\n1. Ajuste total = a + b·duración del audio (caliente, {} llamadas):", rows.len());
+    println!(
+        "\n1. Ajuste total = a + b·duración del audio (caliente, {} llamadas):",
+        rows.len()
+    );
     println!("   a = {a:.3} s (fijo por llamada); b = {b:.3} s por segundo de audio; R² = {r2:.3}");
 
     // 2. Fases por llamada.
@@ -2724,9 +2746,7 @@ fn diag_synthesis_cost() {
     println!(
         "  comprobación de salud del residente no emiten marca alguna, así que no se pueden cronometrar por "
     );
-    println!(
-        "  separado desde fuera sin tocar producto; van incluidos en «hasta 1er frag.»."
-    );
+    println!("  separado desde fuera sin tocar producto; van incluidos en «hasta 1er frag.».");
 
     // 3. El cuerpo de la petición.
     println!("\n3. Cuerpo de la petición (`build_tts_body`, crates/avi-tts/src/lib.rs):");
@@ -2766,7 +2786,9 @@ fn diag_synthesis_cost() {
         .filter(|r| r.sentences == texts[0].0)
         .map(|r| r.timing.total)
         .collect::<Vec<_>>();
-    println!("\n5. Primera llamada tras el arranque del residente frente a las siguientes (1 frase):");
+    println!(
+        "\n5. Primera llamada tras el arranque del residente frente a las siguientes (1 frase):"
+    );
     println!("| Llamada | Total (s) | Hasta 1er frag. (s) | Arranque del residente (s) |");
     println!("|---|---:|---:|---:|");
     let cold_start = match (cold.loading, cold.synthesizing) {
@@ -2905,7 +2927,10 @@ fn synth_collect(engine: &Qwen3TtsEngine, request: &SynthesisRequest) -> SynthOu
 
 /// Lanza la síntesis en `engines` a la vez y devuelve la pared y un resultado
 /// por instancia, en el orden de `engines`.
-fn run_parallel(engines: &[Arc<Qwen3TtsEngine>], request: &SynthesisRequest) -> (f64, Vec<SynthOut>) {
+fn run_parallel(
+    engines: &[Arc<Qwen3TtsEngine>],
+    request: &SynthesisRequest,
+) -> (f64, Vec<SynthOut>) {
     let started = Instant::now();
     let handles: Vec<std::thread::JoinHandle<SynthOut>> = engines
         .iter()
@@ -3014,7 +3039,10 @@ fn diag_synthesis_concurrency() {
     println!(
         "Residentes qwen_tts vivos: {}; memoria por proceso (MB): {:?}; total {:.0} MB",
         memory.len(),
-        memory.iter().map(|bytes| bytes / 1_000_000).collect::<Vec<_>>(),
+        memory
+            .iter()
+            .map(|bytes| bytes / 1_000_000)
+            .collect::<Vec<_>>(),
         memory.iter().sum::<u64>() as f64 / 1_000_000.0,
     );
 
@@ -3063,7 +3091,11 @@ fn diag_synthesis_concurrency() {
         .map(|out| out.pcm.len() as f64 / SYNTH_RATE)
         .sum();
     let serial_time: f64 = serial[..2].iter().map(|out| out.timing.total).sum();
-    let parallel_audio: f64 = two.2.iter().map(|out| out.pcm.len() as f64 / SYNTH_RATE).sum();
+    let parallel_audio: f64 = two
+        .2
+        .iter()
+        .map(|out| out.pcm.len() as f64 / SYNTH_RATE)
+        .sum();
     println!("\n1. Serie frente a paralelo (2 instancias):");
     println!("| Instancia | Serie (s) | Paralelo (s) | Ralentización |");
     println!("|---:|---:|---:|---:|");

@@ -232,7 +232,8 @@ fn print_plan(request: &Confirmation<'_>, out: &mut dyn Write) -> anyhow::Result
 /// Categorías que acepta `cleanup`. La puerta de uso está aquí porque es la
 /// misma regla transversal: sin categoría, `usage_error` y 2, sin borrar
 /// nada.
-pub const CLEANUP_CATEGORIES: [&str; 5] = ["model", "voices", "sessions", "synthetic-speech", "all"];
+pub const CLEANUP_CATEGORIES: [&str; 5] =
+    ["model", "voices", "sessions", "synthetic-speech", "all"];
 
 /// Exige que `cleanup` reciba al menos una categoría. Sin ella, `usage_error` con
 /// código 2 y sin tocar el disco.

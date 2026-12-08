@@ -286,11 +286,8 @@ impl LiveSession {
                 shared: shared.clone(),
             }),
         )?;
-        let segmenter = AudioSegmenter::new(
-            SegmenterParams::default(),
-            window_len,
-            config.initial_mode,
-        );
+        let segmenter =
+            AudioSegmenter::new(SegmenterParams::default(), window_len, config.initial_mode);
         // El historial ha de cubrir el segmento más largo posible; si no, la
         // extracción del audio de un segmento se sale de él.
         let history_keep = segmenter.max_span_samples() as usize;

@@ -5343,7 +5343,11 @@ async fn handle_cleanup(
         avi_term::line::context_with(
             &format!(
                 "Limpieza · {label}{}",
-                if options.dry_run { " · simulación" } else { "" }
+                if options.dry_run {
+                    " · simulación"
+                } else {
+                    ""
+                }
             ),
             &[
                 ("categories", text_value(categories)),
