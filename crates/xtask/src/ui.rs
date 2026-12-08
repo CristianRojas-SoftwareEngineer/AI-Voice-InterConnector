@@ -21,6 +21,9 @@ use crate::doctor;
 /// Directorio del proyecto de la interfaz, relativo a la raíz del repositorio.
 const WEB_REL: &str = "web";
 
+/// Caché de contenido de `npm`, relativa a la raíz del repositorio.
+const NPM_CACHE_REL: &str = ".npm-cache";
+
 /// Ejecuta el subcomando: compila la interfaz o, con `test`, corre sus pruebas.
 pub(crate) fn run(test: bool) -> Result<()> {
     let root = std::env::current_dir()?;
@@ -33,10 +36,10 @@ pub(crate) fn run(test: bool) -> Result<()> {
     let pins = doctor::load_pins(&root)?;
     check_node_version(&pins.node)?;
     if test {
-        npm(&web, &["test"])
+        npm(&root, &web, &["test"])
     } else {
-        npm(&web, &["ci"])?;
-        npm(&web, &["run", "build"])
+        npm(&root, &web, &["ci"])?;
+        npm(&root, &web, &["run", "build"])
     }
 }
 
@@ -93,9 +96,16 @@ fn npm_program() -> &'static str {
 }
 
 /// Ejecuta `npm` con estos argumentos dentro de `web`, heredando la salida.
-fn npm(web: &Path, args: &[&str]) -> Result<()> {
+///
+/// La caché de contenido de `npm` se desvía a `.npm-cache/` en la raíz del
+/// repositorio: es la única caché que `npm ci` aprovecha, porque `npm ci`
+/// borra `node_modules` antes de instalar y restaurarlo no ahorraría nada. Al
+/// fijar la ruta aquí, la misma carpeta sirve en las tres plataformas y la CI
+/// puede cachearla con una clave que no dependa del sistema operativo.
+fn npm(root: &Path, web: &Path, args: &[&str]) -> Result<()> {
     let status = Command::new(npm_program())
         .args(args)
+        .env("npm_config_cache", root.join(NPM_CACHE_REL))
         .current_dir(web)
         .status()
         .map_err(|e| anyhow!("no se pudo ejecutar `npm {}`: {e}", args.join(" ")))?;

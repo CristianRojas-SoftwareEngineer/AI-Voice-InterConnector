@@ -37,5 +37,6 @@ testResults.xml
 # (la incrusta `rust-embed` en el binario) y artefactos de prueba.
 web/node_modules/
 web/dist/
+.npm-cache/
 web/test-results/
 web/playwright-report/

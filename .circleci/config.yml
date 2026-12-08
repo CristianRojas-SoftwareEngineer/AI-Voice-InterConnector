@@ -569,6 +569,118 @@ commands:
             Write-Host "Ninja $Got en $Dir"
             Write-Host "[STEP] Instalar Ninja - FIN"
 
+  # Node fijado: `cargo xtask package` ejecuta `cargo xtask ui` antes de compilar
+  # Rust, y ese paso exige que la versión mayor del `node` del PATH coincida con
+  # la fijada en packaging/pins.json. Ninguna imagen de compilación trae esa
+  # versión, así que cada job de compilación descarga el archivo de su
+  # plataforma desde nodejs.org, verifica su SHA-256 con el hash de
+  # `ci_tool_sha256` indexado por la URL exacta, lo extrae y lo antepone al PATH.
+  # El archivo y su hash se derivan de `node_pin`: sin literales que se
+  # desalineen al subir la versión.
+  install_node_unix:
+    description: Instala Node (pin) desde el archivo de la plataforma y lo antepone al PATH (bash)
+    steps:
+      - run:
+          name: Instalar Node << pipeline.parameters.node_pin >> (bash)
+          command: |
+            echo "[STEP] Instalar Node - INICIO"
+            set -euo pipefail
+            NODE_VERSION="<< pipeline.parameters.node_pin >>"
+            case "$(uname -m)" in
+              x86_64|amd64) NODE_ARCH="x64" ;;
+              aarch64|arm64) NODE_ARCH="arm64" ;;
+              *) echo "arch no soportada por Node: $(uname -m)" >&2; exit 1 ;;
+            esac
+            case "$(uname -s)" in
+              Linux) NODE_OS="linux"; NODE_EXT="tar.xz"; NODE_TAR_FLAGS="-xJf" ;;
+              Darwin) NODE_OS="darwin"; NODE_EXT="tar.gz"; NODE_TAR_FLAGS="-xzf" ;;
+              *) echo "SO no soportado por Node: $(uname -s)" >&2; exit 1 ;;
+            esac
+            NODE_DIR_NAME="node-v${NODE_VERSION}-${NODE_OS}-${NODE_ARCH}"
+            NODE_PKG="${NODE_DIR_NAME}.${NODE_EXT}"
+            NODE_URL="https://nodejs.org/dist/v${NODE_VERSION}/${NODE_PKG}"
+            # Hash esperado: el de la URL exacta en `ci_tool_sha256` de packaging/pins.json.
+            NODE_SHA256="$(grep -F "\"${NODE_URL}\"" packaging/pins.json | sed -n 's/.*: *"\([0-9a-f]\{64\}\)".*/\1/p')"
+            [ -n "$NODE_SHA256" ] || { echo "packaging/pins.json no fija el hash de ${NODE_URL}" >&2; exit 1; }
+            curl -fsSL "$NODE_URL" -o /tmp/node-pkg
+            # Linux verifica con `sha256sum` y macOS con `shasum`: cuál existe depende
+            # de la imagen, no del archivo descargado.
+            if command -v sha256sum >/dev/null 2>&1; then
+              echo "${NODE_SHA256}  /tmp/node-pkg" | sha256sum -c -
+            else
+              echo "${NODE_SHA256}  /tmp/node-pkg" | shasum -a 256 -c -
+            fi
+            tar "$NODE_TAR_FLAGS" /tmp/node-pkg -C "$HOME"
+            NODE_DIR="$HOME/$NODE_DIR_NAME"
+            # La extracción falla aquí, de forma explícita, si el `tar` de la imagen
+            # no soporta la compresión del archivo (`.tar.xz` en Linux).
+            [ -x "$NODE_DIR/bin/node" ] || { echo "no se extrajo Node en ${NODE_DIR}" >&2; exit 1; }
+            # En el shell en curso para la comprobación de este paso, y en
+            # BASH_ENV con el valor ya expandido para los pasos siguientes.
+            export PATH="$NODE_DIR/bin:$PATH"
+            printf 'export PATH="%s:$PATH"\n' "$NODE_DIR/bin" >> "$BASH_ENV"
+            NODE_GOT="$(node --version)"
+            [ "$NODE_GOT" = "v${NODE_VERSION}" ] || { echo "node: ${NODE_GOT} != v${NODE_VERSION}" >&2; exit 1; }
+            node --version
+            npm --version
+            echo "[STEP] Instalar Node - FIN"
+  install_node_windows:
+    description: Instala Node (pin) desde el zip de Windows y lo antepone al PATH (PowerShell)
+    steps:
+      - run:
+          name: Instalar Node << pipeline.parameters.node_pin >> (PowerShell)
+          command: |
+            Write-Host "[STEP] Instalar Node - INICIO"
+            $ErrorActionPreference = "Stop"
+            $NodeVersion = "<< pipeline.parameters.node_pin >>"
+            $Pkg = "node-v$NodeVersion-win-x64"
+            $Url = "https://nodejs.org/dist/v$NodeVersion/$Pkg.zip"
+            # Hash esperado: el de la URL exacta en `ci_tool_sha256` de packaging/pins.json.
+            $Expected = (Get-Content packaging/pins.json -Raw | ConvertFrom-Json).ci_tool_sha256.PSObject.Properties[$Url].Value
+            if (-not $Expected) { throw "packaging/pins.json no fija el hash de $Url" }
+            # Node no viaja en ninguna caché: se descarga y se verifica en cada corrida,
+            # así que una caché no puede aportar otra versión. El directorio de destino
+            # no lleva la versión en el nombre porque el paso de compilación lo
+            # antepone al PATH y PowerShell no tiene $BASH_ENV.
+            Invoke-WebRequest -Uri $Url -OutFile "$env:TEMP\node.zip"
+            $Got = (Get-FileHash "$env:TEMP\node.zip" -Algorithm SHA256).Hash.ToLowerInvariant()
+            if ($Got -ne $Expected) { throw "sha256 de node.zip ($Got) != pins.json ($Expected)" }
+            # Expand-Archive conserva la carpeta raíz del zip, que lleva la versión en
+            # el nombre: su contenido se mueve al directorio sin versión.
+            $Stage = "$env:TEMP\node-stage"
+            New-Item -ItemType Directory -Force -Path $Stage | Out-Null
+            Expand-Archive -Path "$env:TEMP\node.zip" -DestinationPath $Stage -Force
+            $Dir = "$env:TEMP\node"
+            New-Item -ItemType Directory -Force -Path $Dir | Out-Null
+            Move-Item "$Stage\$Pkg\*" $Dir -Force
+            $env:PATH = "$Dir;$env:PATH"
+            $Got = (& "$Dir\node.exe" --version).Trim()
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            if ($Got -ne "v$NodeVersion") { throw "node --version ($Got) != v$NodeVersion" }
+            (& "$Dir\npm.cmd" --version) | Write-Host
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            Write-Host "[STEP] Instalar Node - FIN"
+  # Caché de contenido de `npm`, que `cargo xtask ui` desvía a `.npm-cache/` en la
+  # raíz del repositorio. No se cachea `web/node_modules` porque `npm ci` lo borra
+  # antes de instalar: la única caché que abarata la instalación es la de contenido.
+  # La clave combina la raíz del job (los ejecutores no comparten rutas), la versión
+  # fijada de Node y el checksum de web/package-lock.json, que es lo que determina
+  # el contenido descargado. Un lock o una versión de Node distintos no la reutilizan.
+  npm_cache_restore:
+    description: Restaura la caché de npm por raíz del job, node_pin y web/package-lock.json
+    steps:
+      - restore_cache:
+          keys:
+            - npm-cache-v1-{{ checksum ".cache-root" }}-<< pipeline.parameters.node_pin >>-{{ checksum "web/package-lock.json" }}
+  npm_cache_save:
+    description: Guarda la caché de npm (clave por raíz del job, node_pin y web/package-lock.json)
+    steps:
+      - save_cache:
+          key: npm-cache-v1-{{ checksum ".cache-root" }}-<< pipeline.parameters.node_pin >>-{{ checksum "web/package-lock.json" }}
+          paths:
+            - .npm-cache
+          when: on_success
+
   # Fuente única de pines: `packaging/pins.json` es la única tabla de versiones;
   # los parámetros del pipeline la espejan. Este paso invoca al validador único
   # (`cargo xtask pins --check`), que es la primera compilación del workspace,
@@ -1416,6 +1528,10 @@ jobs:
           triple: x86_64-pc-windows-msvc
       - engine_restore_cache:
           triple: x86_64-pc-windows-msvc
+      # Node fijado: `xtask package` compila la interfaz antes de compilar Rust, así
+      # que la versión del pin debe estar en el PATH cuando corre ese paso.
+      - npm_cache_restore
+      - install_node_windows
       - run:
           # Compilación y empaquetado canónicos en un mismo paso, porque la
           # compilación necesita el entorno MSVC y sccache que se prepara aquí:
@@ -1446,7 +1562,7 @@ jobs:
             $Cl = (Get-Command cl.exe -ErrorAction Stop).Source
             $env:CC = $Cl
             $env:CXX = $Cl
-            $env:PATH = "$env:TEMP\sccache;$env:TEMP\ninja;$env:USERPROFILE\.cargo\bin;$env:PATH"
+            $env:PATH = "$env:TEMP\sccache;$env:TEMP\ninja;$env:TEMP\node;$env:USERPROFILE\.cargo\bin;$env:PATH"
             # PowerShell no tiene $BASH_ENV: activar sccache inline para este step.
             $env:RUSTC_WRAPPER = "sccache"
             $env:SCCACHE_DIR = "$env:USERPROFILE\.cache\sccache"
@@ -1495,6 +1611,7 @@ jobs:
           paths:
             - ort-bundle
           when: on_success
+      - npm_cache_save
       - ffmpeg_save_cache:
           triple: x86_64-pc-windows-msvc
       - engine_save_cache:
@@ -1598,6 +1715,10 @@ jobs:
           triple: x86_64-unknown-linux-gnu
       - engine_restore_cache:
           triple: x86_64-unknown-linux-gnu
+      # Node fijado: `xtask package` compila la interfaz antes de compilar Rust, así
+      # que la versión del pin debe estar en el PATH cuando corre ese paso.
+      - npm_cache_restore
+      - install_node_unix
       - run:
           # Compilación y empaquetado canónicos: `xtask package` aborta si
           # VERSION != tag, compila el binario release con `--features full`
@@ -1639,6 +1760,7 @@ jobs:
           paths:
             - ort-bundle
           when: on_success
+      - npm_cache_save
       - ffmpeg_save_cache:
           triple: x86_64-unknown-linux-gnu
       - engine_save_cache:
@@ -1699,6 +1821,10 @@ jobs:
           triple: aarch64-unknown-linux-gnu
       - engine_restore_cache:
           triple: aarch64-unknown-linux-gnu
+      # Node fijado: `xtask package` compila la interfaz antes de compilar Rust, así
+      # que la versión del pin debe estar en el PATH cuando corre ese paso.
+      - npm_cache_restore
+      - install_node_unix
       # No hay suite de CI para aarch64 (la suite es mockeada): el humo del binario que corre
       # `xtask package` es, junto con las dos verify-portability-arm64, la única
       # validación del stack aarch64.
@@ -1743,6 +1869,7 @@ jobs:
           paths:
             - ort-bundle
           when: on_success
+      - npm_cache_save
       - ffmpeg_save_cache:
           triple: aarch64-unknown-linux-gnu
       - engine_save_cache:
@@ -1818,6 +1945,10 @@ jobs:
           triple: aarch64-apple-darwin
       - engine_restore_cache:
           triple: aarch64-apple-darwin
+      # Node fijado: `xtask package` compila la interfaz antes de compilar Rust, así
+      # que la versión del pin debe estar en el PATH cuando corre ese paso.
+      - npm_cache_restore
+      - install_node_unix
       - run:
           # Compilación y empaquetado canónicos: `xtask package` aborta si
           # VERSION != tag, compila el binario release con `--features full`
@@ -1863,6 +1994,7 @@ jobs:
           paths:
             - ort-bundle
           when: on_success
+      - npm_cache_save
       - ffmpeg_save_cache:
           triple: aarch64-apple-darwin
       - engine_save_cache:
