@@ -26,7 +26,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use avi_core::engine::{SttEngine, TranslationEngine, VadModel, WordTimestamp};
 use avi_core::{normalize_text, SpeechSynthesizer, SynthesisRequest, SynthesisStep, VoiceSelection};
@@ -40,6 +40,7 @@ use avi_store::{
     ModelStore, SessionId, SessionMeta, SessionStatus, SessionStore, SpeechStore, VoiceName,
     VoiceStore,
 };
+use avi_tts::Qwen3TtsEngine;
 use serde_json::Value;
 
 /// Frecuencia con que sintetiza el motor de voz.
@@ -375,7 +376,7 @@ fn run_variant(probabilities: &[f32], close_ms: u64, max_ms: u64) -> VariantResu
 #[ignore = "requiere los modelos de setup, incluido Silero, y el equipo limpio"]
 fn diag_segmenter_variants() {
     let probabilities = probabilities_16k();
-    let variants: [(&str, u64, u64); 7] = [
+    let variants: [(&str, u64, u64); 9] = [
         ("(a) por defecto", 400, 5_000),
         ("(b) cierre 300", 300, 5_000),
         ("(c) cierre 250", 250, 5_000),
@@ -383,6 +384,8 @@ fn diag_segmenter_variants() {
         ("(e) máximo 8000", 400, 8_000),
         ("(f) máximo 12000", 400, 12_000),
         ("(g) cierre 300, máximo 12000", 300, 12_000),
+        ("(h) cierre 500, máximo 12000", 500, 12_000),
+        ("(i) cierre 700, máximo 12000", 700, 12_000),
     ];
     println!("\n=== Variantes del segmentador ===");
     println!(
@@ -2026,13 +2029,14 @@ fn stage_run(
     pcm48: &[i16],
     input_language: InputLanguage,
     mode: OutputMode,
+    voice_name: &str,
 ) -> StageRun {
     let times = Arc::new(StageTimes::default());
     let reference = engines
         .voice_store
-        .resolve(&VoiceName::parse("default").expect("nombre de voz"))
+        .resolve(&VoiceName::parse(voice_name).expect("nombre de voz"))
         .expect("almacén de voces")
-        .expect("la voz default no tiene referencia");
+        .expect("la voz no tiene referencia");
     let plain = engines.session_engines();
     let session_engines = SessionEngines {
         stt: Arc::new(TimedStt {
@@ -2063,7 +2067,7 @@ fn stage_run(
         .create(SessionMeta {
             id: id.clone(),
             input_language: language.into(),
-            voice: "default".into(),
+            voice: voice_name.into(),
             status: SessionStatus::Recording,
             sample_rate: NATIVE_RATE_U32,
             video_mime: "video/webm".into(),
@@ -2085,7 +2089,7 @@ fn stage_run(
         SessionConfig {
             input_language,
             voice: VoiceSelection {
-                name: "default".to_string(),
+                name: voice_name.to_string(),
                 reference: Some((reference.path, reference.fingerprint)),
             },
             native_sample_rate: NATIVE_RATE_U32,
@@ -2127,16 +2131,16 @@ fn stage_run(
 
 /// Calienta el sintetizador residente para que el coste fijo medido no incluya
 /// la carga inicial del motor.
-fn warm_synthesis(engines: &Arc<DaemonState>, language: &str) {
+fn warm_synthesis(engines: &Arc<DaemonState>, language: &str, voice_name: &str) {
     let reference = engines
         .voice_store
-        .resolve(&VoiceName::parse("default").expect("nombre de voz"))
+        .resolve(&VoiceName::parse(voice_name).expect("nombre de voz"))
         .expect("almacén de voces")
-        .expect("la voz default no tiene referencia");
+        .expect("la voz no tiene referencia");
     let request = SynthesisRequest {
         text: "hola".to_string(),
         voice: VoiceSelection {
-            name: "default".to_string(),
+            name: voice_name.to_string(),
             reference: Some((reference.path, reference.fingerprint)),
         },
         language: language.to_string(),
@@ -2283,6 +2287,43 @@ fn print_drift(rows: &[StageRow]) {
     );
 }
 
+/// Ruta crítica por segmento (traducción + síntesis) y la ocupación resultante
+/// frente al intervalo entre segmentos (la duración de su audio propio).
+fn print_critical_path(rows: &[StageRow]) {
+    let critical: Vec<f64> = rows.iter().map(|r| r.translate_s + r.synth_s).collect();
+    let occupancy: Vec<f64> = rows
+        .iter()
+        .filter(|r| r.own_s > 0.05)
+        .map(|r| (r.translate_s + r.synth_s) / r.own_s)
+        .collect();
+    let (median, p95, max) = stat(&critical);
+    println!(
+        "Ruta crítica por segmento (traducción + síntesis): mediana {median:.2} s, p95 {p95:.2} s, máximo {max:.2} s"
+    );
+    let (occupancy_median, occupancy_p95, _) = stat(&occupancy);
+    println!(
+        "Ocupación por segmento (ruta crítica / audio propio): mediana {occupancy_median:.2}, p95 {occupancy_p95:.2}"
+    );
+}
+
+/// Deriva de la ruta crítica: Σ(ruta crítica − audio propio). Es la cifra que
+/// gobierna la cola, no la que suma también la transcripción.
+fn print_critical_drift(rows: &[StageRow]) {
+    let own: f64 = rows.iter().map(|r| r.own_s).sum();
+    let critical: f64 = rows.iter().map(|r| r.translate_s + r.synth_s).sum();
+    let drift = critical - own;
+    let own_values: Vec<f64> = rows.iter().map(|r| r.own_s).collect();
+    let median_own = if own_values.is_empty() {
+        f64::NAN
+    } else {
+        median(&own_values)
+    };
+    println!(
+        "Deriva de la ruta crítica (traducción + síntesis − audio propio): {drift:.1} s sobre {own:.1} s; equivale a {:.1} segmentos",
+        drift / median_own
+    );
+}
+
 /// Compara el presupuesto de tiempo por etapa entre las dos direcciones.
 #[test]
 #[ignore = "requiere los modelos de setup, incluido Silero, y el equipo limpio"]
@@ -2305,10 +2346,14 @@ fn diag_stage_budget() {
     let pcm_es = cached_corpus_48k("es");
 
     // ── en→es (dirección que falla la cola) ──
-    warm_synthesis(&engines, "es");
-    let en_to_es = stage_run(&engines, &pcm_en, InputLanguage::En, OutputMode::Es);
+    warm_synthesis(&engines, "es", "default");
+    let en_to_es = stage_run(&engines, &pcm_en, InputLanguage::En, OutputMode::Es, "default");
     let rows = stage_rows(&en_to_es);
-    println!("\n=== en→es: {} segmentos, pared {:.1} s ===", rows.len(), en_to_es.wall_secs);
+    println!(
+        "\n=== en→es: {} segmentos, pared {:.1} s ===",
+        rows.len(),
+        en_to_es.wall_secs
+    );
     println!("\n1. Presupuesto por segmento");
     println!(
         "| Id | Audio propio (s) | Transcripción (s) | Traducción (s) | Síntesis (s) | Audio sintetizado (s) |"
@@ -2328,6 +2373,8 @@ fn diag_stage_budget() {
 
     println!("\n3. Deriva acumulada (en→es):");
     print_drift(&rows);
+    print_critical_path(&rows);
+    print_critical_drift(&rows);
 
     println!("\n4. Coste fijo por llamada (en→es), ajuste tiempo = a + b·duración:");
     let finite = |pairs: Vec<(f64, f64)>| -> (Vec<f64>, Vec<f64>) {
@@ -2364,8 +2411,8 @@ fn diag_stage_budget() {
     );
 
     // ── es→en (dirección que pasa) ──
-    warm_synthesis(&engines, "en");
-    let es_to_en = stage_run(&engines, &pcm_es, InputLanguage::Es, OutputMode::En);
+    warm_synthesis(&engines, "en", "default");
+    let es_to_en = stage_run(&engines, &pcm_es, InputLanguage::Es, OutputMode::En, "default");
     let rows2 = stage_rows(&es_to_en);
     println!(
         "\n=== 6. es→en: {} segmentos, pared {:.1} s ===",
@@ -2378,6 +2425,8 @@ fn diag_stage_budget() {
     print_stage_factors(&rows2);
     println!("\nDeriva acumulada (es→en):");
     print_drift(&rows2);
+    print_critical_path(&rows2);
+    print_critical_drift(&rows2);
     let stt2: f64 = es_to_en.times.stt.lock().unwrap().iter().sum();
     let trans2: f64 = es_to_en.times.translate.lock().unwrap().iter().sum();
     let synth2: f64 = es_to_en.times.synth.lock().unwrap().iter().sum();
@@ -2387,5 +2436,670 @@ fn diag_stage_budget() {
         trans2 + synth2,
         (trans2 + synth2) / es_to_en.wall_secs * 100.0
     );
+    println!();
+}
+
+/// Compara las dos voces en las dos direcciones dentro de la misma corrida. Una
+/// comparación entre corridas mezcla el efecto de la voz con el estado del
+/// equipo, que cambia de una corrida a otra; aquí las dos voces ven el mismo
+/// equipo en el mismo momento.
+#[test]
+#[ignore = "requiere los modelos de setup, incluido Silero, y el equipo limpio"]
+fn diag_voice_ab() {
+    let real_voices = avi_shared::paths::data_dir()
+        .expect("directorio de datos")
+        .join("voices");
+    let scratch = tempfile::tempdir().expect("directorio temporal");
+    let data = scratch.path().join("data");
+    std::fs::create_dir_all(&data).expect("datos temporales");
+    std::env::set_var("AVI_DATA_DIR", &data);
+    let engines = Arc::new(
+        DaemonState::with_stores(
+            VoiceStore::at(real_voices),
+            SpeechStore::at(scratch.path().join("engine-speech")),
+        )
+        .expect("motores de producción: ejecuta setup"),
+    );
+    let pcm_en = cached_corpus_48k("en");
+    let pcm_es = cached_corpus_48k("es");
+
+    println!("\n=== Comparación de voces en la misma corrida ===");
+    println!(
+        "| Dirección | Voz | Segmentos | Audio sint. (s) | Síntesis (s) | RTF síntesis | Pared (s) | Holgura | Deriva (s) | Ocup. mediana |"
+    );
+    println!("|---|---|---:|---:|---:|---:|---:|---:|---:|---:|");
+    for (label, language, pcm, synth_language, voice) in [
+        ("en→es", InputLanguage::En, &pcm_en, "es", "default"),
+        ("en→es", InputLanguage::En, &pcm_en, "es", "tempo150"),
+        ("es→en", InputLanguage::Es, &pcm_es, "en", "default"),
+        ("es→en", InputLanguage::Es, &pcm_es, "en", "tempo150"),
+    ] {
+        let mode = match label {
+            "en→es" => OutputMode::Es,
+            _ => OutputMode::En,
+        };
+        warm_synthesis(&engines, synth_language, voice);
+        let run = stage_run(&engines, pcm, language, mode, voice);
+        let rows = stage_rows(&run);
+        let audio: f64 = rows.iter().map(|r| r.synth_audio_s).sum();
+        let synth: f64 = rows.iter().map(|r| r.synth_s).sum();
+        let translate: f64 = rows.iter().map(|r| r.translate_s).sum();
+        let own: f64 = rows.iter().map(|r| r.own_s).sum();
+        let real_secs = pcm.len() as f64 / NATIVE_RATE_U32 as f64;
+        let occupancy: Vec<f64> = rows
+            .iter()
+            .filter(|r| r.own_s > 0.05)
+            .map(|r| (r.translate_s + r.synth_s) / r.own_s)
+            .collect();
+        println!(
+            "| {label} | {voice} | {} | {audio:.1} | {synth:.1} | {:.3} | {:.1} | {:.1} % | {:.1} | {:.2} |",
+            rows.len(),
+            synth / audio,
+            run.wall_secs,
+            100.0 * (1.0 - run.wall_secs / real_secs),
+            (translate + synth) - own,
+            median(&occupancy),
+        );
+    }
+    println!();
+}
+
+// ─── Prueba G: coste de la síntesis fuera de la sesión ──────────────
+
+/// Repeticiones por longitud de texto.
+const SW_REPEATS: usize = 5;
+/// Longitudes de texto medidas, en frases.
+const SW_SENTENCES: [usize; 5] = [1, 2, 4, 8, 16];
+
+/// Fases cronometradas de una llamada a la síntesis, todo en segundos desde el
+/// inicio de la llamada.
+struct CallTiming {
+    loading: Option<f64>,
+    synthesizing: Option<f64>,
+    first: f64,
+    last: f64,
+    total: f64,
+    samples: usize,
+}
+
+/// Sintetiza `request` cronometrando el arranque del residente (si ocurre), el
+/// primer fragmento, el último y el total.
+fn time_synthesis(engines: &DaemonState, request: &SynthesisRequest) -> CallTiming {
+    let start = Instant::now();
+    let mut loading = None;
+    let mut synthesizing = None;
+    let mut first: Option<f64> = None;
+    let mut last = f64::NAN;
+    let mut samples = 0usize;
+    {
+        let mut sink = |chunk: &[i16]| -> anyhow::Result<()> {
+            if !chunk.is_empty() {
+                let now = start.elapsed().as_secs_f64();
+                if first.is_none() {
+                    first = Some(now);
+                }
+                last = now;
+                samples += chunk.len();
+            }
+            Ok(())
+        };
+        let mut on_step = |step: SynthesisStep| {
+            let now = start.elapsed().as_secs_f64();
+            match step {
+                SynthesisStep::LoadingVoice => loading = Some(now),
+                SynthesisStep::Synthesizing => synthesizing = Some(now),
+            }
+        };
+        SpeechSynthesizer::synthesize_streaming(
+            &engines.tts_engine,
+            request,
+            &AtomicBool::new(false),
+            &mut sink,
+            &mut on_step,
+        )
+        .expect("síntesis");
+    }
+    CallTiming {
+        loading,
+        synthesizing,
+        first: first.unwrap_or(f64::NAN),
+        last,
+        total: start.elapsed().as_secs_f64(),
+        samples,
+    }
+}
+
+/// Ajuste lineal por mínimos cuadrados con coeficiente de determinación.
+fn linear_fit_r2(x: &[f64], y: &[f64]) -> (f64, f64, f64) {
+    let n = x.len() as f64;
+    if n < 2.0 {
+        return (f64::NAN, f64::NAN, f64::NAN);
+    }
+    let sx: f64 = x.iter().sum();
+    let sy: f64 = y.iter().sum();
+    let sxx: f64 = x.iter().map(|v| v * v).sum();
+    let sxy: f64 = x.iter().zip(y).map(|(a, b)| a * b).sum();
+    let denom = n * sxx - sx * sx;
+    let b = if denom.abs() < f64::EPSILON {
+        0.0
+    } else {
+        (n * sxy - sx * sy) / denom
+    };
+    let a = (sy - b * sx) / n;
+    let mean_y = sy / n;
+    let ss_tot: f64 = y.iter().map(|v| (v - mean_y).powi(2)).sum();
+    let ss_res: f64 = x.iter().zip(y).map(|(xv, yv)| (yv - (a + b * xv)).powi(2)).sum();
+    let r2 = if ss_tot.abs() < f64::EPSILON {
+        f64::NAN
+    } else {
+        1.0 - ss_res / ss_tot
+    };
+    (a, b, r2)
+}
+
+/// Una llamada medida: longitud en frases/caracteres y sus fases.
+struct SwRow {
+    sentences: usize,
+    chars: usize,
+    timing: CallTiming,
+}
+
+/// Coste de la síntesis fuera de la sesión, por fases y por longitud de texto.
+#[test]
+#[ignore = "requiere los modelos de setup, incluido el residente de síntesis, y el equipo limpio"]
+fn diag_synthesis_cost() {
+    let real_voices = avi_shared::paths::data_dir()
+        .expect("directorio de datos")
+        .join("voices");
+    let scratch = tempfile::tempdir().expect("directorio temporal");
+    let data = scratch.path().join("data");
+    std::fs::create_dir_all(&data).expect("datos temporales");
+    std::env::set_var("AVI_DATA_DIR", &data);
+    let engines = Arc::new(
+        DaemonState::with_stores(
+            VoiceStore::at(real_voices),
+            SpeechStore::at(scratch.path().join("engine-speech")),
+        )
+        .expect("motores de producción: ejecuta setup"),
+    );
+
+    // Textos de longitud creciente: el corpus inglés traducido al español y
+    // dividido en frases.
+    let translator = engines.session_engines().en_to_es;
+    let english = corpus()["en"].clone();
+    let spanish = english
+        .iter()
+        .map(|paragraph| translator.translate(paragraph).expect("traducción de referencia"))
+        .collect::<Vec<_>>()
+        .join(" ");
+    let sentences: Vec<String> = spanish
+        .split('.')
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .collect();
+    let texts: Vec<(usize, String)> = SW_SENTENCES
+        .iter()
+        .map(|n| {
+            let take = (*n).min(sentences.len());
+            (*n, sentences[..take].join(". "))
+        })
+        .collect();
+    println!("\nFrases disponibles: {}", sentences.len());
+    for (n, text) in &texts {
+        println!("  {n} frases: {} caracteres", text.chars().count());
+    }
+
+    let reference = engines
+        .voice_store
+        .resolve(&VoiceName::parse("default").expect("nombre de voz"))
+        .expect("almacén de voces")
+        .expect("la voz default no tiene referencia");
+    let voice = VoiceSelection {
+        name: "default".to_string(),
+        reference: Some((reference.path, reference.fingerprint)),
+    };
+    let request = |text: &str| SynthesisRequest {
+        text: text.to_string(),
+        voice: voice.clone(),
+        language: "es".to_string(),
+        temperature: None,
+        seed: None,
+    };
+
+    // 5. Primera llamada tras el arranque del residente (fría).
+    let cold = time_synthesis(&engines, &request(&texts[0].1));
+
+    // 1-4. Rejilla caliente.
+    let mut rows: Vec<SwRow> = Vec::new();
+    for (n, text) in &texts {
+        for _ in 0..SW_REPEATS {
+            let timing = time_synthesis(&engines, &request(text));
+            rows.push(SwRow {
+                sentences: *n,
+                chars: text.chars().count(),
+                timing,
+            });
+        }
+    }
+
+    // 1. Ajuste total frente a duración del audio.
+    let (audio, total): (Vec<f64>, Vec<f64>) = rows
+        .iter()
+        .map(|r| (r.timing.samples as f64 / SYNTH_RATE, r.timing.total))
+        .unzip();
+    let (a, b, r2) = linear_fit_r2(&audio, &total);
+    println!("\n1. Ajuste total = a + b·duración del audio (caliente, {} llamadas):", rows.len());
+    println!("   a = {a:.3} s (fijo por llamada); b = {b:.3} s por segundo de audio; R² = {r2:.3}");
+
+    // 2. Fases por llamada.
+    println!("\n2. Fases por longitud (caliente):");
+    println!(
+        "| Frases | Llamadas | Total mediana (s) | Hasta 1er frag. mediana (s) | 1er→último frag. mediana (s) | Audio mediana (s) |"
+    );
+    println!("|---:|---:|---:|---:|---:|---:|");
+    for n in SW_SENTENCES {
+        let group: Vec<&SwRow> = rows.iter().filter(|r| r.sentences == n).collect();
+        let totals: Vec<f64> = group.iter().map(|r| r.timing.total).collect();
+        let firsts: Vec<f64> = group.iter().map(|r| r.timing.first).collect();
+        let streaming: Vec<f64> = group
+            .iter()
+            .map(|r| r.timing.last - r.timing.first)
+            .collect();
+        let audio_s: Vec<f64> = group
+            .iter()
+            .map(|r| r.timing.samples as f64 / SYNTH_RATE)
+            .collect();
+        println!(
+            "| {n} | {} | {:.2} | {:.2} | {:.2} | {:.2} |",
+            group.len(),
+            stat(&totals).0,
+            stat(&firsts).0,
+            stat(&streaming).0,
+            stat(&audio_s).0,
+        );
+    }
+    println!(
+        "  Nota: el lado previo a la petición HTTP (construcción del cuerpo, presupuesto, candado) y la "
+    );
+    println!(
+        "  comprobación de salud del residente no emiten marca alguna, así que no se pueden cronometrar por "
+    );
+    println!(
+        "  separado desde fuera sin tocar producto; van incluidos en «hasta 1er frag.»."
+    );
+
+    // 3. El cuerpo de la petición.
+    println!("\n3. Cuerpo de la petición (`build_tts_body`, crates/avi-tts/src/lib.rs):");
+    println!(
+        "   el JSON solo lleva text, language, temperature, top_k, top_p, rep_penalty, seed y chunk_frames."
+    );
+    println!(
+        "   NO lleva la referencia de la voz (ni ruta ni bytes): la voz se elige por el residente arrancado. "
+    );
+    println!(
+        "   La referencia solo se usa al arrancar el residente, no en cada llamada. Tamaño del cuerpo ≈ "
+    );
+    println!("   caracteres del texto + ~150 B de opciones fijas.");
+
+    // 4. Primer fragmento frente a longitud del texto.
+    println!("\n4. Tiempo hasta el primer fragmento frente a longitud del texto (caliente):");
+    println!("| Frases | Caracteres | Hasta 1er frag. mediana (s) |");
+    println!("|---:|---:|---:|");
+    for n in SW_SENTENCES {
+        let group: Vec<&SwRow> = rows.iter().filter(|r| r.sentences == n).collect();
+        let firsts: Vec<f64> = group.iter().map(|r| r.timing.first).collect();
+        println!(
+            "| {n} | {} | {:.2} |",
+            group.first().map_or(0, |r| r.chars),
+            stat(&firsts).0,
+        );
+    }
+
+    // 5. Primera llamada (fría) frente a las siguientes (calientes).
+    let warm_first = rows
+        .iter()
+        .filter(|r| r.sentences == texts[0].0)
+        .map(|r| r.timing.first)
+        .collect::<Vec<_>>();
+    let warm_total = rows
+        .iter()
+        .filter(|r| r.sentences == texts[0].0)
+        .map(|r| r.timing.total)
+        .collect::<Vec<_>>();
+    println!("\n5. Primera llamada tras el arranque del residente frente a las siguientes (1 frase):");
+    println!("| Llamada | Total (s) | Hasta 1er frag. (s) | Arranque del residente (s) |");
+    println!("|---|---:|---:|---:|");
+    let cold_start = match (cold.loading, cold.synthesizing) {
+        (Some(loading), Some(synth)) => format!("{:.2}", synth - loading),
+        _ => "-".to_string(),
+    };
+    println!(
+        "| fría | {:.2} | {:.2} | {cold_start} |",
+        cold.total, cold.first
+    );
+    println!(
+        "| calientes (mediana) | {:.2} | {:.2} | - |",
+        stat(&warm_total).0,
+        stat(&warm_first).0,
+    );
+    println!();
+}
+
+// ─── Prueba H: concurrencia de la síntesis ──────────────────────────
+
+fn mean(values: &[f64]) -> f64 {
+    if values.is_empty() {
+        f64::NAN
+    } else {
+        values.iter().sum::<f64>() / values.len() as f64
+    }
+}
+
+/// Muestreo de la CPU total con `typeperf`, una muestra por segundo.
+struct CpuWatch {
+    child: std::process::Child,
+    reader: std::thread::JoinHandle<Vec<f64>>,
+}
+
+impl CpuWatch {
+    fn start() -> Self {
+        let mut child = std::process::Command::new("typeperf")
+            .args([r"\238(_Total)\6", "-si", "1"])
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .expect("muestreo de CPU");
+        let stdout = child.stdout.take().expect("salida del muestreo");
+        let reader = std::thread::spawn(move || {
+            use std::io::BufRead;
+            std::io::BufReader::new(stdout)
+                .lines()
+                .map_while(Result::ok)
+                .filter_map(|line| {
+                    let value = line.split(',').nth(1)?;
+                    value.trim().trim_matches('"').parse::<f64>().ok()
+                })
+                .collect()
+        });
+        Self { child, reader }
+    }
+
+    fn stop(mut self) -> Vec<f64> {
+        self.child.kill().ok();
+        self.child.wait().ok();
+        self.reader.join().expect("lector del muestreo")
+    }
+}
+
+/// Conjunto de trabajo, en bytes, de cada proceso `qwen_tts.exe`.
+fn resident_working_sets() -> Vec<u64> {
+    let output = std::process::Command::new("tasklist")
+        .args(["/FI", "IMAGENAME eq qwen_tts.exe", "/FO", "CSV", "/NH"])
+        .output()
+        .expect("tasklist");
+    String::from_utf8_lossy(&output.stdout)
+        .lines()
+        .filter_map(|line| {
+            // Formato CSV: "qwen_tts.exe","PID","Console","1","1,234,567 K".
+            let field = line.split(',').nth(4)?;
+            let digits: String = field.chars().filter(char::is_ascii_digit).collect();
+            digits.parse::<u64>().ok().map(|kb| kb * 1024)
+        })
+        .collect()
+}
+
+/// Audio y fases de una llamada a la síntesis.
+struct SynthOut {
+    pcm: Vec<i16>,
+    timing: CallTiming,
+}
+
+/// Sintetiza `request` recogiendo el PCM y cronometrando las fases.
+fn synth_collect(engine: &Qwen3TtsEngine, request: &SynthesisRequest) -> SynthOut {
+    let start = Instant::now();
+    let mut pcm: Vec<i16> = Vec::new();
+    let mut loading = None;
+    let mut synthesizing = None;
+    let mut first: Option<f64> = None;
+    let mut last = f64::NAN;
+    {
+        let mut sink = |chunk: &[i16]| -> anyhow::Result<()> {
+            if !chunk.is_empty() {
+                let now = start.elapsed().as_secs_f64();
+                if first.is_none() {
+                    first = Some(now);
+                }
+                last = now;
+                pcm.extend_from_slice(chunk);
+            }
+            Ok(())
+        };
+        let mut on_step = |step: SynthesisStep| {
+            let now = start.elapsed().as_secs_f64();
+            match step {
+                SynthesisStep::LoadingVoice => loading = Some(now),
+                SynthesisStep::Synthesizing => synthesizing = Some(now),
+            }
+        };
+        SpeechSynthesizer::synthesize_streaming(
+            engine,
+            request,
+            &AtomicBool::new(false),
+            &mut sink,
+            &mut on_step,
+        )
+        .expect("síntesis");
+    }
+    SynthOut {
+        timing: CallTiming {
+            loading,
+            synthesizing,
+            first: first.unwrap_or(f64::NAN),
+            last,
+            total: start.elapsed().as_secs_f64(),
+            samples: pcm.len(),
+        },
+        pcm,
+    }
+}
+
+/// Lanza la síntesis en `engines` a la vez y devuelve la pared y un resultado
+/// por instancia, en el orden de `engines`.
+fn run_parallel(engines: &[Arc<Qwen3TtsEngine>], request: &SynthesisRequest) -> (f64, Vec<SynthOut>) {
+    let started = Instant::now();
+    let handles: Vec<std::thread::JoinHandle<SynthOut>> = engines
+        .iter()
+        .map(|engine| {
+            let engine = engine.clone();
+            let request = request.clone();
+            std::thread::spawn(move || synth_collect(&engine, &request))
+        })
+        .collect();
+    let results: Vec<SynthOut> = handles
+        .into_iter()
+        .map(|handle| handle.join().expect("hilo de síntesis"))
+        .collect();
+    (started.elapsed().as_secs_f64(), results)
+}
+
+/// Compara dos PCM: si son idénticos, la diferencia de longitud y la desviación
+/// media y máxima absoluta (en cuentas i16).
+fn compare_audio(a: &[i16], b: &[i16]) -> (bool, usize, f64, i32) {
+    let count = a.len().min(b.len());
+    let mut sum = 0i64;
+    let mut max = 0i32;
+    for k in 0..count {
+        let diff = (i32::from(a[k]) - i32::from(b[k])).abs();
+        sum += i64::from(diff);
+        max = max.max(diff);
+    }
+    let mean = if count == 0 {
+        f64::NAN
+    } else {
+        sum as f64 / count as f64
+    };
+    (a == b, a.len().abs_diff(b.len()), mean, max)
+}
+
+/// Concurrencia de la síntesis: dos y tres residentes a la vez.
+#[test]
+#[ignore = "requiere el modelo de síntesis y el equipo sin otra carga"]
+fn diag_synthesis_concurrency() {
+    let real_voices = avi_shared::paths::data_dir()
+        .expect("directorio de datos")
+        .join("voices");
+    let store = VoiceStore::at(real_voices);
+    let reference = store
+        .resolve(&VoiceName::parse("default").expect("nombre de voz"))
+        .expect("almacén de voces")
+        .expect("la voz default no tiene referencia");
+    let voice = VoiceSelection {
+        name: "default".to_string(),
+        reference: Some((reference.path, reference.fingerprint)),
+    };
+    let source = corpus()["es"].join(" ");
+    let sentences: Vec<String> = source
+        .split('.')
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .collect();
+    let take = 4.min(sentences.len());
+    let text = sentences[..take].join(". ");
+    println!(
+        "\nTexto: {take} frases, {} caracteres",
+        text.chars().count()
+    );
+    let make_request = || SynthesisRequest {
+        text: text.clone(),
+        voice: voice.clone(),
+        language: "es".to_string(),
+        temperature: None,
+        seed: Some(CORPUS_SEED),
+    };
+
+    // Carga de fondo del equipo.
+    let baseline = {
+        let watch = CpuWatch::start();
+        std::thread::sleep(Duration::from_secs(11));
+        watch.stop()
+    };
+    println!(
+        "CPU de fondo ({} muestras): media {:.1} %, máxima {:.1} %",
+        baseline.len(),
+        mean(&baseline),
+        baseline.iter().copied().fold(f64::NAN, f64::max)
+    );
+
+    // Tres instancias independientes, cada una con su propio residente.
+    let engines: Vec<Arc<Qwen3TtsEngine>> = (0..3)
+        .map(|_| Arc::new(Qwen3TtsEngine::new(None).expect("motor de voz")))
+        .collect();
+
+    // 3. Arranque en frío de cada residente (primera llamada).
+    println!("\n3. Arranque en frío por instancia:");
+    println!("| Instancia | Hasta 1er frag. (s) | Arranque del residente (s) | Total (s) |");
+    println!("|---:|---:|---:|---:|");
+    for (index, engine) in engines.iter().enumerate() {
+        let out = synth_collect(engine, &make_request());
+        let start_cost = match (out.timing.loading, out.timing.synthesizing) {
+            (Some(loading), Some(synth)) => format!("{:.2}", synth - loading),
+            _ => "-".to_string(),
+        };
+        println!(
+            "| {index} | {:.2} | {start_cost} | {:.2} |",
+            out.timing.first, out.timing.total
+        );
+    }
+    let memory = resident_working_sets();
+    println!(
+        "Residentes qwen_tts vivos: {}; memoria por proceso (MB): {:?}; total {:.0} MB",
+        memory.len(),
+        memory.iter().map(|bytes| bytes / 1_000_000).collect::<Vec<_>>(),
+        memory.iter().sum::<u64>() as f64 / 1_000_000.0,
+    );
+
+    // 1. Serie por instancia (referencia individual).
+    let mut serial: Vec<SynthOut> = Vec::new();
+    for (index, engine) in engines.iter().enumerate() {
+        let out = synth_collect(engine, &make_request());
+        println!(
+            "  serie instancia {index}: {:.2} s de pared, {:.2} s de audio",
+            out.timing.total,
+            out.pcm.len() as f64 / SYNTH_RATE
+        );
+        serial.push(out);
+    }
+
+    // 2. Escalado: 1, 2 y 3 instancias a la vez, con CPU.
+    println!("\n2. Escalado:");
+    println!(
+        "| Instancias | Audio total (s) | Pared (s) | Factor agregado (pared/audio) | Audio por segundo de pared | CPU media (%) | CPU máx (%) |"
+    );
+    println!("|---:|---:|---:|---:|---:|---:|---:|");
+    let mut runs: Vec<(usize, f64, Vec<SynthOut>)> = Vec::new();
+    for n in 1..=3 {
+        let subset: Vec<Arc<Qwen3TtsEngine>> = engines[..n].to_vec();
+        let watch = CpuWatch::start();
+        let (wall, results) = run_parallel(&subset, &make_request());
+        let cpu = watch.stop();
+        let audio_total: f64 = results
+            .iter()
+            .map(|out| out.pcm.len() as f64 / SYNTH_RATE)
+            .sum();
+        println!(
+            "| {n} | {audio_total:.2} | {wall:.2} | {:.3} | {:.3} | {:.1} | {:.1} |",
+            wall / audio_total,
+            audio_total / wall,
+            mean(&cpu),
+            cpu.iter().copied().fold(f64::NAN, f64::max),
+        );
+        runs.push((n, wall, results));
+    }
+
+    // 1. Ralentización por petición y rendimiento agregado (serie vs paralelo).
+    let two = runs.iter().find(|(n, _, _)| *n == 2).expect("corrida de 2");
+    let serial_audio: f64 = serial[..2]
+        .iter()
+        .map(|out| out.pcm.len() as f64 / SYNTH_RATE)
+        .sum();
+    let serial_time: f64 = serial[..2].iter().map(|out| out.timing.total).sum();
+    let parallel_audio: f64 = two.2.iter().map(|out| out.pcm.len() as f64 / SYNTH_RATE).sum();
+    println!("\n1. Serie frente a paralelo (2 instancias):");
+    println!("| Instancia | Serie (s) | Paralelo (s) | Ralentización |");
+    println!("|---:|---:|---:|---:|");
+    for (index, entry) in serial.iter().enumerate().take(2) {
+        println!(
+            "| {index} | {:.2} | {:.2} | {:.2}× |",
+            entry.timing.total,
+            two.2[index].timing.total,
+            two.2[index].timing.total / entry.timing.total,
+        );
+    }
+    println!(
+        "Rendimiento agregado: serie {:.3} s de audio/s de pared ({} s de audio en {:.2} s); paralelo {:.3} s de audio/s de pared ({} s de audio en {:.2} s de pared)",
+        serial_audio / serial_time,
+        serial_audio as u32,
+        serial_time,
+        parallel_audio / two.1,
+        parallel_audio as u32,
+        two.1,
+    );
+
+    // 4. Calidad: misma semilla, serie frente a paralelo.
+    println!("\n4. Calidad (misma semilla, instancia 0):");
+    println!("| Comparación | Idéntico | Δ longitud (muestras) | Δ media | Δ máxima |");
+    println!("|---|---:|---:|---:|---:|");
+    let serial0 = &serial[0].pcm;
+    for (label, other) in [
+        ("serie vs 1 instancia", runs[0].2[0].pcm.as_slice()),
+        ("serie vs 2 en paralelo", two.2[0].pcm.as_slice()),
+        ("serie vs 3 en paralelo", runs[2].2[0].pcm.as_slice()),
+    ] {
+        let (same, length, mean_diff, max_diff) = compare_audio(serial0, other);
+        println!(
+            "| {label} | {} | {length} | {mean_diff:.2} | {max_diff} |",
+            if same { "sí" } else { "no" }
+        );
+    }
     println!();
 }

@@ -71,6 +71,19 @@ const MAX_AFFECTED_PERCENT: f64 = 2.0;
 const BOUNDARY_REACH: usize = 3;
 /// Tiempo máximo que se espera el vaciado tras `session.stop`.
 const DRAIN_TIMEOUT: Duration = Duration::from_secs(20 * 60);
+/// Voz con la que la sesión dobla. El corpus de entrada se sintetiza siempre con
+/// `default`, de modo que lo único que cambia entre una corrida y otra es el
+/// ritmo de la voz de salida y no el habla que hay que reconocer.
+///
+/// Se desvía con `AVI_GATE_SESSION_VOICE` para medir una voz clonada desde una
+/// referencia acelerada sin tocar el código. Una voz así existe solo si se ha
+/// clonado en el almacén del equipo, que es lo que ya exige esta prueba.
+fn session_voice() -> String {
+    std::env::var("AVI_GATE_SESSION_VOICE")
+        .ok()
+        .filter(|value| !value.trim().is_empty())
+        .unwrap_or_else(|| "default".to_string())
+}
 
 // ─── Motores con registro ────────────────────────────────────────────
 
@@ -153,7 +166,7 @@ fn build_states(recorder: Arc<Recorder>) -> (tempfile::TempDir, Arc<DaemonState>
 
     let engines = Arc::new(
         DaemonState::with_stores(
-            VoiceStore::at(real_voices),
+            VoiceStore::at(real_voices.clone()),
             SpeechStore::at(scratch.path().join("engine-speech")),
         )
         .expect("motores de producción: ejecuta setup"),
@@ -181,8 +194,11 @@ fn build_states(recorder: Arc<Recorder>) -> (tempfile::TempDir, Arc<DaemonState>
         }),
         synthesizer: plain.synthesizer,
     };
+    // La comprobación de existencia de la voz del canal de sesión consulta este
+    // almacén, y la sesión puede doblar con una voz que no es la de fábrica: ha
+    // de ver el almacén real. Las escrituras siguen desviadas.
     let state = DaemonState::for_contract_tests(
-        VoiceStore::at(scratch.path().join("voices")),
+        VoiceStore::at(real_voices),
         SpeechStore::at(scratch.path().join("speech")),
     )
     .expect("estado del servidor")
@@ -340,7 +356,7 @@ async fn run_repetition(
         .expect("saludo");
     let start = json!({
         "type": "session.start", "v": 1, "token": rig.state.graphic_token().as_str(),
-        "input_language": input_language, "voice": "default",
+        "input_language": input_language, "voice": session_voice(),
         "mode": mode, "sample_rate": NATIVE_RATE
     });
     client

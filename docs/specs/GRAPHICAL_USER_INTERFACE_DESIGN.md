@@ -588,6 +588,42 @@ De los 60 cortes forzados con los parámetros anteriores, 53 caían dentro de un
 
 El criterio de unión pasa en las dos direcciones, con cero palabras perdidas frente a las 48 anteriores. El criterio de cola pasa en español→inglés y sigue fallando en inglés→español, donde el sistema se atrasa unos dos segmentos en cinco minutos. Queda por determinar de dónde sale ese déficit antes de concluir nada sobre la viabilidad del modo simultáneo.
 
+#### Cuello de botella y voz acelerada
+
+Para saber qué etapa sostiene el atraso se midió cada etapa por separado, alimentando el recorrido con el corpus completo tan rápido como lo acepta —no a ritmo de tiempo real— de modo que el tiempo de pared mida la capacidad y no la llegada. En inglés→español la confirmación ocupa el 100 % del tiempo de pared, y dentro de ella la síntesis aporta 284,3 s frente a 7,5 s de traducción; la transcripción ocupa el 15 % en su propio hilo. **El único cuello de botella es la síntesis.** Repartirla entre hilos empeora el conjunto un 18 %, porque el residente ya satura el recurso compartido con una sola petición y la CPU no pasa del 52 %.
+
+El propio residente anota su desglose interno. Para 45,52 s de audio: prefill 179 ms, Talker 10,7 s, predictor de códigos 17,8 s, decodificador 22,2 s y drenaje 254 ms, con 575 fotogramas. Comparando sus corridas, el coste tiene dos sumandos:
+
+- **Un coste fijo por llamada de unos 0,4 s** (prefill más drenaje), que se paga igual con audio largo que corto.
+- **Un coste proporcional de 0,61 a 0,64 s por segundo de audio**, a 12,63 fotogramas por segundo de audio, con independencia de la voz.
+
+El ajuste sobre las 58 llamadas de una sesión real da `tiempo = 0,49 s + 0,78 s × segundo de audio`. El sumando constante coincide con el que anota el motor; el proporcional es mayor porque la sesión añade contención con la transcripción y el viaje HTTP.
+
+**La palanca es acortar el audio, no las palabras.** Un Qwen3-TTS no acepta ninguna orden de velocidad: el ritmo solo se puede influir por la referencia. Clonando la voz desde una referencia acelerada 1,5× y midiendo dentro de una misma corrida, con la misma máquina y el mismo corpus:
+
+| Dirección | Voz | Audio generado | Tiempo de síntesis | Pared | Holgura frente al habla real |
+|---|---|---:|---:|---:|---:|
+| es→en | normal | 319,1 s | 270,7 s | 280,2 s | 14,7 % |
+| es→en | acelerada 1,5× | 266,3 s | 222,2 s | 232,6 s | 29,2 % |
+| en→es | acelerada 1,5× | 297,0 s | 248,7 s | 258,0 s | 15,5 % |
+
+El audio baja un 16,6 % y el tiempo de síntesis un 17,9 %: la reducción es proporcional, como predice el modelo de coste. **Una comparación previa entre corridas distintas dio un 8,3 % y era un error de medición**, porque atribuía a la voz la diferencia de estado del equipo.
+
+**Efecto sobre la puerta.** Repetida la prueba de integración sin tocar los criterios, con la sesión doblando con la voz acelerada y el corpus de entrada sintetizado con la voz normal, de modo que lo único que cambia es el ritmo de la salida:
+
+| Dirección | Rep. | Segmentos | Cortes forzados | Primer audio (s) | Demora mediana / p95 / máx. (s) | Cola primeros → últimos 60 s | Palabras afectadas | Oclusivas perdidas | Error global | CPU media / máx. (%) |
+|---|---:|---:|---:|---:|---|---|---:|---:|---:|---:|
+| es→en | 1 | 62 | 7 | 8,70 | 2,20 / 8,64 / 12,81 | 1,0 → 1,0 | 0 (0,00 %) | 0 | 0,31 % | 32 / 73 |
+| es→en | 2 | 62 | 7 | 6,83 | 2,41 / 8,75 / 12,83 | 1,0 → 1,0 | 0 (0,00 %) | 0 | 0,31 % | 34 / 78 |
+| es→en | 3 | 62 | 7 | 6,85 | 2,16 / 8,61 / 12,87 | 1,0 → 1,0 | 0 (0,00 %) | 0 | 0,31 % | 32 / 76 |
+| en→es | 1 | 58 | 1 | 6,56 | 1,83 / 7,19 / 10,64 | 1,0 → 1,0 | 0 (0,00 %) | 0 | 0,70 % | 37 / 80 |
+| en→es | 2 | 58 | 1 | 6,71 | 1,77 / 7,30 / 10,69 | 1,0 → 1,0 | 0 (0,00 %) | 0 | 0,70 % | 37 / 79 |
+| en→es | 3 | 58 | 1 | 6,57 | 1,89 / 7,33 / 10,72 | 1,0 → 1,0 | 0 (0,00 %) | 0 | 0,70 % | 37 / 80 |
+
+**Veredicto: la puerta cumple en las dos direcciones y en las tres repeticiones.** La cola se mantiene en 1,0 segmento pendiente de principio a fin, la unión no pierde ninguna palabra y la demora fin→salida baja a 1,8–2,4 s de mediana. Las condiciones del equipo fueron las mismas que en la corrida anterior —Tailscale activo y RustDesk sin transmitir—, con una CPU de fondo de 2,6 % de media y 7,1 % de máxima.
+
+**Límites de este resultado.** La voz acelerada existe como voz clonada en el almacén del equipo, no como capacidad del producto: queda por decidir cómo se ofrece. Devolver el ritmo normal al audio exige una herramienta de estiramiento temporal, porque en la Web Audio API la reproducción de muestras a otra velocidad cambia el tono; la preservación del tono solo existe en elementos de audio y video, no en la reproducción de memorias PCM. El estirado con `atempo` de ffmpeg tarda 106 ms y restituye la duración exacta —45,49 s frente a 45,52 s— sin alterar el contenido, así que la exportación no tiene ese problema.
+
 ## Condiciones para aprobar este diseño
 
 El diseño debe concretar las decisiones anteriores, los contratos entre componentes, la asignación de modo a cada segmento y los escenarios de aceptación, con evidencia y restricciones conocidas. Debe resolver la distribución y el alcance de plataformas de manera coherente con el objetivo general del proyecto. Hasta entonces no constituye una especificación de implementación completa.
