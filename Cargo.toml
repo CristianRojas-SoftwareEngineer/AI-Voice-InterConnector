@@ -68,7 +68,9 @@ anyhow = "1.0"
 native-stt = ["avi-stt/native-stt", "avi-daemon/native-stt", "avi-shared/native-ort"]
 native-translation = ["avi-translation/native-translation", "avi-daemon/native-translation"]
 native-denoise = ["dep:denoise", "avi-daemon/native-denoise"]
-full = ["native-stt", "native-translation", "native-denoise"]
+# Incrusta la interfaz gráfica compilada con `cargo xtask ui` dentro del binario.
+app = ["avi-daemon/app"]
+full = ["native-stt", "native-translation", "native-denoise", "app"]
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"

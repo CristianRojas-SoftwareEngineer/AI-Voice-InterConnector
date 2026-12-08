@@ -101,6 +101,8 @@ const REPO_ENTRIES: &[&str] = &[
     "coverage.json",
     "coverage.xml",
     "Cargo.lock.cachekey",
+    "web/dist",
+    "web/node_modules",
 ];
 
 /// Antigüedad a partir de la cual un `.pdb` de `deps/` cuenta como obsoleto

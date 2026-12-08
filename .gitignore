@@ -32,3 +32,10 @@ engine-bundle/
 testResults.xml
 # Planes, bitácoras y artefactos locales de trabajo; no se versionan.
 .work/
+
+# Proyecto de la interfaz gráfica: dependencias instaladas, salida compilada
+# (la incrusta `rust-embed` en el binario) y artefactos de prueba.
+web/node_modules/
+web/dist/
+web/test-results/
+web/playwright-report/

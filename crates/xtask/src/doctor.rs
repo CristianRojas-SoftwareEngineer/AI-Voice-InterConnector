@@ -1121,6 +1121,7 @@ mod tests {
     fn fixture_pins() -> Pins {
         Pins {
             rustup: "1.29.3".to_string(),
+            node: "24.19.0".to_string(),
             ci_tool_sha256: std::collections::BTreeMap::new(),
             bats_commit: "c".repeat(40),
             gh_keyring_fingerprint: "D".repeat(40),

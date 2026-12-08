@@ -104,10 +104,11 @@ pub(crate) fn run(check: bool, sync: bool, root: Option<&Path>) -> Result<()> {
     Ok(())
 }
 
-/// Las once claves con su valor, en el orden del manifiesto.
-fn all_pins(pins: &Pins) -> [(&'static str, &String); 11] {
+/// Las doce claves con su valor, en el orden del manifiesto.
+fn all_pins(pins: &Pins) -> [(&'static str, &String); 12] {
     [
         ("rustup", &pins.rustup),
+        ("node", &pins.node),
         ("rust", &pins.rust),
         ("ort", &pins.ort),
         ("sccache", &pins.sccache),
@@ -276,6 +277,17 @@ fn ci_tool_urls(pins: &Pins) -> Vec<String> {
         urls.push(format!(
             "https://static.rust-lang.org/rustup/archive/{}/{triple}/{file}",
             pins.rustup
+        ));
+    }
+    for asset in [
+        "win-x64.zip",
+        "linux-x64.tar.xz",
+        "linux-arm64.tar.xz",
+        "darwin-arm64.tar.gz",
+    ] {
+        urls.push(format!(
+            "https://nodejs.org/dist/v{0}/node-v{0}-{asset}",
+            pins.node
         ));
     }
     urls
@@ -500,6 +512,7 @@ mod tests {
     fn fixture_pins_without_ci_hashes() -> Pins {
         Pins {
             rustup: "1.29.3".to_string(),
+            node: "24.19.0".to_string(),
             ci_tool_sha256: std::collections::BTreeMap::new(),
             bats_commit: "c".repeat(40),
             gh_keyring_fingerprint: "D".repeat(40),
@@ -798,7 +811,7 @@ mod tests {
                 "qwen_tts_engine": "1.0.0", "qwen_tts_engine_sha256": engine_fixture_hashes(), "qwen_tts_engine_source_sha256": engine_fixture_source_hash(),
                 "ninja": "1.13.2", "bats": "1.14.0", "pwsh": "7.6.6", "pester": "5.8.0",
                 "nextest": "0.9.148", "llvm_cov": "0.9.2", "windows_image": "2026.10.1",
-                "rustup": "1.29.3", "ci_tool_sha256": fixture_pins().ci_tool_sha256,
+                "rustup": "1.29.3", "node": "24.19.0", "ci_tool_sha256": fixture_pins().ci_tool_sha256,
                 "bats_commit": "c".repeat(40), "gh_keyring_fingerprint": "D".repeat(40),
             }))
             .unwrap(),
@@ -822,7 +835,7 @@ mod tests {
                 "qwen_tts_engine": "1.0.0", "qwen_tts_engine_sha256": engine_fixture_hashes(), "qwen_tts_engine_source_sha256": engine_fixture_source_hash(),
                 "ninja": "1.13.2", "bats": "1.14.0", "pwsh": "7.6.6", "pester": "5.8.0",
                 "nextest": "0.9.148", "llvm_cov": "0.9.2", "windows_image": "2026.10.1",
-                "rustup": "1.29.3", "ci_tool_sha256": fixture_pins().ci_tool_sha256,
+                "rustup": "1.29.3", "node": "24.19.0", "ci_tool_sha256": fixture_pins().ci_tool_sha256,
                 "bats_commit": "c".repeat(40), "gh_keyring_fingerprint": "D".repeat(40),
             }))
             .unwrap(),
@@ -849,11 +862,11 @@ mod tests {
     }
 
     /// El conjunto de URL que la puerta exige es exactamente el que derivan las
-    /// versiones fijadas: once descargas, cada una con su hash.
+    /// versiones fijadas: quince descargas, cada una con su hash.
     #[test]
     fn ci_tool_urls_are_derived_from_the_versions() {
         let urls = ci_tool_urls(&fixture_pins());
-        assert_eq!(urls.len(), 11);
+        assert_eq!(urls.len(), 15);
         assert!(urls.contains(
             &"https://github.com/ninja-build/ninja/releases/download/v1.13.2/ninja-win.zip"
                 .to_string()

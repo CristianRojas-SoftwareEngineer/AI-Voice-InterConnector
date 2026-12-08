@@ -21,6 +21,8 @@ use tokio::net::TcpListener;
 use tokio::sync::Mutex;
 
 mod app;
+#[cfg(feature = "app")]
+mod assets;
 #[cfg(feature = "native-denoise")]
 mod denoise_adapter;
 #[cfg(feature = "native-stt")]

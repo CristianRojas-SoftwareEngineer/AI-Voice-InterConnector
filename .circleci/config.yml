@@ -109,6 +109,14 @@ parameters:
       (test-bootstrap-windows y build-windows-x64). Fija el
       compilador MSVC y su redist, del que salen las DLL de VC++ del paquete;
       subirla es un cambio deliberado de este pin.
+  node_pin:
+    type: string
+    default: "24.19.0"
+    description: >
+      Versión de Node que compila la interfaz gráfica. Los jobs de compilación
+      descargan el archivo de la plataforma desde nodejs.org, verifican su
+      SHA-256 contra packaging/pins.json y lo ponen en PATH antes de
+      `cargo xtask package`. Espeja `node` de packaging/pins.json.
 
 # Cachés compartidas por los jobs Rust (restore/save nativos, idénticos en bash
 # y PowerShell). Ninguna clave depende del código fuente del workspace: editar

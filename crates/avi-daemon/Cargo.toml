@@ -36,6 +36,9 @@ denoise = { path = "../denoise", optional = true }
 base64 = "0.22"
 chrono = "0.4"
 futures-util = { version = "0.3", features = ["sink"] }
+# Incrusta los recursos de la interfaz gráfica compilada; `debug-embed` los
+# incrusta también en compilaciones de depuración en vez de leerlos del disco.
+rust-embed = { version = "8.14", optional = true, features = ["debug-embed"] }
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
@@ -49,6 +52,8 @@ native-translation = ["avi-translation/native-translation"]
 # crate `denoise` y expone la puerta de concurrencia para clonado, `dub` y
 # `transcribe`.
 native-denoise = ["denoise"]
+# Incrusta la interfaz gráfica compilada en `web/dist/` y sirve sus rutas bajo `/app`.
+app = ["dep:rust-embed"]
 
 [dev-dependencies]
 # Solo para el harness de tests dorados: permite ejercitar el Router de Axum

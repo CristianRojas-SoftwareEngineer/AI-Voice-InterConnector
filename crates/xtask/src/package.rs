@@ -1741,6 +1741,7 @@ pub fn run(
     let section = sections.get(triple).ok_or_else(|| {
         anyhow::anyhow!("el manifiesto de bundle no tiene sección para el target {triple}")
     })?;
+    super::ui::run(false)?;
     build_binary(&root, &cargo_args)?;
     let sources = locate_sources(&root)?;
     smoke_binary(&sources.binary, &version)?;

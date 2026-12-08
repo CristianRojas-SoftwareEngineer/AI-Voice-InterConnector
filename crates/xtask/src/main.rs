@@ -31,6 +31,7 @@ mod package;
 mod pins;
 mod publish;
 mod test_registry;
+mod ui;
 
 const GITHUB_REPO: &str = "CristianRojas-SoftwareEngineer/AI-Voice-InterConnector";
 const CASK_NAME: &str = "ai-voice-interconnector";
@@ -549,6 +550,12 @@ enum Commands {
     },
     /// Ejecuta la puerta de pruebas con recursos del release (ONNX Runtime y FFmpeg fijados, modelos aprovisionados) sin cortar versión
     ResourceGate,
+    /// Compila la interfaz gráfica con la versión de Node fijada, o ejecuta sus pruebas
+    Ui {
+        /// Ejecuta las pruebas de la interfaz en lugar de compilarla
+        #[arg(long)]
+        test: bool,
+    },
 }
 
 fn main() -> Result<()> {
@@ -661,8 +668,11 @@ fn main() -> Result<()> {
         } => run_release_assets(check.as_deref(), dir.as_deref(), version.trim())?,
         Commands::ResourceGate => {
             pins::ensure_nextest()?;
+            // La suite con `full` incrusta la interfaz y falla si `web/dist` no existe.
+            ui::run(false)?;
             gates::check_resource_tests_gate()?
         }
+        Commands::Ui { test } => ui::run(test)?,
     }
     Ok(())
 }

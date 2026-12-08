@@ -71,6 +71,10 @@ pub struct Pins {
     /// Versión de `rustup` cuyo `rustup-init` descargan los jobs que instalan la
     /// toolchain, en lugar del instalador flotante, que siempre sirve la última.
     pub rustup: String,
+    /// Versión de Node que compila la interfaz gráfica. `cargo xtask ui` exige
+    /// que la versión mayor del `node` del `PATH` coincida con esta, y la CI
+    /// instala la misma versión verificada por SHA-256.
+    pub node: String,
     /// SHA-256 de cada herramienta que la CI descarga, indexado por la URL exacta
     /// de descarga: es el único nombre que identifica el asset sin ambigüedad
     /// (`ninja-win.zip` y `rustup-init` no llevan versión en el nombre). El

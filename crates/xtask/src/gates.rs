@@ -23,6 +23,7 @@ use crate::{diff_licenses_doc, doctor, package, render_licenses_regions, LICENSE
 /// publicado. La primera es la más barata y la que más sentido tiene antes de
 /// etiquetar: un origen retirado se descubre aquí y no en la CI del tag.
 pub(crate) fn run_gate_set() -> Result<()> {
+    crate::ui::run(false)?;
     check_download_sources_gate()?;
     check_licenses_gate()?;
     check_code_quality_gate()?;
@@ -87,6 +88,7 @@ pub(crate) fn clippy_args(full: bool) -> Vec<&'static str> {
 /// features y con `--features full`, con la salida heredada para que el diff o
 /// los avisos queden visibles.
 pub(crate) fn check_code_quality_gate() -> Result<()> {
+    crate::ui::run(true)?;
     let fmt_status = std::process::Command::new("cargo")
         .args(["fmt", "--all", "--check"])
         .status()?;

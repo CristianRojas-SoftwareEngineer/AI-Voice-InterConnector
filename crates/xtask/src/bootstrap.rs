@@ -242,6 +242,9 @@ const SETUP_POLL_INTERVAL: std::time::Duration = std::time::Duration::from_secs(
 /// incluye todo el workspace; sin `--package`, Cargo intentaría reenlazar
 /// `xtask.exe` mientras está en uso. En Windows eso falla con «Acceso denegado».
 fn run_setup_with_watchdog(root: &std::path::Path) -> Result<()> {
+    // La interfaz se compila antes que el binario para que el árbol quede listo
+    // para una compilación con `full`, que incrusta `web/dist` y falla si falta.
+    super::ui::run(false)?;
     let build = std::process::Command::new("cargo")
         .args([
             "build",

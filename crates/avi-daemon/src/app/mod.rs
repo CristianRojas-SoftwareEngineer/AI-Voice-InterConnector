@@ -84,11 +84,16 @@ pub fn graphic_router(state: Arc<DaemonState>) -> Router {
             state.clone(),
             require_graphic_auth,
         ));
-    Router::new()
+    let router = Router::new()
         .nest("/app/api", api)
         .merge(session_channel::router())
-        .merge(video_channel::router())
-        .with_state(state)
+        .merge(video_channel::router());
+    // Los recursos incrustados solo existen cuando el feature `app` compila la
+    // interfaz; sin él, `/app/` no se monta y el resto de la superficie gráfica
+    // sigue disponible para los WebSocket y la API.
+    #[cfg(feature = "app")]
+    let router = router.merge(crate::assets::router());
+    router.with_state(state)
 }
 
 /// Camino sin ruta bajo `/app/api`: existe para que la autorización también lo

@@ -30,6 +30,7 @@
   "llvm_cov": "0.9.2",
   "windows_image": "2026.10.1",
   "rustup": "1.29.3",
+  "node": "24.19.0",
   "ci_tool_sha256": {
     "https://github.com/mozilla/sccache/releases/download/v0.8.2/sccache-v0.8.2-x86_64-unknown-linux-musl.tar.gz": "ecda4ddc89a49f1ec6f35bdce5ecbf6f205b399a680d11119d4ce9f6d962104e",
     "https://github.com/mozilla/sccache/releases/download/v0.8.2/sccache-v0.8.2-aarch64-unknown-linux-musl.tar.gz": "d4b6c04edf7ed687a50be0d3d899dca01bc3037dcf99f16bc46a7b9a76f78db9",
@@ -41,7 +42,11 @@
     "https://static.rust-lang.org/rustup/archive/1.29.3/x86_64-unknown-linux-gnu/rustup-init": "b1c8cb14e30889e7e2999e6b69e62d9e9b9ffc0f4df8180564d306d9680e6c55",
     "https://static.rust-lang.org/rustup/archive/1.29.3/aarch64-unknown-linux-gnu/rustup-init": "9f608c142e0e38a78957d0661ba1dfaf0b6fb37184cfaa4b9a0aa57af6184282",
     "https://static.rust-lang.org/rustup/archive/1.29.3/aarch64-apple-darwin/rustup-init": "63752a1919a3a4793173ec70f8f212621a7ce38ba6a246095984482f4de20f9f",
-    "https://static.rust-lang.org/rustup/archive/1.29.3/x86_64-pc-windows-msvc/rustup-init.exe": "38027d51d69a5d05493627a0634dbea52d6cd793c8f072d2373d3f4163eec7db"
+    "https://static.rust-lang.org/rustup/archive/1.29.3/x86_64-pc-windows-msvc/rustup-init.exe": "38027d51d69a5d05493627a0634dbea52d6cd793c8f072d2373d3f4163eec7db",
+    "https://nodejs.org/dist/v24.19.0/node-v24.19.0-win-x64.zip": "57f71ab3652e797d84acddc79c81cc9ff1c6ddb2a1974cdb83f00fee9bff4c73",
+    "https://nodejs.org/dist/v24.19.0/node-v24.19.0-linux-x64.tar.xz": "14b342e71204f811bde6153be8e04b62aef63c236fef92b55f9c83154b409647",
+    "https://nodejs.org/dist/v24.19.0/node-v24.19.0-linux-arm64.tar.xz": "01443c1e1a29e531ccad5a46fefa6df490d2189c49f7955904aecdbb0fe86fdc",
+    "https://nodejs.org/dist/v24.19.0/node-v24.19.0-darwin-arm64.tar.gz": "8294b7aa9b03997481c06babf1e8b270c859358f27da57a11509afe537ac381d"
   },
   "bats_commit": "eb7f42f8d608ac693d7a4b67474f6714ea68cfc5",
   "gh_keyring_fingerprint": "7F38BBB59D064DBCB3D84D725612B36462313325"
