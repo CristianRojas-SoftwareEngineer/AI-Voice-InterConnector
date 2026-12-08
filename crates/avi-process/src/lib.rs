@@ -41,6 +41,7 @@ pub use deferred::{schedule_removal, schedule_removal_with};
 pub use avi_shared::{OwnerState, OwnerToken};
 
 pub mod loopback;
+pub mod open_url;
 pub mod registry;
 pub mod restricted_spawn;
 pub mod scratch;

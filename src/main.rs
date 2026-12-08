@@ -1008,6 +1008,8 @@ impl Routing {
 
 #[derive(Subcommand)]
 enum Commands {
+    /// Abre la interfaz gráfica en el navegador, arrancando el daemon si hace falta
+    App,
     /// Muestra la versión del programa
     Version,
     /// Enumera dispositivos de salida de audio y muestra la entrada y la salida predeterminadas
@@ -1605,6 +1607,7 @@ async fn run_main() {
     };
 
     let result = match cli.command {
+        Some(Commands::App) => handle_app(json_mode, usage_lock.take()).await,
         Some(Commands::Version) => ok(handle_version(json_mode)),
         Some(Commands::Devices) => ok(handle_devices(json_mode)),
         Some(Commands::Translate {
@@ -1774,6 +1777,7 @@ fn stdout_write_failed(err: &std::io::Error) -> ! {
 /// ellas: reescribe la caché que leen el daemon y los comandos de uso.
 fn takes_usage_lock(command: &Option<Commands>) -> bool {
     match command {
+        Some(Commands::App) => true,
         Some(Commands::Translate { .. } | Commands::Voice { .. } | Commands::Speech { .. }) => true,
         Some(Commands::Setup { force_update, .. }) => !force_update,
         Some(Commands::Daemon { action }) => matches!(
@@ -4940,102 +4944,15 @@ async fn handle_daemon(
             max_retries,
             warm_voice,
         } => {
-            avi_shared::diag_trace::mark("start.enter");
-            VoiceName::parse(&warm_voice).map_err(invalid_name_cli_error)?;
-            require_model_provisioned()?;
-            avi_shared::diag_trace::mark("start.model_provisioned");
-            // Revalidación con reclamo matar-y-rearrancar: la vida del
-            // residual se comprueba por PID vivo más probe, no por probe solo ni
-            // pidfile solo. En servicio → `already_running`; degradado → la parada
-            // unificada lo reclama y se rearranca con salida 0 y payload `started`.
-            let data_dir = effective_data_dir()?;
-            let client_addr = lifecycle::daemon_stop::resolve_client_addr(&data_dir);
-            let responds = lifecycle::daemon_stop::probe(&client_addr).await;
-            avi_shared::diag_trace::mark("start.health_probe_done");
-            avi_shared::diag_trace::mark("start.observe_begin");
-            // El estado se observa antes de declarar el recorrido: la parada solo
-            // cuenta en la numeración si el daemon estaba degradado.
-            let state = lifecycle::daemon_stop::observe(&data_dir, &ProductProcesses, responds);
-            let header = format!("Daemon · {client_addr}");
-            let header_pairs = [
-                ("addr", text_value(client_addr.as_str())),
-                ("warm_voice", text_value(warm_voice.as_str())),
-                ("auto_restart", ContextValue::Bool(auto_restart)),
-            ];
-            if let lifecycle::daemon_stop::DaemonState::Running { pid } = state {
-                // Un daemon ya en marcha no tiene recorrido: cabecera y cierre.
-                avi_term::line::context_with(&header, &header_pairs);
-                avi_term::line::ok(&format!("El daemon ya estaba en marcha · pid {pid}"));
-                if json_mode {
-                    emit_raw_json(
-                        json!({ "status": "already_running", "daemon": "running", "pid": pid }),
-                    );
-                }
-                return Ok(Outcome::Done);
+            let launch = start_or_reuse_daemon(auto_restart, max_retries, &warm_voice).await?;
+            if json_mode {
+                emit_raw_json(json!({
+                    "status": launch.status,
+                    "daemon": "running",
+                    "pid": launch.pid,
+                }));
             }
-            let degradation = match state {
-                lifecycle::daemon_stop::DaemonState::Degraded(degradation) => Some(degradation),
-                _ => None,
-            };
-            let start_phase =
-                phase_spec("start", "Arranque", vec![&stage::STARTING, &stage::WARMING]);
-            avi_term::report::declare(Pipeline::new(if degradation.is_some() {
-                vec![
-                    phase_spec("stop", "Parada", vec![&stage::STOPPING]),
-                    start_phase,
-                ]
-            } else {
-                vec![start_phase]
-            }));
-            avi_term::line::context_with(&header, &header_pairs);
-            let progress = PhaseProgress::new();
-            if let Some(degradation) = degradation {
-                progress.phase(&stage::STOPPING);
-                let outcome = lifecycle::daemon_stop::stop_announcing(
-                    &data_dir,
-                    &lifecycle::daemon_stop::default_addr(),
-                    &ProductProcesses,
-                    &|| progress.phase(&stage::DRAINING),
-                )
-                .await;
-                if let Err(failure) = lifecycle::daemon_stop::require_stopped(&outcome) {
-                    progress.fail();
-                    return Err(lifecycle_error_to_cli(failure.into()));
-                }
-                // La etapa se cierra antes del aviso para que este salga debajo
-                // de su línea `✓` y no encima.
-                progress.end_stage();
-                avi_term::line::warn(format!(
-                    "Quedaban restos del daemon ({}); se retiran y se arranca de nuevo.",
-                    degradation.describe()
-                ));
-            }
-            avi_shared::diag_trace::mark("start.observe_done");
-            let launched = launch_daemon(
-                auto_restart,
-                max_retries,
-                &warm_voice,
-                DAEMON_READY_DEADLINE,
-                Some(&progress),
-            )
-            .await;
-            match launched {
-                Ok((pid, warm)) => {
-                    let (action, extras) =
-                        daemon_launch_closing("Daemon listo", "Daemon en marcha", pid, &warm);
-                    progress.finish(&action, &extras);
-                    if json_mode {
-                        emit_raw_json(
-                            json!({ "status": "started", "daemon": "running", "pid": pid }),
-                        );
-                    }
-                    Ok(Outcome::Done)
-                }
-                Err(e) => {
-                    progress.fail();
-                    Err(e)
-                }
-            }
+            Ok(Outcome::Done)
         }
         DaemonCommands::Stop => {
             // Parada unificada con deadline global: el veredicto lo da el motor
@@ -5236,6 +5153,173 @@ async fn handle_daemon(
             Ok(Outcome::Done)
         }
     }
+}
+
+/// Desenlace de arrancar o reutilizar el daemon. Es lo que `daemon start`
+/// necesita para su envelope y lo que `app` necesita además para componer la
+/// dirección de la interfaz.
+struct DaemonLaunch {
+    /// Estado del arranque, con los valores que declara `daemon start`.
+    status: &'static str,
+    pid: u32,
+    /// Dirección en la que el daemon ya responde (`127.0.0.1:<puerto>`). Solo la
+    /// lee `app`, que compone con ella la URL de la interfaz; sin esa feature
+    /// ningún comando la necesita.
+    #[cfg_attr(not(feature = "app"), allow(dead_code))]
+    addr: String,
+}
+
+/// Arranca o reutiliza el daemon con la secuencia de `daemon start`: cabecera,
+/// fases y cierre por stderr, y la revalidación con reclamo matar-y-rearrancar.
+/// No emite envelope: cada comando emite el suyo a partir del desenlace, de modo
+/// que `daemon start` y `app` comparten el arranque sin compartir payload.
+async fn start_or_reuse_daemon(
+    auto_restart: bool,
+    max_retries: u32,
+    warm_voice: &str,
+) -> Result<DaemonLaunch, CliError> {
+    avi_shared::diag_trace::mark("start.enter");
+    VoiceName::parse(warm_voice).map_err(invalid_name_cli_error)?;
+    require_model_provisioned()?;
+    avi_shared::diag_trace::mark("start.model_provisioned");
+    // Revalidación con reclamo matar-y-rearrancar: la vida del
+    // residual se comprueba por PID vivo más probe, no por probe solo ni
+    // pidfile solo. En servicio → `already_running`; degradado → la parada
+    // unificada lo reclama y se rearranca con salida 0.
+    let data_dir = effective_data_dir()?;
+    let client_addr = lifecycle::daemon_stop::resolve_client_addr(&data_dir);
+    let responds = lifecycle::daemon_stop::probe(&client_addr).await;
+    avi_shared::diag_trace::mark("start.health_probe_done");
+    avi_shared::diag_trace::mark("start.observe_begin");
+    // El estado se observa antes de declarar el recorrido: la parada solo
+    // cuenta en la numeración si el daemon estaba degradado.
+    let state = lifecycle::daemon_stop::observe(&data_dir, &ProductProcesses, responds);
+    let header = format!("Daemon · {client_addr}");
+    let header_pairs = [
+        ("addr", text_value(client_addr.as_str())),
+        ("warm_voice", text_value(warm_voice)),
+        ("auto_restart", ContextValue::Bool(auto_restart)),
+    ];
+    if let lifecycle::daemon_stop::DaemonState::Running { pid } = state {
+        // Un daemon ya en marcha no tiene recorrido: cabecera y cierre.
+        avi_term::line::context_with(&header, &header_pairs);
+        avi_term::line::ok(&format!("El daemon ya estaba en marcha · pid {pid}"));
+        return Ok(DaemonLaunch {
+            status: "already_running",
+            pid,
+            addr: client_addr,
+        });
+    }
+    let degradation = match state {
+        lifecycle::daemon_stop::DaemonState::Degraded(degradation) => Some(degradation),
+        _ => None,
+    };
+    let start_phase = phase_spec("start", "Arranque", vec![&stage::STARTING, &stage::WARMING]);
+    avi_term::report::declare(Pipeline::new(if degradation.is_some() {
+        vec![
+            phase_spec("stop", "Parada", vec![&stage::STOPPING]),
+            start_phase,
+        ]
+    } else {
+        vec![start_phase]
+    }));
+    avi_term::line::context_with(&header, &header_pairs);
+    let progress = PhaseProgress::new();
+    if let Some(degradation) = degradation {
+        progress.phase(&stage::STOPPING);
+        let outcome = lifecycle::daemon_stop::stop_announcing(
+            &data_dir,
+            &lifecycle::daemon_stop::default_addr(),
+            &ProductProcesses,
+            &|| progress.phase(&stage::DRAINING),
+        )
+        .await;
+        if let Err(failure) = lifecycle::daemon_stop::require_stopped(&outcome) {
+            progress.fail();
+            return Err(lifecycle_error_to_cli(failure.into()));
+        }
+        // La etapa se cierra antes del aviso para que este salga debajo
+        // de su línea `✓` y no encima.
+        progress.end_stage();
+        avi_term::line::warn(format!(
+            "Quedaban restos del daemon ({}); se retiran y se arranca de nuevo.",
+            degradation.describe()
+        ));
+    }
+    avi_shared::diag_trace::mark("start.observe_done");
+    let launched = launch_daemon(
+        auto_restart,
+        max_retries,
+        warm_voice,
+        DAEMON_READY_DEADLINE,
+        Some(&progress),
+    )
+    .await;
+    match launched {
+        Ok((pid, warm)) => {
+            let (action, extras) =
+                daemon_launch_closing("Daemon listo", "Daemon en marcha", pid, &warm);
+            progress.finish(&action, &extras);
+            // La dirección se vuelve a resolver: el daemon recién lanzado escribió
+            // su pidfile con el puerto real que enlazó, que con `AVI_DAEMON_PORT=0`
+            // no es el de la sonda previa.
+            Ok(DaemonLaunch {
+                status: "started",
+                pid,
+                addr: lifecycle::daemon_stop::resolve_client_addr(&data_dir),
+            })
+        }
+        Err(e) => {
+            progress.fail();
+            Err(e)
+        }
+    }
+}
+
+/// Abre la interfaz gráfica en el navegador predeterminado: arranca el daemon o
+/// reutiliza el que ya responde y muestra la pantalla que este sirve. El candado
+/// de ciclo de vida se conserva durante toda la invocación, porque el daemon es
+/// la parte de la interfaz que vive fuera del proceso.
+#[cfg(feature = "app")]
+async fn handle_app(
+    json_mode: bool,
+    usage_lock: Option<lifecycle::lock::LifecycleLock>,
+) -> Result<Outcome, CliError> {
+    let _usage_lock = usage_lock;
+    let launch = start_or_reuse_daemon(false, 3, "default").await?;
+    let url = format!("http://{}/app/", launch.addr);
+    avi_process::open_url::open_url(&url).map_err(|e| {
+        CliError::new(
+            ExitCode::Error,
+            "browser_unavailable",
+            format!("No se pudo abrir el navegador en {url}"),
+        )
+        .with_detail(e.to_string())
+    })?;
+    if json_mode {
+        emit_raw_json(json!({
+            "status": "opened",
+            "url": url,
+            "daemon": launch.status,
+            "pid": launch.pid,
+        }));
+    }
+    Ok(Outcome::Done)
+}
+
+/// `app` en una compilación sin la feature homónima: el comando sigue en el
+/// vocabulario, pero el binario no lleva la interfaz incrustada, así que falla
+/// indicando que hace falta una compilación que la incluya.
+#[cfg(not(feature = "app"))]
+async fn handle_app(
+    _json_mode: bool,
+    _usage_lock: Option<lifecycle::lock::LifecycleLock>,
+) -> Result<Outcome, CliError> {
+    Err(CliError::new(
+        ExitCode::Error,
+        "app_unsupported",
+        "Esta compilación no incluye la interfaz gráfica.",
+    ))
 }
 
 // ─── Setup / Cleanup / Doctor ────────────────────────────────────────

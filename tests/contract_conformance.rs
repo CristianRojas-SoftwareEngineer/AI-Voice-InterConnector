@@ -34,7 +34,8 @@ const CONTRACT_DOC: &str = "docs/CLI/CONTRACT.md";
 /// Vocabulario cerrado de `status` por comando, derivado del código que lo emite, con
 /// la fuente de la que se copió. Los simulacros se leen como planes (`planned`),
 /// la parada toma el veredicto del motor y `say`/`dub` solo emiten su desenlace.
-const STATUS_BY_COMMAND: [(&str, &[&str], &str); 19] = [
+const STATUS_BY_COMMAND: [(&str, &[&str], &str); 20] = [
+    ("app", &["opened"], "src/main.rs"),
     (
         "setup",
         &["completed", "already_provisioned", "cancelled"],
@@ -425,7 +426,11 @@ const USAGE_DOC: &str = "USAGE.md";
 
 /// Variables `AVI_*` que el código lee o escribe sin que el usuario deba
 /// ajustarlas, con el motivo de que no lleguen a la guía.
-const INTERNAL_ENV_VARS: [(&str, &str); 11] = [
+const INTERNAL_ENV_VARS: [(&str, &str); 12] = [
+    (
+        "AVI_BROWSER_COMMAND",
+        "abridor de URL que sustituyen las pruebas del comando `app`",
+    ),
     (
         "AVI_DIAG_TRACE_FILE",
         "traza de diagnóstico que activan las pruebas",

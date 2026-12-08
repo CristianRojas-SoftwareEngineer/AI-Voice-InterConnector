@@ -10219,6 +10219,7 @@ fn run_text_env(args: &[&str], envs: &[(&str, &str)]) -> (i32, String, String) {
 fn help_output_is_spanish_for_every_command() {
     let nodes: Vec<Vec<&str>> = vec![
         vec![],
+        vec!["app"],
         vec!["version"],
         vec!["devices"],
         vec!["translate"],
@@ -13515,4 +13516,173 @@ mod parity {
         assert!(recorded_stages(&envelope).is_empty(), "{envelope}");
         assert_stage_parity(&stderr, &envelope);
     }
+}
+
+// ─── `app`: apertura de la interfaz gráfica ───────────────────────────
+//
+// `app` arranca el daemon o reutiliza el que ya responde y abre la interfaz en
+// el navegador predeterminado. El arranque real exige los modelos
+// provisionados, así que los tres casos que lo ejercitan son de la clase de
+// recursos (`#[ignore]`) como el resto del arranque del daemon; el abridor del
+// sistema lo sustituye `AVI_BROWSER_COMMAND`, que recibe la URL como único
+// argumento.
+
+/// Abridor de URL falso de las pruebas de `app`: registra en un archivo del
+/// sandbox la URL que recibe, de modo que la prueba compruebe qué dirección se
+/// abrió de verdad.
+#[cfg(feature = "app")]
+struct BrowserLauncher {
+    program: PathBuf,
+    url_log: PathBuf,
+}
+
+/// Crea el abridor falso de `tag` en el sandbox de `inst`.
+#[cfg(feature = "app")]
+fn write_browser_launcher(inst: &IsolatedInstance, tag: &str) -> BrowserLauncher {
+    let url_log = inst.dir.join(format!("{tag}_url.txt"));
+    #[cfg(windows)]
+    let (program, script) = (
+        inst.dir.join(format!("{tag}_abridor.cmd")),
+        format!("@echo off\r\necho %1 > \"{}\"\r\n", url_log.display()),
+    );
+    #[cfg(unix)]
+    let (program, script) = (
+        inst.dir.join(format!("{tag}_abridor.sh")),
+        format!(
+            "#!/bin/sh\nprintf '%s' \"$1\" > \"{}\"\n",
+            url_log.display()
+        ),
+    );
+    std::fs::write(&program, script).expect("el abridor de prueba se escribe");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755))
+            .expect("el abridor de prueba queda ejecutable");
+    }
+    BrowserLauncher { program, url_log }
+}
+
+/// Con el daemon detenido, `app` lo arranca, abre la interfaz en la dirección
+/// real que enlazó y la anuncia: el envelope sale con `daemon: "started"` y con
+/// la URL que recibió el abridor.
+#[cfg(feature = "app")]
+#[test]
+#[ignore = "requiere los modelos provisionados para arrancar el daemon"]
+fn app_starts_daemon_and_opens_the_browser() {
+    hit_start_heavy("app_starts_daemon_and_opens_the_browser");
+    let inst = IsolatedInstance::new("app_start");
+    let launcher = write_browser_launcher(&inst, "app_start");
+    let program = launcher.program.to_string_lossy().into_owned();
+    let mut envs = inst.args();
+    envs.push(("AVI_BROWSER_COMMAND", program.as_str()));
+    let (code, actual) = run_json_env(&["--json", "app"], &envs);
+    assert_eq!(
+        code, 0,
+        "app debe salir 0 tras arrancar el daemon: {actual}"
+    );
+    let addr = inst
+        .published_addr()
+        .expect("el daemon arrancado publica su dirección");
+    let url = format!("http://{addr}/app/");
+    assert_eq!(actual["status"], Value::String("opened".to_string()));
+    assert_eq!(actual["daemon"], Value::String("started".to_string()));
+    assert_eq!(actual["url"], Value::String(url.clone()));
+    assert_eq!(
+        actual["pid"].as_u64(),
+        inst.read_daemon_pid().map(u64::from),
+        "el pid del envelope es el del daemon que quedó en marcha"
+    );
+    let logged = std::fs::read_to_string(&launcher.url_log)
+        .expect("el abridor de prueba registra la URL que recibe");
+    assert!(
+        logged.contains(&url),
+        "el abridor recibió {logged:?} en vez de {url}"
+    );
+    stop_instance(&inst, "app_starts_daemon_and_opens_the_browser");
+    hit_end("app_starts_daemon_and_opens_the_browser");
+}
+
+/// Con el daemon ya en marcha, `app` lo reutiliza: el envelope sale con
+/// `daemon: "already_running"`, el `pid` no cambia y no se arranca otro.
+#[cfg(feature = "app")]
+#[test]
+#[ignore = "requiere los modelos provisionados para arrancar el daemon"]
+fn app_reuses_a_running_daemon() {
+    hit_start_heavy("app_reuses_a_running_daemon");
+    let inst = IsolatedInstance::new("app_reuse");
+    start_instance_running_only(&inst, &[]);
+    let running = inst.read_daemon_pid().expect("el daemon en marcha");
+    let launcher = write_browser_launcher(&inst, "app_reuse");
+    let program = launcher.program.to_string_lossy().into_owned();
+    let mut envs = inst.args();
+    envs.push(("AVI_BROWSER_COMMAND", program.as_str()));
+    let (code, actual) = run_json_env(&["--json", "app"], &envs);
+    assert_eq!(code, 0, "app debe salir 0 reutilizando el daemon: {actual}");
+    assert_eq!(actual["status"], Value::String("opened".to_string()));
+    assert_eq!(
+        actual["daemon"],
+        Value::String("already_running".to_string())
+    );
+    assert_eq!(actual["pid"].as_u64(), Some(u64::from(running)));
+    assert_eq!(
+        inst.read_daemon_pid(),
+        Some(running),
+        "app no reinicia el daemon que ya estaba en marcha"
+    );
+    stop_instance(&inst, "app_reuses_a_running_daemon");
+    hit_end("app_reuses_a_running_daemon");
+}
+
+/// Si el navegador no se puede abrir, `app` sale con 1 y `browser_unavailable`
+/// mostrando la dirección, de modo que el usuario pueda abrirla a mano.
+#[cfg(feature = "app")]
+#[test]
+#[ignore = "requiere los modelos provisionados para arrancar el daemon"]
+fn app_failed_launcher_reports_browser_unavailable() {
+    hit_start_heavy("app_failed_launcher_reports_browser_unavailable");
+    let inst = IsolatedInstance::new("app_no_browser");
+    start_instance_running_only(&inst, &[]);
+    let addr = inst.published_addr().expect("el daemon en marcha");
+    let url = format!("http://{addr}/app/");
+    let missing = inst
+        .dir
+        .join("abridor-inexistente")
+        .to_string_lossy()
+        .into_owned();
+    let mut envs = inst.args();
+    envs.push(("AVI_BROWSER_COMMAND", missing.as_str()));
+    let (code, stdout, stderr) = run_capture(&["--json", "app"], &envs);
+    assert_eq!(
+        code, 1,
+        "un abridor que no se puede lanzar sale 1: {stderr}"
+    );
+    let envelope: Value = serde_json::from_str(stdout.trim()).expect("un único envelope");
+    assert_eq!(
+        envelope["reason"],
+        Value::String("browser_unavailable".to_string())
+    );
+    assert!(
+        stderr.contains(&url),
+        "el error debe mostrar la dirección para abrirla a mano: {stderr}"
+    );
+    stop_instance(&inst, "app_failed_launcher_reports_browser_unavailable");
+    hit_end("app_failed_launcher_reports_browser_unavailable");
+}
+
+/// `app` sin la feature homónima: el comando sigue en el vocabulario y falla con
+/// `app_unsupported`, porque esa compilación no lleva la interfaz incrustada.
+#[cfg(not(feature = "app"))]
+#[test]
+fn app_unsupported_without_the_app_feature() {
+    let (sandbox, envs) = contract_sandbox("app-unsupported");
+    let envs: Vec<(&str, &str)> = envs.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
+    let (code, stdout, stderr) = run_capture(&["--json", "app"], &envs);
+    assert_eq!(code, 1, "sin la feature `app` el comando sale 1: {stderr}");
+    let envelope: Value = serde_json::from_str(stdout.trim()).expect("un único envelope");
+    assert_eq!(
+        envelope["reason"],
+        Value::String("app_unsupported".to_string())
+    );
+    drop(sandbox);
 }

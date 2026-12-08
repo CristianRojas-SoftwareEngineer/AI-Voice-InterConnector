@@ -194,6 +194,8 @@ pub const REASON_CODES: &[(&str, ExitCode)] = &[
     ("interrupted", ExitCode::Interrupted),
     ("invalid_frame", ExitCode::Error),
     ("unsupported_version", ExitCode::Error),
+    ("browser_unavailable", ExitCode::Error),
+    ("app_unsupported", ExitCode::Error),
 ];
 
 /// Solución de cada `reason`, en el mismo orden y con el mismo conjunto que
@@ -448,6 +450,14 @@ pub const REASON_SOLUTIONS: &[(&str, Option<&str>)] = &[
         "unsupported_version",
         Some("Actualiza la interfaz y el programa a la misma versión y abre una sesión nueva."),
     ),
+    (
+        "browser_unavailable",
+        Some("Abre la dirección a mano en tu navegador o instala un navegador predeterminado."),
+    ),
+    (
+        "app_unsupported",
+        Some("Instala una compilación que incluya la interfaz gráfica."),
+    ),
 ];
 
 /// Solución de un `reason`, o `None` si no tiene una orden concreta que
@@ -572,6 +582,8 @@ mod tests {
         ("interrupted", 130),
         ("invalid_frame", 1),
         ("unsupported_version", 1),
+        ("browser_unavailable", 1),
+        ("app_unsupported", 1),
     ];
 
     #[test]
