@@ -18,22 +18,47 @@ use avi_shared::paths::{
     MODELS_XET_SUBDIR, MODEL_REVISIONS,
 };
 
+/// Magia con la que abre todo perfil de voz (`.qvoice`): los cuatro primeros
+/// bytes del archivo.
+pub const QVOICE_MAGIC: &[u8; 4] = b"QVCE";
+
+/// Versión de perfil de voz vigente: la única que carga el motor de síntesis
+/// fijado en `packaging/pins.json`. Cambia cuando el motor cambia su formato
+/// de perfil; es la declaración única y ningún otro sitio la repite.
+pub const QVOICE_VERSION: u32 = 7;
+
+/// Dice si el perfil de `path` es compatible con el motor fijado: sus ocho
+/// primeros bytes son [`QVOICE_MAGIC`] seguidos de [`QVOICE_VERSION`] en
+/// little-endian. Un archivo ausente, más corto o ilegible no lo es.
+pub fn is_supported_profile(path: &Path) -> bool {
+    use std::io::Read;
+    let mut header = [0u8; 8];
+    let Ok(mut file) = std::fs::File::open(path) else {
+        return false;
+    };
+    if file.read_exact(&mut header).is_err() {
+        return false;
+    }
+    &header[..4] == QVOICE_MAGIC && header[4..8] == QVOICE_VERSION.to_le_bytes()
+}
+
 /// Voces de fábrica: `default` es una voz clonada de fábrica (`.qvoice` con
 /// solo la huella de timbre, x-vector, que se sintetiza con el modelo Base)
 /// para garantizar una tasa de error de palabras ≤ 0.25 en texto corto. Toda
 /// voz de AVI, también esta, se identifica por su `reference.qvoice`.
 pub const FACTORY_VOICES: &[&str] = &["default"];
 
-/// Asset embebido: `.qvoice` v6 de fábrica para `default` (4112 bytes: `QVCE`,
-/// versión, `enc_dim` 1024, el x-vector de 1024 `f32` e idioma `0`, sin idioma),
-/// una voz clonada con solo la huella de timbre que se sintetiza con el modelo
-/// Base. Su x-vector es el mismo que el de la voz `default` integrada en el
-/// motor. `ensure_initialized` lo materializa si falta y lo reinstala si la
-/// `default` del almacén difiere de él. Se regenera copiando aquí el
-/// `reference.qvoice` que deja en el almacén de voces la orden
-/// `ai-voice-interconnector voice clone --no-daemon --name fabrica --denoise
-/// --speech-reference "assets/audios/Speech Sampler.wav"`; `default` no se puede
-/// clonar.
+/// Asset embebido: perfil de voz vigente de fábrica para `default` (4116
+/// bytes: [`QVOICE_MAGIC`], [`QVOICE_VERSION`], `enc_dim` 1024, el x-vector de
+/// 1024 `f32`, `lang_id` 0 —sin idioma— y la compensación de ritmo que fija el
+/// motor), una voz clonada con solo la huella de timbre que se sintetiza con
+/// el modelo Base. Su x-vector es el mismo que el de la voz `default`
+/// integrada en el motor. `ensure_initialized` lo materializa si falta y lo
+/// reinstala si la `default` del almacén difiere de él. Se regenera copiando
+/// aquí el `reference.qvoice` que deja en el almacén de voces la orden
+/// `ai-voice-interconnector voice clone --no-daemon --name fabrica
+/// --speech-reference "assets/audios/Speech Sampler.wav"`, sin limpiar el
+/// ruido de la referencia; `default` no se puede clonar.
 const FACTORY_DEFAULT_QVOICE: &[u8] = include_bytes!("../assets/default/reference.qvoice");
 
 /// Temporal hermano de `dest` con el token de este proceso en el nombre: dos
@@ -314,9 +339,20 @@ impl VoiceStore {
     }
 
     /// Asegura que el directorio base y las voces de fábrica existan (`default`,
-    /// la única, con su `.qvoice`). Idempotente: deja `default/reference.qvoice`
-    /// igual al asset embebido, así que una versión con otra voz de fábrica la
-    /// instala en el primer uso, se haya actualizado por el canal que sea.
+    /// la única, con su `.qvoice`) y que el almacén no contenga voces que el
+    /// motor fijado no pueda cargar. Idempotente en ambos pasos:
+    ///
+    /// - Deja `default/reference.qvoice` igual al asset embebido, así que una
+    ///   versión con otra voz de fábrica la instala en el primer uso, se haya
+    ///   actualizado por el canal que sea; las locuciones anteriores de la
+    ///   `default` se borran antes de publicar la nueva.
+    /// - Purga toda voz de usuario sin `reference.qvoice` o con un perfil no
+    ///   compatible ([`is_supported_profile`]), junto con sus locuciones,
+    ///   porque el motor la rechazaría al cargarla y un perfil antiguo no se
+    ///   puede convertir sin su audio original. Si purgó alguna, avisa una
+    ///   sola vez con sus nombres. La publicación de una voz nueva es un
+    ///   renombrado atómico de un directorio preparado fuera de `voices/`,
+    ///   así que la purga nunca ve una voz a medio crear.
     pub fn ensure_initialized(&self) -> Result<()> {
         std::fs::create_dir_all(&self.base_dir)?;
         for name in FACTORY_VOICES {
@@ -325,7 +361,7 @@ impl VoiceStore {
         }
         let default_qvoice = self.base_dir.join("default").join("reference.qvoice");
         match std::fs::read(&default_qvoice) {
-            Ok(current) if current == FACTORY_DEFAULT_QVOICE => return Ok(()),
+            Ok(current) if current == FACTORY_DEFAULT_QVOICE => {}
             Ok(_) => {
                 // Las locuciones de `default` se sintetizaron con la voz anterior:
                 // se borran antes de publicar la nueva, el mismo orden que el de
@@ -338,22 +374,81 @@ impl VoiceStore {
                         std::fs::remove_dir_all(&speech_dir)?;
                     }
                 }
+                // Temporal + rename: otro proceso que lea la voz a la vez ve la
+                // anterior o la nueva, nunca un archivo a medias.
+                let tmp = owned_temp_path(&default_qvoice)?;
+                let published = std::fs::write(&tmp, FACTORY_DEFAULT_QVOICE)
+                    .and_then(|()| std::fs::rename(&tmp, &default_qvoice));
+                if published.is_err() {
+                    avi_shared::best_effort(
+                        std::fs::remove_file(&tmp),
+                        format_args!("no se pudo borrar el temporal {}", tmp.display()),
+                    );
+                }
+                published?;
             }
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                // Temporal + rename: otro proceso que lea la voz a la vez ve la
+                // anterior o la nueva, nunca un archivo a medias.
+                let tmp = owned_temp_path(&default_qvoice)?;
+                let published = std::fs::write(&tmp, FACTORY_DEFAULT_QVOICE)
+                    .and_then(|()| std::fs::rename(&tmp, &default_qvoice));
+                if published.is_err() {
+                    avi_shared::best_effort(
+                        std::fs::remove_file(&tmp),
+                        format_args!("no se pudo borrar el temporal {}", tmp.display()),
+                    );
+                }
+                published?;
+            }
             Err(e) => return Err(e.into()),
         }
-        // Temporal + rename: otro proceso que lea la voz a la vez ve la anterior
-        // o la nueva, nunca un archivo a medias.
-        let tmp = owned_temp_path(&default_qvoice)?;
-        let published = std::fs::write(&tmp, FACTORY_DEFAULT_QVOICE)
-            .and_then(|()| std::fs::rename(&tmp, &default_qvoice));
-        if published.is_err() {
-            avi_shared::best_effort(
-                std::fs::remove_file(&tmp),
-                format_args!("no se pudo borrar el temporal {}", tmp.display()),
-            );
+        self.purge_incompatible_voices()?;
+        Ok(())
+    }
+
+    /// Elimina las voces de usuario cuyo perfil falta o no es compatible con
+    /// el motor fijado, junto con sus locuciones, y avisa una sola vez con sus
+    /// nombres si eliminó alguna. El orden es el de [`remove_voice`]: primero
+    /// `speech/<voz>/` y después `voices/<voz>/`. Las voces de fábrica nunca
+    /// se purgan: su contenido lo reinstala [`Self::ensure_initialized`].
+    fn purge_incompatible_voices(&self) -> Result<()> {
+        let mut purged: Vec<String> = Vec::new();
+        for entry in std::fs::read_dir(&self.base_dir)? {
+            let entry = entry?;
+            if !entry.file_type()?.is_dir() {
+                continue;
+            }
+            let Ok(name) = VoiceName::parse(&entry.file_name().to_string_lossy()) else {
+                continue;
+            };
+            if is_factory_name(name.as_str()) {
+                continue;
+            }
+            let reference = entry.path().join("reference.qvoice");
+            if is_supported_profile(&reference) {
+                continue;
+            }
+            // Mismo orden que `remove_voice`: primero las locuciones y
+            // después el registro de la voz. `speech/` es hermano de
+            // `voices/` en la raíz de datos.
+            if let Some(data_root) = self.base_dir.parent() {
+                let speech_dir = data_root.join("speech").join(name.as_str());
+                if speech_dir.is_dir() {
+                    std::fs::remove_dir_all(&speech_dir)?;
+                }
+            }
+            std::fs::remove_dir_all(entry.path())?;
+            purged.push(name.as_str().to_string());
         }
-        Ok(published?)
+        if !purged.is_empty() {
+            purged.sort();
+            avi_shared::console::warn(format_args!(
+                "Se eliminaron voces incompatibles con el motor de síntesis instalado: {}. Vuelve a clonarlas con `voice clone`.",
+                purged.join(", ")
+            ));
+        }
+        Ok(())
     }
 
     /// Listar todas las voces registradas
@@ -2470,6 +2565,30 @@ impl VideoAppender {
 pub mod test_support {
     use super::*;
 
+    /// Perfil de voz sintético válido para pruebas: 4116 bytes con la cabecera
+    /// vigente, `enc_dim` 1024, un x-vector derivado de `seed` (dos semillas
+    /// dan contenidos distintos), `lang_id` 0 y compensación de ritmo 0,75.
+    /// Es el único generador de perfiles de prueba: toda prueba que siembra un
+    /// `reference.qvoice` y abre el almacén debe usarlo, para que la purga de
+    /// voces incompatibles no borre sus propias voces sembradas.
+    pub fn profile_bytes(seed: u8) -> Vec<u8> {
+        let mut profile = vec![0u8; 4116];
+        profile[0..4].copy_from_slice(QVOICE_MAGIC);
+        profile[4..8].copy_from_slice(&QVOICE_VERSION.to_le_bytes());
+        profile[8..12].copy_from_slice(&1024u32.to_le_bytes());
+        for (index, byte) in profile[12..4108].iter_mut().enumerate() {
+            // Derivación determinista de la semilla: difiere por semilla y por
+            // posición, sin aleatoriedad entre ejecuciones.
+            *byte = seed
+                .wrapping_add((index % 251) as u8)
+                .wrapping_mul(31)
+                .wrapping_add((index / 251) as u8);
+        }
+        profile[4108..4112].copy_from_slice(&0u32.to_le_bytes());
+        profile[4112..4116].copy_from_slice(&0.75f32.to_le_bytes());
+        profile
+    }
+
     /// Escribe `relative` de `model_name` bajo `cache_root` con `contents`: el
     /// blob con nombre sha256 y el fichero del snapshot como copia. Devuelve la
     /// ruta del fichero del snapshot.
@@ -3520,7 +3639,11 @@ mod tests {
         voices.ensure_initialized().unwrap();
         let vdir = voices.voice_dir(&v("MyVoice"));
         std::fs::create_dir_all(&vdir).unwrap();
-        std::fs::write(vdir.join("reference.qvoice"), b"QVCE").unwrap();
+        std::fs::write(
+            vdir.join("reference.qvoice"),
+            test_support::profile_bytes(11),
+        )
+        .unwrap();
         assert!(
             voices.exists(&v("MYVOICE")).unwrap(),
             "exists debe normalizar a minúsculas"
@@ -3584,6 +3707,8 @@ mod tests {
 
     /// `remove_voice` borra el registro de la voz y su namespace de locuciones y
     /// devuelve las etiquetas; rechaza fábrica e inexistentes sin tocar nada.
+    /// Una carpeta sin perfil ya no es una voz: la purga de
+    /// `ensure_initialized` la elimina antes de que `remove_voice` la vea.
     #[test]
     fn remove_voice_drags_speech_namespace() {
         let dir = temp_dir("remove_voice");
@@ -3592,8 +3717,17 @@ mod tests {
         voices.ensure_initialized().unwrap();
         let wav_src = dir.join("src.wav");
         std::fs::write(&wav_src, min_wav()).unwrap();
-        std::fs::create_dir_all(voices.voice_dir(&v("locutor"))).unwrap();
-        std::fs::create_dir_all(voices.voice_dir(&v("otra"))).unwrap();
+        // Voces con perfil vigente: la purga las conserva y `remove_voice`
+        // las puede borrar.
+        for (name, seed) in [("locutor", 31u8), ("otra", 32u8), ("sola", 33u8)] {
+            let vdir = voices.voice_dir(&v(name));
+            std::fs::create_dir_all(&vdir).unwrap();
+            std::fs::write(
+                vdir.join("reference.qvoice"),
+                test_support::profile_bytes(seed),
+            )
+            .unwrap();
+        }
         speech.save(&v("locutor"), &l("b"), "B", &wav_src).unwrap();
         speech.save(&v("locutor"), &l("a"), "A", &wav_src).unwrap();
         speech.save(&v("otra"), &l("c"), "C", &wav_src).unwrap();
@@ -3613,12 +3747,99 @@ mod tests {
         assert!(speech.find(&v("otra"), &l("c")).unwrap().is_some());
         assert!(speech.find(&v("default"), &l("d")).unwrap().is_some());
 
-        // Voz sin namespace de locuciones: se borra con lista vacía.
-        assert!(remove_voice(&voices, &speech, &v("otra")).is_ok());
-        std::fs::create_dir_all(voices.voice_dir(&v("sola"))).unwrap();
+        // Voz válida sin namespace de locuciones: se borra con lista vacía.
         assert!(remove_voice(&voices, &speech, &v("sola"))
             .unwrap()
             .is_empty());
+        // Una carpeta sin perfil no es una voz: la purga la elimina al abrir
+        // el almacén y `remove_voice` la rechaza como inexistente.
+        std::fs::create_dir_all(voices.voice_dir(&v("sinperfil"))).unwrap();
+        voices.ensure_initialized().unwrap();
+        assert!(!voices.voice_dir(&v("sinperfil")).exists());
+        assert!(remove_voice(&voices, &speech, &v("sinperfil")).is_err());
+    }
+
+    /// La purga elimina las voces incompatibles (otra versión, sin perfil,
+    /// perfil corto) junto con sus locuciones, conserva las vigentes y nunca
+    /// toca la `default`, aunque ya esté al día.
+    #[test]
+    fn purge_removes_incompatible_voices_and_keeps_current_ones() {
+        let dir = temp_dir("purge");
+        let voices = VoiceStore::with_base_dir(dir.join("voices"));
+        let speech = SpeechStore::with_base_dir(dir.join("speech"));
+        voices.ensure_initialized().unwrap();
+        let wav_src = dir.join("src.wav");
+        std::fs::write(&wav_src, min_wav()).unwrap();
+
+        // Vigente: se conserva con su locución.
+        let current = voices.voice_dir(&v("vigente"));
+        std::fs::create_dir_all(&current).unwrap();
+        std::fs::write(
+            current.join("reference.qvoice"),
+            test_support::profile_bytes(41),
+        )
+        .unwrap();
+        speech
+            .save(&v("vigente"), &l("hola"), "Hola", &wav_src)
+            .unwrap();
+
+        // Otra versión: se purga con su locución.
+        let mut other_version = test_support::profile_bytes(42);
+        other_version[4..8].copy_from_slice(&(QVOICE_VERSION - 1).to_le_bytes());
+        let antigua = voices.voice_dir(&v("antigua"));
+        std::fs::create_dir_all(&antigua).unwrap();
+        std::fs::write(antigua.join("reference.qvoice"), &other_version).unwrap();
+        speech
+            .save(&v("antigua"), &l("hola"), "Hola", &wav_src)
+            .unwrap();
+
+        // Sin perfil: se purga.
+        let sin_perfil = voices.voice_dir(&v("sinperfil"));
+        std::fs::create_dir_all(&sin_perfil).unwrap();
+        speech
+            .save(&v("sinperfil"), &l("hola"), "Hola", &wav_src)
+            .unwrap();
+
+        // Perfil de menos de 8 bytes: se purga.
+        let short = voices.voice_dir(&v("corto"));
+        std::fs::create_dir_all(&short).unwrap();
+        std::fs::write(short.join("reference.qvoice"), b"QVCE").unwrap();
+
+        // La `default` ya está al día (ensure_initialized la instaló arriba):
+        // conserva su locución y la purga no la toca.
+        speech
+            .save(&v("default"), &l("hola"), "Hola", &wav_src)
+            .unwrap();
+
+        voices.ensure_initialized().unwrap();
+
+        assert!(current.is_dir(), "la voz vigente se conserva");
+        assert!(speech.find(&v("vigente"), &l("hola")).unwrap().is_some());
+        assert!(!antigua.exists(), "la de otra versión se purga");
+        assert!(
+            !speech.voice_dir(&v("antigua")).exists(),
+            "sus locuciones se van con ella"
+        );
+        assert!(!sin_perfil.exists(), "la carpeta sin perfil se purga");
+        assert!(
+            !speech.voice_dir(&v("sinperfil")).exists(),
+            "sus locuciones se van con ella"
+        );
+        assert!(!short.exists(), "el perfil corto se purga");
+        let default_qvoice = voices.voice_dir(&v("default")).join("reference.qvoice");
+        assert_eq!(
+            std::fs::read(&default_qvoice).unwrap(),
+            FACTORY_DEFAULT_QVOICE,
+            "la default no se purga y queda instalada"
+        );
+        assert!(speech.find(&v("default"), &l("hola")).unwrap().is_some());
+        let names: Vec<String> = voices
+            .list()
+            .unwrap()
+            .iter()
+            .map(|e| e.name.as_str().to_string())
+            .collect();
+        assert_eq!(names, vec!["default", "vigente"]);
     }
 
     /// Una `default` que difiere del asset embebido, la de una versión anterior,
@@ -3634,7 +3855,7 @@ mod tests {
         std::fs::write(&wav_src, min_wav()).unwrap();
         let default_qvoice = voices.voice_dir(&v("default")).join("reference.qvoice");
         std::fs::create_dir_all(default_qvoice.parent().unwrap()).unwrap();
-        std::fs::write(&default_qvoice, b"QVCE voz anterior").unwrap();
+        std::fs::write(&default_qvoice, test_support::profile_bytes(12)).unwrap();
         for name in ["default", "otra"] {
             speech.save(&v(name), &l("hola"), "Hola", &wav_src).unwrap();
         }
@@ -3682,7 +3903,7 @@ mod tests {
         let speech = SpeechStore::with_base_dir(dir.join("speech"));
         voices.ensure_initialized().unwrap();
         let src = dir.join("nueva.qvoice");
-        std::fs::write(&src, b"QVCE otra voz").unwrap();
+        std::fs::write(&src, test_support::profile_bytes(13)).unwrap();
 
         assert!(replace_voice(&voices, &speech, &v("default"), &src).is_err());
         assert_eq!(
@@ -3691,12 +3912,93 @@ mod tests {
         );
     }
 
-    /// El asset embebido de `default` es un `.qvoice` v6 de 4112 bytes.
+    /// `is_supported_profile` solo acepta la magia y la versión vigentes:
+    /// otra versión, otra magia, un archivo corto y uno ausente no lo son.
     #[test]
-    fn factory_default_asset_is_v6() {
-        assert_eq!(FACTORY_DEFAULT_QVOICE.len(), 4112);
-        assert_eq!(&FACTORY_DEFAULT_QVOICE[..4], b"QVCE");
-        assert_eq!(FACTORY_DEFAULT_QVOICE[4..8], 6u32.to_le_bytes());
+    fn supported_profile_requires_current_header() {
+        let dir = temp_dir("supported_profile");
+        let path = dir.join("perfil.qvoice");
+
+        std::fs::write(&path, test_support::profile_bytes(1)).unwrap();
+        assert!(
+            is_supported_profile(&path),
+            "el perfil vigente es compatible"
+        );
+
+        let mut other_version = test_support::profile_bytes(1);
+        other_version[4..8].copy_from_slice(&6u32.to_le_bytes());
+        std::fs::write(&path, &other_version).unwrap();
+        assert!(
+            !is_supported_profile(&path),
+            "otra versión de perfil no es compatible"
+        );
+
+        let mut other_magic = test_support::profile_bytes(1);
+        other_magic[0] = b'X';
+        std::fs::write(&path, &other_magic).unwrap();
+        assert!(!is_supported_profile(&path), "otra magia no es compatible");
+
+        std::fs::write(&path, &test_support::profile_bytes(1)[..7]).unwrap();
+        assert!(!is_supported_profile(&path), "un archivo corto no lo es");
+
+        assert!(
+            !is_supported_profile(&dir.join("ausente.qvoice")),
+            "un archivo ausente no lo es"
+        );
+    }
+
+    /// `profile_bytes` produce un perfil de 4116 bytes con la cabecera
+    /// vigente, `lang_id` 0 y compensación 0,75; dos semillas difieren.
+    #[test]
+    fn test_profile_bytes_has_current_layout() {
+        let profile = test_support::profile_bytes(3);
+        assert_eq!(profile.len(), 4116);
+        assert_eq!(&profile[..4], QVOICE_MAGIC);
+        assert_eq!(profile[4..8], QVOICE_VERSION.to_le_bytes());
+        assert_eq!(profile[8..12], 1024u32.to_le_bytes());
+        assert_eq!(
+            u32::from_le_bytes(profile[4108..4112].try_into().unwrap()),
+            0,
+            "lang_id 0 (solo timbre)"
+        );
+        assert_eq!(
+            f32::from_le_bytes(profile[4112..4116].try_into().unwrap()),
+            0.75,
+            "compensación de ritmo 0,75"
+        );
+        assert_ne!(
+            test_support::profile_bytes(3),
+            test_support::profile_bytes(4),
+            "dos semillas dan contenidos distintos"
+        );
+    }
+
+    /// El asset embebido de `default` es un perfil vigente de 4116 bytes cuyo
+    /// x-vector es el de la voz `default` del motor fijado.
+    #[test]
+    fn factory_default_asset_is_current_profile() {
+        assert_eq!(FACTORY_DEFAULT_QVOICE.len(), 4116);
+        assert_eq!(&FACTORY_DEFAULT_QVOICE[..4], QVOICE_MAGIC);
+        assert_eq!(
+            FACTORY_DEFAULT_QVOICE[4..8],
+            QVOICE_VERSION.to_le_bytes(),
+            "versión de perfil vigente"
+        );
+        assert_eq!(
+            format!("{:x}", Sha256::digest(&FACTORY_DEFAULT_QVOICE[12..4108])),
+            "14015110ff57927804b691430429bcbceb71deb88ff03e6a919a3c5323893b3c",
+            "x-vector de la voz default del motor"
+        );
+        assert_eq!(
+            u32::from_le_bytes(FACTORY_DEFAULT_QVOICE[4108..4112].try_into().unwrap()),
+            0,
+            "lang_id 0 (solo timbre)"
+        );
+        assert_eq!(
+            f32::from_le_bytes(FACTORY_DEFAULT_QVOICE[4112..4116].try_into().unwrap()),
+            0.75,
+            "compensación de ritmo del motor"
+        );
     }
 
     /// round-trip `save` → `find` con `duration_secs` calculada del WAV.
@@ -3867,7 +4169,7 @@ mod tests {
         let dir = temp_dir("ref");
         let voices = VoiceStore::with_base_dir(dir.join("voices"));
         let src = dir.join("clone.qvoice");
-        std::fs::write(&src, b"QVCE").unwrap();
+        std::fs::write(&src, test_support::profile_bytes(14)).unwrap();
         let saved = publish_reference(&voices, "MyVoice", &src).unwrap();
         assert_eq!(
             saved.file_name().unwrap().to_string_lossy(),
@@ -3921,12 +4223,15 @@ mod tests {
         let dir = temp_dir("ref_missing_existing");
         let voices = VoiceStore::with_base_dir(dir.join("voices"));
         let src = dir.join("clone.qvoice");
-        std::fs::write(&src, b"QVCE").unwrap();
+        std::fs::write(&src, test_support::profile_bytes(15)).unwrap();
         let saved = publish_reference(&voices, "existing", &src).unwrap();
         let missing = dir.join("missing.qvoice");
         assert!(publish_reference(&voices, "existing", &missing).is_err());
         assert!(voices.voice_dir(&v("existing")).is_dir());
-        assert_eq!(std::fs::read(&saved).unwrap(), b"QVCE");
+        assert_eq!(
+            std::fs::read(&saved).unwrap(),
+            test_support::profile_bytes(15)
+        );
     }
 
     /// `resolve` da la misma identidad a contenidos iguales aunque la ruta sea
@@ -3938,8 +4243,8 @@ mod tests {
         let voices = VoiceStore::with_base_dir(dir.join("voices"));
         let a = dir.join("a.qvoice");
         let b = dir.join("b.qvoice");
-        std::fs::write(&a, b"QVCE-a").unwrap();
-        std::fs::write(&b, b"QVCE-b").unwrap();
+        std::fs::write(&a, test_support::profile_bytes(16)).unwrap();
+        std::fs::write(&b, test_support::profile_bytes(17)).unwrap();
 
         publish_reference(&voices, "uno", &a).unwrap();
         publish_reference(&voices, "dos", &a).unwrap();
@@ -3975,21 +4280,27 @@ mod tests {
         let speech = SpeechStore::with_base_dir(dir.join("speech"));
         let a = dir.join("a.qvoice");
         let b = dir.join("b.qvoice");
-        std::fs::write(&a, b"QVCE-a").unwrap();
-        std::fs::write(&b, b"QVCE-b").unwrap();
+        std::fs::write(&a, test_support::profile_bytes(18)).unwrap();
+        std::fs::write(&b, test_support::profile_bytes(19)).unwrap();
         let wav_src = dir.join("src.wav");
         std::fs::write(&wav_src, min_wav()).unwrap();
 
         let created = replace_voice(&voices, &speech, &v("Locutor"), &a).unwrap();
         assert!(created.removed_speech.is_empty());
-        assert_eq!(std::fs::read(&created.reference).unwrap(), b"QVCE-a");
+        assert_eq!(
+            std::fs::read(&created.reference).unwrap(),
+            test_support::profile_bytes(18)
+        );
         speech.save(&v("locutor"), &l("b"), "B", &wav_src).unwrap();
         speech.save(&v("locutor"), &l("a"), "A", &wav_src).unwrap();
         speech.save(&v("otra"), &l("c"), "C", &wav_src).unwrap();
 
         let replaced = replace_voice(&voices, &speech, &v("locutor"), &b).unwrap();
         assert_eq!(replaced.removed_speech, vec!["a", "b"]);
-        assert_eq!(std::fs::read(&replaced.reference).unwrap(), b"QVCE-b");
+        assert_eq!(
+            std::fs::read(&replaced.reference).unwrap(),
+            test_support::profile_bytes(19)
+        );
         assert!(!speech.voice_dir(&v("locutor")).exists());
         assert!(
             speech.find(&v("otra"), &l("c")).unwrap().is_some(),
@@ -4198,7 +4509,7 @@ mod tests {
         let mut writer = sessions.create(session_meta("keep")).unwrap();
         writer.append_original(&[1, 2, 3]).unwrap();
         let src = dir.join("a.qvoice");
-        std::fs::write(&src, b"QVCE-a").unwrap();
+        std::fs::write(&src, test_support::profile_bytes(20)).unwrap();
 
         replace_voice(&voices, &speech, &v("locutor"), &src).unwrap();
         replace_voice(&voices, &speech, &v("locutor"), &src).unwrap();
@@ -4223,7 +4534,7 @@ mod tests {
         let voices = VoiceStore::with_base_dir(dir.join("voices"));
         let speech = SpeechStore::with_base_dir(dir.join("speech"));
         let src = dir.join("new.qvoice");
-        std::fs::write(&src, b"QVCE-new").unwrap();
+        std::fs::write(&src, test_support::profile_bytes(21)).unwrap();
         let wav_src = dir.join("src.wav");
         std::fs::write(&wav_src, min_wav()).unwrap();
         // Un directorio no vacío en el destino hace fallar el renombrado.
@@ -4338,8 +4649,8 @@ mod tests {
         let speech = SpeechStore::with_base_dir(dir.join("speech"));
         let a = dir.join("a.qvoice");
         let b = dir.join("b.qvoice");
-        std::fs::write(&a, b"QVCE-a").unwrap();
-        std::fs::write(&b, b"QVCE-b").unwrap();
+        std::fs::write(&a, test_support::profile_bytes(18)).unwrap();
+        std::fs::write(&b, test_support::profile_bytes(19)).unwrap();
         let wav = dir.join("src.wav");
         std::fs::write(&wav, min_wav()).unwrap();
         let conflict = |e: anyhow::Error| e.downcast::<LocutionConflict>().unwrap();
@@ -4587,7 +4898,11 @@ mod tests {
         // Idempotencia: segunda inicialización no borra directorios ni datos de usuario
         let custom_dir = voices.voice_dir(&v("myvoice"));
         std::fs::create_dir_all(&custom_dir).unwrap();
-        std::fs::write(custom_dir.join("reference.qvoice"), b"QVCE").unwrap();
+        std::fs::write(
+            custom_dir.join("reference.qvoice"),
+            test_support::profile_bytes(9),
+        )
+        .unwrap();
         voices.ensure_initialized().unwrap();
         assert!(
             custom_dir.join("reference.qvoice").is_file(),

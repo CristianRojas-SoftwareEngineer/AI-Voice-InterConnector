@@ -223,7 +223,7 @@ pub const REASON_SOLUTIONS: &[(&str, Option<&str>)] = &[
         "cannot_clone_default",
         Some("Clona tu voz con otro nombre, por ejemplo `--name mi_voz`."),
     ),
-    ("invalid_audio", Some("Usa un archivo de audio WAV válido.")),
+    ("invalid_audio", Some("Usa un archivo de audio válido: WAV para transcribir y doblar; WAV, FLAC, MP3, Ogg Vorbis o M4A para clonar una voz.")),
     ("empty_audio", Some("Usa un audio que no esté vacío.")),
     (
         "empty_transcript",
