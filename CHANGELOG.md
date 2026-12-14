@@ -8,6 +8,7 @@ y el proyecto adhiere a [Versionado Semántico](https://semver.org/lang/es/), co
 
 ## Tabla de contenidos
 
+- [No publicado](#no-publicado)
 - [0.52.0 — 2026-12-06](#0520--2026-12-06)
 - [0.51.0 — 2026-12-02](#0510--2026-12-02)
 - [0.50.0 — 2026-11-30](#0500--2026-11-30)
@@ -147,6 +148,25 @@ y el proyecto adhiere a [Versionado Semántico](https://semver.org/lang/es/), co
 - [0.2.0 — 2026-07-08](#020--2026-07-08)
 - [0.1.1 — 2026-07-07](#011--2026-07-07)
 - [0.1.0 — 2026-07-03](#010--2026-07-03)
+
+## [No publicado]
+
+La migración al motor de síntesis 2.1.2 abarata la síntesis y mueve el ajuste de ritmo dentro del producto: menos cómputo por segundo de audio y un control de tempo por frase en el doblaje, a cambio de una purga de las voces guardadas con el formato anterior.
+
+### Añadido
+
+- El motor `qwen-tts-engine` pasa a la 2.1.2: genera cada síntesis con un 19,4 % menos de cómputo por segundo de audio entregado en el equipo de referencia (de 0,759 s a 0,605 s por segundo, medido en frases pareadas) y acepta un `rate` por petición que estira el audio ya generado conservando el tono.
+- Un control de tempo por frase elige ese `rate` (entre 1,0 y 1,40; nunca ralentiza) en la sesión de doblaje en vivo, en `POST /dub` del daemon y en la vía local de `speech dub`, estimando la duración natural del texto traducido y recuperando la mitad del retraso acumulado tras cada frase. No se expone en ninguna interfaz pública: `synthesize` y `say` siguen al ritmo natural.
+- El clonado acepta WAV de cualquier frecuencia, canales y profundidad, FLAC, MP3, Ogg Vorbis y M4A (con AAC o ALAC) en la CLI, el daemon y la interfaz gráfica, reconociendo el formato por el contenido; la referencia se valida decodificándola antes de llamar al motor, también cuando se pide `--denoise`.
+
+### Cambios incompatibles
+
+- Al actualizar, las voces guardadas con un perfil que el motor 2.1.2 no carga se eliminan junto con sus locuciones al abrirse el almacén de voces, con un único aviso que las nombra por stderr y en `warnings` del sobre `--json`: hay que volver a clonarlas. La voz de fábrica `default` cambia a un perfil vigente y sus locuciones anteriores se borran al reinstalarse.
+- El clonado ya no rechaza un WAV truncado: se decodifica hasta donde llega, igual que hace el motor.
+
+### Cambiado
+
+- El motor recibe el archivo de referencia original (o la salida del denoise si se pidió `--denoise`) en vez de una conversión previa de AVI a WAV mono de 24 kHz, así la huella de timbre coincide con la que produciría el propio motor.
 
 ## [0.52.0] — 2026-12-06
 
@@ -4463,4 +4483,5 @@ estado con el que nace el producto.
 [0.49.0]: https://github.com/CristianRojas-SoftwareEngineer/AI-Voice-InterConnector/compare/v0.48.0...v0.49.0
 [0.50.0]: https://github.com/CristianRojas-SoftwareEngineer/AI-Voice-InterConnector/compare/v0.49.0...v0.50.0
 [0.51.0]: https://github.com/CristianRojas-SoftwareEngineer/AI-Voice-InterConnector/compare/v0.50.0...v0.51.0
+[No publicado]: https://github.com/CristianRojas-SoftwareEngineer/AI-Voice-InterConnector/compare/v0.52.0...HEAD
 [0.52.0]: https://github.com/CristianRojas-SoftwareEngineer/AI-Voice-InterConnector/compare/v0.51.0...v0.52.0

@@ -3388,11 +3388,41 @@ mod tests {
             .split("\n      - ")
             .next()
             .unwrap_or("");
+        // Contrato del PATH de la compilación en Windows: antepone las
+        // herramientas descargadas por el job (sccache, Ninja y Node, en este
+        // orden) y `.cargo\bin`, y conserva el PATH heredado al final. Se
+        // afirma por segmentos y orden, no por igualdad exacta de la línea:
+        // la lista de herramientas crece con cada instalación nueva del job y
+        // la aserción debe sobrevivir a ese crecimiento sin reescribirse.
+        const WINDOWS_PATH_PREFIXES: [&str; 4] = [
+            r#"$env:TEMP\sccache"#,
+            r#"$env:TEMP\ninja"#,
+            r#"$env:TEMP\node"#,
+            r#"$env:USERPROFILE\.cargo\bin"#,
+        ];
+        let path_line = compile_step
+            .lines()
+            .find(|line| line.contains(r#"$env:PATH = "#) && line.contains(r#"$env:TEMP\sccache"#))
+            .expect("el paso de compilación de Windows debe fijar $env:PATH");
+        let mut previous = 0;
+        for prefix in WINDOWS_PATH_PREFIXES {
+            let found = path_line.find(prefix).unwrap_or_else(|| {
+                panic!("el PATH de Windows debe anteponer {prefix}: {path_line}")
+            });
+            assert!(
+                found >= previous,
+                "las herramientas del PATH de Windows van en orden: {path_line}"
+            );
+            previous = found;
+        }
+        assert!(
+            path_line.trim_end().ends_with(r#";$env:PATH""#),
+            "el PATH de Windows conserva el heredado al final: {path_line}"
+        );
         for assignment in [
             r#"$env:CMAKE_GENERATOR = "Ninja""#,
             r#"$env:CMAKE_C_COMPILER_LAUNCHER = "sccache""#,
             r#"$env:CMAKE_CXX_COMPILER_LAUNCHER = "sccache""#,
-            r#"$env:PATH = "$env:TEMP\sccache;$env:TEMP\ninja;$env:USERPROFILE\.cargo\bin;$env:PATH""#,
             r#"$env:CC = $Cl"#,
             r#"$env:CXX = $Cl"#,
             r#"\VC\Auxiliary\Build\vcvars64.bat""#,

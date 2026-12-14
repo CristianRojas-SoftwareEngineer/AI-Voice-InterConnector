@@ -1043,7 +1043,10 @@ Con `--json` emite
 `{"status":"dubbed","text","translated","first_audio_ms","latency_ms","stalls"}` más las claves comunes, donde `text` es la
 transcripción y `translated` el texto sintetizado (siempre presente), y **sin
 `audio_path`**: el audio suena según se sintetiza y no se guarda. Como `say`,
-`dub` es humo sin puerta de calidad sobre lo que sonó.
+`dub` es humo sin puerta de calidad sobre lo que sonó. La síntesis ajusta el
+tempo de la frase al audio de entrada (un `rate` interno entre 1,0 y 1,40,
+sin opción pública), igual por la vía local y por el daemon, para que la voz
+doblada no se alargue sobre su original y arrastre retraso.
 
 `--audio` y `--mic` son **mutuamente excluyentes y exactamente una de las dos
 es requerida**. Con `--mic`, la grabación es **push-to-talk** por defecto
@@ -1180,7 +1183,11 @@ Voz
 Las duraciones son orientativas. Con archivo, las etapas son `reading` (`Audio leído`), `cloning` (`Voz clonada`) y `saving` (`Voz guardada`) (con `--mic`, `capturing` en lugar de `reading`); con `--denoise` se añade la etapa `denoising` (`Ruido eliminado`) en la fase `Entrada`. Una referencia de menos de 5 s deja un `⚠` bajo la etapa `reading` (ver la muestra de [Salida en la terminal](#salida-en-la-terminal)). Con `--json`, el envelope lleva `status` `cloned`, `name`, `speech`, `precomputed`, `removed_speech` y las claves comunes.
 
 La única referencia de habla produce un `reference.qvoice` (bajo
-`data_dir()/voices/mi_voz/`); el WAV de referencia no se persiste.
+`data_dir()/voices/mi_voz/`); el audio de referencia no se persiste. AVI
+decodifica la referencia para validarla (tope de 30 s y aviso de referencia
+corta) y entrega al motor el archivo original, en WAV de cualquier formato,
+FLAC, MP3, Ogg Vorbis o M4A; un WAV truncado se acepta y se decodifica hasta
+donde llega.
 
 A partir de ese momento la voz aparece en `voice list` y puede usarse con
 `speech say --voice mi_voz`.
@@ -1203,9 +1210,11 @@ la voz tiene audios sintetizados, el comando muestra el plan y pide confirmació
 capturar o clonar; sin terminal exige `--yes`, y sin él sale con exit 2
 (`confirmation_required`) sin cambiar nada.
 
-Si la referencia no es un WAV válido o está truncada, el comando termina con el
-código `invalid_audio` (exit 2) y no registra la voz; si falla la lectura del
-archivo, con `io_error` (exit 1); si falla el propio clonado, con `voice_clone_failed`.
+Si la referencia no es un audio válido en un formato admitido (por ejemplo,
+Opus, un contenedor con vídeo, un archivo vacío o corrupto, o audio a 0 Hz),
+el comando termina con el código `invalid_audio` (exit 2) y no registra la
+voz; si falla la lectura del archivo, con `io_error` (exit 1); si falla el
+propio clonado, con `voice_clone_failed`.
 
 **Opciones:**
 - `--name, -n` (requerido): Nombre para la voz
@@ -1222,13 +1231,18 @@ archivo, con `io_error` (exit 1); si falla el propio clonado, con `voice_clone_f
 - Duración: al menos 5 s de habla continua (se recomiendan 10 s o más); por debajo de 5 s el comando avisa con `⚠` y clona igualmente. Máximo 30 s
 - Idioma: Español
 - Calidad: Sin ruido de fondo, habla clara
-- Formato: WAV 16-bit
+- Formato: WAV de cualquier frecuencia, canales y profundidad, FLAC, MP3, Ogg Vorbis o M4A; el formato se reconoce por el contenido, no por la extensión
 
 ---
 
 #### `voice list`
 
 Lista las voces disponibles, tanto las de fábrica como las registradas por ti.
+Al abrirse el almacén se eliminan las voces de usuario cuyo perfil no es
+compatible con el motor de síntesis instalado (por ejemplo, tras actualizar
+AVI), junto con sus audios sintetizados: el comando avisa una vez por stderr
+ —y en `warnings` con `--json`— con sus nombres, y hay que volver a clonarlas
+con `voice clone`.
 
 ```bash
 ai-voice-interconnector voice list
@@ -1680,7 +1694,7 @@ Con `--json`, se emiten las dos cosas: stderr lleva las mismas líneas de arriba
 De principio a fin, desde grabar tu voz hasta escucharla sintetizada. Antes de clonar una voz, lee el [aviso de uso ético y responsable](README.md#uso-ético-y-responsable):
 
 ```bash
-# 1. Graba un audio en español (WAV 16-bit, sin ruido de fondo):
+# 1. Graba un audio en español (WAV, FLAC, MP3, Ogg Vorbis o M4A, sin ruido de fondo):
 #    habla.wav   - al menos 5 s de habla limpia y continua (se recomiendan 10 s o más; máximo 30 s)
 
 # 2. Clona la voz
@@ -1706,7 +1720,7 @@ ai-voice-interconnector speech synthesize --text "Hola, esto es una prueba" --la
 
 Lo que queda en disco es **un único artefacto por voz**, `voices/<nombre>/reference.qvoice`:
 se genera a partir de la referencia de habla y no se guarda ninguna copia del
-WAV de referencia. `voice clone` cierra con `✓ Voz <nombre> clonada en <total>` por stderr, o con
+audio de referencia. `voice clone` cierra con `✓ Voz <nombre> clonada en <total>` por stderr, o con
 `--json` emite el envelope de arriba por stdout (con la misma salida por stderr), cuyo `speech` es esa ruta y cuyo `precomputed` es `false` en la
 vía directa (el motor es efímero por proceso): solo la vía del daemon lo deja en `true`.
 

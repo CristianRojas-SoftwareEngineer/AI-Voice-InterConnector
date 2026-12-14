@@ -186,6 +186,12 @@ ai-voice-interconnector voice list --json
 # es el único audio de referencia)
 ai-voice-interconnector voice clone --name mi_voz --speech-reference habla.wav
 
+# La referencia puede venir en cualquier formato admitido (WAV, FLAC, MP3,
+# Ogg Vorbis o M4A): clona desde la muestra FLAC versionada y sintetiza
+# con la voz creada
+ai-voice-interconnector voice clone --name mi_voz_flac --speech-reference tests/assets/reference-formats/sample.flac
+ai-voice-interconnector speech say --text "Clonada desde FLAC." --voice mi_voz_flac
+
 # Verificar que aparece la nueva voz
 ai-voice-interconnector voice list
 
@@ -216,6 +222,8 @@ ai-voice-interconnector voice list
 **Re-clonado.** `voice clone --force` sobre `mi_voz`, que tiene el audio sintetizado `saludo`, muestra por stderr el plan (la voz y sus audios sintetizados, con rutas y tamaños) y pregunta `¿Sobrescribir la voz mi_voz y borrar sus 1 audio sintetizado? [s/N]`; responder `n` sale con **exit 0**, imprime `Cancelado; no se ha borrado nada.` y no cambia nada. Al responder `s`, el cierre por stderr dice `✓ Voz mi_voz clonada en N s · se borraron 1 audio sintetizado anterior`, `speech list --voice mi_voz` queda vacío y `--json` lleva `"removed_speech": ["saludo"]`. Sin terminal (por ejemplo, con `< /dev/null`) y sin `--yes` sale con **exit 2** (`confirmation_required`) sin cambiar nada. **El residente recarga la voz:** el `say` posterior suena con el timbre de `otra.wav`, no con el de `habla.wav`, y el `pid` del residente (`resident_pid` en `daemon.pid`) cambia respecto del anterior al re-clonado; dos `say` seguidos con la voz sin cambios conservan el mismo.
 
 **Clonado: progreso y comprobaciones previas.** Repite `voice clone` con `--no-daemon` y con `--daemon` en una terminal real y comprueba en **stderr**: (1) el tiempo de la fila «Clonando la voz…  <t> · puede tardar varios minutos» **avanza** también en la ruta directa y la fila de clonado no se duplica por el daemon; (2) ninguna etapa muestra «(daemon)» (solo la línea de contexto nombra la ruta); (3) por el daemon, con `--denoise`, aparece la espera «Esperando turno para eliminar el ruido…» si otra limpieza retiene el turno. Con la voz ya registrada y sin `--force`, `voice clone --mic --name mi_voz` sale con **exit 6** (`voice_exists`) **antes** de abrir el micrófono, en las dos rutas.
+
+**Purga de voces incompatibles.** Sustituye el `reference.qvoice` de una copia desechable de una voz clonada por un perfil de otra versión (o deja su carpeta sin perfil) en el almacén de la instalación de prueba y ejecuta `voice list`: por stderr sale un único aviso «Se eliminaron voces incompatibles con el motor de síntesis instalado: <nombres>. Vuelve a clonarlas con `voice clone`.», la voz y sus locuciones ya no están, y con `--json` el aviso va en `warnings`. La voz `default` nunca se purga: se reinstala desde el asset embebido si difiere.
 
 ## 7. Gestión de audios sintetizados
 
@@ -320,7 +328,8 @@ Para cubrir `voice clone --denoise`, repite el clonado de §6 con una referencia
 ≥10 s y el flag `--denoise`; en la ruta `--mic`, el flag se admite junto con
 `--duration`. **Esperado**: clona con la referencia limpia y termina con exit 0;
 la falta del modelo `dpdfnet8` falla explícitamente con exit 4, sin degradar al
-audio original.
+audio original. El denoise acepta cualquier formato admitido (WAV, FLAC, MP3,
+Ogg Vorbis o M4A): decodifica la entrada y la entrega limpia al motor.
 
 El diseño y los principios están en [UX de audio interactivo](DESIGN.md#ux-de-audio-interactivo).
 
@@ -499,7 +508,7 @@ retira el `daemon.pid` y el `daemon.ready` que dejó el daemon muerto.
 
 Un clonado interrumpido puede dejar en el scratch del daemon
 `<caché>/tmp/<token>/` el directorio `avi_daemon_clone_<sufijo>` (con la
-referencia y el `.qvoice` parcial) y el archivo `avi_tts_ref24k_<sufijo>.wav`.
+referencia y el `.qvoice` parcial).
 El siguiente proceso que crea su scratch barre los directorios hermanos cuyo
 dueño está muerto; `cleanup --all` también recoge el scratch huérfano. Los
 scratch de dueño vivo o no observable se conservan. Si el proceso muere durante

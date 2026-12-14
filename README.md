@@ -175,7 +175,7 @@ ai-voice-interconnector speech synthesize --text "Hola mundo" --label saludo
 
 ### Clonación de voz
 
-[`voice clone`](USAGE.md#voice-clone) crea una voz a partir de unos 10 segundos de audio (archivo WAV o micrófono) y úsala para hablar en español o en inglés. La referencia ideal es un solo audio de unos 10 segundos de habla limpia, en archivo WAV o grabado con `--mic`. `--duration` fija la grabación entre 1 y 30 segundos; sin ella, en una terminal interactiva se graba hasta que pulsas Enter. El recorrido completo está en [USAGE.md](USAGE.md#clonación-de-voz-recorrido-completo).
+[`voice clone`](USAGE.md#voice-clone) crea una voz a partir de unos 10 segundos de audio (archivo WAV, FLAC, MP3, Ogg Vorbis o M4A, o micrófono) y úsala para hablar en español o en inglés. La referencia ideal es un solo audio de unos 10 segundos de habla limpia, en uno de esos formatos o grabado con `--mic`. `--duration` fija la grabación entre 1 y 30 segundos; sin ella, en una terminal interactiva se graba hasta que pulsas Enter. El recorrido completo está en [USAGE.md](USAGE.md#clonación-de-voz-recorrido-completo).
 
 ```bash
 ai-voice-interconnector voice clone --name mi_voz --speech-reference referencia.wav

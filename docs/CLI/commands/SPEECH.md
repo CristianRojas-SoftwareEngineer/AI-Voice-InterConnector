@@ -434,7 +434,12 @@ ai-voice-interconnector speech dub (--audio <archivo.wav> | --mic) [--duration <
 
 Pipeline voz→voz: transcribe → traduce (si `source != target`) → sintetiza →
 reproduce. Informa la transcripción y el texto sintetizado (ver «Contrato
-`--json` (CLI)» más abajo).
+`--json` (CLI)» más abajo). La síntesis ajusta el tempo de la frase al audio
+de entrada con un `rate` interno entre 1,0 y 1,40 (sin opción pública en la
+CLI ni en `/dub`), igual por la vía local y por el daemon, a partir de la
+duración del audio de entrada completo; así la voz doblada no se alarga
+sobre su original y arrastra retraso. El mismo ajuste rige en la sesión en
+vivo, por segmento.
 
 | Flag | Tipo | Default | Descripción |
 |---|---|---|---|
@@ -680,7 +685,7 @@ Las esperas de la síntesis no son etapas propias, sino detalles de la fila de s
 | `empty_transcript` | 2 | La transcripción (`transcribe`) o el doblaje (`dub`), directos o por el daemon, no reconocieron voz: la transcripción resultante está vacía |
 | `text_too_long` | 2 | El texto a sintetizar (o el traducido en `dub`) supera `MAX_TEXT_LENGTH` caracteres Unicode ([`limits.rs`](../../../crates/avi-core/src/limits.rs)) |
 | `audio_too_long` | 2 | El audio de `dub` supera `MAX_DUB_AUDIO_SECS`, o `--duration` lo supera; el de `transcribe` supera `MAX_TRANSCRIBE_AUDIO_SECS`, o `--duration` o `AVI_PUSH_TO_TALK_MAX_SECS` lo superan ([`limits.rs`](../../../crates/avi-core/src/limits.rs)) |
-| `invalid_audio` | 2 | El audio no es un WAV decodificable, o está truncado (`--audio` de transcribe y dub, referencia de `voice clone`) |
+| `invalid_audio` | 2 | El audio no es un WAV decodificable, o está truncado (`--audio` de transcribe y dub); la referencia de `voice clone` no es un audio válido en un formato admitido (WAV, FLAC, MP3, Ogg Vorbis o M4A) |
 | `empty_audio` | 2 | La captura de micrófono (`--mic` de transcribe y dub) terminó sin ninguna muestra |
 | `invalid_voice_name` | 2 | El nombre de voz está vacío, tiene caracteres fuera de `[A-Za-z0-9._-]` o es `.` o `..` (todos los subcomandos que toman `--voice`) |
 | `invalid_identifier` | 2 | La etiqueta está vacía, tiene caracteres fuera de `[A-Za-z0-9._-]` o es `.` o `..` (`synthesize`, `play` y `remove`) |

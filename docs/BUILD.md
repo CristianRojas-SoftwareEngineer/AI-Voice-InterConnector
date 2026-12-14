@@ -199,10 +199,13 @@ no declara más librerías que las del sistema base:
   antemano que `gcc -print-file-name` las encuentra. Solo `libonnxruntime.so`, la librería
   oficial de Microsoft, usa la `libstdc++.so.6` del sistema, dentro del techo
   `GLIBCXX` del manifiesto.
-- El motor TTS (`qwen_tts`) es un binario ya compilado de su propio release:
-  enlaza de forma estática su OpenBLAS (BSD-3-Clause, sin OpenMP ni Fortran) y
-  los objetos de arranque de GCC y de glibc, así que no importa ninguna
-  librería que el sistema base no traiga. Las variables de hilos de OpenBLAS
+- El motor TTS (`qwen_tts`) es un binario ya compilado de su propio release
+  (2.1.2): enlaza de forma estática su OpenBLAS (BSD-3-Clause, sin OpenMP ni
+  Fortran) y los objetos de arranque de GCC y de glibc, así que no importa
+  ninguna librería que el sistema base no traiga; su `NOTICE` remite los
+  avisos de terceros a su `THIRD-PARTY-LICENSES.md`, que AVI reproduce en el
+  paquete. Además decodifica las referencias de clonado con symphonia 0.6.1
+  (MPL-2.0) y sus crates. Las variables de hilos de OpenBLAS
   (`OPENBLAS_NUM_THREADS`, `GOTO_NUM_THREADS` y `OMP_NUM_THREADS`)
   no se deben definir: el contrato del motor lo exige al cliente y la aplicación
   las retira del entorno del motor en todos sus lanzamientos.

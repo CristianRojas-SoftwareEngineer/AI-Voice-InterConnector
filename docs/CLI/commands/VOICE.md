@@ -32,7 +32,7 @@ ai-voice-interconnector voice remove --name NAME [--yes]
 | Flag | Tipo | Requerido | Descripción |
 |---|---|---|---|
 | `--name, -n` | string | sí | Nombre de la voz; se valida al construir `VoiceName` (no vacío, solo `[A-Za-z0-9._-]`, ni `.` ni `..`: si no, exit 2 `invalid_voice_name`) y se normaliza a minúsculas |
-| `--speech-reference, -s` | string (ruta) | una fuente | WAV de referencia; se conserva intacto y no se reempaqueta en CLI |
+| `--speech-reference, -s` | string (ruta) | una fuente | Audio de referencia en WAV, FLAC, MP3, Ogg Vorbis o M4A; AVI lo decodifica para validarlo y el motor recibe el archivo original |
 | `--mic` | flag | una fuente | Captura PCM mono int16 desde el micrófono (48 kHz con `--denoise`, 24 kHz sin él) |
 | `--duration` | segundos | no | Solo con `--mic`; 1–30 segundos. Sin duración requiere TTY y usa push-to-talk con límite de 30 s si `AVI_PUSH_TO_TALK_MAX_SECS` no está definida; un valor explícito inválido produce `usage_error` y mayor de 30 produce `audio_too_long` |
 | `--denoise` | flag | no | Limpia la referencia antes de extraer la huella vocal; requiere `native-denoise` y el modelo DPDFNet provisionado. La opción no garantiza por sí misma preservación de identidad vocal; esa calidad no ha sido evaluada en una prueba humana controlada |
@@ -63,7 +63,7 @@ handle_voice (Clone)
     ▼
 Validar nombre y la fuente según su origen
     │
-    ├─ Archivo: validar el WAV (formato y límite) y que el archivo exista (audio_not_found),
+    ├─ Archivo: decodificar la referencia (formato y límite) y que el archivo exista (audio_not_found),
     │           en las dos rutas y antes que la voz existente
     │
     └─ Micrófono: validar duración (0 → usage_error; >30 → audio_too_long),
@@ -82,13 +82,13 @@ Resolver destino una vez
     ▼
 Capturar PCM (mic), recortar a 30 s (48 kHz con --denoise / 24 kHz sin él) y codificar WAV mono int16
     │
-    ├─ Daemon ─► bytes WAV en memoria / archivo original → base64 → POST /voices/clone
+    ├─ Daemon ─► bytes de la referencia en memoria / archivo original → base64 → POST /voices/clone
     │               denoise: true cuando aplica; sin fallback a local
     │               HTTP/NDJSON y errores conservan el contrato existente
     │               resultado {name, speech, precomputed:true, removed_speech}
     │
     └─ Local ──► mic: avi_process::scratch::temp_wav con guard RAII
-                  archivo: ruta WAV original
+                  archivo: ruta original
                   denoise CLI una vez, si se solicitó
                   require_model_provisioned() → avi_tts::clone_voice
                   avi_store::replace_voice → reference.qvoice + borra speech/<voz>/
@@ -125,7 +125,7 @@ clonado: el daemon no expone ninguna ruta aparte para precargar voces.
 
 ## Ruta daemon: `POST /voices/clone`
 
-`clone_via_daemon` (`src/main.rs`) codifica a base64 los bytes WAV originales del archivo o los bytes WAV mono int16 (48 kHz con `--denoise`, 24 kHz sin él) producidos en memoria desde el PCM capturado, y envía:
+`clone_via_daemon` (`src/main.rs`) codifica a base64 los bytes originales del archivo o los bytes WAV mono int16 (48 kHz con `--denoise`, 24 kHz sin él) producidos en memoria desde el PCM capturado, y envía:
 
 ```json
 { "name": "...", "audio_b64": "...", "force": false, "denoise": false }
@@ -133,16 +133,16 @@ clonado: el daemon no expone ninguna ruta aparte para precargar voces.
 
 Con `force: true` el daemon reemplaza la voz y sus audios sintetizados; la CLI ya resolvió la confirmación antes de enviar la petición. Con `denoise: true` el daemon limpia el ruido de la referencia antes de clonar.
 
-La referencia dura como máximo `MAX_CLONE_REFERENCE_SECS` ([`limits.rs`](../../../crates/avi-core/src/limits.rs)). En ruta daemon la CLI conserva el WAV de archivo intacto y envía el WAV generado desde PCM de micrófono en memoria; el daemon valida duración por cabecera WAV y el límite de cuerpo con `body_limit_for` ([`limits.rs`](../../../crates/avi-core/src/limits.rs)), y un exceso de cuerpo recibe 413 aunque dure menos. La ruta de archivo conserva su orden de validaciones actual; la duración del micrófono se valida antes de resolver destino y capturar.
+La referencia dura como máximo `MAX_CLONE_REFERENCE_SECS` ([`limits.rs`](../../../crates/avi-core/src/limits.rs)). En ruta daemon la CLI conserva el archivo de referencia intacto y envía el WAV generado desde PCM de micrófono en memoria; el daemon decodifica la referencia para medir su duración y aplica el límite de cuerpo con `body_limit_for` ([`limits.rs`](../../../crates/avi-core/src/limits.rs)), dimensionado por el peor caso sin comprimir de un formato admitido, y un exceso de cuerpo recibe 413 aunque dure menos. La ruta de archivo conserva su orden de validaciones actual; la duración del micrófono se valida antes de resolver destino y capturar.
 
 `voices_clone_handler` (`crates/avi-daemon/src/lib.rs`):
 
 1. `VoiceName::parse(name)` → `400` `invalid_voice_name` si falla (también con `.` o `..`), antes de tocar ningún almacén; una voz de fábrica (`is_factory_name`) → `400` `cannot_clone_default`, también con `force`.
 2. `!force && voice_store.exists(name)` → `409` `voice_exists`.
-3. Falta `audio_b64` → `400` `usage_error`; no decodifica base64 → `400` `invalid_audio`; la referencia supera `MAX_CLONE_REFERENCE_SECS` (medida por su cabecera WAV) → `400` `audio_too_long`.
+3. Falta `audio_b64` → `400` `usage_error`; no decodifica base64 → `400` `invalid_audio`; la referencia no es un audio válido en un formato admitido → `400` `invalid_audio`; la referencia supera `MAX_CLONE_REFERENCE_SECS` (medida decodificándola) → `400` `audio_too_long`.
 4. `tts_engine.base_model_dir` ausente (Base de clonado no provisionado) → `404` `model_missing`.
 5. Tras superar las validaciones baratas anteriores, el handler abre una respuesta streaming NDJSON (`application/x-ndjson`) emitiendo el evento inicial `{"event":"started", "name": "..."}`, sin `operation` ni `message`: el cliente es el dueño de los textos y anuncia «Enviando al daemon…» por su cuenta.
-6. Con `denoise`, el daemon emite `{"event":"progress", "stage":"denoise"}` (precedido de `denoise_queue` mientras espera turno) y limpia la referencia. El clonado pesado corre en `spawn_blocking(avi_tts::clone_voice)` envuelto en `with_heartbeats`: el daemon emite latidos periódicos (`{"event":"heartbeat", "stage":"clone"}`) con la cadencia de `STREAM_HEARTBEAT` (`crates/avi-daemon/src/lib.rs`). Si el cliente se desconecta, el daemon descarta el resultado; el clonado termina en segundo plano. Si la referencia no se puede cargar, el clonado se interrumpe y emite `{"event":"error", "reason":"invalid_audio", "message": "..."}` (WAV inválido o truncado) o `{"event":"error", "reason":"io_error", "message": "..."}` (fallo de lectura); si falla el propio clonado o el guardado, emite `{"event":"error", "reason":"voice_clone_failed", "message": "..."}`.
+6. Con `denoise`, el daemon emite `{"event":"progress", "stage":"denoise"}` (precedido de `denoise_queue` mientras espera turno) y limpia la referencia. El clonado pesado corre en `spawn_blocking(avi_tts::clone_voice)` envuelto en `with_heartbeats`: el daemon emite latidos periódicos (`{"event":"heartbeat", "stage":"clone"}`) con la cadencia de `STREAM_HEARTBEAT` (`crates/avi-daemon/src/lib.rs`). Si el cliente se desconecta, el daemon descarta el resultado; el clonado termina en segundo plano. Si falla el propio clonado o el guardado, emite `{"event":"error", "reason":"voice_clone_failed", "message": "..."}` (la referencia ya se validó decodificándola antes de clonar).
 7. Al completar el clonado, `avi_store::replace_voice(voice_store, speech_store, name, tmp_qvoice)` persiste `reference.qvoice` (único archivo que el motor consulta; sin copia de los WAV de entrada) y borra los audios sintetizados del contenido anterior, si los había; antes de ello emite `{"event":"progress", "stage":"save"}`.
 8. Lanza en segundo plano el warm-on-clone de la voz recién clonada (`warm_voice_engine`), sin emitir ningún evento de progreso porque la precarga no ha terminado, y emite el evento final `{"event":"result", "name": "...", "speech": "...", "precomputed": true, "removed_speech": ["<etiqueta>", ...]}` + `schema_version`. El calentamiento (acotado por el arranque del residente más el presupuesto del testigo) no bloquea el flujo: `precomputed: true` significa «precarga en caliente iniciada».
 
@@ -250,7 +250,7 @@ temporal y renombrado.
 └── reference.qvoice        ← perfil binario con solo la huella de timbre (speaker embedding, x-vector); único archivo persistido
 ```
 
-El WAV de entrada (`--speech-reference`) se consume
+El audio de entrada (`--speech-reference`) se consume
 para producir el perfil y no se copia al almacén: `reference.qvoice` es lo
 único que el motor de síntesis consulta
 (`VoiceStore::resolve`, `crates/avi-store/src/lib.rs`, que lo devuelve como
@@ -264,7 +264,7 @@ voz (`default` incluida) sale con `model_missing` (exit 4; en el daemon, como ev
 `FACTORY_DEFAULT_QVOICE`, también con solo la huella de timbre). Se generó con la
 ruta de clonación del producto a partir de `assets/audios/Speech Sampler.wav`
 (~10 s), copiando al asset el `reference.qvoice` que deja en el almacén
-`ai-voice-interconnector voice clone --no-daemon --name fabrica --denoise --speech-reference "assets/audios/Speech Sampler.wav"`
+`ai-voice-interconnector voice clone --no-daemon --name fabrica --speech-reference "assets/audios/Speech Sampler.wav"`
 (con otro nombre porque `default` no se puede clonar).
 Toda voz habla `es` y `en`: el idioma viaja siempre en la petición.
 
@@ -289,7 +289,7 @@ fallo a mitad de copia).
 | Voz ya existe sin `--force` | clone | 6 | `voice_exists` |
 | `--force` sobre una voz con audios sintetizados, sin terminal y sin `--yes` (no se cambia nada) | clone | 2 | `confirmation_required` |
 | Modelo Base de clonado no provisionado | clone (ruta local) | 4 | `model_missing` |
-| Referencia que no es un WAV válido, está truncada o declara una frecuencia de muestreo nula | clone | 2 | `invalid_audio` |
+| Referencia que no es un audio válido en un formato admitido (incluidos Opus, un contenedor con vídeo, un archivo vacío o corrupto, o una frecuencia de muestreo nula) | clone | 2 | `invalid_audio` |
 | Fallo de E/S al leer la referencia | clone | 1 | `io_error` |
 | `--mic` sin dispositivo de entrada predeterminado en el sistema | clone | 3 | `no_input_device` |
 | `--mic` en un sistema sin backend de audio (en Linux, falta ALSA, `libasound.so.2`, o no define alguna función que se usa) | clone | 3 | `audio_backend_unavailable` |

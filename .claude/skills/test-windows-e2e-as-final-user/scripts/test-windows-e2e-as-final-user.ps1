@@ -691,10 +691,22 @@ function Stop-ManagedDaemon {
     $script:DaemonPid = $null
 }
 
+function Assert-Profile {
+    param([Parameter(Mandatory)][string]$Path)
+    if(!(Test-Path -LiteralPath $Path -PathType Leaf)){throw ('No existe el perfil: {0}' -f $Path)}
+    $stream = [IO.File]::OpenRead($Path)
+    try {
+        $reader = New-Object IO.BinaryReader($stream)
+        $magic = [Text.Encoding]::ASCII.GetString($reader.ReadBytes(4)); $version = $reader.ReadUInt32()
+        Assert-True ($magic -eq 'QVCE' -and $version -eq 7) ('El perfil debe abrir con QVCE y versión 7: {0}' -f $Path)
+        Assert-True ($stream.Length -eq 4116) 'El perfil vigente debe medir 4116 B (solo huella de timbre).'
+    } finally { $stream.Dispose() }
+}
+
 function Invoke-VoiceClone {
-    param([string]$Name, [switch]$Daemon, [switch]$Denoise, [switch]$Mic, [switch]$Force, [int[]]$ExpectedExit=@(0))
+    param([string]$Name, [switch]$Daemon, [switch]$Denoise, [switch]$Mic, [switch]$Force, [string]$Reference, [int[]]$ExpectedExit=@(0))
     $args = @('voice','clone','--name',$Name)
-    if ($Mic) { $args += @('--mic','--duration','5') } else { $args += @('--speech-reference',$script:Reference) }
+    if ($Mic) { $args += @('--mic','--duration','5') } else { $args += @('--speech-reference',$(if ($Reference) { $Reference } else { $script:Reference })) }
     if ($Daemon) { $args += '--daemon' } else { $args += '--no-daemon' }
     if ($Denoise) { $args += '--denoise' }
     if ($Force) { $args += '--force' }
@@ -991,11 +1003,12 @@ function Run-E2E {
         $voices=Invoke-Cli @('voice','list') 'voice-list' -Json
         foreach($name in @('default')){if(@($voices.Payload.voices) -notcontains $name){throw ('Voz factory ausente: {0}' -f $name)}}
         $clone=Invoke-VoiceClone 'mi_voz';Assert-PayloadSchema $clone.Payload;Assert-True ($clone.Payload.precomputed -eq $false) 'Clone directo debía ser precomputed false.'
-        $qvoice=$clone.QvoicePath;Assert-True (Test-Path -LiteralPath $qvoice -PathType Leaf) 'La ruta speech del clone no existe.';Assert-True ((Get-Item -LiteralPath $qvoice).Length -eq 4112) 'qvoice v6 debe medir 4112 B (solo huella de timbre).';Assert-True (!(Test-Path -LiteralPath (Join-Path (Split-Path -Parent $qvoice) 'speech-reference.wav'))) 'El WAV fuente fue copiado.'
+        $qvoice=$clone.QvoicePath;Assert-True (Test-Path -LiteralPath $qvoice -PathType Leaf) 'La ruta speech del clone no existe.';Assert-Profile $qvoice;Assert-True (!(Test-Path -LiteralPath (Join-Path (Split-Path -Parent $qvoice) 'speech-reference.wav'))) 'El audio fuente fue copiado.'
         $cloneDaemon=Invoke-VoiceClone 'mi_voz_daemon' -Daemon;Assert-PayloadSchema $cloneDaemon.Payload;Assert-True ((Get-Item -LiteralPath $cloneDaemon.QvoicePath).Length -gt 0) 'qvoice daemon vacío.'
         $conflict=Invoke-VoiceClone 'mi_voz' -ExpectedExit @(6);Assert-True ($conflict.Payload.reason -in @('voice_exists','state_conflict')) 'Conflicto de voz no emitió reason esperado.'
         $forced=Invoke-VoiceClone 'mi_voz' -Force;Assert-True ($forced.ExitCode -eq 0 -and $forced.Payload.name -eq 'mi_voz' -and $forced.Payload.precomputed -eq $false) 'Clone --force no devolvió el resultado esperado.'
         $denoiseClone=Invoke-VoiceClone 'mi_voz_denoise' -Denoise;Assert-True ((Get-Item -LiteralPath (Get-VoiceQvoice 'mi_voz_denoise')).Length -gt 0) 'qvoice denoise vacío.'
+        $flacReference=(Resolve-Path -LiteralPath (Join-Path $script:Root 'tests\assets\reference-formats\sample.flac')).Path; $flacClone=Invoke-VoiceClone 'mi_voz_flac' -Reference $flacReference;Assert-PayloadSchema $flacClone.Payload;Assert-Profile $flacClone.QvoicePath
         if($script:InputAvailable){$mic=Invoke-VoiceClone 'mi_voz_mic' -Mic;Assert-True ($mic.ExitCode -eq 0) 'Clone mic falló.'}else{Set-SubcaseResult '07-voices-mic' 'SKIP' -Reason 'devices --json informó default_input nulo; clone --mic no se invocó.';Set-Step '07-voices-mic' 'SKIP' 'No hay entrada predeterminada; no se invoca el micrófono.' -Reason 'devices --json informó default_input nulo.'}
     }
 

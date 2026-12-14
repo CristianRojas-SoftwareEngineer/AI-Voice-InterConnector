@@ -52,6 +52,12 @@ const MIN_SEGMENT: usize = 3;
 /// `packaging/bootstrap/install.ps1`). Meterlo daba falsos positivos al escanear
 /// scripts PowerShell.
 ///
+/// `media` tampoco entra, por la misma regla: es inglés válido y el árbol lo
+/// usa como tal en el tipo `MediaSourceStream` de symphonia, que el clonado sí
+/// enlaza. Meterlo daba falsos positivos en `crates/avi-audio/src/reference.rs`;
+/// cualquier identificador español de verdad con ese segmento sigue siendo
+/// visible en contexto, pero el término técnico de la biblioteca no es deuda.
+///
 /// La lista no tiene duplicados, lo que una prueba fija.
 const ES_WORDS: &[&str] = &[
     "ancestro",
@@ -247,7 +253,6 @@ const ES_WORDS: &[&str] = &[
     "cola",
     "pila",
     "suma",
-    "media",
     "minimo",
     "maximo",
     "inicio",

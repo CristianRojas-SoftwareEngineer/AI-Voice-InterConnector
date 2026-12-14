@@ -8,7 +8,7 @@ La aplicación permite a una persona capturar video y voz, escuchar una salida o
 
 ## Capacidades existentes verificadas
 
-- La clonación crea una voz desde una muestra WAV o micrófono y permite sintetizar en español e inglés; la voz `default` está disponible sin crear una voz propia. El almacén conserva la representación de voz. Véanse `README.md`, `docs/CLI/commands/VOICE.md` y `crates/avi-store/src/lib.rs`.
+- La clonación crea una voz desde una muestra en WAV de cualquier formato, FLAC, MP3, Ogg Vorbis o M4A, o desde el micrófono, y permite sintetizar en español e inglés; la voz `default` está disponible sin crear una voz propia. El almacén conserva la representación de voz. Véanse `README.md`, `docs/CLI/commands/VOICE.md` y `crates/avi-store/src/lib.rs`.
 - `ParakeetEngine` recibe PCM mono a 16 kHz y expone transcripción y marcas temporales por palabra para un bloque completo. La agrupación de marcas utiliza los tokens y frames emitidos; estas marcas no prueban límites acústicos exactos. Véanse `crates/avi-stt/src/parakeet.rs` y `crates/avi-core/src/engine.rs`.
 - El doblaje existente transcribe un bloque completo, traduce si cambian los idiomas y sintetiza. La síntesis puede entregar audio por fragmentos; eso no constituye captura continua ni doblaje simultáneo implementados. Véase `docs/CLI/commands/SPEECH.md`, sección `speech dub`.
 - El daemon rechaza solicitudes con cabecera `Origin` y las que carecen de un `Host` aceptado de loopback; una solicitud de navegador que envíe `Origin` no puede invocar directamente ese contrato. El filtro no acredita la identidad de otros procesos locales. Véase `crates/avi-daemon/src/lib.rs`, `reject_foreign_origin`.
@@ -588,7 +588,7 @@ De los 60 cortes forzados con los parámetros anteriores, 53 caían dentro de un
 
 El criterio de unión pasa en las dos direcciones, con cero palabras perdidas frente a las 48 anteriores. El criterio de cola pasa en español→inglés y sigue fallando en inglés→español, donde el sistema se atrasa unos dos segmentos en cinco minutos. Queda por determinar de dónde sale ese déficit antes de concluir nada sobre la viabilidad del modo simultáneo.
 
-#### Cuello de botella y voz acelerada
+#### Cuello de botella, motor 2.1.2 y control de tempo
 
 Para saber qué etapa sostiene el atraso se midió cada etapa por separado, alimentando el recorrido con el corpus completo tan rápido como lo acepta —no a ritmo de tiempo real— de modo que el tiempo de pared mida la capacidad y no la llegada. En inglés→español la confirmación ocupa el 100 % del tiempo de pared, y dentro de ella la síntesis aporta 284,3 s frente a 7,5 s de traducción; la transcripción ocupa el 15 % en su propio hilo. **El único cuello de botella es la síntesis.** Repartirla entre hilos empeora el conjunto un 18 %, porque el residente ya satura el recurso compartido con una sola petición y la CPU no pasa del 52 %.
 
@@ -599,30 +599,22 @@ El propio residente anota su desglose interno. Para 45,52 s de audio: prefill 17
 
 El ajuste sobre las 58 llamadas de una sesión real da `tiempo = 0,49 s + 0,78 s × segundo de audio`. El sumando constante coincide con el que anota el motor; el proporcional es mayor porque la sesión añade contención con la transcripción y el viaje HTTP.
 
-**La palanca es acortar el audio, no las palabras.** Un Qwen3-TTS no acepta ninguna orden de velocidad: el ritmo solo se puede influir por la referencia. Clonando la voz desde una referencia acelerada 1,5× y midiendo dentro de una misma corrida, con la misma máquina y el mismo corpus:
+**El motor 2.1.2 abarata la síntesis y acepta un ritmo por petición.** Toda voz clonada nace de su referencia comprimida a 1,5× y guarda una compensación de ritmo: al sintetizar, el motor genera menos audio —que es lo costoso— y lo estira hasta el ritmo natural. Además, la petición admite un `rate` entre 0,25 y 4,0 que estira el audio ya generado conservando el tono, sin cambiar el coste de generar. Medido en el spike del 2026-12-14 (20 frases pareadas × 3 rondas, equipo limpio), el coste por segundo de audio entregado baja de 0,759 s (motor 1.4.0) a 0,605 s (motor 2.1.2), un −19,4 %, y la 2.1.2 es más barata en las 20 frases. La fidelidad del `rate` entre 1,10 y 1,40 es alta (error mediano ≤ 0,105 % frente a natural/`rate`) y la tasa de error de palabras de la voz `default` se mantiene ≤ 0,017 en ambos idiomas hasta 1,40; ese tope es el mayor valor probado, no un límite medido, y la naturalidad a esa velocidad no se evaluó por escucha.
 
-| Dirección | Voz | Audio generado | Tiempo de síntesis | Pared | Holgura frente al habla real |
-|---|---|---:|---:|---:|---:|
-| es→en | normal | 319,1 s | 270,7 s | 280,2 s | 14,7 % |
-| es→en | acelerada 1,5× | 266,3 s | 222,2 s | 232,6 s | 29,2 % |
-| en→es | acelerada 1,5× | 297,0 s | 248,7 s | 258,0 s | 15,5 % |
+**El control de tempo por frase sustituye a la voz acelerada a mano.** Con el motor anterior, la única palanca disponible era clonar la voz desde una referencia acelerada a 1,5×: dentro de una misma corrida el audio generado bajaba un 16,6 % y el tiempo de síntesis un 17,9 %, y la puerta pasaba en las dos direcciones, pero la voz hablaba más rápido que una persona y no se adoptó como capacidad del producto. Ahora el propio motor comprime la referencia al clonar, y AVI elige el `rate` de cada frase con un control (`crates/avi-session/src/tempo.rs`): estima la duración natural del texto traducido, fija un objetivo que recupera la mitad del retraso acumulado y acota el ritmo entre 1,0 y 1,40. Actúa en la sesión en vivo, en `/dub` del daemon y en la vía local de `speech dub`, sin exponerse en ninguna interfaz pública; `synthesize` y `say` siguen al ritmo natural. La simulación del control sobre el corpus (sin cómputo) da, en es→en, un cociente duración doblada/original de mediana 0,896 (p95 1,024, retraso final 0 s) y, en en→es, mediana 0,965 (p95 1,086, retraso final 1,318 s). La puerta del doblaje añade el criterio de sincronía por segmento (mediana ≤ 1,0 y p95 ≤ 1,10 del cociente) para verificarlo en la corrida real.
 
-El audio baja un 16,6 % y el tiempo de síntesis un 17,9 %: la reducción es proporcional, como predice el modelo de coste. **Una comparación previa entre corridas distintas dio un 8,3 % y era un error de medición**, porque atribuía a la voz la diferencia de estado del equipo.
+**Puerta del 2026-12-14 con el motor 2.1.2: no cumple.** Equipo limpio y CPU de fondo media 2,4 % antes de medir (muestreo de la propia puerta); el corpus se sintetizó con la voz `default` y semilla 4. Las tres repeticiones por dirección dieron:
 
-**Efecto sobre la puerta.** Repetida la prueba de integración sin tocar los criterios, con la sesión doblando con la voz acelerada y el corpus de entrada sintetizado con la voz normal, de modo que lo único que cambia es el ritmo de la salida:
+| Dirección | Rep. | Segmentos | Cortes forzados | Incidencias | Primer audio (s) | Demora mediana / p95 / máx. (s) | Cola primeros 60 s | Cola últimos 60 s | Afectadas | Afectadas sin deletrear números | WER global / sin deletrear | Oclusivas omitidas | Bordes en oclusiva | CPU media / máx. (%) | Sincronía mediana / p95 |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| es→en | 1 | 58 | 6 | 0 | 7.02 | 1.59 / 8.28 / 11.55 | 1.0 | 1.0 | 0 (0.00 %) | 0 (0.00 %) | 0.52 % / 0.62 % | 0 | 5 | 26 / 71 | 0.880 / 1.141 |
+| es→en | 2 | 58 | 6 | 0 | 6.87 | 1.81 / 9.17 / 11.61 | 1.0 | 1.0 | 0 (0.00 %) | 0 (0.00 %) | 0.52 % / 0.62 % | 0 | 5 | 33 / 97 | 0.880 / 1.141 |
+| es→en | 3 | 58 | 6 | 0 | 6.97 | 1.77 / 9.51 / 12.16 | 1.0 | 1.0 | 0 (0.00 %) | 0 (0.00 %) | 0.52 % / 0.62 % | 0 | 5 | 32 / 94 | 0.880 / 1.141 |
+| en→es | 1 | 44 | 10 | 0 | 6.55 | 8.24 / 15.42 / 18.01 | 1.0 | 2.0 | 1 (0.10 %) | 1 (0.10 %) | 0.60 % / 0.70 % | 0 | 10 | 42 / 97 | 0.985 / 1.058 |
+| en→es | 2 | 44 | 10 | 0 | 6.63 | 8.37 / 13.79 / 15.25 | 1.0 | 2.0 | 1 (0.10 %) | 1 (0.10 %) | 0.60 % / 0.70 % | 0 | 10 | 41 / 97 | 0.985 / 1.058 |
+| en→es | 3 | 44 | 10 | 0 | 6.44 | 7.64 / 13.87 / 15.37 | 1.0 | 2.0 | 1 (0.10 %) | 1 (0.10 %) | 0.60 % / 0.70 % | 0 | 10 | 38 / 91 | 0.985 / 1.058 |
 
-| Dirección | Rep. | Segmentos | Cortes forzados | Primer audio (s) | Demora mediana / p95 / máx. (s) | Cola primeros → últimos 60 s | Palabras afectadas | Oclusivas perdidas | Error global | CPU media / máx. (%) |
-|---|---:|---:|---:|---:|---|---|---:|---:|---:|---:|
-| es→en | 1 | 62 | 7 | 8,70 | 2,20 / 8,64 / 12,81 | 1,0 → 1,0 | 0 (0,00 %) | 0 | 0,31 % | 32 / 73 |
-| es→en | 2 | 62 | 7 | 6,83 | 2,41 / 8,75 / 12,83 | 1,0 → 1,0 | 0 (0,00 %) | 0 | 0,31 % | 34 / 78 |
-| es→en | 3 | 62 | 7 | 6,85 | 2,16 / 8,61 / 12,87 | 1,0 → 1,0 | 0 (0,00 %) | 0 | 0,31 % | 32 / 76 |
-| en→es | 1 | 58 | 1 | 6,56 | 1,83 / 7,19 / 10,64 | 1,0 → 1,0 | 0 (0,00 %) | 0 | 0,70 % | 37 / 80 |
-| en→es | 2 | 58 | 1 | 6,71 | 1,77 / 7,30 / 10,69 | 1,0 → 1,0 | 0 (0,00 %) | 0 | 0,70 % | 37 / 79 |
-| en→es | 3 | 58 | 1 | 6,57 | 1,89 / 7,33 / 10,72 | 1,0 → 1,0 | 0 (0,00 %) | 0 | 0,70 % | 37 / 80 |
-
-**Veredicto: la puerta cumple en las dos direcciones y en las tres repeticiones.** La cola se mantiene en 1,0 segmento pendiente de principio a fin, la unión no pierde ninguna palabra y la demora fin→salida baja a 1,8–2,4 s de mediana. Las condiciones del equipo fueron las mismas que en la corrida anterior —Tailscale activo y RustDesk sin transmitir—, con una CPU de fondo de 2,6 % de media y 7,1 % de máxima.
-
-**Límites de este resultado.** La voz acelerada existe como voz clonada en el almacén del equipo, no como capacidad del producto: queda por decidir cómo se ofrece. Devolver el ritmo normal al audio exige una herramienta de estiramiento temporal, porque en la Web Audio API la reproducción de muestras a otra velocidad cambia el tono; la preservación del tono solo existe en elementos de audio y video, no en la reproducción de memorias PCM. El estirado con `atempo` de ffmpeg tarda 106 ms y restituye la duración exacta —45,49 s frente a 45,52 s— sin alterar el contenido, así que la exportación no tiene ese problema.
+es→en cumple cola y unión, pero no la sincronía: su p95 mediano es 1,141 frente al máximo 1,10. en→es cumple unión y sincronía, pero no la cola: la mediana pasa de 1,0 a 2,0 segmentos, por encima del factor 1,2 permitido. Frente a la línea base con el motor anterior, en→es mejora la cola (de 1,0 → 3,0 a 1,0 → 2,0) y la demora mediana (de 8,6 s a 8,24 s en la primera repetición y 7,64 s en la tercera), pero no llega al criterio en ninguna de las dos direcciones. El diagnóstico por segmento posterior (`diag_sync_tail`) muestra que en ambas direcciones hay 6 segmentos sobre 1,10 y ninguno de ellos va saturado al `rate` máximo de 1,40: la cola larga no la explica el tope; la estimación proporcional queda por debajo de la duración natural observada en esos segmentos (la duración entregada multiplicada por el `rate` aplicado supera la estimación inicial en factores de hasta aproximadamente 1,44 en la mediana de la cola es→en y 1,28 en en→es). La siguiente corrección debe diagnosticar el modelo de estimación —con término fijo, con un objetivo más conservador para la cola o con ambas cosas— y revalidar con la misma puerta, sin cambiar ningún umbral. La clasificación de si esos segmentos fueron cortes forzados queda pendiente porque el diagnóstico no volcó ese campo.
 
 ## Condiciones para aprobar este diseño
 
