@@ -28,7 +28,7 @@ use std::time::Instant;
 
 use anyhow::{bail, ensure, Context};
 use avi_audio::AntialiasStreamResampler;
-use avi_core::{VadModel, VoiceActivityDetector, VoiceSelection};
+use avi_core::{VadModel, VoiceActivityDetector, VoiceSelection, ENGINE_SAMPLE_RATE};
 use avi_store::{SessionStatus, SessionWriter};
 use serde_json::{json, Value};
 
@@ -36,9 +36,7 @@ use crate::events::{
     AudioOut, ClientMessage, InputLanguage, OutputMode, OutputStatus, ServerMessage, TakeAction,
 };
 pub use crate::pipeline::SessionEngines;
-use crate::pipeline::{
-    PipelineConfig, PipelineEvent, PipelineSink, SegmentJob, SegmentPipeline, SYNTHESIS_SAMPLE_RATE,
-};
+use crate::pipeline::{PipelineConfig, PipelineEvent, PipelineSink, SegmentJob, SegmentPipeline};
 use crate::segmenter::{AudioSegmenter, ClosedSegment, SegmenterParams, SAMPLE_RATE};
 
 /// Parámetros de una sesión.
@@ -253,10 +251,10 @@ impl LiveSession {
         sink: Arc<dyn SessionSink>,
     ) -> anyhow::Result<Self> {
         ensure!(
-            engines.synthesizer.sample_rate() == SYNTHESIS_SAMPLE_RATE,
+            engines.synthesizer.sample_rate() == ENGINE_SAMPLE_RATE,
             "el sintetizador entrega audio a {} Hz y la sesión espera {} Hz",
             engines.synthesizer.sample_rate(),
-            SYNTHESIS_SAMPLE_RATE
+            ENGINE_SAMPLE_RATE
         );
         let detector = vad_model
             .detector()
@@ -525,6 +523,9 @@ impl LiveSession {
             mode: closed.mode,
             forced_cut: closed.forced_cut,
             audio,
+            // Duración propia del segmento, sin el contexto de un corte
+            // forzado: es el original del control de tempo.
+            own_secs: (closed.own_end - closed.own_start) as f64 / 16_000.0,
         })
     }
 }

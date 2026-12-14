@@ -96,6 +96,7 @@ fn synthesize_corpus(engines: &DaemonState, paragraphs: &[String], language: &st
             language: language.to_string(),
             temperature: None,
             seed: Some(CORPUS_SEED),
+            rate: None,
         };
         SpeechSynthesizer::synthesize_streaming(
             &engines.tts_engine,
@@ -1939,6 +1940,9 @@ struct StageTimes {
     synth: Mutex<Vec<f64>>,
     /// Muestras sintetizadas por llamada (a 24 kHz).
     synth_samples: Mutex<Vec<usize>>,
+    /// `rate` y texto de cada llamada de síntesis, en el orden del recorrido:
+    /// es lo que el control de tempo pidió para cada segmento.
+    synth_requests: Mutex<Vec<(Option<f32>, String)>>,
 }
 
 struct TimedStt {
@@ -2006,6 +2010,11 @@ impl SpeechSynthesizer for TimedSynth {
             .unwrap()
             .push(started.elapsed().as_secs_f64());
         self.times.synth_samples.lock().unwrap().push(samples.get());
+        self.times
+            .synth_requests
+            .lock()
+            .unwrap()
+            .push((request.rate, request.text.clone()));
         result
     }
 
@@ -2145,6 +2154,7 @@ fn warm_synthesis(engines: &Arc<DaemonState>, language: &str, voice_name: &str) 
         language: language.to_string(),
         temperature: None,
         seed: Some(CORPUS_SEED),
+        rate: None,
     };
     SpeechSynthesizer::synthesize_streaming(
         &engines.tts_engine,
@@ -2164,6 +2174,10 @@ struct StageRow {
     translate_s: f64,
     synth_s: f64,
     synth_audio_s: f64,
+    /// `rate` que el control de tempo pidió para este segmento y su texto
+    /// traducido, si la llamada llegó a este envoltorio.
+    rate: Option<f32>,
+    text: String,
 }
 
 fn stage_rows(run: &StageRun) -> Vec<StageRow> {
@@ -2171,15 +2185,21 @@ fn stage_rows(run: &StageRun) -> Vec<StageRow> {
     let translate = run.times.translate.lock().unwrap().clone();
     let synth = run.times.synth.lock().unwrap().clone();
     let samples = run.times.synth_samples.lock().unwrap().clone();
+    let requests = run.times.synth_requests.lock().unwrap().clone();
     let count = run.closed.len().min(stt.len());
     (0..count)
-        .map(|k| StageRow {
-            id: run.closed[k].0,
-            own_s: (run.closed[k].2 - run.closed[k].1) as f64 / f64::from(NATIVE_RATE_U32),
-            stt_s: stt[k],
-            translate_s: translate.get(k).copied().unwrap_or(f64::NAN),
-            synth_s: synth.get(k).copied().unwrap_or(f64::NAN),
-            synth_audio_s: samples.get(k).map_or(f64::NAN, |s| *s as f64 / SYNTH_RATE),
+        .map(|k| {
+            let (rate, text) = requests.get(k).cloned().unwrap_or((None, String::new()));
+            StageRow {
+                id: run.closed[k].0,
+                own_s: (run.closed[k].2 - run.closed[k].1) as f64 / f64::from(NATIVE_RATE_U32),
+                stt_s: stt[k],
+                translate_s: translate.get(k).copied().unwrap_or(f64::NAN),
+                synth_s: synth.get(k).copied().unwrap_or(f64::NAN),
+                synth_audio_s: samples.get(k).map_or(f64::NAN, |s| *s as f64 / SYNTH_RATE),
+                rate,
+                text,
+            }
         })
         .collect()
 }
@@ -2450,71 +2470,6 @@ fn diag_stage_budget() {
     println!();
 }
 
-/// Compara las dos voces en las dos direcciones dentro de la misma corrida. Una
-/// comparación entre corridas mezcla el efecto de la voz con el estado del
-/// equipo, que cambia de una corrida a otra; aquí las dos voces ven el mismo
-/// equipo en el mismo momento.
-#[test]
-#[ignore = "requiere los modelos de setup, incluido Silero, y el equipo limpio"]
-fn diag_voice_ab() {
-    let real_voices = avi_shared::paths::data_dir()
-        .expect("directorio de datos")
-        .join("voices");
-    let scratch = tempfile::tempdir().expect("directorio temporal");
-    let data = scratch.path().join("data");
-    std::fs::create_dir_all(&data).expect("datos temporales");
-    std::env::set_var("AVI_DATA_DIR", &data);
-    let engines = Arc::new(
-        DaemonState::with_stores(
-            VoiceStore::at(real_voices),
-            SpeechStore::at(scratch.path().join("engine-speech")),
-        )
-        .expect("motores de producción: ejecuta setup"),
-    );
-    let pcm_en = cached_corpus_48k("en");
-    let pcm_es = cached_corpus_48k("es");
-
-    println!("\n=== Comparación de voces en la misma corrida ===");
-    println!(
-        "| Dirección | Voz | Segmentos | Audio sint. (s) | Síntesis (s) | RTF síntesis | Pared (s) | Holgura | Deriva (s) | Ocup. mediana |"
-    );
-    println!("|---|---|---:|---:|---:|---:|---:|---:|---:|---:|");
-    for (label, language, pcm, synth_language, voice) in [
-        ("en→es", InputLanguage::En, &pcm_en, "es", "default"),
-        ("en→es", InputLanguage::En, &pcm_en, "es", "tempo150"),
-        ("es→en", InputLanguage::Es, &pcm_es, "en", "default"),
-        ("es→en", InputLanguage::Es, &pcm_es, "en", "tempo150"),
-    ] {
-        let mode = match label {
-            "en→es" => OutputMode::Es,
-            _ => OutputMode::En,
-        };
-        warm_synthesis(&engines, synth_language, voice);
-        let run = stage_run(&engines, pcm, language, mode, voice);
-        let rows = stage_rows(&run);
-        let audio: f64 = rows.iter().map(|r| r.synth_audio_s).sum();
-        let synth: f64 = rows.iter().map(|r| r.synth_s).sum();
-        let translate: f64 = rows.iter().map(|r| r.translate_s).sum();
-        let own: f64 = rows.iter().map(|r| r.own_s).sum();
-        let real_secs = pcm.len() as f64 / NATIVE_RATE_U32 as f64;
-        let occupancy: Vec<f64> = rows
-            .iter()
-            .filter(|r| r.own_s > 0.05)
-            .map(|r| (r.translate_s + r.synth_s) / r.own_s)
-            .collect();
-        println!(
-            "| {label} | {voice} | {} | {audio:.1} | {synth:.1} | {:.3} | {:.1} | {:.1} % | {:.1} | {:.2} |",
-            rows.len(),
-            synth / audio,
-            run.wall_secs,
-            100.0 * (1.0 - run.wall_secs / real_secs),
-            (translate + synth) - own,
-            median(&occupancy),
-        );
-    }
-    println!();
-}
-
 // ─── Prueba G: coste de la síntesis fuera de la sesión ──────────────
 
 /// Repeticiones por longitud de texto.
@@ -2683,6 +2638,7 @@ fn diag_synthesis_cost() {
         language: "es".to_string(),
         temperature: None,
         seed: None,
+        rate: None,
     };
 
     // 5. Primera llamada tras el arranque del residente (fría).
@@ -3000,6 +2956,7 @@ fn diag_synthesis_concurrency() {
         language: "es".to_string(),
         temperature: None,
         seed: Some(CORPUS_SEED),
+        rate: None,
     };
 
     // Carga de fondo del equipo.
@@ -3134,4 +3091,113 @@ fn diag_synthesis_concurrency() {
         );
     }
     println!();
+}
+
+/// Clasifica la cola de sincronía de una corrida instrumentada: por cada
+/// segmento con audio imprime su cociente, el `rate` que pidió el control de
+/// tempo, la duración natural estimada con el coeficiente inicial, el retraso
+/// que el controlador llevaba antes de este segmento (reconstruido con las
+/// mismas fórmulas del producto) y si terminó en corte forzado según la
+/// entrada que recibió el reconocedor. Sirve para decidir por qué los
+/// segmentos de la cola salen largos: tope de velocidad, estimador o corte.
+fn print_sync_tail(rows: &[StageRow], language: &str, coefficient: f64) {
+    // Reconstrucción del retraso acumulado del controlador: mismas fórmulas
+    // que `TempoController::observe`, con los datos observados por segmento.
+    let mut lag = 0.0f64;
+    let mut entries: Vec<(usize, u32, f64, f64, f64, f64, f32, usize, f64)> = Vec::new();
+    for (index, row) in rows.iter().enumerate() {
+        if row.own_s <= 0.0 || row.synth_audio_s <= 0.0 {
+            continue;
+        }
+        let chars = row.text.trim().chars().count();
+        let rate = row.rate.unwrap_or(1.0);
+        let ratio = row.synth_audio_s / row.own_s;
+        entries.push((
+            index,
+            row.id,
+            row.own_s,
+            row.synth_audio_s,
+            ratio,
+            lag,
+            rate,
+            chars,
+            coefficient * chars as f64,
+        ));
+        lag = (lag + row.synth_audio_s - row.own_s).max(0.0);
+    }
+    println!(
+        "\nCola de sincronía ({language}): {} segmentos con audio, retraso final reconstruido {:.2} s",
+        entries.len(),
+        lag
+    );
+    println!(
+        "| Idx | Id | Propia (s) | Entregada (s) | Cociente | Estimada inicial (s) | Rate | Caracteres | Lag previo (s) |"
+    );
+    println!("|---:|---:|---:|---:|---:|---:|---:|---:|---:|");
+    for (index, id, own, delivered, ratio, lag_before, rate, chars, estimated) in &entries {
+        println!(
+            "| {} | {} | {:.2} | {:.2} | {:.3} | {:.2} | {:.2} | {} | {:.2} |",
+            index, id, own, delivered, ratio, estimated, rate, chars, lag_before
+        );
+    }
+    let saturated = entries.iter().filter(|e| e.6 >= 1.399).count();
+    let tail: Vec<_> = entries.iter().filter(|e| e.4 > 1.10).collect();
+    let tail_saturated = tail.iter().filter(|e| e.6 >= 1.399).count();
+    println!(
+        "Resumen de cola ({language}): {} segmentos sobre 1,10 ({} de ellos con rate=1,40); {} segmentos en total con rate=1,40",
+        tail.len(),
+        tail_saturated,
+        saturated
+    );
+}
+
+/// Diagnóstico de la cola de sincronía en las dos direcciones, una corrida
+/// instrumentada por dirección. No juzga: clasifica.
+#[test]
+#[ignore = "requiere los modelos de setup, incluido Silero, y el equipo limpio"]
+fn diag_sync_tail() {
+    let real_voices = avi_shared::paths::data_dir()
+        .expect("directorio de datos")
+        .join("voices");
+    let scratch = tempfile::tempdir().expect("directorio temporal");
+    let data = scratch.path().join("data");
+    std::fs::create_dir_all(&data).expect("datos temporales");
+    std::env::set_var("AVI_DATA_DIR", &data);
+    let engines = Arc::new(
+        DaemonState::with_stores(
+            VoiceStore::at(real_voices),
+            SpeechStore::at(scratch.path().join("engine-speech")),
+        )
+        .expect("motores de producción: ejecuta setup"),
+    );
+    let pcm_es = cached_corpus_48k("es");
+    let pcm_en = cached_corpus_48k("en");
+
+    warm_synthesis(&engines, "en", "default");
+    let es_to_en = stage_run(
+        &engines,
+        &pcm_es,
+        InputLanguage::Es,
+        OutputMode::En,
+        "default",
+    );
+    print_sync_tail(
+        &stage_rows(&es_to_en),
+        "es→en (destino en)",
+        avi_session::tempo::SECONDS_PER_CHAR_EN,
+    );
+
+    warm_synthesis(&engines, "es", "default");
+    let en_to_es = stage_run(
+        &engines,
+        &pcm_en,
+        InputLanguage::En,
+        OutputMode::Es,
+        "default",
+    );
+    print_sync_tail(
+        &stage_rows(&en_to_es),
+        "en→es (destino es)",
+        avi_session::tempo::SECONDS_PER_CHAR_ES,
+    );
 }

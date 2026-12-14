@@ -31,10 +31,7 @@ use avi_core::{validate_synthesis_text, SpeechSynthesizer, SynthesisRequest, Voi
 
 use crate::events::{IncidentStage, InputLanguage, OutputMode, OutputStatus};
 use crate::merge::{merge_window_text, Word};
-
-/// Frecuencia, en Hz, del audio que entrega el sintetizador y que se conserva
-/// como salida en vivo.
-pub const SYNTHESIS_SAMPLE_RATE: u32 = 24_000;
+use crate::tempo::TempoController;
 
 /// Motores que usa una sesión: un traductor por par de idiomas, que se elige
 /// según el idioma de entrada.
@@ -86,7 +83,7 @@ pub struct PipelineConfig {
 }
 
 /// Segmento que entra al recorrido.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct SegmentJob {
     pub segment_id: u32,
     /// Modo vigente del segmento. En modo original no se usa ningún motor.
@@ -97,6 +94,10 @@ pub struct SegmentJob {
     /// Audio PCM mono a 16 kHz que se transcribe. Puede ir vacío en modo
     /// original.
     pub audio: Vec<i16>,
+    /// Duración propia del segmento en segundos (sin el contexto previo de
+    /// un corte forzado): es el original contra el que el control de tempo
+    /// elige el ritmo de la síntesis.
+    pub own_secs: f64,
 }
 
 /// Evento del recorrido de un segmento.
@@ -140,6 +141,7 @@ struct SegmentMeta {
     segment_id: u32,
     mode: OutputMode,
     forced_cut: bool,
+    own_secs: f64,
 }
 
 enum Transcription {
@@ -190,6 +192,7 @@ impl SegmentPipeline {
             progress: progress.clone(),
             cancel: cancel.clone(),
             held: None,
+            tempo: TempoController::new(),
         };
         let confirmation = std::thread::Builder::new()
             .name("avi-session-confirmation".to_string())
@@ -265,6 +268,7 @@ fn transcription_stage(
             segment_id: job.segment_id,
             mode: job.mode,
             forced_cut: job.forced_cut,
+            own_secs: job.own_secs,
         };
         let outcome = if job.mode == OutputMode::Original {
             Transcription::Skipped
@@ -294,6 +298,10 @@ struct Confirmer {
     progress: Arc<AtomicU64>,
     cancel: Arc<AtomicBool>,
     held: Option<Held>,
+    /// Control de tempo del recorrido: vive en este hilo y procesa los
+    /// segmentos en orden, así su retraso acumulado sigue el orden de
+    /// entrega.
+    tempo: TempoController,
 }
 
 impl Confirmer {
@@ -373,7 +381,7 @@ impl Confirmer {
     }
 
     /// Traduce y sintetiza el texto confirmado de un segmento.
-    fn confirm(&self, meta: SegmentMeta, words: Vec<Word>) {
+    fn confirm(&mut self, meta: SegmentMeta, words: Vec<Word>) {
         let id = meta.segment_id;
         let text = words
             .iter()
@@ -429,18 +437,23 @@ impl Confirmer {
             self.fail(id, IncidentStage::Synthesis, e.reason, e.message);
             return;
         }
-        self.synthesize(id, final_text, token);
+        self.synthesize(id, final_text, token, meta.own_secs);
     }
 
-    fn synthesize(&self, id: u32, text: String, language: &str) {
+    fn synthesize(&mut self, id: u32, text: String, language: &str, own_secs: f64) {
+        // El control de tempo elige el ritmo según la duración propia del
+        // segmento y el retraso acumulado; solo este recorrido lo pide.
+        let rate = self.tempo.plan(&text, language, own_secs);
         let request = SynthesisRequest {
-            text,
+            text: text.clone(),
             voice: self.config.voice.clone(),
             language: language.to_string(),
             temperature: None,
             seed: None,
+            rate: Some(rate),
         };
         let mut seq = 0u32;
+        let mut delivered_samples = 0usize;
         let result = self.engines.synthesizer.synthesize_streaming(
             &request,
             &self.cancel,
@@ -448,6 +461,7 @@ impl Confirmer {
                 if pcm.is_empty() {
                     return Ok(());
                 }
+                delivered_samples += pcm.len();
                 self.emit(PipelineEvent::AudioChunk {
                     segment_id: id,
                     seq,
@@ -464,6 +478,15 @@ impl Confirmer {
         }
         let (reason, message) = match result {
             Ok(()) if seq > 0 => {
+                // Solo una síntesis con éxito y con audio actualiza el
+                // control: las fallidas, canceladas u omitidas no cuentan.
+                self.tempo.observe(
+                    &text,
+                    language,
+                    own_secs,
+                    delivered_samples as f64 / avi_core::ENGINE_SAMPLE_RATE as f64,
+                    rate,
+                );
                 self.complete(id, OutputStatus::Complete);
                 return;
             }
@@ -538,9 +561,28 @@ pub(crate) mod test_doubles {
         }
     }
 
+    /// Ritmos recibidos por el doble [`ChunkSynth`], para afirmar el control
+    /// de tempo de las pruebas del recorrido.
+    pub type ReceivedRates = Arc<Mutex<Vec<Option<f32>>>>;
+
     /// Sintetiza dos bloques de tres muestras. Con `falla-antes` falla sin
-    /// emitir audio; con `falla-despues` falla tras el primer bloque.
-    pub struct ChunkSynth;
+    /// emitir audio; con `falla-despues` falla tras el primer bloque. Anota
+    /// el `rate` de cada petición en `rates` si se le dio uno.
+    pub struct ChunkSynth {
+        pub rates: Option<ReceivedRates>,
+    }
+
+    impl ChunkSynth {
+        /// Doble sin registro de ritmos, como el de las pruebas previas.
+        pub fn plain() -> Self {
+            Self { rates: None }
+        }
+
+        /// Doble que anota el `rate` recibido de cada síntesis.
+        pub fn recording(rates: ReceivedRates) -> Self {
+            Self { rates: Some(rates) }
+        }
+    }
 
     impl SpeechSynthesizer for ChunkSynth {
         fn synthesize_streaming(
@@ -550,6 +592,9 @@ pub(crate) mod test_doubles {
             sink: &mut dyn FnMut(&[i16]) -> anyhow::Result<()>,
             _on_step: &mut dyn FnMut(SynthesisStep),
         ) -> anyhow::Result<()> {
+            if let Some(rates) = &self.rates {
+                rates.lock().unwrap().push(request.rate);
+            }
             if request.text.contains("falla-antes") {
                 anyhow::bail!("fallo de síntesis simulado");
             }
@@ -561,7 +606,7 @@ pub(crate) mod test_doubles {
         }
 
         fn sample_rate(&self) -> u32 {
-            SYNTHESIS_SAMPLE_RATE
+            avi_core::ENGINE_SAMPLE_RATE
         }
     }
 
@@ -570,7 +615,15 @@ pub(crate) mod test_doubles {
             stt,
             es_to_en: Arc::new(PrefixTranslator("EN:")),
             en_to_es: Arc::new(PrefixTranslator("ES:")),
-            synthesizer: Arc::new(ChunkSynth),
+            synthesizer: Arc::new(ChunkSynth::plain()),
+        }
+    }
+
+    /// Motores con un doble de síntesis que anota el `rate` recibido.
+    pub fn engines_recording_rates(stt: Arc<ScriptedStt>, rates: ReceivedRates) -> SessionEngines {
+        SessionEngines {
+            synthesizer: Arc::new(ChunkSynth::recording(rates)),
+            ..engines(stt)
         }
     }
 
@@ -604,12 +657,47 @@ mod tests {
     }
 
     fn job(segment_id: u32, mode: OutputMode, forced_cut: bool) -> SegmentJob {
+        job_with_own_secs(segment_id, mode, forced_cut, 0.01)
+    }
+
+    /// Trabajo con la duración propia indicada, para las pruebas del control
+    /// de tempo: el texto guionado y `own_secs` fijan el `rate` esperado.
+    fn job_with_own_secs(
+        segment_id: u32,
+        mode: OutputMode,
+        forced_cut: bool,
+        own_secs: f64,
+    ) -> SegmentJob {
         SegmentJob {
             segment_id,
             mode,
             forced_cut,
             audio: vec![0; 160],
+            own_secs,
         }
+    }
+
+    /// Procesa un solo segmento `es`→`en` con el doble que anota ritmos y
+    /// devuelve los `rate` recibidos, en orden.
+    fn run_recording_rate(text: &str, own_secs: f64) -> Vec<Option<f32>> {
+        let rates: ReceivedRates = Arc::new(Mutex::new(Vec::new()));
+        let collector = Arc::new(Collector::default());
+        let stt = ScriptedStt::new(&[Ok(text)]);
+        let mut pipeline = SegmentPipeline::start(
+            PipelineConfig {
+                input_language: InputLanguage::Es,
+                voice: voice(),
+            },
+            engines_recording_rates(stt, rates.clone()),
+            collector,
+        )
+        .unwrap();
+        pipeline
+            .submit(job_with_own_secs(1, OutputMode::En, false, own_secs))
+            .unwrap();
+        pipeline.finish().unwrap();
+        let received = rates.lock().unwrap().clone();
+        received
     }
 
     /// Procesa los segmentos con la entrada indicada y devuelve los eventos.
@@ -889,6 +977,34 @@ mod tests {
             completed(&events),
             vec![(0, OutputStatus::Complete), (1, OutputStatus::Omitted)]
         );
+    }
+
+    /// El control de tempo pide un `rate` mayor que el natural cuando la
+    /// duración estimada del texto traducido excede la propia del segmento.
+    #[test]
+    fn pipeline_requests_rate_above_natural_when_text_overruns_segment() {
+        // «EN:» + 100 caracteres a 0,06033216 s/carácter estiman ~6,2 s
+        // contra un original de 1 s: el cociente topa en el máximo medido.
+        let rates = run_recording_rate(&"a".repeat(100), 1.0);
+        assert_eq!(rates.len(), 1, "una sola síntesis: {rates:?}");
+        let rate = rates[0].expect("el recorrido siempre pide ritmo");
+        assert!(rate > 1.0, "rate {rate} debe superar el natural");
+        assert_eq!(rate, crate::tempo::MAX_RATE);
+    }
+
+    /// En un recorrido de un solo segmento, el `rate` recibido es exactamente
+    /// el que calcula un controlador nuevo con el mismo texto, idioma y
+    /// duración propia: es la equivalencia con la vía local de `speech dub`.
+    #[test]
+    fn single_segment_pipeline_rate_matches_fresh_controller() {
+        let text = "hola mundo esto es una frase de prueba";
+        let own_secs = 2.0;
+        let rates = run_recording_rate(text, own_secs);
+        assert_eq!(rates.len(), 1, "una sola síntesis: {rates:?}");
+        // La traducción del doble antepone «EN:» al texto transcrito.
+        let translated = format!("EN:{text}");
+        let expected = crate::tempo::TempoController::new().plan(&translated, "en", own_secs);
+        assert_eq!(rates[0], Some(expected));
     }
 
     #[test]

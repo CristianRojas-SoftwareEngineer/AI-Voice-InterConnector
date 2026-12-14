@@ -17,6 +17,8 @@
 //!   forzado, alineando las palabras por su texto normalizado.
 //! - [`events`]: mensajes JSON y tramas binarias del protocolo de la sesión, con
 //!   su codificación y decodificación.
+//! - [`tempo`]: elige por frase el ritmo de síntesis del doblaje para no
+//!   acumular retraso, sin exponerlo en ninguna interfaz pública.
 //!
 //! Sobre ellas se apoyan dos piezas con hilos:
 //!
@@ -30,3 +32,4 @@ pub mod live;
 pub mod merge;
 pub mod pipeline;
 pub mod segmenter;
+pub mod tempo;

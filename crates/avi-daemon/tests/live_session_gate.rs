@@ -18,6 +18,12 @@
 //! - **Unión:** como máximo un 2 % de palabras afectadas (mediana de las
 //!   repeticiones) y ninguna palabra con oclusiva inicial omitida junto a un
 //!   corte forzado en ninguna repetición.
+//! - **Sincronía:** el cociente entre la duración del audio doblado de un
+//!   segmento y la de su intervalo propio debe tener mediana ≤ 1,0 y
+//!   percentil 95 ≤ 1,10, calculados sobre la mediana de las tres
+//!   repeticiones de cada dirección. Es lo que persigue el control de tempo:
+//!   que ninguna frase doblada se alargue sobre su original y arrastre
+//!   retraso a la cola.
 //!
 //! El audio sintetizado o grabado vive solo en memoria y en un directorio
 //! temporal que se borra al terminar: la voz `default` es la voz clonada del
@@ -67,23 +73,18 @@ const QUEUE_WINDOW_SECONDS: usize = 60;
 const QUEUE_TOLERANCE: f64 = 1.2;
 /// Máximo de palabras afectadas, en porcentaje de las palabras del texto fuente.
 const MAX_AFFECTED_PERCENT: f64 = 2.0;
+/// Mediana máxima del cociente duración doblada / propia del segmento.
+const MAX_SYNC_MEDIAN: f64 = 1.0;
+/// Percentil 95 máximo del mismo cociente.
+const MAX_SYNC_P95: f64 = 1.10;
 /// Distancia máxima, en palabras, a un borde de corte forzado.
 const BOUNDARY_REACH: usize = 3;
 /// Tiempo máximo que se espera el vaciado tras `session.stop`.
 const DRAIN_TIMEOUT: Duration = Duration::from_secs(20 * 60);
-/// Voz con la que la sesión dobla. El corpus de entrada se sintetiza siempre con
-/// `default`, de modo que lo único que cambia entre una corrida y otra es el
-/// ritmo de la voz de salida y no el habla que hay que reconocer.
-///
-/// Se desvía con `AVI_GATE_SESSION_VOICE` para medir una voz clonada desde una
-/// referencia acelerada sin tocar el código. Una voz así existe solo si se ha
-/// clonado en el almacén del equipo, que es lo que ya exige esta prueba.
-fn session_voice() -> String {
-    std::env::var("AVI_GATE_SESSION_VOICE")
-        .ok()
-        .filter(|value| !value.trim().is_empty())
-        .unwrap_or_else(|| "default".to_string())
-}
+// La sesión dobla siempre con la voz `default`: el motor comprime la
+// referencia al clonar y el control de tempo ajusta el ritmo por frase,
+// así que una voz acelerada a mano comprimiría dos veces y falsearía la
+// medición.
 
 // ─── Motores con registro ────────────────────────────────────────────
 
@@ -254,6 +255,7 @@ fn synthesize_corpus(engines: &DaemonState, paragraphs: &[String], language: &st
             language: language.to_string(),
             temperature: None,
             seed: Some(CORPUS_SEED),
+            rate: None,
         };
         SpeechSynthesizer::synthesize_streaming(
             &engines.tts_engine,
@@ -356,7 +358,7 @@ async fn run_repetition(
         .expect("saludo");
     let start = json!({
         "type": "session.start", "v": 1, "token": rig.state.graphic_token().as_str(),
-        "input_language": input_language, "voice": session_voice(),
+        "input_language": input_language, "voice": "default",
         "mode": mode, "sample_rate": NATIVE_RATE
     });
     client
@@ -631,6 +633,8 @@ struct Metrics {
     incident_reasons: BTreeMap<String, usize>,
     first_audio_s: f64,
     delays_s: Vec<f64>,
+    /// Cociente duración doblada / propia por segmento con audio.
+    sync_ratios: Vec<f64>,
     backlog: Vec<u32>,
     queue_first: f64,
     queue_last: f64,
@@ -659,6 +663,24 @@ impl Metrics {
 
     fn raw_affected_percent(&self) -> f64 {
         100.0 * self.raw.affected as f64 / self.source_words as f64
+    }
+
+    /// Mediana del cociente de sincronía; `NaN` si ningún segmento entregó audio.
+    fn sync_median(&self) -> f64 {
+        if self.sync_ratios.is_empty() {
+            f64::NAN
+        } else {
+            median(&self.sync_ratios)
+        }
+    }
+
+    /// Percentil 95 del cociente de sincronía; `NaN` si no hubo audio.
+    fn sync_p95(&self) -> f64 {
+        if self.sync_ratios.is_empty() {
+            f64::NAN
+        } else {
+            percentile(&self.sync_ratios, 0.95)
+        }
     }
 }
 
@@ -723,14 +745,18 @@ fn compute(log: &RepetitionLog, source: &str, language: &str) -> Metrics {
     );
     let raw = join_stats(&reference, &segment_texts, &forced, None, language);
 
-    // Tiempos: primer audio y demora desde el fin de cada segmento.
+    // Tiempos: primer audio y demora desde el fin de cada segmento. De paso
+    // se acumulan las muestras dobladas por segmento para el cociente de
+    // sincronía.
     let t0 = log.block_sent[0];
     let mut first_audio: BTreeMap<u32, Instant> = BTreeMap::new();
+    let mut delivered_samples: BTreeMap<u32, usize> = BTreeMap::new();
     let mut backlog_changes = Vec::new();
     for (at, item) in &log.received {
         match item {
             Received::Audio(block) => {
                 first_audio.entry(block.segment_id).or_insert(*at);
+                *delivered_samples.entry(block.segment_id).or_default() += block.pcm.len();
             }
             Received::Json(value) if value["type"] == "backlog" => {
                 backlog_changes.push((*at, value["pending_segments"].as_u64().unwrap() as u32));
@@ -751,6 +777,21 @@ fn compute(log: &RepetitionLog, source: &str, language: &str) -> Metrics {
                 at.saturating_duration_since(log.block_sent[block])
                     .as_secs_f64(),
             )
+        })
+        .collect();
+
+    // Sincronía: por segmento con audio, duración doblada (muestras a
+    // TTS_RATE) entre la propia (muestras nativas a NATIVE_RATE).
+    let sync_ratios: Vec<f64> = segments
+        .iter()
+        .filter_map(|s| {
+            let samples = *delivered_samples.get(&s.id)?;
+            if samples == 0 || s.end <= s.start {
+                return None;
+            }
+            let delivered = samples as f64 / f64::from(TTS_RATE);
+            let own = (s.end - s.start) as f64 / f64::from(NATIVE_RATE);
+            Some(delivered / own)
         })
         .collect();
 
@@ -782,6 +823,7 @@ fn compute(log: &RepetitionLog, source: &str, language: &str) -> Metrics {
         }),
         first_audio_s,
         delays_s,
+        sync_ratios,
         backlog,
         queue_first,
         queue_last,
@@ -1004,7 +1046,7 @@ fn print_repetition(label: &str, index: usize, m: &Metrics) {
         )
     };
     println!(
-        "| {label} | {} | {} | {} | {} | {:.2} | {:.2} / {:.2} / {:.2} | {:.1} | {:.1} | {} ({:.2} %) | {} ({:.2} %) | {:.2} % / {:.2} % | {} | {} | {:.0} / {:.0} |",
+        "| {label} | {} | {} | {} | {} | {:.2} | {:.2} / {:.2} / {:.2} | {:.1} | {:.1} | {} ({:.2} %) | {} ({:.2} %) | {:.2} % / {:.2} % | {} | {} | {:.0} / {:.0} | {:.3} / {:.3} |",
         index + 1,
         m.segments,
         m.forced_cuts,
@@ -1025,6 +1067,8 @@ fn print_repetition(label: &str, index: usize, m: &Metrics) {
         m.join.plosive_boundaries,
         m.cpu_mean,
         m.cpu_max,
+        m.sync_median(),
+        m.sync_p95(),
     );
     println!("  backlog por segundo: {:?}", m.backlog);
     if !m.incident_reasons.is_empty() {
@@ -1047,7 +1091,7 @@ fn print_repetition(label: &str, index: usize, m: &Metrics) {
     }
 }
 
-const TABLE_HEADER: &str = "| Dirección | Rep. | Segmentos | Cortes forzados | Incidencias | Primer audio (s) | Demora fin→salida mediana / p95 / máx. (s) | Cola primeros 60 s | Cola últimos 60 s | Afectadas | Afectadas sin deletrear números | WER global / sin deletrear | Oclusivas omitidas | Bordes en oclusiva | CPU media / máx. (%) |\n|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|";
+const TABLE_HEADER: &str = "| Dirección | Rep. | Segmentos | Cortes forzados | Incidencias | Primer audio (s) | Demora fin→salida mediana / p95 / máx. (s) | Cola primeros 60 s | Cola últimos 60 s | Afectadas | Afectadas sin deletrear números | WER global / sin deletrear | Oclusivas omitidas | Bordes en oclusiva | CPU media / máx. (%) | Sincronía mediana / p95 |\n|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|";
 
 /// Veredicto de la cola sobre las medianas de las repeticiones.
 fn queue_verdict(first: f64, last: f64) -> bool {
@@ -1085,6 +1129,20 @@ fn join_verdict(results: &[Metrics]) -> (f64, usize, bool) {
         affected,
         lost,
         affected <= MAX_AFFECTED_PERCENT && lost == 0,
+    )
+}
+
+/// Veredicto de sincronía: la mediana de las medianas del cociente no supera
+/// 1,0 y la mediana de los p95 no supera 1,10. Sin segmentos con audio no hay
+/// veredicto: se cumple solo si la síntesis entregó todo, que `assert_valid`
+/// ya exige.
+fn sync_verdict(results: &[Metrics]) -> (f64, f64, bool) {
+    let median_of_medians = median(&results.iter().map(Metrics::sync_median).collect::<Vec<_>>());
+    let median_of_p95 = median(&results.iter().map(Metrics::sync_p95).collect::<Vec<_>>());
+    (
+        median_of_medians,
+        median_of_p95,
+        median_of_medians <= MAX_SYNC_MEDIAN && median_of_p95 <= MAX_SYNC_P95,
     )
 }
 
@@ -1164,17 +1222,21 @@ async fn live_session_gate_synthetic_corpus() {
         let last = median(&results.iter().map(|m| m.queue_last).collect::<Vec<_>>());
         let queue_ok = queue_verdict(first, last);
         let (affected, lost, join_ok) = join_verdict(&results);
+        let (sync_median, sync_p95, sync_ok) = sync_verdict(&results);
         let first_audio: Vec<f64> = results.iter().map(|m| m.first_audio_s).collect();
         println!(
-            "{label}: cola mediana primeros 60 s {first:.1}, últimos 60 s {last:.1} → {}; afectadas mediana {affected:.2} %, oclusivas omitidas {lost} → {}; primer audio mediana {:.2} s, máximo {:.2} s",
+            "{label}: cola mediana primeros 60 s {first:.1}, últimos 60 s {last:.1} → {}; afectadas mediana {affected:.2} %, oclusivas omitidas {lost} → {}; primer audio mediana {:.2} s, máximo {:.2} s; sincronía mediana {sync_median:.3}, p95 {sync_p95:.3} → {}",
             if queue_ok { "CUMPLE" } else { "NO CUMPLE" },
             if join_ok { "CUMPLE" } else { "NO CUMPLE" },
             median(&first_audio),
             first_audio.iter().copied().fold(f64::NAN, f64::max),
+            if sync_ok { "CUMPLE" } else { "NO CUMPLE" },
         );
-        verdicts.push((label, queue_ok, join_ok));
+        verdicts.push((label, queue_ok, join_ok, sync_ok));
     }
-    let passed = verdicts.iter().all(|(_, queue, join)| *queue && *join);
+    let passed = verdicts
+        .iter()
+        .all(|(_, queue, join, sync)| *queue && *join && *sync);
     println!(
         "Veredicto de la puerta: {}",
         if passed { "CUMPLE" } else { "NO CUMPLE" }
