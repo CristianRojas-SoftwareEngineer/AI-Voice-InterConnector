@@ -13,14 +13,14 @@
     "ffmpeg-9.0.2.tar.xz": "8c3850283eb25fa026482078a04051e0be17347b09ef81a0849bec15a96e002e",
     "ffmpeg-builds-autobuild-2026-10-31-12-59.tar.gz": "3d82bbb1dd436116034bb4d945245e5550dff0d89db0094e9af90382527c2c17"
   },
-  "qwen_tts_engine": "1.4.0",
+  "qwen_tts_engine": "2.1.2",
   "qwen_tts_engine_sha256": {
-    "x86_64-pc-windows-msvc": "5b0818acaf06b84cba3d931ec7c35088c83185427974bec97b1f26410fb629ef",
-    "x86_64-unknown-linux-gnu": "624c46f6deb0ede6a19f31707742f860ffca14ad069baf61000a4bcd54d96863",
-    "aarch64-unknown-linux-gnu": "02c226cf2ce66dd70cbf8e0f7203f26f1718d9066372fe76deacd2889edfd7a4",
-    "aarch64-apple-darwin": "e8d7430a42d111ceea46f731befffed66034793b5d941d926ee5bb8ebd0da2e8"
+    "x86_64-pc-windows-msvc": "0cf763358c2fab850fb6cdbd5031f1f33f4e673c56f223f8f511fd0bb4bd6fef",
+    "x86_64-unknown-linux-gnu": "5b6ea48c54173691d7e36a7178dfc2f0ea688c485892babb570ed436e5c17d4d",
+    "aarch64-unknown-linux-gnu": "f1e3288eb2aee2450b3d81a97a48d78b107035b54a0727041e16c0bf672813f3",
+    "aarch64-apple-darwin": "02fd72aa04ece9c7c03a50367300471fbe66d1e0abbbc8831812dc2db5c104de"
   },
-  "qwen_tts_engine_source_sha256": "89bec7a810d5a1643978e79c2833ad651426904d196c398346f35f80270e5209",
+  "qwen_tts_engine_source_sha256": "39da4b267bbdf02532dc50edea3dd878e9fed546af3bc901fdde6418ab0454c2",
   "sccache": "0.8.2",
   "ninja": "1.13.2",
   "bats": "1.14.0",

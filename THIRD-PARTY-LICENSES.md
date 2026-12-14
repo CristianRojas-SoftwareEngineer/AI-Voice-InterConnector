@@ -780,8 +780,8 @@ Public License instead of this License.  But first, please read
 ## Inventario de las dependencias distribuidas
 
 <!-- inventario:inicio -->
-Generado desde el grafo de dependencias distribuidas (401 paquetes resueltos, 374 crates únicos): dependencias normales de `ai-voice-interconnector` con `--features full`, para los triples de `packaging/bundle-manifest.json`, sin dependencias de desarrollo ni de compilación.
-Resumen por familia (paquetes resueltos): Apache-2.0 21, BSD 3, CDLA-Permissive-2.0 1, ISC 3, MIT 346, MPL-2.0 3, Unicode-3.0 18, Zlib 6.
+Generado desde el grafo de dependencias distribuidas (428 paquetes resueltos, 398 crates únicos): dependencias normales de `ai-voice-interconnector` con `--features full`, para los triples de `packaging/bundle-manifest.json`, sin dependencias de desarrollo ni de compilación.
+Resumen por familia (paquetes resueltos): Apache-2.0 21, BSD 3, CDLA-Permissive-2.0 1, ISC 3, MIT 360, MPL-2.0 16, Unicode-3.0 18, Zlib 6.
 
 | Paquete | Versión | Licencia (metadato) | Familia |
 |---------|---------|---------------------|--------|
@@ -817,6 +817,7 @@ Resumen por familia (paquetes resueltos): Apache-2.0 21, BSD 3, CDLA-Permissive-
 | `bstr` | 1.13.1 | MIT OR Apache-2.0 | MIT |
 | `bumpalo` | 3.20.3 | MIT OR Apache-2.0 | MIT |
 | `bytemuck` | 1.25.2 | Zlib OR Apache-2.0 OR MIT | MIT |
+| `byteorder` | 1.5.0 | Unlicense OR MIT | MIT |
 | `bytes` | 1.12.1 | MIT | MIT |
 | `castaway` | 0.2.4 | MIT | MIT |
 | `cfg-if` | 0.1.10 | MIT/Apache-2.0 | MIT |
@@ -863,6 +864,7 @@ Resumen por familia (paquetes resueltos): Apache-2.0 21, BSD 3, CDLA-Permissive-
 | `darling_macro` | 0.24.1 | MIT | MIT |
 | `dary_heap` | 0.3.9 | MIT OR Apache-2.0 | MIT |
 | `dasp_sample` | 0.11.0 | MIT OR Apache-2.0 | MIT |
+| `data-encoding` | 2.11.1 | MIT | MIT |
 | `deranged` | 0.5.8 | MIT OR Apache-2.0 | MIT |
 | `derive_builder` | 0.20.2 | MIT OR Apache-2.0 | MIT |
 | `derive_builder_core` | 0.20.2 | MIT OR Apache-2.0 | MIT |
@@ -881,6 +883,7 @@ Resumen por familia (paquetes resueltos): Apache-2.0 21, BSD 3, CDLA-Permissive-
 | `equivalent` | 1.0.2 | Apache-2.0 OR MIT | MIT |
 | `errno` | 0.3.14 | MIT OR Apache-2.0 | MIT |
 | `esaxx-rs` | 0.1.10 | Apache-2.0 | Apache-2.0 |
+| `extended` | 0.1.0 | MIT | MIT |
 | `fastrand` | 2.5.0 | Apache-2.0 OR MIT | MIT |
 | `filetime` | 0.2.29 | MIT/Apache-2.0 | MIT |
 | `flate2` | 1.1.10 | MIT OR Apache-2.0 | MIT |
@@ -1023,9 +1026,12 @@ Resumen por familia (paquetes resueltos): Apache-2.0 21, BSD 3, CDLA-Permissive-
 | `quinn-udp` | 0.5.15 | MIT OR Apache-2.0 | MIT |
 | `quote` | 1.0.47 | MIT OR Apache-2.0 | MIT |
 | `rand` | 0.10.2 | MIT OR Apache-2.0 | MIT |
+| `rand` | 0.8.8 | MIT OR Apache-2.0 | MIT |
 | `rand` | 0.9.5 | MIT OR Apache-2.0 | MIT |
+| `rand_chacha` | 0.3.1 | MIT OR Apache-2.0 | MIT |
 | `rand_chacha` | 0.9.0 | MIT OR Apache-2.0 | MIT |
 | `rand_core` | 0.10.1 | MIT OR Apache-2.0 | MIT |
+| `rand_core` | 0.6.4 | MIT OR Apache-2.0 | MIT |
 | `rand_core` | 0.9.5 | MIT OR Apache-2.0 | MIT |
 | `rand_pcg` | 0.10.2 | MIT OR Apache-2.0 | MIT |
 | `rawpointer` | 0.2.1 | MIT/Apache-2.0 | MIT |
@@ -1036,12 +1042,16 @@ Resumen por familia (paquetes resueltos): Apache-2.0 21, BSD 3, CDLA-Permissive-
 | `redb` | 3.1.3 | MIT OR Apache-2.0 | MIT |
 | `regex` | 1.13.1 | MIT OR Apache-2.0 | MIT |
 | `regex-automata` | 0.4.18 | MIT OR Apache-2.0 | MIT |
+| `regex-lite` | 0.1.9 | MIT OR Apache-2.0 | MIT |
 | `regex-syntax` | 0.8.11 | MIT OR Apache-2.0 | MIT |
 | `reqwest` | 0.12.28 | MIT OR Apache-2.0 | MIT |
 | `reqwest` | 0.13.4 | MIT OR Apache-2.0 | MIT |
 | `reqwest-middleware` | 0.5.2 | MIT OR Apache-2.0 | MIT |
 | `ring` | 0.17.14 | Apache-2.0 AND ISC | Apache-2.0 |
 | `rubato` | 0.16.2 | MIT | MIT |
+| `rust-embed` | 8.14.0 | MIT | MIT |
+| `rust-embed-impl` | 8.14.0 | MIT | MIT |
+| `rust-embed-utils` | 8.14.0 | MIT | MIT |
 | `rustc-hash` | 2.1.3 | Apache-2.0 OR MIT | MIT |
 | `rustfft` | 6.4.1 | MIT OR Apache-2.0 | MIT |
 | `rustix` | 0.38.44 | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT | MIT |
@@ -1085,6 +1095,19 @@ Resumen por familia (paquetes resueltos): Apache-2.0 21, BSD 3, CDLA-Permissive-
 | `strsim` | 0.11.1 | MIT | MIT |
 | `subtle` | 2.6.1 | BSD-3-Clause | BSD |
 | `symlink` | 0.1.0 | MIT/Apache-2.0 | MIT |
+| `symphonia` | 0.6.1 | MPL-2.0 | MPL-2.0 |
+| `symphonia-bundle-flac` | 0.6.1 | MPL-2.0 | MPL-2.0 |
+| `symphonia-bundle-mp3` | 0.6.1 | MPL-2.0 | MPL-2.0 |
+| `symphonia-codec-aac` | 0.6.1 | MPL-2.0 | MPL-2.0 |
+| `symphonia-codec-alac` | 0.6.1 | MPL-2.0 | MPL-2.0 |
+| `symphonia-codec-pcm` | 0.6.1 | MPL-2.0 | MPL-2.0 |
+| `symphonia-codec-vorbis` | 0.6.1 | MPL-2.0 | MPL-2.0 |
+| `symphonia-common` | 0.6.1 | MPL-2.0 | MPL-2.0 |
+| `symphonia-core` | 0.6.1 | MPL-2.0 | MPL-2.0 |
+| `symphonia-format-isomp4` | 0.6.1 | MPL-2.0 | MPL-2.0 |
+| `symphonia-format-ogg` | 0.6.1 | MPL-2.0 | MPL-2.0 |
+| `symphonia-format-riff` | 0.6.1 | MPL-2.0 | MPL-2.0 |
+| `symphonia-metadata` | 0.6.1 | MPL-2.0 | MPL-2.0 |
 | `syn` | 2.0.119 | MIT OR Apache-2.0 | MIT |
 | `syn` | 3.0.3 | MIT OR Apache-2.0 | MIT |
 | `sync_wrapper` | 1.0.2 | Apache-2.0 | Apache-2.0 |
@@ -1111,6 +1134,7 @@ Resumen por familia (paquetes resueltos): Apache-2.0 21, BSD 3, CDLA-Permissive-
 | `tokio-retry` | 0.3.2 | MIT | MIT |
 | `tokio-rustls` | 0.26.4 | MIT OR Apache-2.0 | MIT |
 | `tokio-stream` | 0.1.19 | MIT | MIT |
+| `tokio-tungstenite` | 0.24.0 | MIT | MIT |
 | `tokio-util` | 0.7.19 | MIT | MIT |
 | `tower` | 0.5.3 | MIT | MIT |
 | `tower-http` | 0.6.11 | MIT | MIT |
@@ -1125,6 +1149,7 @@ Resumen por familia (paquetes resueltos): Apache-2.0 21, BSD 3, CDLA-Permissive-
 | `tracing-subscriber` | 0.3.23 | MIT | MIT |
 | `transpose` | 0.2.3 | MIT OR Apache-2.0 | MIT |
 | `try-lock` | 0.2.5 | MIT | MIT |
+| `tungstenite` | 0.24.0 | MIT OR Apache-2.0 | MIT |
 | `twox-hash` | 2.1.3 | MIT | MIT |
 | `typenum` | 1.20.1 | MIT OR Apache-2.0 | MIT |
 | `typewit` | 1.15.2 | Zlib | Zlib |
@@ -1138,9 +1163,11 @@ Resumen por familia (paquetes resueltos): Apache-2.0 21, BSD 3, CDLA-Permissive-
 | `untrusted` | 0.9.0 | ISC | ISC |
 | `url` | 2.5.8 | MIT OR Apache-2.0 | MIT |
 | `urlencoding` | 2.1.3 | MIT | MIT |
+| `utf-8` | 0.7.6 | MIT OR Apache-2.0 | MIT |
 | `utf8_iter` | 1.0.4 | Apache-2.0 OR MIT | MIT |
 | `utf8parse` | 0.2.2 | Apache-2.0 OR MIT | MIT |
 | `uuid` | 1.25.0 | Apache-2.0 OR MIT | MIT |
+| `walkdir` | 2.5.0 | Unlicense/MIT | MIT |
 | `want` | 0.3.1 | MIT | MIT |
 | `webpki-roots` | 1.0.11 | CDLA-Permissive-2.0 | CDLA-Permissive-2.0 |
 | `which` | 4.4.2 | MIT | MIT |
@@ -1195,7 +1222,7 @@ Resumen por familia (paquetes resueltos): Apache-2.0 21, BSD 3, CDLA-Permissive-
 ## Avisos de licencia
 
 <!-- avisos:inicio -->
-Generado desde los archivos de licencia de los crates distribuidos y de los componentes de la tabla siguiente: 52 textos distintos para 401 crates y 11 componentes.
+Generado desde los archivos de licencia de los crates distribuidos y de los componentes de la tabla siguiente: 52 textos distintos para 428 crates y 11 componentes.
 
 ### Componentes que no vienen de Cargo
 
@@ -3915,6 +3942,7 @@ Titulares:
 - Copyright (c) 2016 Amanieu d'Antras
 - Copyright (c) 2016 Anthony Ramine
 - Copyright (c) 2016 Artyom Pavlov
+- Copyright (c) 2016 Jason Housley
 - Copyright (c) 2016 Joe Wilm
 - Copyright (c) 2016 Joseph Birr-Pixton <jpixton@gmail.com>
 - Copyright (c) 2016 Pyfisch
@@ -3925,8 +3953,10 @@ Titulares:
 - Copyright (c) 2016-2025 Sean McArthur
 - Copyright (c) 2016-2026 Sean McArthur
 - Copyright (c) 2016-2026 The RustCrypto Project Developers
+- Copyright (c) 2017 Alexey Galakhov
 - Copyright (c) 2017 Artyom Pavlov
 - Copyright (c) 2017 Contributors
+- Copyright (c) 2017 Daniel Abramov
 - Copyright (c) 2017 Robert Grosse
 - Copyright (c) 2017 The Tokio Authors
 - Copyright (c) 2017 h2 authors
@@ -3988,13 +4018,14 @@ Titulares:
 - Copyright 2017 Juniper Networks, Inc.
 - Copyright 2018 Developers of the Rand project
 - Copyright 2021 Axum Contributors
+- Copyright 2022 Dietrich Epp
 - Copyright 2023 The Fuchsia Authors
 - Copyright 2026 Mads Marquart
 - Copyright Mozilla Foundation
 - © 2016 Bertram Truong
 - © 2021 Kornel Lesiński
 
-Aplica a: `adler2` 2.0.1, `ahash` 0.8.12, `anstream` 1.0.0, `anstyle-parse` 1.0.0, `anstyle-query` 1.1.5, `anstyle-wincon` 3.0.11, `anstyle` 1.0.14, `anyhow` 1.0.104, `arrayvec` 0.7.8, `async-trait` 0.1.92, `atomic-waker` 1.1.2, `axum-core` 0.4.5, `axum` 0.7.9, `bitflags` 2.13.1, `block-buffer` 0.10.4, `block-buffer` 0.12.1, `block2` 0.6.2, `bumpalo` 3.20.3, `bytes` 1.12.1, `cfg-if` 0.1.10, `cfg-if` 1.0.4, `chacha20` 0.10.1, `clap_builder` 4.6.6, `clap_derive` 4.6.4, `clap_lex` 1.1.0, `clap` 4.6.6, `colorchoice` 1.0.5, `const-oid` 0.10.2, `core-foundation-sys` 0.8.7, `core-foundation` 0.10.1, `core-foundation` 0.9.4, `coreaudio-rs` 0.14.2, `cpufeatures` 0.2.17, `cpufeatures` 0.3.0, `crypto-common` 0.1.7, `crypto-common` 0.2.2, `ctor` 1.0.13, `ctrlc` 3.5.2, `cxx` 1.0.199, `cxxbridge-macro` 1.0.199, `dary_heap` 0.3.9, `deranged` 0.5.8, `digest` 0.10.7, `digest` 0.11.3, `directories` 5.0.1, `dirs-sys` 0.4.1, `dirs-sys` 0.5.0, `dirs` 6.0.0, `dispatch2` 0.3.1, `displaydoc` 0.2.7, `either` 1.17.0, `encoding_rs` 0.8.35, `equivalent` 1.0.2, `errno` 0.3.14, `fastrand` 2.5.0, `filetime` 0.2.29, `flate2` 1.1.10, `fnv` 1.0.7, `form_urlencoded` 1.2.2, `futures-channel` 0.3.34, `futures-core` 0.3.34, `futures-executor` 0.3.34, `futures-io` 0.3.34, `futures-macro` 0.3.34, `futures-sink` 0.3.34, `futures-task` 0.3.34, `futures-util` 0.3.34, `futures` 0.3.34, `getrandom` 0.2.17, `getrandom` 0.3.4, `getrandom` 0.4.3, `h2` 0.4.19, `hashbrown` 0.17.1, `heck` 0.5.0, `home` 0.5.12, `http-body-util` 0.1.4, `http-body` 1.1.0, `http` 1.5.0, `httparse` 1.10.1, `httpdate` 1.0.3, `hybrid-array` 0.4.14, `hyper-rustls` 0.27.9, `hyper-util` 0.1.20, `hyper` 1.11.0, `iana-time-zone` 0.1.65, `idna_adapter` 1.2.2, `idna` 1.1.0, `indexmap` 2.14.0, `ipnet` 2.12.1, `is_terminal_polyfill` 1.70.2, `itertools` 0.14.0, `itoa` 1.0.18, `lazy_static` 1.5.0, `libc` 0.2.189, `link-cplusplus` 1.0.12, `link-section` 0.19.3, `linktime-proc-macro` 0.2.3, `linux-raw-sys` 0.12.1, `linux-raw-sys` 0.4.15, `lock_api` 0.4.14, `log` 0.4.33, `lru-slab` 0.1.2, `mach2` 0.6.0, `matchers` 0.2.0, `mime` 0.3.17, `minimal-lexical` 0.2.1, `mio` 1.2.2, `monostate-impl` 0.1.18, `monostate` 0.1.18, `more-asserts` 0.3.1, `nom` 7.1.3, `num-complex` 0.4.6, `num-conv` 0.2.2, `num-derive` 0.4.2, `num-integer` 0.1.46, `num-traits` 0.2.19, `num_cpus` 1.17.0, `objc2-audio-toolbox` 0.3.2, `objc2-core-audio-types` 0.3.2, `objc2-core-audio` 0.3.2, `objc2-core-foundation` 0.3.2, `objc2-encode` 4.1.0, `objc2-foundation` 0.3.2, `objc2-io-kit` 0.3.2, `objc2-system-configuration` 0.3.2, `objc2` 0.6.4, `once_cell_polyfill` 1.70.2, `once_cell` 1.21.4, `oneshot` 0.1.13, `openssl-probe` 0.2.1, `parking_lot_core` 0.9.12, `parking_lot` 0.12.5, `paste` 1.0.15, `pastey` 0.2.3, `pathdiff` 0.2.3, `percent-encoding` 2.3.2, `pin-project-internal` 1.1.13, `pin-project-lite` 0.2.17, `pin-project` 1.1.13, `portable-atomic` 1.15.0, `powerfmt` 0.2.0, `ppv-lite86` 0.2.21, `prettyplease` 0.3.0, `primal-check` 0.3.4, `proc-macro2` 1.0.107, `quinn-proto` 0.11.17, `quinn-udp` 0.5.15, `quinn` 0.11.11, `quote` 1.0.47, `rand_chacha` 0.9.0, `rand_core` 0.10.1, `rand_core` 0.9.5, `rand_pcg` 0.10.2, `rand` 0.10.2, `rand` 0.9.5, `rawpointer` 0.2.1, `rayon-cond` 0.4.0, `rayon-core` 1.13.0, `rayon` 1.12.0, `redb` 3.1.3, `regex-automata` 0.4.18, `regex-syntax` 0.8.11, `regex` 1.13.1, `reqwest` 0.12.28, `reqwest` 0.13.4, `rubato` 0.16.2, `rustc-hash` 2.1.3, `rustfft` 6.4.1, `rustix` 0.38.44, `rustix` 1.1.4, `rustls-native-certs` 0.8.4, `rustls-pki-types` 1.15.1, `rustls` 0.23.46, `rustversion` 1.0.23, `scopeguard` 1.2.0, `sentencepiece` 0.13.2, `serde_core` 1.0.229, `serde_derive` 1.0.229, `serde_json` 1.0.151, `serde_path_to_error` 0.1.20, `serde_repr` 0.1.21, `serde_urlencoded` 0.7.1, `serde` 1.0.229, `sha1` 0.10.7, `sha2` 0.10.9, `sha2` 0.11.0, `sharded-slab` 0.1.7, `signal-hook-registry` 1.4.8, `slab` 0.4.12, `smallvec` 1.15.2, `socket2` 0.6.5, `stable_deref_trait` 1.2.1, `strength_reduce` 0.2.4, `symlink` 0.1.0, `syn` 2.0.119, `syn` 3.0.3, `synstructure` 0.13.2, `system-configuration-sys` 0.6.0, `system-configuration` 0.7.0, `tar` 0.4.46, `tempfile` 3.27.0, `thiserror-impl` 1.0.69, `thiserror-impl` 2.0.20, `thiserror` 1.0.69, `thiserror` 2.0.20, `thread_local` 1.1.10, `time-core` 0.1.9, `time-macros` 0.2.32, `time` 0.3.55, `tinyvec` 1.12.0, `tokio-rustls` 0.26.4, `tower-http` 0.6.11, `tower-layer` 0.3.3, `tower-service` 0.3.3, `tower` 0.5.3, `tracing-appender` 0.2.5, `tracing-attributes` 0.1.31, `tracing-core` 0.1.36, `tracing-log` 0.2.0, `tracing-serde` 0.2.0, `tracing-subscriber` 0.3.23, `tracing` 0.1.44, `transpose` 0.2.3, `try-lock` 0.2.5, `unicase` 2.9.0, `unicode-ident` 1.0.24, `unicode-normalization-alignments` 0.1.12, `unicode-segmentation` 1.13.3, `unicode-width` 0.2.2, `unicode_categories` 0.1.1, `url` 2.5.8, `urlencoding` 2.1.3, `utf8_iter` 1.0.4, `utf8parse` 0.2.2, `uuid` 1.25.0, `want` 0.3.1, `which` 4.4.2, `winapi` 0.3.9, `xattr` 1.6.1, `zerocopy` 0.8.56, `zeroize` 1.9.0, `zmij` 1.0.23.
+Aplica a: `adler2` 2.0.1, `ahash` 0.8.12, `anstream` 1.0.0, `anstyle-parse` 1.0.0, `anstyle-query` 1.1.5, `anstyle-wincon` 3.0.11, `anstyle` 1.0.14, `anyhow` 1.0.104, `arrayvec` 0.7.8, `async-trait` 0.1.92, `atomic-waker` 1.1.2, `axum-core` 0.4.5, `axum` 0.7.9, `bitflags` 2.13.1, `block-buffer` 0.10.4, `block-buffer` 0.12.1, `block2` 0.6.2, `bumpalo` 3.20.3, `bytes` 1.12.1, `cfg-if` 0.1.10, `cfg-if` 1.0.4, `chacha20` 0.10.1, `clap_builder` 4.6.6, `clap_derive` 4.6.4, `clap_lex` 1.1.0, `clap` 4.6.6, `colorchoice` 1.0.5, `const-oid` 0.10.2, `core-foundation-sys` 0.8.7, `core-foundation` 0.10.1, `core-foundation` 0.9.4, `coreaudio-rs` 0.14.2, `cpufeatures` 0.2.17, `cpufeatures` 0.3.0, `crypto-common` 0.1.7, `crypto-common` 0.2.2, `ctor` 1.0.13, `ctrlc` 3.5.2, `cxx` 1.0.199, `cxxbridge-macro` 1.0.199, `dary_heap` 0.3.9, `deranged` 0.5.8, `digest` 0.10.7, `digest` 0.11.3, `directories` 5.0.1, `dirs-sys` 0.4.1, `dirs-sys` 0.5.0, `dirs` 6.0.0, `dispatch2` 0.3.1, `displaydoc` 0.2.7, `either` 1.17.0, `encoding_rs` 0.8.35, `equivalent` 1.0.2, `errno` 0.3.14, `extended` 0.1.0, `fastrand` 2.5.0, `filetime` 0.2.29, `flate2` 1.1.10, `fnv` 1.0.7, `form_urlencoded` 1.2.2, `futures-channel` 0.3.34, `futures-core` 0.3.34, `futures-executor` 0.3.34, `futures-io` 0.3.34, `futures-macro` 0.3.34, `futures-sink` 0.3.34, `futures-task` 0.3.34, `futures-util` 0.3.34, `futures` 0.3.34, `getrandom` 0.2.17, `getrandom` 0.3.4, `getrandom` 0.4.3, `h2` 0.4.19, `hashbrown` 0.17.1, `heck` 0.5.0, `home` 0.5.12, `http-body-util` 0.1.4, `http-body` 1.1.0, `http` 1.5.0, `httparse` 1.10.1, `httpdate` 1.0.3, `hybrid-array` 0.4.14, `hyper-rustls` 0.27.9, `hyper-util` 0.1.20, `hyper` 1.11.0, `iana-time-zone` 0.1.65, `idna_adapter` 1.2.2, `idna` 1.1.0, `indexmap` 2.14.0, `ipnet` 2.12.1, `is_terminal_polyfill` 1.70.2, `itertools` 0.14.0, `itoa` 1.0.18, `lazy_static` 1.5.0, `libc` 0.2.189, `link-cplusplus` 1.0.12, `link-section` 0.19.3, `linktime-proc-macro` 0.2.3, `linux-raw-sys` 0.12.1, `linux-raw-sys` 0.4.15, `lock_api` 0.4.14, `log` 0.4.33, `lru-slab` 0.1.2, `mach2` 0.6.0, `matchers` 0.2.0, `mime` 0.3.17, `minimal-lexical` 0.2.1, `mio` 1.2.2, `monostate-impl` 0.1.18, `monostate` 0.1.18, `more-asserts` 0.3.1, `nom` 7.1.3, `num-complex` 0.4.6, `num-conv` 0.2.2, `num-derive` 0.4.2, `num-integer` 0.1.46, `num-traits` 0.2.19, `num_cpus` 1.17.0, `objc2-audio-toolbox` 0.3.2, `objc2-core-audio-types` 0.3.2, `objc2-core-audio` 0.3.2, `objc2-core-foundation` 0.3.2, `objc2-encode` 4.1.0, `objc2-foundation` 0.3.2, `objc2-io-kit` 0.3.2, `objc2-system-configuration` 0.3.2, `objc2` 0.6.4, `once_cell_polyfill` 1.70.2, `once_cell` 1.21.4, `oneshot` 0.1.13, `openssl-probe` 0.2.1, `parking_lot_core` 0.9.12, `parking_lot` 0.12.5, `paste` 1.0.15, `pastey` 0.2.3, `pathdiff` 0.2.3, `percent-encoding` 2.3.2, `pin-project-internal` 1.1.13, `pin-project-lite` 0.2.17, `pin-project` 1.1.13, `portable-atomic` 1.15.0, `powerfmt` 0.2.0, `ppv-lite86` 0.2.21, `prettyplease` 0.3.0, `primal-check` 0.3.4, `proc-macro2` 1.0.107, `quinn-proto` 0.11.17, `quinn-udp` 0.5.15, `quinn` 0.11.11, `quote` 1.0.47, `rand_chacha` 0.3.1, `rand_chacha` 0.9.0, `rand_core` 0.10.1, `rand_core` 0.6.4, `rand_core` 0.9.5, `rand_pcg` 0.10.2, `rand` 0.10.2, `rand` 0.8.8, `rand` 0.9.5, `rawpointer` 0.2.1, `rayon-cond` 0.4.0, `rayon-core` 1.13.0, `rayon` 1.12.0, `redb` 3.1.3, `regex-automata` 0.4.18, `regex-lite` 0.1.9, `regex-syntax` 0.8.11, `regex` 1.13.1, `reqwest` 0.12.28, `reqwest` 0.13.4, `rubato` 0.16.2, `rustc-hash` 2.1.3, `rustfft` 6.4.1, `rustix` 0.38.44, `rustix` 1.1.4, `rustls-native-certs` 0.8.4, `rustls-pki-types` 1.15.1, `rustls` 0.23.46, `rustversion` 1.0.23, `scopeguard` 1.2.0, `sentencepiece` 0.13.2, `serde_core` 1.0.229, `serde_derive` 1.0.229, `serde_json` 1.0.151, `serde_path_to_error` 0.1.20, `serde_repr` 0.1.21, `serde_urlencoded` 0.7.1, `serde` 1.0.229, `sha1` 0.10.7, `sha2` 0.10.9, `sha2` 0.11.0, `sharded-slab` 0.1.7, `signal-hook-registry` 1.4.8, `slab` 0.4.12, `smallvec` 1.15.2, `socket2` 0.6.5, `stable_deref_trait` 1.2.1, `strength_reduce` 0.2.4, `symlink` 0.1.0, `syn` 2.0.119, `syn` 3.0.3, `synstructure` 0.13.2, `system-configuration-sys` 0.6.0, `system-configuration` 0.7.0, `tar` 0.4.46, `tempfile` 3.27.0, `thiserror-impl` 1.0.69, `thiserror-impl` 2.0.20, `thiserror` 1.0.69, `thiserror` 2.0.20, `thread_local` 1.1.10, `time-core` 0.1.9, `time-macros` 0.2.32, `time` 0.3.55, `tinyvec` 1.12.0, `tokio-rustls` 0.26.4, `tokio-tungstenite` 0.24.0, `tower-http` 0.6.11, `tower-layer` 0.3.3, `tower-service` 0.3.3, `tower` 0.5.3, `tracing-appender` 0.2.5, `tracing-attributes` 0.1.31, `tracing-core` 0.1.36, `tracing-log` 0.2.0, `tracing-serde` 0.2.0, `tracing-subscriber` 0.3.23, `tracing` 0.1.44, `transpose` 0.2.3, `try-lock` 0.2.5, `tungstenite` 0.24.0, `unicase` 2.9.0, `unicode-ident` 1.0.24, `unicode-normalization-alignments` 0.1.12, `unicode-segmentation` 1.13.3, `unicode-width` 0.2.2, `unicode_categories` 0.1.1, `url` 2.5.8, `urlencoding` 2.1.3, `utf-8` 0.7.6, `utf8_iter` 1.0.4, `utf8parse` 0.2.2, `uuid` 1.25.0, `want` 0.3.1, `which` 4.4.2, `winapi` 0.3.9, `xattr` 1.6.1, `zerocopy` 0.8.56, `zeroize` 1.9.0, `zmij` 1.0.23.
 
 ```text
 Permission is hereby granted, free of charge, to any
@@ -4036,6 +4067,7 @@ Titulares:
 - Copyright (c) 2015 Danny Guo
 - Copyright (c) 2015 Guillaume Gomez
 - Copyright (c) 2015 Jake Goulding
+- Copyright (c) 2015-2020 Julien Cretin
 - Copyright (c) 2016 RustAudio Developers
 - Copyright (c) 2016 Titus Wormer <tituswormer@gmail.com>
 - Copyright (c) 2016 Vladimir Matveev
@@ -4043,7 +4075,9 @@ Titulares:
 - Copyright (c) 2016 rust-derive-builder contributors
 - Copyright (c) 2017 Andrew Gallant
 - Copyright (c) 2017 Armin Ronacher <armin.ronacher@active-4.com>
+- Copyright (c) 2017-2020 Google Inc.
 - Copyright (c) 2018 Akash Kurdekar
+- Copyright (c) 2018 pyros2097
 - Copyright (c) 2018-2019 Andrew Gallant
 - Copyright (c) 2019 The Crossbeam Project Developers
 - Copyright (c) 2021-2022 The Nushell Project Developers
@@ -4051,7 +4085,7 @@ Titulares:
 - Copyright (c) 2024 Elastio Software Inc
 - Copyright (c) 2025 Junpei Kawamoto
 
-Aplica a: `aho-corasick` 1.1.5, `base64` 0.13.1, `base64` 0.22.1, `bon-macros` 3.10.0, `bon` 3.10.0, `bstr` 1.13.1, `console` 0.16.4, `crossbeam-channel` 0.5.16, `crossbeam-deque` 0.8.7, `crossbeam-epoch` 0.9.20, `crossbeam-utils` 0.8.22, `ct2rs` 0.10.0, `dasp_sample` 0.11.0, `derive_builder_core` 0.20.2, `derive_builder_macro` 0.20.2, `derive_builder` 0.20.2, `generic-array` 0.14.7, `globset` 0.4.20, `indicatif` 0.18.6, `memchr` 2.8.3, `mime_guess` 2.0.5, `nix` 0.31.3, `nu-ansi-term` 0.50.3, `onednn-src` 0.1.15, `safe-transmute` 0.11.3, `same-file` 1.0.6, `shellexpand` 3.1.2, `strsim` 0.11.1, `sysinfo` 0.38.4, `twox-hash` 2.1.3, `typenum` 1.20.1, `winapi-util` 0.1.11.
+Aplica a: `aho-corasick` 1.1.5, `base64` 0.13.1, `base64` 0.22.1, `bon-macros` 3.10.0, `bon` 3.10.0, `bstr` 1.13.1, `byteorder` 1.5.0, `console` 0.16.4, `crossbeam-channel` 0.5.16, `crossbeam-deque` 0.8.7, `crossbeam-epoch` 0.9.20, `crossbeam-utils` 0.8.22, `ct2rs` 0.10.0, `dasp_sample` 0.11.0, `data-encoding` 2.11.1, `derive_builder_core` 0.20.2, `derive_builder_macro` 0.20.2, `derive_builder` 0.20.2, `generic-array` 0.14.7, `globset` 0.4.20, `indicatif` 0.18.6, `memchr` 2.8.3, `mime_guess` 2.0.5, `nix` 0.31.3, `nu-ansi-term` 0.50.3, `onednn-src` 0.1.15, `rust-embed-impl` 8.14.0, `rust-embed-utils` 8.14.0, `rust-embed` 8.14.0, `safe-transmute` 0.11.3, `same-file` 1.0.6, `shellexpand` 3.1.2, `strsim` 0.11.1, `sysinfo` 0.38.4, `twox-hash` 2.1.3, `typenum` 1.20.1, `walkdir` 2.5.0, `winapi-util` 0.1.11.
 
 ```text
 The MIT License (MIT)
@@ -5429,7 +5463,7 @@ Titulares:
 
 - (c) under Patent Claims infringed by Covered Software in the absence of
 
-Aplica a: AI Voice-InterConnector, `audio_thread_priority` 0.35.1, `colored` 3.1.1.
+Aplica a: AI Voice-InterConnector, `audio_thread_priority` 0.35.1, `colored` 3.1.1, `symphonia-bundle-flac` 0.6.1, `symphonia-bundle-mp3` 0.6.1, `symphonia-codec-aac` 0.6.1, `symphonia-codec-alac` 0.6.1, `symphonia-codec-pcm` 0.6.1, `symphonia-codec-vorbis` 0.6.1, `symphonia-common` 0.6.1, `symphonia-core` 0.6.1, `symphonia-format-isomp4` 0.6.1, `symphonia-format-ogg` 0.6.1, `symphonia-format-riff` 0.6.1, `symphonia-metadata` 0.6.1, `symphonia` 0.6.1.
 
 ```text
 Mozilla Public License Version 2.0
@@ -6579,15 +6613,23 @@ qwen-tts-engine — Copyright (c) 2026 Cristián Rojas Arredondo y colaboradores
 Licencia
 --------
 El proyecto se distribuye bajo la Mozilla Public License, v. 2.0 (ver
-LICENSE). Cada archivo fuente lleva la cabecera del Exhibit A de la MPL-2.0;
-no elimines ni alteres esos avisos (MPL-2.0 §3.4).
+LICENSE). Cada archivo fuente lleva la cabecera del Exhibit A de la MPL-2.0,
+precedida de la línea `SPDX-License-Identifier: MPL-2.0`, con la sintaxis de
+comentario de su lenguaje y al principio del archivo (tras el shebang o la
+declaración XML, si los hay). Son archivos fuente el código Rust (incluidos los
+`build.rs`), los scripts de shell y PowerShell, los `Cargo.toml` y demás
+configuración TOML, la configuración de la CI y los recursos de Windows
+(`.rc` y `.manifest`). No la llevan la documentación (`.md`), los textos de
+licencia y avisos, `Cargo.lock`, los archivos de configuración de git y del
+editor, ni los recursos binarios, cuya licencia se declara aquí. No elimines ni
+alteres esos avisos (MPL-2.0 §3.4).
 
 Código fuente
 -------------
 El código fuente está en
 https://github.com/CristianRojas-SoftwareEngineer/qwen-tts-engine. El de
 cada versión publicada está en su tag (por ejemplo, `v1.0.0`) y en el archivo
-`qwen-tts-engine-<versión>-src.tar.gz` de su release. Quien redistribuya el
+`qwen-tts-engine-v<versión>-src.tar.gz` de su release. Quien redistribuya el
 binario debe conservar este aviso o indicar de otro modo dónde obtener el
 código fuente (MPL-2.0 §3.2).
 
@@ -6679,6 +6721,35 @@ Versiones del `Cargo.lock`. Los crates `serde_derive`, `syn`, `quote`, `proc-mac
 | `serde_core` | 1.0.229 | Todas | MIT OR Apache-2.0 | MIT |
 | `serde_json` | 1.0.154 | Todas | MIT OR Apache-2.0 | MIT |
 | `zmij` | 1.0.23 | Todas | MIT | MIT |
+| `windowfunctions` | 0.1.1 | Todas | MIT | MIT |
+| `symphonia-metadata` | 0.6.1 | Todas | MPL-2.0 | MPL-2.0 |
+| `symphonia-format-riff` | 0.6.1 | Todas | MPL-2.0 | MPL-2.0 |
+| `symphonia-format-ogg` | 0.6.1 | Todas | MPL-2.0 | MPL-2.0 |
+| `symphonia-format-isomp4` | 0.6.1 | Todas | MPL-2.0 | MPL-2.0 |
+| `symphonia-core` | 0.6.1 | Todas | MPL-2.0 | MPL-2.0 |
+| `symphonia-common` | 0.6.1 | Todas | MPL-2.0 | MPL-2.0 |
+| `symphonia-codec-vorbis` | 0.6.1 | Todas | MPL-2.0 | MPL-2.0 |
+| `symphonia-codec-pcm` | 0.6.1 | Todas | MPL-2.0 | MPL-2.0 |
+| `symphonia-codec-alac` | 0.6.1 | Todas | MPL-2.0 | MPL-2.0 |
+| `symphonia-codec-aac` | 0.6.1 | Todas | MPL-2.0 | MPL-2.0 |
+| `symphonia-bundle-mp3` | 0.6.1 | Todas | MPL-2.0 | MPL-2.0 |
+| `symphonia-bundle-flac` | 0.6.1 | Todas | MPL-2.0 | MPL-2.0 |
+| `symphonia` | 0.6.1 | Todas | MPL-2.0 | MPL-2.0 |
+| `smallvec` | 1.16.6 | Todas | MIT OR Apache-2.0 | MIT |
+| `rubato` | 5.1.1 | Todas | MIT OR Apache-2.0 | MIT |
+| `regex-lite` | 0.1.9 | Todas | MIT OR Apache-2.0 | MIT |
+| `num-traits` | 0.2.19 | Todas | MIT OR Apache-2.0 | MIT |
+| `num-integer` | 0.1.47 | Todas | MIT OR Apache-2.0 | MIT |
+| `num-complex` | 0.4.6 | Todas | MIT OR Apache-2.0 | MIT |
+| `log` | 0.4.35 | Todas | MIT OR Apache-2.0 | MIT |
+| `lazy_static` | 1.5.1 | Todas | MIT OR Apache-2.0 | MIT |
+| `extended` | 0.1.0 | Todas | MIT | MIT |
+| `bytemuck` | 1.25.2 | Todas | Zlib OR Apache-2.0 OR MIT | MIT |
+| `bitflags` | 2.13.2 | Todas | MIT OR Apache-2.0 | MIT |
+| `audio-codec-algorithms` | 0.8.1 | Todas | 0BSD OR Apache-2.0 | 0BSD |
+| `audioadapter-sample` | 5.2.0 | Todas | MIT OR Apache-2.0 | MIT |
+| `audioadapter-buffers` | 5.2.0 | Todas | MIT OR Apache-2.0 | MIT |
+| `audioadapter` | 5.0.0 | Todas | MIT OR Apache-2.0 | MIT |
 
 ## Biblioteca estándar de Rust
 
@@ -6705,7 +6776,7 @@ La biblioteca estándar de Rust 1.96.0, la versión que fija `rust-toolchain.tom
 
 ### MIT
 
-Aplica a: `itoa`, `libc`, `memmap2`, `serde`, `serde_core`, `serde_json`, `zmij` y, de la biblioteca estándar de Rust, a todos los crates de su tabla salvo `adler2`, `foldhash` y `memchr`. (`memchr` usa el texto de la sección siguiente.)
+Aplica a: `audioadapter`, `audioadapter-buffers`, `audioadapter-sample`, `bitflags`, `bytemuck`, `extended`, `itoa`, `lazy_static`, `libc`, `log`, `memmap2`, `num-complex`, `num-integer`, `num-traits`, `regex-lite`, `rubato`, `serde`, `serde_core`, `serde_json`, `smallvec`, `windowfunctions`, `zmij` y, de la biblioteca estándar de Rust, a todos los crates de su tabla salvo `adler2`, `foldhash` y `memchr`. (`memchr` usa el texto de la sección siguiente.)
 
 Avisos de copyright:
 
@@ -6722,6 +6793,15 @@ Avisos de copyright:
 - `itoa` y `zmij`: sin aviso de copyright en el texto; autores: David Tolnay <dtolnay@gmail.com>
 - `serde` y `serde_core`: sin aviso de copyright en el texto; autores: Erick Tryzelaar <erick.tryzelaar@gmail.com>, David Tolnay <dtolnay@gmail.com>
 - `serde_json`: sin aviso de copyright en el texto; su `Cargo.toml` no declara autores
+
+- `audioadapter`, `audioadapter-buffers` y `audioadapter-sample`: Copyright (c) 2026 Henrik Enquist
+- `bitflags`, `log`, `num-complex`, `num-integer`, `num-traits` y `regex-lite`: Copyright (c) 2014 The Rust Project Developers
+- `bytemuck`: Copyright (c) 2019 Daniel "Lokathor" Gee
+- `extended`: Copyright 2022 Dietrich Epp (texto en la sección siguiente, «MIT (`extended`)»)
+- `lazy_static`: sin línea de copyright en su `LICENSE-MIT`; autor: Denis Kolodin
+- `rubato`: Copyright (c) 2020 Henrik Enquist
+- `smallvec`: Copyright (c) 2018 The Servo Project Developers
+- `windowfunctions`: Copyright (c) 2025 Henrik Enquist
 
 Texto (el de `LICENSE-MIT` de `itoa`; el de los demás crates de esta sección dice lo mismo salvo la línea de copyright y los saltos de línea):
 
@@ -6750,6 +6830,32 @@ OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
 IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
+```
+
+### MIT (`extended`)
+
+Aplica a: `extended`.
+
+```text
+Copyright 2022 Dietrich Epp
+
+Permission is hereby granted, free of charge, to any person obtaining a copy of
+this software and associated documentation files (the "Software"), to deal in
+the Software without restriction, including without limitation the rights to
+use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies
+of the Software, and to permit persons to whom the Software is furnished to do
+so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
 ```
 
 ### MIT (`memchr`)
@@ -7102,7 +7208,7 @@ the following restrictions:
 
 ### 0BSD
 
-Aplica a: `adler2`.
+Aplica a: `adler2` y `audio-codec-algorithms`. `audio-codec-algorithms`: Copyright (c) 2024-2025 The Contributors of Audio Codec Algorithms (el aviso de la línea siguiente es el de `adler2`).
 
 ```text
 Copyright (C) Jonas Schievink <jonasschievink@gmail.com>
@@ -7118,6 +7224,14 @@ WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN
 AN ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT
 OF OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
 ```
+
+### MPL-2.0
+
+Aplica a: todos los crates `symphonia*` de la tabla (decodificadores, formatos y núcleo). Su texto es el de `LICENSE` de este repositorio, que es el mismo texto oficial de la Mozilla Public License 2.0 que traen esos crates en su archivo `LICENSE`.
+
+Avisos de copyright:
+
+- Crates `symphonia*`: Copyright (c) 2019-2026 The Project Symphonia Developers
 
 ### BSD-3-Clause (OpenBLAS)
 

@@ -23,6 +23,19 @@ El binario enlaza estos crates de terceros, también bajo MPL-2.0; su código fu
 - `audio_thread_priority` 0.35.1: <https://crates.io/crates/audio_thread_priority/0.35.1>
 - `colored` 3.1.1: <https://crates.io/crates/colored/3.1.1>
 - `option-ext` 0.2.0: <https://crates.io/crates/option-ext/0.2.0>
+- `symphonia` 0.6.1: <https://crates.io/crates/symphonia/0.6.1>
+- `symphonia-bundle-flac` 0.6.1: <https://crates.io/crates/symphonia-bundle-flac/0.6.1>
+- `symphonia-bundle-mp3` 0.6.1: <https://crates.io/crates/symphonia-bundle-mp3/0.6.1>
+- `symphonia-codec-aac` 0.6.1: <https://crates.io/crates/symphonia-codec-aac/0.6.1>
+- `symphonia-codec-alac` 0.6.1: <https://crates.io/crates/symphonia-codec-alac/0.6.1>
+- `symphonia-codec-pcm` 0.6.1: <https://crates.io/crates/symphonia-codec-pcm/0.6.1>
+- `symphonia-codec-vorbis` 0.6.1: <https://crates.io/crates/symphonia-codec-vorbis/0.6.1>
+- `symphonia-common` 0.6.1: <https://crates.io/crates/symphonia-common/0.6.1>
+- `symphonia-core` 0.6.1: <https://crates.io/crates/symphonia-core/0.6.1>
+- `symphonia-format-isomp4` 0.6.1: <https://crates.io/crates/symphonia-format-isomp4/0.6.1>
+- `symphonia-format-ogg` 0.6.1: <https://crates.io/crates/symphonia-format-ogg/0.6.1>
+- `symphonia-format-riff` 0.6.1: <https://crates.io/crates/symphonia-format-riff/0.6.1>
+- `symphonia-metadata` 0.6.1: <https://crates.io/crates/symphonia-metadata/0.6.1>
 
 ## FFmpeg 9.0.2
 
@@ -58,17 +71,17 @@ Alcance de las fuentes por plataforma:
 - Windows x64: el tarball upstream y la configuración de build como assets de este release. El proveedor del binario no publica sus scripts de build, y las bibliotecas que ese binario enlaza de forma estática no forman parte de estos assets: se ofrecen mediante la solicitud descrita al final de este documento.
 - Linux x64: el tarball upstream, los scripts de build del compilador y la configuración de build, todos como assets de este release.
 
-## qwen-tts-engine 1.4.0
+## qwen-tts-engine 2.1.2
 
 El paquete incluye el motor de síntesis de voz **qwen-tts-engine
-1.4.0** (`qwen_tts`) como ejecutable independiente bajo **MPL-2.0**:
+2.1.2** (`qwen_tts`) como ejecutable independiente bajo **MPL-2.0**:
 la aplicación lo invoca como proceso. Su código fuente correspondiente está
 disponible en:
 
-- **Tag del repositorio:** <https://github.com/CristianRojas-SoftwareEngineer/qwen-tts-engine/tree/v1.4.0>
+- **Tag del repositorio:** <https://github.com/CristianRojas-SoftwareEngineer/qwen-tts-engine/tree/v2.1.2>
 - **Archivo de fuentes de la release:**
-  <https://github.com/CristianRojas-SoftwareEngineer/qwen-tts-engine/releases/download/v1.4.0/qwen-tts-engine-v1.4.0-src.tar.gz>,
-  con SHA-256 `89bec7a810d5a1643978e79c2833ad651426904d196c398346f35f80270e5209` (fijado en `packaging/pins.json`)
+  <https://github.com/CristianRojas-SoftwareEngineer/qwen-tts-engine/releases/download/v2.1.2/qwen-tts-engine-v2.1.2-src.tar.gz>,
+  con SHA-256 `39da4b267bbdf02532dc50edea3dd878e9fed546af3bc901fdde6418ab0454c2` (fijado en `packaging/pins.json`)
 
 Su `LICENSE`, su `NOTICE` y su `THIRD-PARTY-LICENSES.md` se reproducen en
 `THIRD-PARTY-LICENSES.md`.
