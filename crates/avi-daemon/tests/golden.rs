@@ -1187,7 +1187,8 @@ async fn voices_clone_daemon_precomputed_true() {
     let seed_state = clone_state();
     let fixtures = tempfile::tempdir().expect("directorio temporal");
     let previous = fixtures.path().join("previa.qvoice");
-    std::fs::write(&previous, b"qvoice-previa").expect("escribir fixture qvoice");
+    std::fs::write(&previous, avi_store::test_support::profile_bytes(7))
+        .expect("escribir fixture qvoice");
     avi_store::replace_voice(
         &seed_state.voice_store,
         &seed_state.speech_store,
@@ -1358,13 +1359,14 @@ async fn voices_clone_with_denoise_emits_denoise_clone_save_result_in_order() {
 }
 
 /// Una referencia WAV truncada (la cabecera declara más datos de los que hay)
-/// se rechaza en la carga, antes de invocar el motor de clonado, con un evento
-/// `error` de razón `invalid_audio`.
+/// pasa la validación por decodificación, igual que la acepta el motor, y el
+/// clonado procede: el flujo termina con el evento `result`, no con un error
+/// `invalid_audio`.
 /// Requiere el modelo Base de clonado: sin él el handler responde
 /// `model_missing` antes de llegar a la carga del audio.
 #[tokio::test]
 #[ignore = "requiere el modelo Base de clonado"]
-async fn voices_clone_truncated_wav_emits_invalid_audio() {
+async fn voices_clone_truncated_wav_passes_validation() {
     require_base_model();
     // WAV PCM 16-bit mono 16 kHz: cabecera de 44 bytes que declara 3200 bytes de
     // datos y solo 1000 presentes.
@@ -1394,10 +1396,17 @@ async fn voices_clone_truncated_wav_emits_invalid_audio() {
     .await;
     assert_eq!(status, StatusCode::OK);
     let text = String::from_utf8(bytes).expect("NDJSON debe ser UTF-8");
-    let last: Value = serde_json::from_str(text.lines().rfind(|l| !l.trim().is_empty()).unwrap())
-        .expect("cada línea debe ser JSON");
-    assert_eq!(last["event"], Value::String("error".to_string()));
-    assert_eq!(last["reason"], Value::String("invalid_audio".to_string()));
+    let events: Vec<Value> = text
+        .lines()
+        .filter(|l| !l.trim().is_empty())
+        .map(|l| serde_json::from_str(l).expect("cada línea debe ser JSON"))
+        .collect();
+    let last = events.last().expect("el stream no debe estar vacío");
+    assert_eq!(
+        last["event"],
+        Value::String("result".to_string()),
+        "la referencia truncada debe clonarse; stream: {events:?}"
+    );
     let state = test_state();
     let _ = avi_store::remove_voice(&state.voice_store, &state.speech_store, &vn(&name));
 }
@@ -1440,7 +1449,8 @@ async fn warm_voice_rejected_before_bind_and_acceptance() {
     let ok_dir = tempfile::tempdir().expect("directorio temporal");
     let store = VoiceStore::at(ok_dir.path().join("voices"));
     let qvoice = ok_dir.path().join("warm_ok.qvoice");
-    std::fs::write(&qvoice, b"qvoice-fixture").expect("escribir fixture qvoice");
+    std::fs::write(&qvoice, avi_store::test_support::profile_bytes(8))
+        .expect("escribir fixture qvoice");
     let name = format!("warm_ok_{}", std::process::id());
     avi_store::replace_voice(
         &store,
@@ -1453,14 +1463,16 @@ async fn warm_voice_rejected_before_bind_and_acceptance() {
         store.exists(&vn(&name)).expect("resolver la voz de prueba"),
         "la voz registrada debe pasar la validación de --warm-voice"
     );
-    // Una voz registrada sin `reference.qvoice` existe igual.
+    // Una carpeta sin `reference.qvoice` ya no es una voz: la purga de
+    // `ensure_initialized` la elimina al abrir el almacén, así que no pasa
+    // la validación de --warm-voice.
     std::fs::create_dir_all(store.root().join("sin_ref"))
-        .expect("registrar una voz sin referencia");
+        .expect("registrar una carpeta sin referencia");
     assert!(
-        store
+        !store
             .exists(&vn("sin_ref"))
-            .expect("resolver la voz sin referencia"),
-        "una voz sin referencia debe pasar la validación de --warm-voice"
+            .expect("resolver la carpeta sin referencia"),
+        "una carpeta sin perfil no es una voz y no debe pasar la validación de --warm-voice"
     );
 }
 
@@ -2536,9 +2548,9 @@ async fn synthesize_cloned_voice_without_base_model_is_model_missing() {
     assert_eq!(last["reason"], "model_missing", "evento final: {last:?}");
 }
 
-/// Una voz registrada que no tiene `reference.qvoice` responde
-/// `voice_not_found` con el motor provisionado: la falta de voz se distingue
-/// de la falta de motor y se detecta antes de lanzarlo.
+/// Una carpeta sin `reference.qvoice` ya no es una voz: la purga la elimina
+/// al abrir el almacén y sintetizar con su nombre responde `voice_not_found`
+/// con el motor provisionado, igual que con una voz inexistente.
 #[tokio::test]
 async fn synthesize_voice_without_reference_is_voice_not_found() {
     let events =

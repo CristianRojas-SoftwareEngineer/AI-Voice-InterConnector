@@ -164,20 +164,23 @@ fn resolve_voice_reference(
 
 /// Perfil de voz y opciones de generación de una síntesis directa: el idioma de
 /// destino (token del producto), la temperatura opcional ya validada y el seed
-/// opcional (`None` usa el de producción).
+/// opcional (`None` usa el de producción). El `rate` pedido, si lo hay, viaja
+/// tal cual a las opciones del motor.
 fn tts_request(
     reference: Option<&avi_store::VoiceReference>,
     voice: &VoiceName,
     temperature: Option<f32>,
     seed: Option<u64>,
     language: &str,
+    rate: Option<f32>,
 ) -> (avi_tts::VoiceProfile, avi_tts::GenerationOptions) {
     let profile = avi_tts::VoiceProfile {
         name: voice.to_string(),
         reference: reference.cloned(),
     };
-    let options = avi_tts::GenerationOptions::with_temperature(temperature, language)
+    let mut options = avi_tts::GenerationOptions::with_temperature(temperature, language)
         .with_seed_override(seed);
+    options.rate = rate;
     (profile, options)
 }
 
@@ -199,7 +202,7 @@ fn synthesize_wav_directly(
     language: &str,
     output_path: &std::path::Path,
 ) -> Result<(), CliError> {
-    let (profile, options) = tts_request(reference, voice, temperature, seed, language);
+    let (profile, options) = tts_request(reference, voice, temperature, seed, language, None);
     engine
         .synthesize_to_wav(
             text,
@@ -226,7 +229,8 @@ fn show_synthesis_step(progress: &PhaseProgress, step: avi_core::engine::Synthes
 
 /// Datos de una síntesis directa en streaming: el motor local, la voz con su
 /// referencia ya resuelta (`None` si no tiene `reference.qvoice`), el texto y el
-/// idioma de destino.
+/// idioma de destino. El `rate` solo lo pide el doblaje local (control de
+/// tempo); el resto sintetiza al ritmo natural.
 struct DirectSynthesis<'a> {
     engine: &'a Qwen3TtsEngine,
     reference: Option<&'a avi_store::VoiceReference>,
@@ -235,6 +239,7 @@ struct DirectSynthesis<'a> {
     temperature: Option<f32>,
     seed: Option<u64>,
     language: &'a str,
+    rate: Option<f32>,
 }
 
 /// Lo que queda de una entrega en streaming ya terminada.
@@ -572,7 +577,7 @@ fn open_delivery(
     let player = if play {
         Some(
             audio::AudioService::new()
-                .stream_player(avi_tts::ENGINE_SAMPLE_RATE)
+                .stream_player(avi_core::ENGINE_SAMPLE_RATE)
                 .map_err(|e| playback_error(e, &playback_failure))?,
         )
     } else {
@@ -589,7 +594,7 @@ fn open_delivery(
 /// Escribe en `path` el audio acumulado de una entrega como WAV de 24 kHz, mono y
 /// 16 bits.
 fn write_take_wav(path: &std::path::Path, pcm: &[i16]) -> Result<(), CliError> {
-    let wav = audio::encode_pcm_mono_wav(pcm, avi_tts::ENGINE_SAMPLE_RATE)
+    let wav = audio::encode_pcm_mono_wav(pcm, avi_core::ENGINE_SAMPLE_RATE)
         .map_err(|e| CliError::new(ExitCode::Error, "io_error", e.to_string()))?;
     std::fs::write(path, wav).map_err(|e| CliError::new(ExitCode::Error, "io_error", e.to_string()))
 }
@@ -616,6 +621,7 @@ fn synthesize_streaming_directly(
         request.temperature,
         request.seed,
         request.language,
+        request.rate,
     );
     let cancel = std::sync::atomic::AtomicBool::new(false);
     let mut playback_failure: Option<CliError> = None;
@@ -1155,7 +1161,7 @@ enum VoiceCommands {
     Clone {
         #[arg(short, long)]
         name: String,
-        /// Audio de referencia de habla (archivo WAV; mutuamente excluyente con --mic)
+        /// Audio de referencia de habla (WAV, FLAC, MP3, Ogg Vorbis o M4A; mutuamente excluyente con --mic)
         #[arg(short = 's', long, group = "clone_input")]
         speech_reference: Option<String>,
         /// Capturar audio de referencia desde el micrófono
@@ -2355,11 +2361,13 @@ async fn handle_voice(json_mode: bool, action: VoiceCommands) -> Result<(), CliE
                     ));
                 }
                 // El archivo conserva el orden de validación vigente; el PCM de micrófono
-                // se limita tras la captura antes de codificarlo.
+                // se limita tras la captura antes de codificarlo. La duración de
+                // la referencia validada alimenta el aviso de referencia corta.
+                let mut file_reference_secs: Option<f64> = None;
                 if !mic {
                     if let Some(reference) = speech_reference.as_deref() {
                         let reference = std::path::Path::new(reference);
-                        ensure_clone_reference_within_limit(reference)?;
+                        file_reference_secs = ensure_clone_reference_within_limit(reference)?;
                         // La existencia del archivo es parte de la invocación,
                         // en las dos rutas: se comprueba antes que el almacén.
                         if !reference.is_file() {
@@ -2505,11 +2513,12 @@ async fn handle_voice(json_mode: bool, action: VoiceCommands) -> Result<(), CliE
                     }
                 } else {
                     let reference = speech_reference.as_deref().expect("clap exige una fuente");
-                    // `reading` mide la duración de la referencia con la cabecera
-                    // del WAV y, por daemon, lee también sus bytes. La etapa se
-                    // cierra antes del aviso para que su línea salga primero.
+                    // `reading` usa la duración ya medida al validar la
+                    // referencia y, por daemon, lee también sus bytes. La
+                    // etapa se cierra antes del aviso para que su línea salga
+                    // primero.
                     progress.phase(&stage::READING);
-                    let secs = avi_audio::wav_duration_secs(std::path::Path::new(reference));
+                    let secs = file_reference_secs;
                     let bytes = if use_daemon {
                         Some(std::fs::read(reference).map_err(|e| {
                             CliError::new(
@@ -2528,7 +2537,8 @@ async fn handle_voice(json_mode: bool, action: VoiceCommands) -> Result<(), CliE
                     (Some(PathBuf::from(reference)), bytes, None)
                 };
                 if use_daemon {
-                    let audio_bytes = daemon_audio.expect("la ruta daemon siempre tiene el WAV");
+                    let audio_bytes =
+                        daemon_audio.expect("la ruta daemon siempre tiene la referencia");
                     let (cloned_name, cloned_speech, precomputed, removed_speech) =
                         clone_via_daemon(
                             &client,
@@ -2569,7 +2579,7 @@ async fn handle_voice(json_mode: bool, action: VoiceCommands) -> Result<(), CliE
                         denoise::service::ServiceModels::resolve().map_err(|e| e.to_cli_error())?;
                     progress
                         .while_running(|| {
-                            models.denoise_wav_file(
+                            models.denoise_reference_file(
                                 speech_path.as_path(),
                                 &cleaned_path,
                                 24_000,
@@ -2609,23 +2619,15 @@ async fn handle_voice(json_mode: bool, action: VoiceCommands) -> Result<(), CliE
                         avi_store::replace_voice(&voice_store, &speech_store, &name, &tmp_qvoice)
                     });
                 let replaced = cloned.map_err(|e| {
-                    // Una referencia ilegible se clasifica igual que en transcripción.
-                    match e.downcast_ref::<avi_audio::WavLoadError>() {
-                        Some(wav @ avi_audio::WavLoadError::Invalid(_)) => {
-                            CliError::new(ExitCode::InvalidInput, "invalid_audio", wav.to_string())
-                                .with_detail(wav.detail().unwrap_or_default())
-                        }
-                        Some(wav @ avi_audio::WavLoadError::Io(_)) => {
-                            CliError::new(ExitCode::Error, "io_error", wav.to_string())
-                                .with_detail(wav.detail().unwrap_or_default())
-                        }
-                        _ => CliError::new(
-                            ExitCode::Error,
-                            "voice_clone_failed",
-                            "No se pudo clonar la voz.",
-                        )
-                        .with_detail(e.to_string()),
-                    }
+                    // La referencia ya se validó decodificándola antes de
+                    // clonar: todo fallo que llega aquí es del motor o de la
+                    // publicación de la voz, no de la referencia.
+                    CliError::new(
+                        ExitCode::Error,
+                        "voice_clone_failed",
+                        "No se pudo clonar la voz.",
+                    )
+                    .with_detail(e.to_string())
                 })?;
                 Ok(Some((
                     name.to_string(),
@@ -2668,8 +2670,8 @@ async fn handle_voice(json_mode: bool, action: VoiceCommands) -> Result<(), CliE
                 ));
             }
             progress.finish(&format!("Voz {cloned_name} clonada"), &extras);
-            // La única referencia de habla produce `reference.qvoice`; el WAV de
-            // entrada no se persiste. La ruta local no tiene residente TTS
+            // La única referencia de habla produce `reference.qvoice`; el audio
+            // de entrada no se persiste. La ruta local no tiene residente TTS
             // persistente, así que `precomputed` es `false` en esa vía.
             if json_mode {
                 emit_raw_json(json!({
@@ -3047,21 +3049,32 @@ mod clone_push_to_talk_tests {
     }
 }
 
-fn ensure_clone_reference_within_limit(path: &std::path::Path) -> Result<(), CliError> {
+/// Valida la referencia de clonado decodificándola, igual que el motor la
+/// aceptaría: aplica el tope de duración a cualquier formato y rechaza lo
+/// que el motor rechazaría. Devuelve su duración si es válida. Un fallo de
+/// lectura devuelve `Ok(None)` para que la comprobación de existencia que
+/// sigue produzca `audio_not_found`.
+fn ensure_clone_reference_within_limit(path: &std::path::Path) -> Result<Option<f64>, CliError> {
     const OPERATION: &str = "La referencia de clonado";
-    ensure_wav_within_limit(path, OPERATION, avi_core::MAX_CLONE_REFERENCE_SECS)?;
-    // La cabecera ya acotó la duración y un WAV que se decodifica entero tiene
-    // las muestras que declara: aquí solo se comprueba que el archivo está íntegro.
-    match avi_audio::validate_wav_samples(path) {
-        Ok(()) => Ok(()),
-        Err(e @ avi_audio::WavLoadError::Invalid(_)) => {
-            Err(
-                CliError::new(ExitCode::InvalidInput, "invalid_audio", e.to_string())
-                    .with_detail(e.detail().unwrap_or_default()),
-            )
+    match avi_audio::reference::decode_reference_file(path) {
+        Ok(decoded) => {
+            let secs = decoded.duration_secs();
+            if secs > avi_core::MAX_CLONE_REFERENCE_SECS as f64 {
+                return Err(audio_too_long(
+                    OPERATION,
+                    secs,
+                    avi_core::MAX_CLONE_REFERENCE_SECS,
+                ));
+            }
+            Ok(Some(secs))
         }
-        // Una referencia ausente o con fallo de E/S la clasifica el clonado.
-        Err(_) => Ok(()),
+        Err(avi_audio::reference::ReferenceError::Invalid(detail)) => Err(CliError::new(
+            ExitCode::InvalidInput,
+            "invalid_audio",
+            avi_audio::reference::ReferenceError::Invalid(detail.clone()).to_string(),
+        )
+        .with_detail(detail)),
+        Err(avi_audio::reference::ReferenceError::Io(_)) => Ok(None),
     }
 }
 
@@ -3517,6 +3530,7 @@ impl PlayResynthesizer for LocalResynthesizer<'_> {
                     temperature: self.temperature,
                     seed: Some(seed),
                     language: self.target_language,
+                    rate: None,
                 },
                 self.progress,
                 delivery,
@@ -4239,6 +4253,7 @@ async fn handle_speech(json_mode: bool, action: SpeechCommands) -> Result<(), Cl
                             temperature,
                             seed: None,
                             language: &target_language,
+                            rate: None,
                         },
                         &progress,
                         delivery,
@@ -4430,6 +4445,7 @@ async fn handle_speech(json_mode: bool, action: SpeechCommands) -> Result<(), Cl
                         temperature,
                         seed: None,
                         language: &target_language,
+                        rate: None,
                     },
                     &progress,
                     delivery,
@@ -4711,6 +4727,15 @@ async fn handle_speech(json_mode: bool, action: SpeechCommands) -> Result<(), Cl
                             temperature,
                             seed: None,
                             language: &target_language,
+                            // Control de tempo, igual que por daemon: un
+                            // controlador nuevo con la duración del audio de
+                            // entrada (16 kHz, antes del denoise; el denoise
+                            // no cambia la duración).
+                            rate: Some(avi_session::tempo::TempoController::new().plan(
+                                &final_text,
+                                &target_language,
+                                pcm.len() as f64 / 16_000.0,
+                            )),
                         },
                         &progress,
                         delivery,

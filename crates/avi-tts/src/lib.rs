@@ -7,7 +7,7 @@
 #![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]
 
 use anyhow::{anyhow, Result};
-use avi_core::engine::{SpeechSynthesizer, SynthesisRequest, SynthesisStep};
+use avi_core::engine::{SpeechSynthesizer, SynthesisRequest, SynthesisStep, ENGINE_SAMPLE_RATE};
 use avi_process::loopback::Connection;
 use serde::{Deserialize, Serialize};
 use std::io::{Read, Write};
@@ -83,10 +83,6 @@ fn lock_live(
         .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
-/// Seed de la config de producción: el de la primera toma de cada síntesis.
-/// Frecuencia de muestreo del audio que entrega el motor (PCM mono de 16 bits).
-pub const ENGINE_SAMPLE_RATE: u32 = 24_000;
-
 /// Tamaño máximo, en fotogramas, de los fragmentos que se piden al motor en la entrega en
 /// streaming. Un fotograma son 80 ms de audio. El motor empieza con un fragmento de 2
 /// fotogramas, sigue con fragmentos de 4 y los hace crecer según un calendario fijo, que
@@ -119,6 +115,9 @@ pub struct GenerationOptions {
     /// 1.05).
     pub rep_penalty: f32,
     pub seed: Option<u64>,
+    /// Ritmo pedido al motor: mayor que 1 acorta el audio sin cambiar el tono;
+    /// `None` deja el ritmo natural y el campo no viaja en la petición.
+    pub rate: Option<f32>,
 }
 
 /// Traduce un token de idioma del producto al nombre completo que acepta el
@@ -146,6 +145,7 @@ impl GenerationOptions {
             top_p: DEFAULT_TOP_P,
             rep_penalty: DEFAULT_REP_PENALTY,
             seed: None,
+            rate: None,
         }
     }
 
@@ -672,8 +672,9 @@ fn request_to_engine_inputs(request: &SynthesisRequest) -> (VoiceProfile, Genera
             }
         }),
     };
-    let options = GenerationOptions::with_temperature(request.temperature, &request.language)
+    let mut options = GenerationOptions::with_temperature(request.temperature, &request.language)
         .with_seed_override(request.seed);
+    options.rate = request.rate;
     (profile, options)
 }
 
@@ -729,6 +730,9 @@ pub(crate) fn build_tts_body(text: &str, options: &GenerationOptions) -> Result<
     );
     if let Some(seed) = options.seed {
         obj.insert("seed".to_string(), serde_json::Value::from(seed));
+    }
+    if let Some(rate) = options.rate {
+        obj.insert("rate".to_string(), serde_json::Value::from(rate));
     }
     obj.insert(
         "chunk_frames".to_string(),
@@ -1076,67 +1080,6 @@ fn parse_http_url(url: &str) -> Result<(String, u16, String)> {
     Ok((host, port, path.to_string()))
 }
 
-/// Referencia lista en PCM16 mono a 24 kHz: prestada si el WAV de entrada ya
-/// cumple el contrato exacto del motor, o temporal RAII si hubo que convertirlo.
-enum PreparedRef<'a> {
-    Borrowed(&'a Path),
-    Temp(tempfile::TempPath),
-}
-
-impl PreparedRef<'_> {
-    fn as_path(&self) -> &Path {
-        match self {
-            Self::Borrowed(path) => path,
-            Self::Temp(temp) => temp.as_ref(),
-        }
-    }
-}
-
-/// Normaliza `ref_audio` (WAV de cualquier tasa/canales) al formato que exige el
-/// clonado del motor —24 kHz / 16-bit / mono—. Si el archivo ya cumple ese
-/// formato exacto (y contiene muestras legibles), se reutiliza directamente sin
-/// copiar ni remuestrear; en caso contrario se escribe en un WAV temporal único
-/// con dueño que se borra al soltar el valor devuelto. El fallo de carga se
-/// propaga como `avi_audio::WavLoadError` dentro del `anyhow::Error`, de modo que
-/// quien llama lo recupera con `downcast_ref`.
-fn reference_24k_mono(ref_audio: &Path) -> Result<PreparedRef<'_>> {
-    let reader = hound::WavReader::open(ref_audio).map_err(avi_audio::WavLoadError::from)?;
-    let spec = reader.spec();
-    if spec.channels == 1
-        && spec.sample_rate == 24_000
-        && spec.bits_per_sample == 16
-        && spec.sample_format == hound::SampleFormat::Int
-    {
-        let mut samples = reader.into_samples::<i16>();
-        let mut has_sample = false;
-        for sample in &mut samples {
-            sample.map_err(avi_audio::WavLoadError::from)?;
-            has_sample = true;
-        }
-        if has_sample {
-            return Ok(PreparedRef::Borrowed(ref_audio));
-        }
-    }
-
-    let pcm = avi_audio::load_wav_24k_mono_pcm(ref_audio)?;
-    // `into_temp_path` cierra el manejador abierto: así el escritor y el motor
-    // hijo abren el fichero por ruta sin choque de uso compartido en Windows.
-    // Vive en el scratch del proceso, cuyo barrido recoge el residuo si muere.
-    let out_path = avi_process::scratch::tempfile("avi_tts_ref24k_", ".wav")?.into_temp_path();
-    let spec = hound::WavSpec {
-        channels: 1,
-        sample_rate: 24_000,
-        bits_per_sample: 16,
-        sample_format: hound::SampleFormat::Int,
-    };
-    let mut writer = hound::WavWriter::create(&out_path, spec)?;
-    for sample in &pcm {
-        writer.write_sample(*sample)?;
-    }
-    writer.finalize()?;
-    Ok(PreparedRef::Temp(out_path))
-}
-
 /// Variables de hilos de OpenBLAS que el motor hijo no debe heredar. El
 /// contrato del motor exige al cliente no definirlas en Linux y macOS, porque
 /// OpenBLAS las lee antes de `main` y limitaría sus hilos por debajo del `-j`
@@ -1169,21 +1112,24 @@ fn spawn_engine(
 
 /// Construye el argv del clonado, sin I/O real: programa más argumentos
 /// `-d <model_dir> --ref-audio <ref> --save-voice <out> --watch-stdin`. El
-/// motor guarda solo la huella de timbre (x-vector): sin transcripción ni
-/// códigos ICL. No lleva idioma: la huella sale del audio y cada petición de
-/// síntesis fija el suyo. Fija `-j` con `ENGINE_THREADS`, el mismo número de
-/// hilos que el residente.
+/// motor recibe la ruta de la referencia original, en cualquier formato que
+/// admita: la decodificación y la conversión quedan en el motor, así la
+/// huella de timbre coincide con la que produciría el propio motor. El motor
+/// guarda solo la huella de timbre (x-vector): sin transcripción ni códigos
+/// ICL. No lleva idioma: la huella sale del audio y cada petición de síntesis
+/// fija el suyo. Fija `-j` con `ENGINE_THREADS`, el mismo número de hilos que
+/// el residente.
 fn build_clone_command(
     bin: &Path,
     model_dir: &Path,
-    ref_wav: &Path,
+    ref_audio: &Path,
     out_qvoice: &Path,
 ) -> (PathBuf, Vec<String>) {
     let args = vec![
         String::from("-d"),
         model_dir.to_string_lossy().into_owned(),
         String::from("--ref-audio"),
-        ref_wav.to_string_lossy().into_owned(),
+        ref_audio.to_string_lossy().into_owned(),
         String::from("--save-voice"),
         out_qvoice.to_string_lossy().into_owned(),
         String::from("-j"),
@@ -1193,14 +1139,15 @@ fn build_clone_command(
     (bin.to_path_buf(), args)
 }
 
-/// Clona una voz desde `ref_audio` (WAV de cualquier tasa/canales) a `out_qvoice`
+/// Clona una voz desde `ref_audio` a `out_qvoice`
 /// (`.qvoice` con solo la huella de timbre, x-vector, que se sintetiza con el
 /// modelo Base) vía subprocess: `<bin> -d <model_dir> --ref-audio <ref>
 /// --save-voice <out> --watch-stdin`.
-/// La referencia se normaliza antes a 24 kHz mono (requisito del motor). Propaga
-/// el error con el exit code del proceso. Si la referencia no se puede cargar
-/// (WAV inválido, truncado o fallo de lectura), el error conserva el
-/// `avi_audio::WavLoadError` recuperable con `downcast_ref`.
+/// El motor recibe el archivo de referencia original en cualquier formato que
+/// admita (WAV, FLAC, MP3, Ogg Vorbis o M4A): AVI no lo convierte, así la
+/// huella coincide con la que produciría el propio motor. AVI valida la
+/// referencia antes de llamarle, así que un fallo del motor al clonar se
+/// informa con su código de salida y la ruta de su log.
 ///
 /// stdout y stderr del motor van al log de su familia (`qwen3-tts_*.log`), no a
 /// la terminal: en la vía directa tapaban el resumen del comando y en la vía
@@ -1210,9 +1157,6 @@ fn build_clone_command(
 /// abierta hasta que el motor termina; con `--watch-stdin` el motor se detiene
 /// si esa tubería se cierra, es decir, si este proceso muere.
 pub fn clone_voice(model_dir: impl AsRef<Path>, ref_audio: &Path, out_qvoice: &Path) -> Result<()> {
-    // La referencia se carga antes de buscar el binario: un audio inválido se
-    // rechaza sin depender de que el motor esté provisionado.
-    let ref_wav = reference_24k_mono(ref_audio)?;
     let Some(bin) = resolve_binary()? else {
         return Err(anyhow!(
             "El binario de clonado Qwen3-TTS no está provisionado."
@@ -1233,8 +1177,7 @@ pub fn clone_voice(model_dir: impl AsRef<Path>, ref_audio: &Path, out_qvoice: &P
     // fichero al instante. La herencia queda restringida a la lista explícita
     // (tubería de entrada y fichero de registro).
     let status = (|| -> Result<std::process::ExitStatus> {
-        let (program, args) =
-            build_clone_command(&bin, model_dir.as_ref(), ref_wav.as_path(), out_qvoice);
+        let (program, args) = build_clone_command(&bin, model_dir.as_ref(), ref_audio, out_qvoice);
         #[cfg(windows)]
         let creation_flags = avi_process::DETACHED_PROCESS;
         #[cfg(not(windows))]
@@ -1257,8 +1200,6 @@ pub fn clone_voice(model_dir: impl AsRef<Path>, ref_audio: &Path, out_qvoice: &P
             )),
         }
     })();
-    // La referencia normalizada se borra al soltar `ref_wav`, tras esperar al hijo.
-    drop(ref_wav);
     let status = status?;
     if status.success() {
         Ok(())
@@ -1710,6 +1651,7 @@ mod tests {
             language: "en".to_string(),
             temperature: Some(0.7),
             seed: Some(9),
+            rate: Some(1.25),
         };
         let (profile, options) = request_to_engine_inputs(&request);
         assert_eq!(profile.name, "mia");
@@ -1719,6 +1661,11 @@ mod tests {
         assert_eq!(options.language, "en");
         assert_eq!(options.temperature, 0.7);
         assert_eq!(options.seed, Some(9));
+        assert_eq!(
+            options.rate,
+            Some(1.25),
+            "el ritmo pedido viaja a las opciones"
+        );
 
         let defaults = SynthesisRequest {
             voice: avi_core::engine::VoiceSelection {
@@ -1733,6 +1680,25 @@ mod tests {
         assert!(profile.reference.is_none());
         assert_eq!(options.temperature, DEFAULT_TEMPERATURE);
         assert_eq!(options.seed, Some(PRODUCTION_SEED));
+        // La petición por defecto hereda el ritmo de la base (`..request`).
+        assert_eq!(options.rate, Some(1.25));
+    }
+
+    /// Con ritmo pedido, el campo `rate` viaja en el cuerpo HTTP con ese valor.
+    #[test]
+    fn build_tts_body_carries_rate_when_requested() {
+        let mut options = GenerationOptions::new("es");
+        options.rate = Some(1.3);
+        let body = build_tts_body("Hola", &options).expect("el idioma es válido");
+        let obj = body.as_object().expect("body debe ser objeto");
+        let rate = obj
+            .get("rate")
+            .and_then(|v| v.as_f64())
+            .expect("rate viaja");
+        assert!(
+            (rate - 1.3).abs() < 1e-6,
+            "rate debe viajar con el valor pedido: {rate}"
+        );
     }
 
     /// Registro doble: anota las llamadas y puede fallar al registrar.
@@ -2107,7 +2073,7 @@ mod tests {
         let (program, args) = build_clone_command(
             Path::new("qwen_tts.exe"),
             Path::new("base"),
-            Path::new("ref24k.wav"),
+            Path::new("reference.wav"),
             Path::new("out.qvoice"),
         );
         assert_eq!(program, PathBuf::from("qwen_tts.exe"));
@@ -2117,7 +2083,7 @@ mod tests {
                 "-d",
                 "base",
                 "--ref-audio",
-                "ref24k.wav",
+                "reference.wav",
                 "--save-voice",
                 "out.qvoice",
                 "-j",

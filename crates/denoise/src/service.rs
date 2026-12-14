@@ -42,11 +42,14 @@ impl ServiceModels {
         Ok(Self { paths })
     }
 
-    /// Limpia un WAV de referencia arbitrario y escribe el resultado como WAV
-    /// PCM16 mono a `output_rate` Hz (16, 24 o 48 kHz) en `output`. `work_dir`
-    /// debe ser privado de este trabajo: los temporales viven ahí hasta que el
-    /// dueño del directorio los borre.
-    pub fn denoise_wav_file(
+    /// Limpia un audio de referencia en cualquier formato admitido (WAV, FLAC,
+    /// MP3, Ogg Vorbis o M4A) y escribe el resultado como WAV PCM16 mono a
+    /// `output_rate` Hz (16, 24 o 48 kHz) en `output`. La referencia se
+    /// decodifica con el decodificador común y se remuestrea a 48 kHz con el
+    /// remuestreador antialias de `avi-audio`. `work_dir` debe ser privado de
+    /// este trabajo: los temporales viven ahí hasta que el dueño del
+    /// directorio los borre.
+    pub fn denoise_reference_file(
         &self,
         input: &Path,
         output: &Path,
@@ -54,7 +57,11 @@ impl ServiceModels {
         work_dir: &Path,
     ) -> Result<(), E> {
         ensure_supported_rate(output_rate)?;
-        let pcm48 = avi_audio::load_wav_48k_mono_pcm(input).map_err(map_wav_error)?;
+        let decoded =
+            avi_audio::reference::decode_reference_file(input).map_err(map_reference_error)?;
+        let mono48 = avi_audio::resample_antialias(&decoded.mono, decoded.sample_rate, 48_000)
+            .map_err(map_wav_error)?;
+        let pcm48 = avi_audio::f32_to_i16(&mono48);
         if output_rate == 48_000 {
             return self.denoise_pcm48(&pcm48, output, work_dir);
         }
@@ -147,6 +154,13 @@ struct ResolvedProvider {
 impl ModelsProvider for ResolvedProvider {
     fn ensure_models(&self) -> Result<ModelPaths, E> {
         Ok(self.paths.clone())
+    }
+}
+
+fn map_reference_error(e: avi_audio::reference::ReferenceError) -> E {
+    match e {
+        avi_audio::reference::ReferenceError::Invalid(detail) => E::EInvalidInput(detail),
+        avi_audio::reference::ReferenceError::Io(e) => E::EIo(e),
     }
 }
 

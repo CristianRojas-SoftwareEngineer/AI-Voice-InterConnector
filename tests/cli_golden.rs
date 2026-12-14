@@ -3831,12 +3831,27 @@ fn doctor_without_flag_leaves_leftovers_and_hints_repair() {
         err.contains("Error:") && err.contains("comprobaciones fallan."),
         "el veredicto sale por stderr como error: {err:?}"
     );
-    const SOLUTION_LINE: &str = "Solución: Ejecuta `ai-voice-interconnector doctor --repair`; \
-                                 ejecuta `ai-voice-interconnector setup`.";
-    assert!(
-        err.lines().any(|line| line == SOLUTION_LINE),
-        "el veredicto lleva la solución de las comprobaciones fallidas: {err:?}"
-    );
+    // Contrato del veredicto: lleva la solución de cada comprobación fallida
+    // que tiene indicación, en el orden del informe. Se afirma por fragmentos
+    // y orden, no por igualdad exacta de la línea: el mensaje exacto depende
+    // de qué comprobaciones fallen en el entorno (por ejemplo, `ffmpeg` falla
+    // o pasa según haya un FFmpeg integrado junto al binario de prueba).
+    fn assert_doctor_solution(stderr: &str) {
+        // La línea de solución puede partirse en varias líneas físicas al
+        // superar el ancho de la terminal: se afirma sobre el texto unido.
+        let start = stderr
+            .find("Solución:")
+            .unwrap_or_else(|| panic!("falta la línea de solución: {stderr:?}"));
+        let solution = &stderr[start..];
+        let repair = solution
+            .find("doctor --repair")
+            .expect("la solución orienta a --repair");
+        let setup = solution
+            .find("`ai-voice-interconnector setup`")
+            .expect("la solución orienta a setup");
+        assert!(repair < setup, "orden de la solución: {solution}");
+    }
+    assert_doctor_solution(&err);
     // Con `--json` el veredicto también sale por stderr y el envelope no lleva status.
     let (json_code, json_out, json_err) = run_capture(&["--json", "doctor"], &envs);
     assert_eq!(json_code, 1, "con restos debe fallar: {json_err}");
@@ -3844,10 +3859,7 @@ fn doctor_without_flag_leaves_leftovers_and_hints_repair() {
         json_err.contains("Error:") && json_err.contains("comprobaciones fallan."),
         "el veredicto sale por stderr también con --json: {json_err:?}"
     );
-    assert!(
-        json_err.lines().any(|line| line == SOLUTION_LINE),
-        "el veredicto lleva la solución también con --json: {json_err:?}"
-    );
+    assert_doctor_solution(&json_err);
     let envelope: Value = serde_json::from_str(json_out.trim()).expect("un único envelope JSON");
     assert!(envelope.get("status").is_none(), "{envelope}");
 }
@@ -5433,8 +5445,7 @@ mod tts {
             .expect("voces de fábrica inicializadas");
         let label_def = unique_label("listdef");
         let label_other = unique_label("listotra");
-        std::fs::create_dir_all(inst.dir.join("voices").join("otra"))
-            .expect("crear la segunda voz");
+        create_user_voice(&inst, "otra", &[]);
         create_utterance(&inst, "default", &label_def);
         create_utterance(&inst, "otra", &label_other);
         let (code, actual) = run_json_env(
@@ -5509,8 +5520,7 @@ mod tts {
             .expect("voces de fábrica inicializadas");
         let label_def = unique_label("listalldef");
         let label_other = unique_label("listallotra");
-        std::fs::create_dir_all(inst.dir.join("voices").join("otra"))
-            .expect("crear la segunda voz");
+        create_user_voice(&inst, "otra", &[]);
         create_utterance(&inst, "default", &label_def);
         create_utterance(&inst, "otra", &label_other);
         let (code, actual) = run_json_env(&["--json", "speech", "list"], &inst.contract_args());
@@ -5692,10 +5702,18 @@ mod tts {
         assert_eq!(std::fs::read(&outside).unwrap(), b"fuera del almacen");
     }
 
-    /// Voz de usuario fabricada en el sandbox de `inst`: directorio de registro más
-    /// una locución por etiqueta.
+    /// Voz de usuario fabricada en el sandbox de `inst`: directorio de registro
+    /// con un perfil vigente más una locución por etiqueta. El perfil válido es
+    /// necesario desde que abrir el almacén purga las voces sin perfil
+    /// compatible: sin él, la purga borraría la voz sembrada antes de probarla.
     fn create_user_voice(inst: &IsolatedInstance, voice: &str, labels: &[&str]) {
-        std::fs::create_dir_all(inst.dir.join("voices").join(voice)).expect("crear la voz");
+        let voice_dir = inst.dir.join("voices").join(voice);
+        std::fs::create_dir_all(&voice_dir).expect("crear la voz");
+        std::fs::write(
+            voice_dir.join("reference.qvoice"),
+            avi_store::test_support::profile_bytes(10),
+        )
+        .expect("sembrar el perfil de la voz");
         for label in labels {
             create_utterance(inst, voice, label);
         }
@@ -6187,7 +6205,8 @@ mod tts {
         store.ensure_initialized().expect("inicializar store");
         let name = "mic_duplicate";
         let reference = sandbox.path().join("reference.qvoice");
-        std::fs::write(&reference, b"voice").expect("crear referencia");
+        std::fs::write(&reference, avi_store::test_support::profile_bytes(4))
+            .expect("crear referencia");
         avi_store::replace_voice(
             &store,
             &avi_store::SpeechStore::at(data_dir.join("speech")),
@@ -6227,7 +6246,8 @@ mod tts {
         store.ensure_initialized().expect("inicializar store");
         let name = "mic_duplicate";
         let reference = sandbox.path().join("reference.qvoice");
-        std::fs::write(&reference, b"voice").expect("crear referencia");
+        std::fs::write(&reference, avi_store::test_support::profile_bytes(4))
+            .expect("crear referencia");
         avi_store::replace_voice(
             &store,
             &avi_store::SpeechStore::at(data_dir.join("speech")),
@@ -6272,7 +6292,8 @@ mod tts {
         store.ensure_initialized().expect("inicializar store");
         let name = "ya_existe";
         let reference = sandbox.path().join("reference.qvoice");
-        std::fs::write(&reference, b"voice").expect("crear referencia");
+        std::fs::write(&reference, avi_store::test_support::profile_bytes(4))
+            .expect("crear referencia");
         avi_store::replace_voice(
             &store,
             &avi_store::SpeechStore::at(data_dir.join("speech")),
@@ -6575,26 +6596,35 @@ mod tts {
         );
     }
 
-    /// Un `.qvoice` clonado guarda solo la huella de timbre: un QVCE v6 de
-    /// 4112 bytes justos (`QVCE`, versión 6, `enc_dim` 1024, la huella de 1024
-    /// f32 e id de idioma, todo little-endian) con id de idioma 0, porque el
-    /// clonado no pasa idioma. El formato no guarda nombre, transcripción ni
-    /// códigos de referencia.
+    /// Un `.qvoice` clonado guarda solo la huella de timbre: un perfil
+    /// vigente de 4116 bytes justos (`QVCE`, versión vigente, `enc_dim` 1024,
+    /// la huella de 1024 f32, id de idioma y compensación de ritmo, todo
+    /// little-endian) con id de idioma 0, porque el clonado no pasa idioma.
+    /// El formato no guarda nombre, transcripción ni códigos de referencia.
     fn assert_timbre_only_qvoice(qvoice: &Path) {
         fn u32_at(bytes: &[u8], offset: usize) -> u32 {
             u32::from_le_bytes(bytes[offset..offset + 4].try_into().expect("4 bytes"))
         }
         let bytes = std::fs::read(qvoice).expect("el .qvoice debe poder leerse");
-        assert_eq!(bytes.len(), 4112, "tamaño del .qvoice v6");
+        assert_eq!(bytes.len(), 4116, "tamaño del perfil vigente");
         assert_eq!(&bytes[..4], b"QVCE", "magic del .qvoice");
-        assert_eq!(u32_at(&bytes, 4), 6, "versión del formato QVCE");
+        assert_eq!(
+            u32_at(&bytes, 4),
+            avi_store::QVOICE_VERSION,
+            "versión del formato QVCE"
+        );
         assert_eq!(u32_at(&bytes, 8), 1024, "dimensión de la huella de timbre");
         assert_eq!(u32_at(&bytes, 4108), 0, "voz guardada sin idioma");
+        assert_eq!(
+            f32::from_le_bytes(bytes[4112..4116].try_into().expect("4 bytes")),
+            0.75,
+            "compensación de ritmo del motor"
+        );
     }
 
     /// Clonar desde `Speech Sampler.wav` guarda solo la huella de timbre: un
-    /// QVCE v6 de 4112 bytes con `enc_dim` 1024 y sin idioma. La voz resultante
-    /// sintetiza de forma inteligible.
+    /// perfil vigente de 4116 bytes con `enc_dim` 1024 y sin idioma. La voz
+    /// resultante sintetiza de forma inteligible.
     #[cfg(feature = "native-stt")]
     #[test]
     #[ignore = "requiere los modelos Qwen3-TTS y Base, el binario del motor y el modelo Parakeet"]
@@ -6638,7 +6668,7 @@ mod tts {
         );
     }
 
-    /// Clonado repetido → 6. La voz existente se fabrica con un `.qvoice` mínimo.
+    /// Clonado repetido → 6. La voz existente se fabrica con un `.qvoice` de prueba.
     #[test]
     fn voice_clone_duplicate_exits_6() {
         // Sandbox propio con el modelo Base sembrado; la voz
@@ -6650,7 +6680,11 @@ mod tts {
         let voices = avi_store::VoiceStore::at(inst.dir.join("voices"));
         let dir = voices.voice_dir(&avi_store::VoiceName::parse(&name).unwrap());
         std::fs::create_dir_all(&dir).unwrap();
-        std::fs::write(dir.join("reference.qvoice"), b"QVCE").unwrap();
+        std::fs::write(
+            dir.join("reference.qvoice"),
+            avi_store::test_support::profile_bytes(6),
+        )
+        .unwrap();
         let (code, actual) = run_json_env(
             &[
                 "--json",
@@ -6668,14 +6702,15 @@ mod tts {
         assert_eq!(actual["reason"], Value::String("voice_exists".to_string()));
     }
 
-    /// Fabrica en `data_dir` la voz `name` con un `.qvoice` mínimo y una
-    /// locución `label` grabada con ese contenido, y devuelve la referencia.
+    /// Fabrica en `data_dir` la voz `name` con un `.qvoice` de prueba válido y
+    /// una locución `label` grabada con ese contenido, y devuelve la referencia.
     fn seed_voice_with_speech(data_dir: &Path, name: &str, label: &str) -> PathBuf {
         let voices = avi_store::VoiceStore::at(data_dir.join("voices"));
         let speech = avi_store::SpeechStore::at(data_dir.join("speech"));
         voices.ensure_initialized().expect("inicializar store");
         let qvoice = data_dir.join(format!("{name}_seed.qvoice"));
-        std::fs::write(&qvoice, b"QVCE-previa").expect("crear referencia");
+        std::fs::write(&qvoice, avi_store::test_support::profile_bytes(5))
+            .expect("crear referencia");
         let replaced = avi_store::replace_voice(
             &voices,
             &speech,
@@ -6734,7 +6769,10 @@ mod tts {
         );
         assert_eq!(code, 2, "{actual}");
         assert_eq!(actual["reason"], "confirmation_required", "{actual}");
-        assert_eq!(std::fs::read(&reference).unwrap(), b"QVCE-previa");
+        assert_eq!(
+            std::fs::read(&reference).unwrap(),
+            avi_store::test_support::profile_bytes(5)
+        );
         assert_eq!(
             avi_store::SpeechStore::at(inst.dir.join("speech"))
                 .labels_of(&avi_store::VoiceName::parse(&name).unwrap())
@@ -6775,7 +6813,10 @@ mod tts {
             "el daemon no debe recibir el clonado: {:?}",
             fake.requested_paths()
         );
-        assert_eq!(std::fs::read(&reference).unwrap(), b"QVCE-previa");
+        assert_eq!(
+            std::fs::read(&reference).unwrap(),
+            avi_store::test_support::profile_bytes(5)
+        );
         assert_eq!(
             avi_store::SpeechStore::at(data_dir.join("speech"))
                 .labels_of(&avi_store::VoiceName::parse(name).unwrap())
@@ -7099,13 +7140,15 @@ mod tts {
         );
     }
 
-    /// Referencia truncada en la ruta local → 2 con `invalid_audio`.
+    /// Una referencia truncada pasa la validación: AVI la decodifica como el
+    /// motor (fin de archivo inesperado como fin del audio) y el clonado
+    /// local sigue adelante hasta resolver el motor y su modelo base. En una
+    /// instalación aislada sin ninguno de los dos, eso es `model_missing`
+    /// (exit 4), no `invalid_audio`: el código prueba que la referencia
+    /// superó la validación.
     #[test]
-    fn voice_clone_truncated_audio_exits_2() {
-        // Sandbox propio con el modelo Base sembrado; el WAV
-        // truncado se escribe en el temporal del sandbox.
+    fn voice_clone_truncated_wav_passes_validation() {
         let inst = IsolatedInstance::new("clone_truncated");
-        seed_pinned_models(&inst.cache_dir(), &["qwen3-tts-0.6b-base"]);
         let a = inst.contract_args();
         let wav = write_truncated_wav(&inst.dir, "clone_truncated");
         let name = unique_label("clone");
@@ -7122,8 +7165,115 @@ mod tts {
             ],
             &a,
         );
-        assert_eq!(code, 2, "referencia truncada → ExitCode::InvalidInput");
-        assert_eq!(actual["reason"], Value::String("invalid_audio".to_string()));
+        assert_eq!(code, 4, "sin motor ni modelo base → ExitCode::ModelMissing");
+        assert_eq!(actual["reason"], Value::String("model_missing".to_string()));
+    }
+
+    /// Ruta versionada de una muestra de formato de referencia.
+    fn reference_format_sample(name: &str) -> PathBuf {
+        PathBuf::from(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/assets/reference-formats/"
+        ))
+        .join(name)
+    }
+
+    /// Cada formato aceptado de `tests/assets/reference-formats/` pasa la
+    /// validación de la referencia: sin motor ni modelo base en la instalación
+    /// aislada, el clonado termina en `model_missing`.
+    #[test]
+    fn voice_clone_accepted_reference_formats_pass_validation() {
+        for sample in [
+            "sample.flac",
+            "sample.mp3",
+            "sample.ogg",
+            "sample-aac.m4a",
+            "sample-alac.m4a",
+            "sample-stereo-48k.wav",
+        ] {
+            let inst = IsolatedInstance::new("clone_format");
+            let a = inst.contract_args();
+            let path = reference_format_sample(sample);
+            let name = unique_label("clonefmt");
+            let (code, actual) = run_json_env(
+                &[
+                    "--json",
+                    "voice",
+                    "clone",
+                    "--no-daemon",
+                    "--name",
+                    &name,
+                    "--speech-reference",
+                    path.to_str().expect("ruta UTF-8"),
+                ],
+                &a,
+            );
+            assert_eq!(
+                code, 4,
+                "{sample}: debe pasar la validación y faltar el modelo ({actual})"
+            );
+            assert_eq!(
+                actual["reason"],
+                Value::String("model_missing".to_string()),
+                "{sample}: {actual}"
+            );
+        }
+    }
+
+    /// Cada formato rechazado, un archivo vacío y uno corrupto terminan con
+    /// `invalid_audio` y exit 2, antes de llamar al motor, en las dos vías.
+    #[test]
+    fn voice_clone_rejected_references_are_invalid_audio() {
+        for mode in ["--no-daemon", "--daemon"] {
+            for sample in ["sample.opus", "sample-video.mp4"] {
+                let (_sandbox, envs) = contract_sandbox("clone_rejected");
+                let path = reference_format_sample(sample);
+                let envs: Vec<(&str, &str)> =
+                    envs.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
+                let (code, actual) = run_json_env(
+                    &[
+                        "--json",
+                        "voice",
+                        "clone",
+                        mode,
+                        "--name",
+                        "clone_rejected",
+                        "--speech-reference",
+                        path.to_str().expect("ruta UTF-8"),
+                    ],
+                    &envs,
+                );
+                assert_eq!(code, 2, "{sample} {mode}: exit 2 ({actual})");
+                assert_eq!(
+                    actual["reason"], "invalid_audio",
+                    "{sample} {mode}: {actual}"
+                );
+            }
+            // Archivo vacío y contenido corrupto, construidos en el sandbox.
+            let (sandbox, envs) = contract_sandbox("clone_rejected_bytes");
+            let dir = sandbox.path();
+            let envs: Vec<(&str, &str)> =
+                envs.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
+            for (tag, bytes) in [("vacio", Vec::<u8>::new()), ("corrupto", vec![0xABu8; 64])] {
+                let path = dir.join(format!("reference_{tag}.bin"));
+                std::fs::write(&path, &bytes).expect("escribir la referencia de prueba");
+                let (code, actual) = run_json_env(
+                    &[
+                        "--json",
+                        "voice",
+                        "clone",
+                        mode,
+                        "--name",
+                        "clone_rejected_bytes",
+                        "--speech-reference",
+                        path.to_str().expect("ruta UTF-8"),
+                    ],
+                    &envs,
+                );
+                assert_eq!(code, 2, "{tag} {mode}: exit 2 ({actual})");
+                assert_eq!(actual["reason"], "invalid_audio", "{tag} {mode}: {actual}");
+            }
+        }
     }
 
     // ─── daemon start/status/restart ────────────────────────────────
@@ -9245,14 +9395,15 @@ mod tts {
         hit_end("tts::resident_reloads_recloned_voice");
     }
 
-    /// Referencia truncada por daemon → 2 con `invalid_audio`, igual que en local.
+    /// Referencia truncada por daemon: pasa la validación igual que en
+    /// local, y el daemon clona la voz con el motor real.
     #[test]
     #[ignore = "requiere los modelos Qwen3-TTS y Base, y el binario del motor"]
-    fn clone_daemon_truncated_audio_exits_2() {
+    fn clone_daemon_truncated_wav_passes_validation() {
         require_tts_base_model();
         require_tts_binary();
         let _tts = lock_tts();
-        hit_start_heavy("tts::clone_daemon_truncated_audio_exits_2");
+        hit_start_heavy("tts::clone_daemon_truncated_wav_passes_validation");
         let inst = IsolatedInstance::new("clone_truncated");
         start_instance(&inst, &[]);
         let a = inst.args();
@@ -9277,9 +9428,12 @@ mod tts {
             &avi_store::VoiceName::parse(&name).unwrap(),
         );
         stop_instance(&inst, "clone_daemon_truncated");
-        assert_eq!(code, 2, "referencia truncada por daemon → InvalidInput");
-        assert_eq!(actual["reason"], Value::String("invalid_audio".to_string()));
-        hit_end("tts::clone_daemon_truncated_audio_exits_2");
+        assert_eq!(
+            code, 0,
+            "referencia truncada por daemon debe clonarse: {actual}"
+        );
+        assert_eq!(actual["status"], "cloned");
+        hit_end("tts::clone_daemon_truncated_wav_passes_validation");
     }
 
     #[cfg(feature = "native-stt")]
@@ -13427,7 +13581,13 @@ mod parity {
     #[test]
     fn voice_remove_yes_stderr_stages_match_the_json_stages() {
         let inst = IsolatedInstance::new("parity_voice_remove");
-        std::fs::create_dir_all(inst.dir.join("voices").join("locutor")).expect("crear la voz");
+        let voice_dir = inst.dir.join("voices").join("locutor");
+        std::fs::create_dir_all(&voice_dir).expect("crear la voz");
+        std::fs::write(
+            voice_dir.join("reference.qvoice"),
+            avi_store::test_support::profile_bytes(10),
+        )
+        .expect("sembrar el perfil de la voz");
         let (code, stdout, stderr) = run_capture(
             &["--json", "voice", "remove", "--name", "locutor", "--yes"],
             &inst.contract_args(),

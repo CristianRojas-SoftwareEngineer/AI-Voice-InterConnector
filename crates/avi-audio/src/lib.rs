@@ -15,6 +15,10 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+/// Decodificación de audios de referencia de clonado (WAV, FLAC, MP3, Ogg
+/// Vorbis y M4A), con las mismas reglas de aceptación que el motor.
+pub mod reference;
+
 /// Nombre de la variable de entorno que fija el techo de la grabación push-to-talk.
 const PUSH_TO_TALK_MAX_SECS_VAR: &str = "AVI_PUSH_TO_TALK_MAX_SECS";
 
@@ -45,13 +49,6 @@ fn parse_push_to_talk_max_secs(value: &str) -> Result<u64> {
 /// muestras; `None` si el archivo no existe o no es un WAV legible.
 pub fn wav_duration_secs(path: &Path) -> Option<f64> {
     let reader = hound::WavReader::open(path).ok()?;
-    wav_reader_duration_secs(&reader)
-}
-
-/// Igual que [`wav_duration_secs`] pero sobre un WAV ya en memoria; `None` si los
-/// bytes no son un WAV legible.
-pub fn wav_bytes_duration_secs(bytes: &[u8]) -> Option<f64> {
-    let reader = hound::WavReader::new(std::io::Cursor::new(bytes)).ok()?;
     wav_reader_duration_secs(&reader)
 }
 
@@ -1293,31 +1290,11 @@ fn read_normalized_samples<R: std::io::Read>(
     }
 }
 
-/// Carga un WAV arbitrario y lo normaliza a PCM `i16` mono a 24 kHz, el formato
-/// que exige el clonado del motor Qwen3-TTS en `--ref-audio`. Simétrica a
-/// `load_wav_16k_mono_pcm` (que sirve a Whisper), pero a 24 kHz. Los fallos se
-/// devuelven como `WavLoadError` con la misma clasificación: un WAV truncado o que
-/// no es un WAV válido es `Invalid`.
-pub fn load_wav_24k_mono_pcm(path: impl AsRef<Path>) -> Result<Vec<i16>, WavLoadError> {
-    load_wav_mono_pcm_at(path, 24_000)
-}
-
 /// Carga un WAV arbitrario y lo normaliza a PCM `i16` mono a 48 kHz, la tasa
-/// que exige DPDFNet. Es la entrada del preprocesamiento de referencias de
-/// clonado: `avi-tts` vuelve a convertir después el resultado a 24 kHz.
+/// que exige DPDFNet. Lo usan las pruebas de diagnóstico de la sesión en vivo,
+/// que parten de lecturas reales grabadas a esa tasa o a 16 kHz.
 pub fn load_wav_48k_mono_pcm(path: impl AsRef<Path>) -> Result<Vec<i16>, WavLoadError> {
     load_wav_mono_pcm_at(path, 48_000)
-}
-
-/// Comprueba que el WAV de `path` se puede decodificar entero, sin convertirlo:
-/// no mezcla canales ni remuestrea. La clasificación de errores es la de los
-/// loaders públicos: un WAV truncado, con tasa 0 o no soportado es `Invalid`, un
-/// fichero ausente es `NotFound` y el resto de fallos de lectura son `Io`.
-pub fn validate_wav_samples(path: impl AsRef<Path>) -> Result<(), WavLoadError> {
-    let reader = hound::WavReader::open(path)?;
-    ensure_nonzero_sample_rate(&reader.spec())?;
-    read_normalized_samples(reader)?;
-    Ok(())
 }
 
 /// Carga un WAV arbitrario y lo normaliza a PCM `i16` mono a `to_rate`.
@@ -1967,35 +1944,6 @@ mod tests {
         );
     }
 
-    #[test]
-    fn test_load_wav_24k_mono_pcm_oversamples_reference_16k() {
-        // WAV sintético en memoria: 16 kHz mono (el caso real de la referencia de
-        // clonado), para verificar que `load_wav_24k_mono_pcm` lo sube a 24 kHz.
-        let spec = hound::WavSpec {
-            channels: 1,
-            sample_rate: 16_000,
-            bits_per_sample: 16,
-            sample_format: hound::SampleFormat::Int,
-        };
-        let mut cursor = std::io::Cursor::new(Vec::<u8>::new());
-        {
-            let mut writer = hound::WavWriter::new(&mut cursor, spec).unwrap();
-            for i in 0..160 {
-                let sample = (((i % 100) as f32 / 100.0) * 2.0 - 1.0) * 32767.0;
-                writer.write_sample(sample as i16).unwrap();
-            }
-            writer.finalize().unwrap();
-        }
-
-        let tmp_path = temp_wav_path("load_wav_24k_mono_pcm");
-        std::fs::write(&tmp_path, cursor.into_inner()).unwrap();
-
-        let pcm = crate::load_wav_24k_mono_pcm(&tmp_path).expect("debe cargar y normalizar el WAV");
-
-        // 160 muestras mono @16kHz -> 240 muestras @24kHz (factor 1,5).
-        assert_eq!(pcm.len(), 240);
-    }
-
     /// Escribe en un temporal con dueño un WAV válido de 200 muestras al que se le
     /// recortan los últimos bytes, de modo que la cabecera declara más datos de los
     /// que contiene el archivo.
@@ -2040,65 +1988,9 @@ mod tests {
     }
 
     #[test]
-    fn test_load_wav_24k_mono_pcm_zero_sample_rate_is_invalid() {
-        let path = zero_rate_wav_in_temp("rate0_24k");
-        let result = crate::load_wav_24k_mono_pcm(&path);
-        let err = result.unwrap_err();
-        assert!(
-            matches!(err, crate::WavLoadError::Invalid(_)),
-            "obtenido: {err:?}"
-        );
-    }
-
-    #[test]
     fn test_load_wav_16k_mono_pcm_truncated_is_invalid() {
         let path = write_truncated_wav("truncated_16k");
         let result = crate::load_wav_16k_mono_pcm(&path);
-        let err = result.unwrap_err();
-        assert!(
-            matches!(err, crate::WavLoadError::Invalid(_)),
-            "obtenido: {err:?}"
-        );
-    }
-
-    #[test]
-    fn test_load_wav_24k_mono_pcm_truncated_is_invalid() {
-        let path = write_truncated_wav("truncated_24k");
-        let result = crate::load_wav_24k_mono_pcm(&path);
-        let err = result.unwrap_err();
-        assert!(
-            matches!(err, crate::WavLoadError::Invalid(_)),
-            "obtenido: {err:?}"
-        );
-    }
-
-    #[test]
-    fn test_validate_wav_samples_accepts_any_rate() {
-        let path = temp_wav_path("validate_44k");
-        let wav = crate::encode_pcm_mono_wav(&[1i16; 441], 44_100).expect("codificar WAV");
-        std::fs::write(&path, wav).expect("escribir WAV");
-        crate::validate_wav_samples(&path).expect("un WAV íntegro es válido");
-    }
-
-    #[test]
-    fn test_validate_wav_samples_rejects_truncated_and_zero_rate() {
-        for path in [
-            write_truncated_wav("validate_trunc"),
-            zero_rate_wav_in_temp("validate_rate0"),
-        ] {
-            let err = crate::validate_wav_samples(&path).unwrap_err();
-            assert!(
-                matches!(err, crate::WavLoadError::Invalid(_)),
-                "obtenido: {err:?}"
-            );
-        }
-    }
-
-    #[test]
-    fn test_load_wav_24k_mono_pcm_garbage_bytes_is_invalid() {
-        let path = temp_wav_path("garbage_24k");
-        std::fs::write(&path, b"esto no es un archivo wav, solo bytes basura").unwrap();
-        let result = crate::load_wav_24k_mono_pcm(&path);
         let err = result.unwrap_err();
         assert!(
             matches!(err, crate::WavLoadError::Invalid(_)),

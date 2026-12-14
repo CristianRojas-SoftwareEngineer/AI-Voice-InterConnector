@@ -269,15 +269,23 @@ impl DaemonState {
         speech_store: SpeechStore,
     ) -> anyhow::Result<Self> {
         let model_store = ModelStore::new()?;
+        // El registro de proceso y el almacén de sesiones de contrato son
+        // hermanos del directorio de voces, no voces: el directorio de voces
+        // solo contiene voces y la purga de incompatibles no debe tocarlos.
+        let contract_root = voice_store
+            .root()
+            .parent()
+            .expect("el almacén de voces tiene un directorio padre")
+            .to_path_buf();
         let engines = DaemonEngines {
             tts_engine: Qwen3TtsEngine::new(None)?,
             registry: Arc::new(registry::DaemonRegistry::new(
-                voice_store.root().join("contract-daemon"),
+                contract_root.join("contract-daemon"),
             )),
             #[cfg(any(feature = "native-stt", feature = "native-translation"))]
             inference_engines: None,
         };
-        let session_store = SessionStore::at(voice_store.root().join("contract-sessions"));
+        let session_store = SessionStore::at(contract_root.join("contract-sessions"));
         Self::assemble(
             voice_store,
             speech_store,
@@ -1417,16 +1425,19 @@ fn denoise_failure(e: &denoise::errors::E) -> (&'static str, StatusCode) {
     (reason, status)
 }
 
-/// Clasifica errores tipados de Denoise y WAV; los demás fallos usan el contrato genérico.
-fn classify_denoise_or_wav_error(e: &anyhow::Error) -> &'static str {
+/// Clasifica errores tipados de Denoise y de la referencia; los demás fallos
+/// usan el contrato genérico. La referencia llega validada por decodificación
+/// antes del clonado, así que un `ReferenceError` aquí solo puede venir de la
+/// etapa de limpieza.
+fn classify_denoise_or_reference_error(e: &anyhow::Error) -> &'static str {
     #[cfg(feature = "native-denoise")]
     if let Some(denoise_error) = e.downcast_ref::<denoise::errors::E>() {
         return denoise_failure(denoise_error).0;
     }
 
-    match e.downcast_ref::<avi_audio::WavLoadError>() {
-        Some(avi_audio::WavLoadError::Invalid(_)) => "invalid_audio",
-        Some(avi_audio::WavLoadError::Io(_)) => "io_error",
+    match e.downcast_ref::<avi_audio::reference::ReferenceError>() {
+        Some(avi_audio::reference::ReferenceError::Invalid(_)) => "invalid_audio",
+        Some(avi_audio::reference::ReferenceError::Io(_)) => "io_error",
         _ => "voice_clone_failed",
     }
 }
@@ -1837,24 +1848,25 @@ fn clone_voice_response(
         Ok(bytes) => bytes,
         Err(response) => return *response,
     };
-    // Validar que es un WAV legible y que su duración no supera el tope, ANTES de
-    // crear el directorio temporal ni tocar el modelo. Un WAV ilegible se rechaza
-    // aquí con `invalid_audio` en lugar de dejarlo fallar tarde en el clonado.
-    let wav_duration = match avi_audio::wav_bytes_duration_secs(&audio_bytes) {
-        Some(d) => d,
-        None => {
-            return input_error_response(
-                "invalid_audio",
-                "El audio de referencia no es un WAV válido.".to_string(),
-            );
+    // Validar la referencia decodificándola, igual que el motor la aceptaría,
+    // y que su duración no supera el tope, ANTES de crear el directorio
+    // temporal ni tocar el modelo. Lo que el motor rechazaría se rechaza aquí
+    // con `invalid_audio` en lugar de fallar tarde en el clonado.
+    let reference_secs = match avi_audio::reference::decode_reference(&audio_bytes) {
+        Ok(decoded) => decoded.duration_secs(),
+        Err(e @ avi_audio::reference::ReferenceError::Invalid(_)) => {
+            return input_error_response("invalid_audio", e.to_string());
+        }
+        Err(e @ avi_audio::reference::ReferenceError::Io(_)) => {
+            return input_error_response("io_error", e.to_string());
         }
     };
-    if wav_duration > avi_core::MAX_CLONE_REFERENCE_SECS as f64 {
+    if reference_secs > avi_core::MAX_CLONE_REFERENCE_SECS as f64 {
         return input_error_response(
             "audio_too_long",
             format!(
                 "La referencia de clonado dura {} s y el máximo es {} s.",
-                wav_duration.ceil() as u64,
+                reference_secs.ceil() as u64,
                 avi_core::MAX_CLONE_REFERENCE_SECS
             ),
         );
@@ -1873,7 +1885,7 @@ fn clone_voice_response(
                 .into_response();
         }
     };
-    // Admisión DPDFNet antes de crear el WAV de referencia o cualquier buffer
+    // Admisión DPDFNet antes de crear la referencia o cualquier buffer
     // grande. Un turno libre pasa directo; el único esperador espera como
     // máximo 30 s; el resto recibe 503 sin iniciar DSP.
     #[cfg(feature = "native-denoise")]
@@ -1885,7 +1897,7 @@ fn clone_voice_response(
     } else {
         None
     };
-    // Directorio de trabajo con dueño: contiene el WAV de referencia y el
+    // Directorio de trabajo con dueño: contiene la referencia de audio y el
     // `.qvoice` parcial, y se borra al soltarse por cualquier camino de salida.
     // Cuelga del scratch del daemon, cuyo barrido recoge el residuo si el proceso muere.
     let work_dir = match avi_process::scratch::tempdir("avi_daemon_clone_") {
@@ -1902,7 +1914,9 @@ fn clone_voice_response(
                 .into_response();
         }
     };
-    let tmp_wav = work_dir.path().join("reference.wav");
+    // Nombre neutro: el motor reconoce el formato por el contenido, así que
+    // la referencia viaja con sus bytes tal cual llegaron.
+    let tmp_wav = work_dir.path().join("reference");
     let tmp_qvoice = work_dir.path().join("voice.qvoice");
     // Stream NDJSON: las validaciones baratas ya pasaron en JSON plano;
     // `started` inmediato antes del trabajo pesado, latidos cada ~500 ms y
@@ -1969,7 +1983,7 @@ fn clone_voice_response(
                 let clean = work_dir.path().join("reference_clean.wav");
                 let models = denoise::service::ServiceModels::resolve()?;
                 models
-                    .denoise_wav_file(&denoise_input, &clean, 24_000, work_dir.path())
+                    .denoise_reference_file(&denoise_input, &clean, 24_000, work_dir.path())
                     .map_err(anyhow::Error::from)?;
                 // El turno cubre solo la inferencia DSP; el clonado TTS puede
                 // durar minutos y no debe bloquear la limpieza de otras rutas.
@@ -1990,7 +2004,7 @@ fn clone_voice_response(
                         json!({
                             "event": "error",
                             "name": event_name,
-                            "reason": classify_denoise_or_wav_error(&e),
+                            "reason": classify_denoise_or_reference_error(&e),
                             "message": e.to_string(),
                         }),
                     )
@@ -2030,7 +2044,7 @@ fn clone_voice_response(
             Some(Ok(Err(e))) => {
                 // Un fallo del clonado o de una referencia ilegible se clasifica
                 // igual que en transcripción.
-                let reason = classify_denoise_or_wav_error(&e);
+                let reason = classify_denoise_or_reference_error(&e);
                 emit_ndjson(
                     &tx,
                     json!({
@@ -2481,6 +2495,9 @@ async fn dub_handler(State(state): State<SharedState>, Json(payload): Json<Value
             } else {
                 avi_session::events::OutputMode::En
             };
+            // El original del control de tempo es el audio de entrada
+            // completo, PCM mono a 16 kHz, igual que en la vía local.
+            let own_secs = pcm.len() as f64 / 16_000.0;
             let pipeline =
                 avi_session::pipeline::SegmentPipeline::start(config, session_engines, sink)
                     .and_then(|pipeline| {
@@ -2489,6 +2506,7 @@ async fn dub_handler(State(state): State<SharedState>, Json(payload): Json<Value
                             mode,
                             forced_cut: false,
                             audio: pcm,
+                            own_secs,
                         })?;
                         Ok(pipeline)
                     });
@@ -2607,9 +2625,10 @@ async fn shutdown_handler(State(state): State<SharedState>) -> impl IntoResponse
 
 // ─── Servidor ────────────────────────────────────────────────────────────
 
-/// Peor caso de la referencia de clonado: el daemon no restringe su formato
-/// (cualquier WAV que lea `hound`), así que se dimensiona para 96 kHz, estéreo,
-/// 32 bits; un WAV más pesado se rechaza con 413 aunque esté dentro del tope.
+/// Peor caso de la referencia de clonado: el tope de cuerpo se dimensiona por
+/// el peor caso sin comprimir de un formato admitido (WAV de 96 kHz, 2
+/// canales, 32 bits); un cuerpo más pesado se rechaza con 413 aunque esté
+/// dentro del tope de duración.
 const CLONE_REFERENCE_BYTES_PER_SEC: u64 = 96_000 * 2 * 4;
 
 /// Construye el `Router` de Axum a partir de un `Arc<DaemonState>` ya construido
@@ -4521,7 +4540,7 @@ mod tests {
             .registry
             .register_daemon(&"127.0.0.1:7001".parse().unwrap())
             .unwrap();
-        assert!(tmp.join("voices/contract-daemon/daemon.pid").exists());
+        assert!(tmp.join("contract-daemon/daemon.pid").exists());
         assert!(!tmp.join("daemon.pid").exists());
     }
 
@@ -5044,9 +5063,9 @@ mod tests {
         assert_eq!(tree_of(dir.path()), before, "ningún almacén cambió");
     }
 
-    /// clone rechaza WAV inválido antes de crear el directorio temporal.
+    /// clone rechaza una referencia inválida antes de crear el directorio temporal.
     #[tokio::test]
-    async fn clone_rejects_invalid_wav_before_temp() {
+    async fn clone_rejects_invalid_reference_before_temp() {
         use base64::Engine;
         let (status, body) = post_json(
             "/voices/clone",
@@ -5058,9 +5077,9 @@ mod tests {
         assert_eq!(body["reason"], "invalid_audio");
     }
 
-    /// clone rechaza WAV que supera 30 s de referencia.
+    /// clone rechaza una referencia que supera 30 s.
     #[tokio::test]
-    async fn clone_rejects_wav_over_30s() {
+    async fn clone_rejects_reference_over_30s() {
         use base64::Engine;
         let wav = wav_bytes_silence_16k(31);
         let audio_b64 = base64::engine::general_purpose::STANDARD.encode(&wav);
@@ -5074,9 +5093,9 @@ mod tests {
         assert_eq!(body["reason"], "audio_too_long");
     }
 
-    /// clone acepta WAV válido por debajo del límite (no es 400).
+    /// clone acepta una referencia válida por debajo del límite (no es 400).
     #[tokio::test]
-    async fn clone_accepts_valid_wav_under_limit() {
+    async fn clone_accepts_valid_reference_under_limit() {
         use base64::Engine;
         let wav = wav_bytes_silence_16k(10);
         let audio_b64 = base64::engine::general_purpose::STANDARD.encode(&wav);
@@ -5086,5 +5105,92 @@ mod tests {
         )
         .await;
         assert_ne!(status, StatusCode::BAD_REQUEST);
+    }
+
+    /// Cada formato aceptado de `tests/assets/reference-formats/` pasa la
+    /// validación del daemon (no es 400 `invalid_audio`); cada rechazado sí.
+    #[tokio::test]
+    async fn clone_reference_formats_match_engine_rules() {
+        use base64::Engine;
+        let dir = std::path::PathBuf::from(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../tests/assets/reference-formats/"
+        ));
+        for (sample, accepted) in [
+            ("sample.flac", true),
+            ("sample.mp3", true),
+            ("sample.ogg", true),
+            ("sample-aac.m4a", true),
+            ("sample-alac.m4a", true),
+            ("sample-stereo-48k.wav", true),
+            ("sample.opus", false),
+            ("sample-video.mp4", false),
+        ] {
+            let bytes =
+                std::fs::read(dir.join(sample)).unwrap_or_else(|e| panic!("leer {sample}: {e}"));
+            let audio_b64 = base64::engine::general_purpose::STANDARD.encode(&bytes);
+            let (status, body) = post_json(
+                "/voices/clone",
+                json!({ "audio_b64": audio_b64, "name": "formato" }),
+            )
+            .await;
+            if accepted {
+                assert_ne!(
+                    status,
+                    StatusCode::BAD_REQUEST,
+                    "{sample} debe pasar la validación"
+                );
+            } else {
+                assert_eq!(status, StatusCode::BAD_REQUEST, "{sample} debe rechazarse");
+                let body: Value = serde_json::from_slice(&body).unwrap();
+                assert_eq!(body["reason"], "invalid_audio", "{sample}: {body}");
+            }
+        }
+    }
+
+    /// La validación por decodificación de una referencia WAV estéreo de 30 s
+    /// a 48 kHz cabe en el plazo de cabeceras de `clone_via_daemon` de la CLI
+    /// (1500 ms).
+    #[test]
+    fn clone_reference_validation_within_header_deadline() {
+        let wav = wav_bytes_silence_stereo_48k(30);
+        let started = std::time::Instant::now();
+        let decoded = avi_audio::reference::decode_reference(&wav)
+            .expect("la referencia de 30 s debe decodificarse");
+        let elapsed = started.elapsed();
+        assert!(
+            (decoded.duration_secs() - 30.0).abs() < 0.05,
+            "debe durar 30 s: {}",
+            decoded.duration_secs()
+        );
+        assert!(
+            elapsed < std::time::Duration::from_millis(1500),
+            "la validación tardó {elapsed:?}; el plazo de cabeceras es 1500 ms"
+        );
+    }
+
+    /// WAV PCM16 estéreo a 48 kHz de silencio con la duración indicada.
+    fn wav_bytes_silence_stereo_48k(duration_secs: u64) -> Vec<u8> {
+        let sample_rate: u32 = 48_000;
+        let channels: u16 = 2;
+        let block_align: u16 = channels * 2;
+        let data_len = (duration_secs as u32) * sample_rate * block_align as u32;
+        let chunk_size = 36 + data_len;
+        let mut wav = Vec::with_capacity(44 + data_len as usize);
+        wav.extend_from_slice(b"RIFF");
+        wav.extend_from_slice(&chunk_size.to_le_bytes());
+        wav.extend_from_slice(b"WAVE");
+        wav.extend_from_slice(b"fmt ");
+        wav.extend_from_slice(&16u32.to_le_bytes());
+        wav.extend_from_slice(&1u16.to_le_bytes()); // audio_format PCM
+        wav.extend_from_slice(&channels.to_le_bytes());
+        wav.extend_from_slice(&sample_rate.to_le_bytes());
+        wav.extend_from_slice(&(sample_rate * block_align as u32).to_le_bytes()); // byte_rate
+        wav.extend_from_slice(&block_align.to_le_bytes());
+        wav.extend_from_slice(&16u16.to_le_bytes()); // bits_per_sample
+        wav.extend_from_slice(b"data");
+        wav.extend_from_slice(&data_len.to_le_bytes());
+        wav.resize(wav.len() + data_len as usize, 0);
+        wav
     }
 }

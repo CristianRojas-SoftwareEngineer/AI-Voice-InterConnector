@@ -77,8 +77,9 @@ fn optional_bool(
     }
 }
 
-/// POST /app/api/voices — clona una voz desde un WAV grabado en el navegador.
-/// El cuerpo es el WAV en binario; `name` (obligatorio), `force` y `denoise`
+/// POST /app/api/voices — clona una voz desde una referencia de audio.
+/// El cuerpo es la referencia de audio en binario, en un formato admitido
+/// (WAV, FLAC, MP3, Ogg Vorbis o M4A); `name` (obligatorio), `force` y `denoise`
 /// (`true`/`false`) viajan en la query. La respuesta es el stream NDJSON del
 /// clonado de la CLI.
 async fn clone_voice(

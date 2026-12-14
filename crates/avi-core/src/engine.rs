@@ -126,6 +126,10 @@ pub struct VoiceSelection {
     pub reference: Option<(PathBuf, String)>,
 }
 
+/// Frecuencia de muestreo, en Hz, del PCM mono de 16 bits que entrega el motor
+/// de síntesis. Es la única definición de esa tasa en el workspace.
+pub const ENGINE_SAMPLE_RATE: u32 = 24_000;
+
 /// Petición de síntesis independiente del motor concreto. `temperature` y
 /// `seed` en `None` dejan los valores de producción del sintetizador.
 #[derive(Debug, Clone, PartialEq)]
@@ -136,6 +140,11 @@ pub struct SynthesisRequest {
     pub language: String,
     pub temperature: Option<f32>,
     pub seed: Option<u64>,
+    /// Ritmo pedido al motor: mayor que 1 acorta el audio sin cambiar el tono
+    /// (el motor lo estira sobre el audio ya generado); `None` deja el ritmo
+    /// natural. El control de tempo de la sesión y del doblaje lo calcula; no
+    /// se expone en ninguna interfaz pública.
+    pub rate: Option<f32>,
 }
 
 /// Sintetizador de voz con entrega en streaming de PCM mono de 16 bits.
