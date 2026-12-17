@@ -29,7 +29,10 @@ use ort::inputs;
 use ort::session::builder::GraphOptimizationLevel;
 use ort::session::Session;
 
-use avi_core::engine::{available_threads, SttEngine, TranscriptWithWords, WordTimestamp};
+use avi_core::engine::{SttEngine, TranscriptWithWords, WordTimestamp};
+
+/// Hilos intra-op de cada sesión ONNX del reconocedor.
+const STT_THREADS: usize = 4;
 
 /// Dimensiones de la red de predicción del FastConformer-TDT 0.6B (capas LSTM × oculto).
 const PRED_LAYERS: i64 = 2;
@@ -155,7 +158,8 @@ fn round_ms(secs: f64) -> f64 {
 
 /// Reconstruye palabras con marcas temporales a partir de los tokens emitidos
 /// por el decodificador TDT. SentencePiece marca el inicio de palabra con
-/// `▁`; los fragmentos que no lo llevan se concatenan a la palabra anterior.
+/// `▁`, a veces como token suelto; los fragmentos que no siguen a un marcador
+/// se concatenan a la palabra anterior.
 /// Los frames del encoder se convierten a segundos con la duración real del
 /// audio, de modo que las marcas sirven para alinear texto y audio en
 /// subtítulos, resaltados, búsqueda o análisis.
@@ -169,14 +173,18 @@ fn group_word_timestamps(
     }
     let frame_sec = audio_duration_secs / enc_len as f64;
     let mut words: Vec<(String, usize, usize)> = Vec::new();
+    // Hubo un marcador de palabra desde la última pieza con texto.
+    let mut marker = false;
 
     for (raw_tok, start_frame, end_frame) in emitted_tokens {
         let normalized = raw_tok.replace('\u{2581}', " ");
-        let starts_new_word = normalized.starts_with(' ') || words.is_empty();
+        marker |= normalized.starts_with(' ');
         let piece = normalized.trim_start();
         if piece.is_empty() {
             continue;
         }
+        let starts_new_word = marker || words.is_empty();
+        marker = false;
         if starts_new_word {
             words.push((piece.to_string(), *start_frame, *end_frame));
         } else if let Some(last) = words.last_mut() {
@@ -426,9 +434,17 @@ fn session(path: impl AsRef<Path>) -> anyhow::Result<Session> {
     let b = b
         .with_optimization_level(GraphOptimizationLevel::Level1)
         .map_err(|e| anyhow::anyhow!("nivel de optimización: {e}"))?;
-    let mut b = b
-        .with_intra_threads(available_threads() as usize)
+    // En una sesión en vivo el reconocedor corre a la vez que la síntesis, que
+    // usa 4 hilos. Con todos los núcleos y espera activa, sus hilos ocupaban la
+    // CPU aun sin trabajo y encarecían la síntesis un 13–24 %; con 4 hilos y
+    // sin espera activa, un 5–9 %, y el reconocedor no se hizo más lento en los
+    // segmentos de la sesión.
+    let b = b
+        .with_intra_threads(STT_THREADS)
         .map_err(|e| anyhow::anyhow!("hilos intra-op: {e}"))?;
+    let mut b = b
+        .with_intra_op_spinning(false)
+        .map_err(|e| anyhow::anyhow!("espera activa intra-op: {e}"))?;
     let s = b
         .commit_from_file(path.as_ref())
         .map_err(|e| anyhow::anyhow!("carga del modelo: {e}"))?;
@@ -480,5 +496,25 @@ mod tests {
         assert_eq!(words[1].word, "mundo");
         assert_eq!(words[1].start_sec, 1.0);
         assert_eq!(words[1].end_sec, 2.0);
+    }
+
+    /// El marcador de palabra puede llegar como token suelto, antes de una
+    /// cifra o de una vocal acentuada: la pieza siguiente empieza otra palabra.
+    #[test]
+    fn group_word_timestamps_keeps_a_standalone_word_marker() {
+        let emitted = vec![
+            (" tiene".to_string(), 0, 2),
+            (" ".to_string(), 3, 3),
+            ("12".to_string(), 3, 5),
+            (" buen".to_string(), 6, 7),
+            (" ".to_string(), 8, 8),
+            ("á".to_string(), 8, 9),
+            ("nimo".to_string(), 9, 10),
+        ];
+        let words: Vec<String> = group_word_timestamps(&emitted, 10, 1.0)
+            .into_iter()
+            .map(|w| w.word)
+            .collect();
+        assert_eq!(words, vec!["tiene", "12", "buen", "ánimo"]);
     }
 }
