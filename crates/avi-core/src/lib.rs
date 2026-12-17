@@ -10,6 +10,7 @@ pub mod engine;
 pub mod exit_codes;
 pub mod json_emitter;
 pub mod limits;
+pub mod spoken;
 
 pub use engine::{
     normalize_text, SpeechSynthesizer, SynthesisRequest, SynthesisStep, VadModel,

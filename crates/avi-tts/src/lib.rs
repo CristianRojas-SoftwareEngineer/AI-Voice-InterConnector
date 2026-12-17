@@ -706,13 +706,16 @@ impl SpeechSynthesizer for Qwen3TtsEngine {
 /// Construye el body HTTP de `POST /v1/tts/stream`: claves solo-si-`Some`, más
 /// `chunk_frames` con el tamaño de fragmento de la entrega en streaming.
 /// `language` lleva siempre el nombre del idioma que entiende el motor. Un
-/// idioma desconocido es error.
+/// idioma desconocido es error. El texto viaja con las cifras dichas en
+/// palabras del idioma de destino, porque el motor las pronuncia mal (en
+/// inglés las lee como en español y confunde cantidades); es el único punto
+/// por el que pasa toda síntesis, así que cubre todas las vías.
 pub(crate) fn build_tts_body(text: &str, options: &GenerationOptions) -> Result<serde_json::Value> {
     let language = engine_language_name(&options.language)?;
     let mut obj = serde_json::Map::new();
     obj.insert(
         "text".to_string(),
-        serde_json::Value::String(text.to_string()),
+        serde_json::Value::String(avi_core::spoken::spoken_text(text, &options.language)),
     );
     obj.insert(
         "language".to_string(),
@@ -2105,6 +2108,21 @@ mod tests {
     fn build_tts_body_rejects_unknown_language() {
         let opts = GenerationOptions::new("fr");
         assert!(build_tts_body("Hola", &opts).is_err());
+    }
+
+    /// Toda síntesis viaja con las cifras dichas en palabras del idioma de
+    /// destino.
+    #[test]
+    fn build_tts_body_speaks_digits_in_the_target_language() {
+        let en = build_tts_body(
+            "The 7:15 train costs 12 dollars.",
+            &GenerationOptions::new("en"),
+        )
+        .expect("idioma válido");
+        assert_eq!(en["text"], "The seven fifteen train costs twelve dollars.");
+        let es = build_tts_body("Imprimimos 2500 copias.", &GenerationOptions::new("es"))
+            .expect("idioma válido");
+        assert_eq!(es["text"], "Imprimimos dos mil quinientas copias.");
     }
 
     /// Argv exacto de arranque del residente, sin I/O real de proceso: fija los
