@@ -16,9 +16,13 @@
 //!   `AudioSegmenter` con varias combinaciones de cierre y máximo, y cuenta
 //!   cuántos cortes forzados caen en no habla y cuántos en mitad de una palabra.
 //!
-//! El PCM de 48 kHz se cachea en `target/diag/corpus_es_48k.pcm` (i16 crudo
-//! little-endian) para no repetir cinco minutos de síntesis en cada intento: el
-//! audio es la voz clonada del mantenedor y no se versiona.
+//! El PCM de 48 kHz se cachea en `target/diag/corpus_<idioma>_<clave>_48k.pcm`
+//! (i16 crudo little-endian) para no repetir cinco minutos de síntesis en cada
+//! intento: el audio es la voz clonada del mantenedor y no se versiona. La
+//! clave combina la versión fijada del motor de voz, la huella de la
+//! referencia de la voz `default` y un hash del texto del corpus, así que un
+//! cambio en cualquiera de ellos obliga a sintetizar de nuevo en lugar de
+//! medir con audio de otra versión.
 
 #![cfg(all(feature = "native-stt", feature = "native-translation"))]
 
@@ -68,11 +72,45 @@ fn corpus() -> BTreeMap<String, Vec<String>> {
     serde_json::from_str(&text).expect("corpus JSON")
 }
 
-/// Ruta del PCM cacheado en la raíz `target` del proyecto.
-fn cache_path(language: &str) -> PathBuf {
+/// Ruta del PCM cacheado en la raíz `target` del proyecto para un idioma y
+/// una clave de caché.
+fn cache_path(language: &str, key: &str) -> PathBuf {
     std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../..")
-        .join(format!("target/diag/corpus_{language}_48k.pcm"))
+        .join(format!("target/diag/corpus_{language}_{key}_48k.pcm"))
+}
+
+/// Clave de la caché: la versión fijada del motor de voz (`qwen_tts_engine` en
+/// `packaging/pins.json`), los primeros 16 caracteres del sha256 de la
+/// referencia de la voz `default` y un hash del texto del corpus. Si cambia
+/// cualquiera de los tres, el audio sintetizado puede cambiar y la clave deja
+/// de coincidir con la del PCM guardado, que entonces se sintetiza de nuevo.
+fn cache_key(real_voices: &std::path::Path) -> String {
+    let manifest = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    let pins: Value = serde_json::from_str(
+        &std::fs::read_to_string(manifest.join("../../packaging/pins.json"))
+            .expect("pins del proyecto"),
+    )
+    .expect("pins JSON");
+    let engine = pins["qwen_tts_engine"]
+        .as_str()
+        .expect("versión fijada del motor de voz")
+        .to_string();
+    let fingerprint = VoiceStore::at(real_voices.to_path_buf())
+        .resolve(&VoiceName::parse("default").expect("nombre de voz"))
+        .expect("almacén de voces")
+        .expect("la voz default no tiene referencia")
+        .fingerprint;
+    let corpus_text =
+        std::fs::read_to_string(manifest.join("tests/assets/live_session_corpus.json"))
+            .expect("corpus de la puerta");
+    let mut hasher = std::hash::DefaultHasher::new();
+    std::hash::Hash::hash(&corpus_text, &mut hasher);
+    format!(
+        "{engine}_{}_{:016x}",
+        &fingerprint[..16],
+        std::hash::Hasher::finish(&hasher)
+    )
 }
 
 /// Sintetiza los párrafos con la voz `default` y la semilla fija, los concatena
@@ -118,10 +156,14 @@ fn synthesize_corpus(engines: &DaemonState, paragraphs: &[String], language: &st
         .collect()
 }
 
-/// PCM de 48 kHz del corpus de un idioma: lo carga de la caché si existe y, si
-/// no, lo sintetiza con los motores reales y lo guarda.
+/// PCM de 48 kHz del corpus de un idioma: lo carga de la caché si existe uno
+/// con la clave vigente y, si no, lo sintetiza con los motores reales y lo
+/// guarda con esa clave.
 fn cached_corpus_48k(language: &str) -> Vec<i16> {
-    let path = cache_path(language);
+    let real_voices = avi_shared::paths::data_dir()
+        .expect("directorio de datos")
+        .join("voices");
+    let path = cache_path(language, &cache_key(&real_voices));
     if let Ok(bytes) = std::fs::read(&path) {
         println!(
             "PCM en caché: {} ({} muestras a 48 kHz)",
@@ -134,9 +176,6 @@ fn cached_corpus_48k(language: &str) -> Vec<i16> {
             .collect();
     }
 
-    let real_voices = avi_shared::paths::data_dir()
-        .expect("directorio de datos")
-        .join("voices");
     let scratch = tempfile::tempdir().expect("directorio temporal");
     let data = scratch.path().join("data");
     std::fs::create_dir_all(&data).expect("datos temporales");
@@ -2348,6 +2387,10 @@ fn diag_stage_budget() {
     let real_voices = avi_shared::paths::data_dir()
         .expect("directorio de datos")
         .join("voices");
+    // El corpus se carga antes de desviar `AVI_DATA_DIR`: su clave de caché
+    // lee la voz `default` del almacén real.
+    let pcm_en = cached_corpus_48k("en");
+    let pcm_es = cached_corpus_48k("es");
     let scratch = tempfile::tempdir().expect("directorio temporal");
     let data = scratch.path().join("data");
     std::fs::create_dir_all(&data).expect("datos temporales");
@@ -2359,8 +2402,6 @@ fn diag_stage_budget() {
         )
         .expect("motores de producción: ejecuta setup"),
     );
-    let pcm_en = cached_corpus_48k("en");
-    let pcm_es = cached_corpus_48k("es");
 
     // ── en→es (dirección que falla la cola) ──
     warm_synthesis(&engines, "es", "default");
@@ -3159,6 +3200,10 @@ fn diag_sync_tail() {
     let real_voices = avi_shared::paths::data_dir()
         .expect("directorio de datos")
         .join("voices");
+    // El corpus se carga antes de desviar `AVI_DATA_DIR`: su clave de caché
+    // lee la voz `default` del almacén real.
+    let pcm_es = cached_corpus_48k("es");
+    let pcm_en = cached_corpus_48k("en");
     let scratch = tempfile::tempdir().expect("directorio temporal");
     let data = scratch.path().join("data");
     std::fs::create_dir_all(&data).expect("datos temporales");
@@ -3170,8 +3215,6 @@ fn diag_sync_tail() {
         )
         .expect("motores de producción: ejecuta setup"),
     );
-    let pcm_es = cached_corpus_48k("es");
-    let pcm_en = cached_corpus_48k("en");
 
     warm_synthesis(&engines, "en", "default");
     let es_to_en = stage_run(
