@@ -66,6 +66,18 @@ impl SttEngine for DaemonStt {
             .context("El estado de contrato no puede transcribir.")?;
         engines.stt_engine.transcribe(audio_pcm)
     }
+
+    fn transcribe_with_words(
+        &self,
+        audio_pcm: &[i16],
+    ) -> anyhow::Result<avi_core::engine::TranscriptWithWords> {
+        let engines = self
+            .0
+            .inference_engines
+            .as_ref()
+            .context("El estado de contrato no puede transcribir.")?;
+        engines.stt_engine.transcribe_with_words(audio_pcm)
+    }
 }
 
 // Sin `native-translation` no hay motor que consultar y los campos no se leen.

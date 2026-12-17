@@ -2504,8 +2504,7 @@ async fn dub_handler(State(state): State<SharedState>, Json(payload): Json<Value
                         pipeline.submit(avi_session::pipeline::SegmentJob {
                             segment_id: 0,
                             mode,
-                            forced_cut: false,
-                            audio: pcm,
+                            input: avi_session::pipeline::SegmentInput::Audio(pcm),
                             own_secs,
                         })?;
                         Ok(pipeline)
@@ -4741,7 +4740,6 @@ mod tests {
             include_str!("app/video_channel.rs"),
             include_str!("../../avi-session/src/lib.rs"),
             include_str!("../../avi-session/src/segmenter.rs"),
-            include_str!("../../avi-session/src/merge.rs"),
             include_str!("../../avi-session/src/events.rs"),
             include_str!("../../avi-session/src/pipeline.rs"),
             include_str!("../../avi-session/src/live.rs"),
@@ -4777,7 +4775,6 @@ mod tests {
             include_str!("app/video_channel.rs"),
             include_str!("../../avi-session/src/lib.rs"),
             include_str!("../../avi-session/src/segmenter.rs"),
-            include_str!("../../avi-session/src/merge.rs"),
             include_str!("../../avi-session/src/events.rs"),
             include_str!("../../avi-session/src/pipeline.rs"),
             include_str!("../../avi-session/src/live.rs"),

@@ -4,18 +4,28 @@
 // Copyright (c) 2026 Cristián Rojas Arredondo.
 // SPDX-License-Identifier: MPL-2.0
 
-//! Segmentador de audio por ventanas de actividad vocal.
+//! Segmentador de audio en unidades lingüísticas completas.
 //!
-//! Recibe la probabilidad de voz de ventanas consecutivas y entrega segmentos
-//! acotados. Todas las posiciones son índices de muestra a 16 kHz desde el inicio
-//! de la sesión y todos los contadores avanzan según las muestras de cada
-//! ventana, no según el número ni el ritmo de las llamadas. El segmentador no
-//! guarda audio: solo decide intervalos, y el audio se conserva íntegro en la
-//! grabación original aunque el detector lo clasifique como no habla.
+//! Recibe la probabilidad de voz de ventanas consecutivas y entrega segmentos.
+//! Todas las posiciones son índices de muestra a 16 kHz desde el inicio de la
+//! sesión, y los contadores avanzan según las muestras de cada ventana, no
+//! según el número ni el ritmo de las llamadas. El segmentador no guarda audio
+//! ni transcribe: decide intervalos y, cuando necesita saber dónde termina una
+//! oración, pide una transcripción con [`Step::Decide`].
 //!
-//! Cada segmento distingue su intervalo propio, `[own_start, own_end)`, que no se
-//! solapa con el de ningún otro segmento, del audio adicional que se envía al
-//! reconocedor como contexto, desde `context_start`.
+//! Una pausa de 300 ms cierra el segmento. Si el hablante no hace esa pausa, el
+//! segmento no se corta por tiempo a ciegas: un corte así cae dentro del habla,
+//! parte palabras y frases, y con habla continua lleva el error de
+//! reconocimiento de un 2–4 % a un 7–9 %. En su lugar, al terminar cualquier
+//! pausa breve se transcribe el segmento con contexto y se corta en el hueco
+//! entre palabras que cierra una oración, siempre que el detector confirme ahí
+//! no-voz. Solo un segmento largo admite el fin de una cláusula, y solo uno muy
+//! largo, el hueco más largo; un tope corta en la pausa más larga. Como todo
+//! corte cae en no-voz, cada segmento empieza y termina en silencio, y su texto
+//! se transcribe solo con su propio audio, sin contexto ni unión con el
+//! vecino.
+
+use avi_core::engine::WordTimestamp;
 
 use crate::events::OutputMode;
 
@@ -23,135 +33,163 @@ use crate::events::OutputMode;
 pub const SAMPLE_RATE: u64 = 16_000;
 
 /// Probabilidad mínima, inclusive, con que una ventana se clasifica como habla.
-pub const SPEECH_THRESHOLD: f32 = 0.5;
+const SPEECH_THRESHOLD: f32 = 0.5;
 /// Habla consecutiva que confirma el inicio de un segmento.
-pub const START_CONFIRM_MS: u64 = 100;
+const START_CONFIRM_MS: u64 = 100;
 /// Audio previo al inicio del habla que se incluye en el segmento.
-pub const PRE_ROLL_MS: u64 = 200;
-/// Silencio consecutivo que cierra un segmento. Medido sobre habla continua, la
-/// pausa mediana ronda los 336 ms en voz sintetizada y los 352 ms en voz real, y
-/// solo un 38 % de las pausas llega a 400 ms: con ese umbral el segmentador
-/// atravesaba la mayoría de las pausas y acababa cortando por agotamiento. Con
-/// 300 ms los cortes forzados de cinco minutos y medio bajan de 60 a 43, y con
-/// el máximo de abajo, a 7.
-pub const CLOSE_SILENCE_MS: u64 = 300;
-/// Duración máxima de un segmento antes de un corte forzado. Un máximo corto
-/// obliga a partir palabras, y la palabra partida es lo que se pierde al rehacer
-/// la costura: con 5 s caían 7 cortes dentro de habla y se perdían 46 palabras de
-/// 968 en cinco minutos y medio; con 12 s no cae ninguno dentro de habla.
-pub const MAX_SEGMENT_MS: u64 = 12_000;
-/// Audio compartido como contexto con el segmento siguiente a un corte forzado.
-pub const FORCED_CUT_OVERLAP_MS: u64 = 1_000;
+const PRE_ROLL_MS: u64 = 200;
+/// No-voz consecutiva que cierra un segmento, en su mitad. En habla continua la
+/// pausa mediana ronda los 336 ms en voz sintetizada y los 352 ms en voz real.
+const CLOSE_SILENCE_MS: u64 = 300;
+/// Audio previo al segmento que acompaña a la transcripción que decide un
+/// corte, para que el reconocedor puntúe bien sus primeras palabras.
+const PRIOR_CONTEXT_MS: u64 = 2_000;
+/// Segmento mínimo para empezar a decidir cortes con el reconocedor.
+const DECISION_MIN_SEGMENT_MS: u64 = 1_000;
+/// Audio que se espera tras el fin de una pausa antes de decidir: da contexto
+/// derecho al reconocedor para puntuar la palabra anterior.
+const DECISION_RIGHT_AUDIO_MS: u64 = 600;
+/// Separación mínima entre dos decisiones de un mismo segmento, y espera hasta
+/// el reintento cuando una decisión deja un límite por confirmar.
+const DECISION_SPACING_MS: u64 = 500;
+/// Segmento desde el que se admite cortar en el fin de una cláusula.
+const CLAUSE_SEGMENT_MS: u64 = 10_000;
+/// Segmento desde el que se admite cortar en el hueco más largo.
+const GAP_SEGMENT_MS: u64 = 14_000;
+/// Tope de un segmento: se corta en su pausa más larga.
+const MAX_SEGMENT_MS: u64 = 20_000;
+/// Holgura, en segundos, alrededor de un hueco entre palabras al buscar la
+/// no-voz que lo confirma.
+const GAP_SLACK_S: f64 = 0.10;
+/// Antigüedad máxima, en segundos, de un límite sin confirmar para que valga
+/// la pena reintentar: uno antiguo sin no-voz no se confirmará nunca.
+const RETRY_RECENT_S: f64 = 2.0;
 
 fn ms_to_samples(ms: u64) -> u64 {
     ms * SAMPLE_RATE / 1_000
 }
 
-/// Parámetros del segmentador, en muestras a 16 kHz salvo el umbral.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct SegmenterParams {
-    pub threshold: f32,
-    pub start_confirm_samples: u64,
-    pub pre_roll_samples: u64,
-    pub close_silence_samples: u64,
-    pub max_segment_samples: u64,
-    pub overlap_samples: u64,
+/// Motivo por el que se cerró un segmento.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CutKind {
+    /// Pausa de al menos 300 ms.
+    Natural,
+    /// Fin de oración confirmado por no-voz.
+    Sentence,
+    /// Fin de cláusula confirmado por no-voz, en un segmento largo.
+    Clause,
+    /// Hueco entre palabras más largo, en un segmento muy largo.
+    LongestGap,
+    /// Tope del segmento.
+    Safety,
+    /// Fin de la entrada.
+    End,
 }
 
-impl Default for SegmenterParams {
-    fn default() -> Self {
-        Self {
-            threshold: SPEECH_THRESHOLD,
-            start_confirm_samples: ms_to_samples(START_CONFIRM_MS),
-            pre_roll_samples: ms_to_samples(PRE_ROLL_MS),
-            close_silence_samples: ms_to_samples(CLOSE_SILENCE_MS),
-            max_segment_samples: ms_to_samples(MAX_SEGMENT_MS),
-            overlap_samples: ms_to_samples(FORCED_CUT_OVERLAP_MS),
+impl CutKind {
+    /// Nombre del motivo en el registro de la sesión.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            CutKind::Natural => "natural",
+            CutKind::Sentence => "sentence",
+            CutKind::Clause => "clause",
+            CutKind::LongestGap => "longest_gap",
+            CutKind::Safety => "safety",
+            CutKind::End => "end",
         }
     }
 }
 
-/// Segmento cerrado, listo para el procesamiento. Se entrega una sola vez.
+/// Segmento cerrado, listo para el recorrido. Se entrega una sola vez.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ClosedSegment {
     /// Identificador creciente, desde 0, asignado al abrir el segmento.
     pub id: u32,
     /// Inicio del intervalo propio.
     pub own_start: u64,
-    /// Fin exclusivo del intervalo propio.
+    /// Fin exclusivo del intervalo propio. Los intervalos de dos segmentos no
+    /// se solapan.
     pub own_end: u64,
-    /// Inicio del audio que se envía al reconocedor: igual a `own_start`, salvo
-    /// tras un corte forzado, donde incluye el solape con el segmento anterior.
-    pub context_start: u64,
-    /// Modo de salida vigente cuando se abrió el segmento.
+    /// Modo de salida vigente al abrir el segmento.
     pub mode: OutputMode,
-    /// El segmento terminó por alcanzar el máximo, no por un silencio ni por el
-    /// fin de la entrada.
-    pub forced_cut: bool,
+    pub cut: CutKind,
 }
 
-/// Segmento abierto y los contadores de su silencio y de su habla reciente.
+/// Resultado de procesar una ventana.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Step {
+    Continue,
+    /// Hay que transcribir `[from, to)` con marcas por palabra y entregar el
+    /// resultado a [`AudioSegmenter::decide`] antes de la siguiente ventana.
+    Decide {
+        from: u64,
+        to: u64,
+    },
+    Closed(ClosedSegment),
+}
+
+/// Segmento abierto.
 struct OpenSegment {
     id: u32,
     own_start: u64,
-    context_start: u64,
+    /// Límite de texto del segmento: son suyas las palabras de una decisión
+    /// cuyo punto medio no queda antes. Tras un corte decidido es el centro del
+    /// hueco entre la última palabra del segmento anterior y la primera de
+    /// este, según la transcripción que lo decidió, no el punto acústico del
+    /// corte: el reconocedor puede marcar el inicio de una palabra antes de que
+    /// suene, y la no-voz que confirma un hueco puede ser el cierre de una
+    /// oclusiva de la palabra siguiente.
+    text_from: f64,
     mode: OutputMode,
-    /// Inicio del silencio consecutivo en curso.
+    /// Inicio de la no-voz en curso.
     silence_start: Option<u64>,
-    /// Último silencio observado, en curso o ya terminado: candidato de corte.
-    last_silence: Option<(u64, u64)>,
-    /// Inicio del habla consecutiva en curso.
-    speech_start: Option<u64>,
-}
-
-enum State {
-    /// Sin segmento abierto; `run_start` es el inicio del habla consecutiva aún
-    /// sin confirmar.
-    Idle {
-        run_start: Option<u64>,
-    },
-    Open(OpenSegment),
+    /// Rachas de no-voz ya terminadas dentro del segmento.
+    pauses: Vec<(u64, u64)>,
+    /// Fin de la ventana de la última decisión.
+    last_decision_at: Option<u64>,
+    /// Palabras de la última decisión, en segundos desde el inicio de la sesión.
+    last_words: Vec<WordTimestamp>,
+    /// Muestra desde la que toca la próxima decisión.
+    scheduled: Option<u64>,
+    /// Rachas terminadas en el momento de la última decisión.
+    pauses_at_decision: usize,
 }
 
 /// Segmentador de audio. Distinto de `avi_core::engine::Segmenter`, que divide
 /// texto.
 pub struct AudioSegmenter {
-    params: SegmenterParams,
     window_len: u64,
-    state: State,
-    next_id: u32,
-    /// Modo asignado al próximo segmento que se abra.
     mode: OutputMode,
-    /// Fin del intervalo propio del último segmento: ningún inicio queda antes.
+    next_id: u32,
+    open: Option<OpenSegment>,
+    /// Inicio del habla consecutiva aún sin confirmar, sin segmento abierto.
+    run_start: Option<u64>,
+    /// Fin del último segmento: ninguno empieza antes.
     boundary: u64,
-    /// Inicio del intervalo propio del último segmento.
-    last_own_start: u64,
-    /// El último segmento terminó en corte forzado y el siguiente lleva contexto.
-    after_forced_cut: bool,
-    /// Fin de la última ventana recibida.
     last_end: u64,
+    /// Fin de la ventana cuya decisión se espera.
+    awaiting: Option<u64>,
 }
 
 impl AudioSegmenter {
     /// Crea un segmentador para ventanas de `window_len` muestras a 16 kHz y
     /// con el modo de salida inicial indicado.
-    pub fn new(params: SegmenterParams, window_len: usize, initial_mode: OutputMode) -> Self {
+    pub fn new(window_len: usize, initial_mode: OutputMode) -> Self {
         Self {
-            params,
             window_len: window_len as u64,
-            state: State::Idle { run_start: None },
-            next_id: 0,
             mode: initial_mode,
+            next_id: 0,
+            open: None,
+            run_start: None,
             boundary: 0,
-            last_own_start: 0,
-            after_forced_cut: false,
             last_end: 0,
+            awaiting: None,
         }
     }
 
-    /// Solicita un modo de salida. Se aplica al siguiente segmento que se abra,
-    /// no al que esté abierto, y si hay varias solicitudes antes de ese límite
-    /// gana la última.
+    /// Solicita un modo de salida. Se aplica al siguiente segmento que se
+    /// abra, no al que esté abierto, y si hay varias solicitudes antes de ese
+    /// límite gana la última.
     pub fn request_mode(&mut self, mode: OutputMode) {
         self.mode = mode;
     }
@@ -162,152 +200,296 @@ impl AudioSegmenter {
         self.next_id
     }
 
-    /// Muestras que puede abarcar un segmento, desde su contexto hasta el fin de
-    /// la ventana que lo cierra. Un segmento dura como mucho el máximo; su
-    /// contexto retrocede el solape cuando viene de un corte forzado; y la
-    /// ventana que dispara el cierre puede empezar antes del máximo y terminar
-    /// después. Quien conserve audio para extraer segmentos ha de retener al
-    /// menos esta suma.
+    /// Muestras que hay que conservar para extraer el audio de cualquier
+    /// transcripción: el segmento más largo, el contexto previo de una decisión
+    /// y la ventana que lo cierra.
     pub fn max_span_samples(&self) -> u64 {
-        self.params.max_segment_samples + self.params.overlap_samples + self.window_len
+        ms_to_samples(MAX_SEGMENT_MS + PRIOR_CONTEXT_MS) + 2 * self.window_len
     }
 
-    /// Procesa la siguiente ventana, que empieza en `start_sample_16k`, y
-    /// devuelve el segmento que esa ventana cierra, si lo hay.
-    pub fn push_window(
-        &mut self,
-        probability: f32,
-        start_sample_16k: u64,
-    ) -> Option<ClosedSegment> {
+    /// Procesa la siguiente ventana, que empieza en `start_sample_16k`.
+    pub fn push_window(&mut self, probability: f32, start_sample_16k: u64) -> Step {
+        assert!(
+            self.awaiting.is_none(),
+            "una decisión pendiente se resuelve antes de la siguiente ventana"
+        );
         let end = start_sample_16k + self.window_len;
         self.last_end = end;
-        let is_speech = probability >= self.params.threshold;
+        let speech = probability >= SPEECH_THRESHOLD;
 
-        if let State::Idle { run_start } = &mut self.state {
-            if is_speech {
-                run_start.get_or_insert(start_sample_16k);
+        let Some(open) = self.open.as_mut() else {
+            if speech {
+                self.run_start.get_or_insert(start_sample_16k);
             } else {
-                *run_start = None;
+                self.run_start = None;
             }
-            self.try_open(end);
-            return None;
-        }
-
-        let State::Open(open) = &mut self.state else {
-            return None;
+            if let Some(voice_start) = self.run_start {
+                if end - voice_start >= ms_to_samples(START_CONFIRM_MS) {
+                    let own_start = voice_start
+                        .saturating_sub(ms_to_samples(PRE_ROLL_MS))
+                        .max(self.boundary);
+                    self.run_start = None;
+                    self.open_segment(own_start, None, own_start as f64 / SAMPLE_RATE as f64);
+                }
+            }
+            return Step::Continue;
         };
-        if is_speech {
-            open.silence_start = None;
-            open.speech_start.get_or_insert(start_sample_16k);
+
+        let mut ended_pause = None;
+        if speech {
+            if let Some(silence_start) = open.silence_start.take() {
+                open.pauses.push((silence_start, start_sample_16k));
+                ended_pause = Some(start_sample_16k);
+            }
         } else {
             let silence_start = *open.silence_start.get_or_insert(start_sample_16k);
-            open.last_silence = Some((silence_start, end));
-            open.speech_start = None;
-            // El silencio alcanza el criterio de cierre: se corta en su mitad.
-            if end - silence_start >= self.params.close_silence_samples {
-                let cut = silence_start + (end - silence_start) / 2;
-                return Some(self.close_open(cut, false));
+            if end - silence_start >= ms_to_samples(CLOSE_SILENCE_MS) {
+                let point = silence_start + (end - silence_start) / 2;
+                return Step::Closed(self.cut(point, CutKind::Natural, None));
             }
         }
-
-        if end - open.own_start >= self.params.max_segment_samples {
-            return Some(self.forced_cut(end));
+        // En modo original no hay nada que doblar: basta la pausa natural y el
+        // tope.
+        if open.mode != OutputMode::Original {
+            if let Some(pause_end) = ended_pause {
+                if end - open.own_start >= ms_to_samples(DECISION_MIN_SEGMENT_MS) {
+                    let at = pause_end + ms_to_samples(DECISION_RIGHT_AUDIO_MS);
+                    open.scheduled = Some(open.scheduled.map_or(at, |s| s.min(at)));
+                }
+            }
+            let spaced = open
+                .last_decision_at
+                .is_none_or(|at| end - at >= ms_to_samples(DECISION_SPACING_MS));
+            if open.scheduled.is_some_and(|at| end >= at) && spaced {
+                open.scheduled = None;
+                self.awaiting = Some(end);
+                return Step::Decide {
+                    from: open
+                        .own_start
+                        .saturating_sub(ms_to_samples(PRIOR_CONTEXT_MS)),
+                    to: end,
+                };
+            }
         }
-        None
+        self.cap(end)
+    }
+
+    /// Recibe las palabras de la transcripción pedida, con tiempos en segundos
+    /// desde el inicio de la sesión, y decide si el segmento se corta. Un fallo
+    /// del reconocedor se entrega como una lista vacía.
+    pub fn decide(&mut self, words: Vec<WordTimestamp>) -> Step {
+        let end = self
+            .awaiting
+            .take()
+            .expect("solo se decide tras pedirlo con Step::Decide");
+        let open = self
+            .open
+            .as_mut()
+            .expect("una decisión pendiente tiene su segmento abierto");
+        open.last_decision_at = Some(end);
+        open.last_words = words;
+        let mut pending = false;
+        let chosen = choose_boundary(open, end, &mut pending);
+        let counted = open.pauses.len();
+        if let Some((point, cut, text_end)) = chosen {
+            return Step::Closed(self.cut(point, cut, Some(text_end)));
+        }
+        // Sin corte, pero con un límite por confirmar o con pausas nuevas:
+        // otra decisión tras medio segundo de audio.
+        if pending || counted > open.pauses_at_decision {
+            let at = end + ms_to_samples(DECISION_SPACING_MS);
+            open.scheduled = Some(open.scheduled.map_or(at, |s| s.min(at)));
+        }
+        open.pauses_at_decision = counted;
+        self.cap(end)
     }
 
     /// Termina la entrada. Cierra el segmento abierto con las muestras
-    /// disponibles; una candidata de inicio aún sin confirmar se descarta y no
-    /// genera segmento.
-    pub fn finish(mut self) -> Option<ClosedSegment> {
-        match self.state {
-            State::Open(_) => Some(self.close_open(self.last_end, false)),
-            State::Idle { .. } => None,
-        }
+    /// recibidas; una candidata de inicio aún sin confirmar se descarta.
+    pub fn finish(&mut self) -> Option<ClosedSegment> {
+        let open = self.open.take()?;
+        Some(ClosedSegment {
+            id: open.id,
+            own_start: open.own_start,
+            own_end: self.last_end,
+            mode: open.mode,
+            cut: CutKind::End,
+        })
     }
 
-    /// Abre un segmento si el habla consecutiva en espera ya alcanzó la
-    /// duración de confirmación.
-    fn try_open(&mut self, end: u64) {
-        let State::Idle {
-            run_start: Some(run_start),
-        } = self.state
-        else {
-            return;
-        };
-        if end - run_start < self.params.start_confirm_samples {
-            return;
-        }
-        let own_start = run_start
-            .saturating_sub(self.params.pre_roll_samples)
-            .max(self.boundary);
-        let context_start = if self.after_forced_cut {
-            own_start
-                .saturating_sub(self.params.overlap_samples)
-                .max(self.last_own_start)
-        } else {
-            own_start
-        };
-        self.after_forced_cut = false;
+    fn open_segment(&mut self, own_start: u64, silence_start: Option<u64>, text_from: f64) {
         let id = self.next_id;
         self.next_id += 1;
-        self.state = State::Open(OpenSegment {
+        self.open = Some(OpenSegment {
             id,
             own_start,
-            context_start,
+            text_from,
             mode: self.mode,
-            silence_start: None,
-            last_silence: None,
-            speech_start: Some(run_start),
+            silence_start,
+            pauses: Vec::new(),
+            last_decision_at: None,
+            last_words: Vec::new(),
+            scheduled: None,
+            pauses_at_decision: 0,
         });
     }
 
-    /// Cierra el segmento abierto en `own_end` y vuelve a la espera.
-    fn close_open(&mut self, own_end: u64, forced_cut: bool) -> ClosedSegment {
-        let State::Open(open) = std::mem::replace(&mut self.state, State::Idle { run_start: None })
-        else {
-            unreachable!("solo se cierra un segmento abierto");
-        };
-        self.boundary = own_end;
-        self.last_own_start = open.own_start;
-        self.after_forced_cut = forced_cut;
+    /// Cierra el segmento abierto en `point`. Tras un corte dentro del habla, el
+    /// siguiente se abre de inmediato en el mismo punto, con su límite de texto
+    /// en `text_end`, el centro del hueco entre palabras donde se cortó, si se
+    /// conoce.
+    fn cut(&mut self, point: u64, cut: CutKind, text_end: Option<f64>) -> ClosedSegment {
+        let open = self.open.take().expect("solo se corta un segmento abierto");
+        self.boundary = point;
+        if cut != CutKind::Natural {
+            let silence_start = open.silence_start.map(|s| s.max(point));
+            let text_from = text_end.unwrap_or(point as f64 / SAMPLE_RATE as f64);
+            self.open_segment(point, silence_start, text_from);
+        }
         ClosedSegment {
             id: open.id,
             own_start: open.own_start,
-            own_end,
-            context_start: open.context_start,
+            own_end: point,
             mode: open.mode,
-            forced_cut,
+            cut,
         }
     }
 
-    /// Corte forzado por alcanzar el máximo: en el silencio candidato más
-    /// reciente si existe, y si no en el máximo exacto. El audio posterior al
-    /// corte pasa al segmento siguiente, que se abre ya si el habla posterior lo
-    /// confirma.
-    fn forced_cut(&mut self, end: u64) -> ClosedSegment {
-        let State::Open(open) = &self.state else {
-            unreachable!("solo se corta un segmento abierto");
+    /// Corta el segmento que alcanzó el tope en su pausa más larga, incluida la
+    /// no-voz en curso; sin pausas, en el fin de palabra más cercano al tope.
+    fn cap(&mut self, end: u64) -> Step {
+        let Some(open) = self.open.as_ref() else {
+            return Step::Continue;
         };
-        let max_cut = open.own_start + self.params.max_segment_samples;
-        let candidate = open
-            .last_silence
-            .map(|(start, silence_end)| start + (silence_end - start) / 2)
-            .filter(|cut| *cut > open.own_start);
-        let speech_start = open.speech_start;
-        let cut = candidate.unwrap_or(max_cut);
-
-        let closed = self.close_open(cut, true);
-        // Con silencio candidato, el habla posterior es la que ya seguía en
-        // curso; sin él, todo el audio del segmento era habla y continúa.
-        let run_start = match candidate {
-            Some(_) => speech_start,
-            None => Some(cut),
+        if end - open.own_start < ms_to_samples(MAX_SEGMENT_MS) {
+            return Step::Continue;
+        }
+        let longest = open
+            .pauses
+            .iter()
+            .copied()
+            .chain(open.silence_start.map(|start| (start, end)))
+            .max_by_key(|(a, b)| b - a);
+        let point = match longest {
+            Some((a, b)) => a + (b - a) / 2,
+            None => {
+                let target =
+                    (open.own_start + ms_to_samples(MAX_SEGMENT_MS)) as f64 / SAMPLE_RATE as f64;
+                open.last_words
+                    .iter()
+                    .map(|w| w.end_sec)
+                    .min_by(|x, y| (x - target).abs().total_cmp(&(y - target).abs()))
+                    .map_or(end, |end_s| {
+                        ((end_s * SAMPLE_RATE as f64) as u64).clamp(open.own_start + 1, end)
+                    })
+            }
         };
-        self.state = State::Idle { run_start };
-        self.try_open(end);
-        closed
+        Step::Closed(self.cut(point, CutKind::Safety, None))
     }
+}
+
+/// Clase del límite que deja una palabra según su puntuación final.
+fn boundary_class(word: &str) -> Option<CutKind> {
+    if word.ends_with(['.', '?', '!']) {
+        Some(CutKind::Sentence)
+    } else if word.ends_with([',', ';', ':']) {
+        Some(CutKind::Clause)
+    } else {
+        None
+    }
+}
+
+/// Elige el corte de una decisión: el hueco entre palabras más reciente que
+/// cierra una oración; si el segmento es largo, una cláusula; si es muy largo,
+/// el hueco más largo. Cada hueco vale solo si lo toca una racha de no-voz y ya
+/// se oyeron 600 ms tras ella. Marca `pending` si un límite reciente que podría
+/// cortar aún no tiene esa confirmación. Devuelve el punto de corte, su motivo y
+/// el centro del hueco entre palabras.
+fn choose_boundary(
+    open: &OpenSegment,
+    window_end: u64,
+    pending: &mut bool,
+) -> Option<(u64, CutKind, f64)> {
+    let rate = SAMPLE_RATE as f64;
+    let kept: Vec<&WordTimestamp> = open
+        .last_words
+        .iter()
+        .filter(|w| owns_word(open.text_from, w))
+        .collect();
+    let length = window_end - open.own_start;
+    let runs: Vec<(u64, u64)> = open
+        .pauses
+        .iter()
+        .copied()
+        .chain(open.silence_start.map(|start| (start, window_end)))
+        .collect();
+    // (índice de la palabra anterior al hueco, corte, largo de la racha, clase)
+    let mut boundaries: Vec<(usize, u64, u64, Option<CutKind>)> = Vec::new();
+    for i in 0..kept.len().saturating_sub(1) {
+        let class = boundary_class(&kept[i].word);
+        let relevant = class == Some(CutKind::Sentence)
+            || (class == Some(CutKind::Clause) && length >= ms_to_samples(CLAUSE_SEGMENT_MS));
+        let recent = window_end as f64 / rate - kept[i].end_sec < RETRY_RECENT_S;
+        let lo = kept[i].end_sec - GAP_SLACK_S;
+        let hi = kept[i + 1].start_sec + GAP_SLACK_S;
+        let mut best: Option<(u64, u64)> = None;
+        for &(a, b) in &runs {
+            if !((a as f64 / rate) < hi && (b as f64 / rate) > lo) {
+                continue;
+            }
+            let (a, b) = (a.max(open.own_start), b.min(window_end));
+            if b > a && best.is_none_or(|(x, y)| b - a > y - x) {
+                best = Some((a, b));
+            }
+        }
+        let Some((a, b)) = best else {
+            if relevant && recent {
+                *pending = true;
+            }
+            continue;
+        };
+        if window_end - b < ms_to_samples(DECISION_RIGHT_AUDIO_MS) {
+            if relevant {
+                *pending = true;
+            }
+            continue;
+        }
+        boundaries.push((i, a + (b - a) / 2, b - a, class));
+    }
+    let latest = |class: CutKind| {
+        boundaries
+            .iter()
+            .rev()
+            .find(|b| b.3 == Some(class))
+            .copied()
+    };
+    let (chosen, cut) = if let Some(b) = latest(CutKind::Sentence) {
+        (b, CutKind::Sentence)
+    } else if let Some(b) = (length >= ms_to_samples(CLAUSE_SEGMENT_MS))
+        .then(|| latest(CutKind::Clause))
+        .flatten()
+    {
+        (b, CutKind::Clause)
+    } else if length >= ms_to_samples(GAP_SEGMENT_MS) {
+        (
+            boundaries.iter().copied().max_by_key(|b| b.2)?,
+            CutKind::LongestGap,
+        )
+    } else {
+        return None;
+    };
+    // El límite de texto del segmento siguiente es el centro del hueco entre
+    // las dos palabras: deja la misma tolerancia a ambos lados para las
+    // diferencias de tiempos entre transcripciones.
+    let gap_center = (kept[chosen.0].end_sec + kept[chosen.0 + 1].start_sec) / 2.0;
+    Some((chosen.1, cut, gap_center))
+}
+
+/// Una palabra pertenece al segmento con límite de texto `text_from` si su
+/// punto medio no queda antes: el punto medio tolera que el reconocedor marque
+/// el inicio de la palabra antes de que suene.
+fn owns_word(text_from: f64, word: &WordTimestamp) -> bool {
+    (word.start_sec + word.end_sec) / 2.0 >= text_from
 }
 
 #[cfg(test)]
@@ -318,46 +500,40 @@ mod tests {
     const SPEECH: f32 = 0.9;
     const SILENCE: f32 = 0.1;
 
-    /// Alimenta ventanas consecutivas y acumula los segmentos cerrados.
+    /// Alimenta el segmentador y responde cada decisión con las palabras
+    /// guionadas.
     struct Harness {
         segmenter: Option<AudioSegmenter>,
         next_start: u64,
         closed: Vec<ClosedSegment>,
+        decisions: Vec<(u64, u64)>,
+        words: Vec<WordTimestamp>,
     }
 
     impl Harness {
-        fn new() -> Self {
-            Self::with_mode(OutputMode::Original)
-        }
-
-        fn with_mode(mode: OutputMode) -> Self {
+        fn new(mode: OutputMode, words: Vec<WordTimestamp>) -> Self {
             Self {
-                segmenter: Some(AudioSegmenter::new(
-                    SegmenterParams::default(),
-                    WINDOW,
-                    mode,
-                )),
+                segmenter: Some(AudioSegmenter::new(WINDOW, mode)),
                 next_start: 0,
                 closed: Vec::new(),
+                decisions: Vec::new(),
+                words,
             }
         }
 
         fn feed(&mut self, probability: f32, windows: usize) {
             for _ in 0..windows {
                 let segmenter = self.segmenter.as_mut().unwrap();
-                if let Some(segment) = segmenter.push_window(probability, self.next_start) {
+                let mut step = segmenter.push_window(probability, self.next_start);
+                if let Step::Decide { from, to } = step {
+                    self.decisions.push((from, to));
+                    step = segmenter.decide(self.words.clone());
+                }
+                if let Step::Closed(segment) = step {
                     self.closed.push(segment);
                 }
                 self.next_start += WINDOW as u64;
             }
-        }
-
-        fn request(&mut self, mode: OutputMode) {
-            self.segmenter.as_mut().unwrap().request_mode(mode);
-        }
-
-        fn finish(&mut self) -> Option<ClosedSegment> {
-            self.segmenter.take().unwrap().finish()
         }
     }
 
@@ -365,258 +541,139 @@ mod tests {
         index * WINDOW as u64
     }
 
-    #[test]
-    fn default_params_match_the_initial_values() {
-        let params = SegmenterParams::default();
-        assert_eq!(params.threshold, 0.5);
-        assert_eq!(params.start_confirm_samples, 1_600);
-        assert_eq!(params.pre_roll_samples, 3_200);
-        assert_eq!(params.close_silence_samples, 4_800);
-        assert_eq!(params.max_segment_samples, 192_000);
-        assert_eq!(params.overlap_samples, 16_000);
+    fn word(text: &str, start_sec: f64, end_sec: f64) -> WordTimestamp {
+        WordTimestamp {
+            word: text.to_string(),
+            start_sec,
+            end_sec,
+        }
     }
 
-    /// Habla menor que el mínimo de inicio seguida de no habla: no hay segmento.
     #[test]
     fn short_speech_burst_never_opens_a_segment() {
-        let mut h = Harness::new();
-        h.feed(SILENCE, 5);
-        h.feed(SPEECH, 2);
-        h.feed(SILENCE, 30);
-        assert!(h.closed.is_empty());
-        assert_eq!(h.finish(), None);
+        let mut harness = Harness::new(OutputMode::En, Vec::new());
+        harness.feed(SPEECH, 2);
+        harness.feed(SILENCE, 20);
+        assert!(harness.closed.is_empty());
+        assert!(harness.segmenter.take().unwrap().finish().is_none());
     }
 
-    /// Habla confirmada, pausa menor que el cierre y habla de nuevo: una unidad.
     #[test]
-    fn short_pause_keeps_the_segment_open() {
-        let mut h = Harness::new();
-        h.feed(SPEECH, 10);
-        h.feed(SILENCE, 6);
-        h.feed(SPEECH, 10);
-        assert!(h.closed.is_empty());
-        h.feed(SILENCE, 14);
-        // El silencio empieza en la ventana 26 y alcanza 4 800 muestras con la
-        // ventana 35 (10 ventanas); se corta en la mitad de ese silencio.
-        let silence_start = window_end(26);
-        let silence_end = window_end(36);
-        assert_eq!(
-            h.closed,
-            vec![ClosedSegment {
-                id: 0,
-                own_start: 0,
-                own_end: silence_start + (silence_end - silence_start) / 2,
-                context_start: 0,
-                mode: OutputMode::Original,
-                forced_cut: false,
-            }]
-        );
-        assert_eq!(h.finish(), None);
+    fn long_pause_closes_a_natural_segment() {
+        let mut harness = Harness::new(OutputMode::En, Vec::new());
+        harness.feed(SPEECH, 40);
+        harness.feed(SILENCE, 20);
+        assert!(harness.decisions.is_empty());
+        assert_eq!(harness.closed.len(), 1);
+        let segment = &harness.closed[0];
+        assert_eq!(segment.cut, CutKind::Natural);
+        assert_eq!(segment.own_start, 0);
+        assert!(segment.own_end > window_end(40) && segment.own_end < window_end(50));
     }
 
-    /// Habla confirmada y silencio que alcanza el cierre: una unidad, una vez.
     #[test]
-    fn silence_closes_the_segment_exactly_once() {
-        let mut h = Harness::new();
-        h.feed(SILENCE, 10);
-        h.feed(SPEECH, 20);
-        h.feed(SILENCE, 9);
-        // Nueve ventanas son 4 608 muestras, menos que el cierre de 4 800.
-        assert!(h.closed.is_empty());
-        h.feed(SILENCE, 1);
-        assert_eq!(h.closed.len(), 1);
-        let segment = h.closed[0];
-        // El habla empieza en la ventana 10 y el margen previo son 3 200 muestras.
-        assert_eq!(segment.own_start, window_end(10) - 3_200);
-        assert_eq!(segment.context_start, segment.own_start);
-        assert!(!segment.forced_cut);
-        let silence_start = window_end(30);
-        assert_eq!(segment.own_end, silence_start + window_end(10) / 2);
-        h.feed(SILENCE, 50);
-        assert_eq!(h.closed.len(), 1);
-        assert_eq!(h.finish(), None);
+    fn cuts_a_confirmed_sentence_end() {
+        // Pausa breve de 160 ms entre 1,92 s y 2,08 s, tras «Hola mundo.».
+        let words = vec![
+            word("Hola", 0.25, 0.9),
+            word("mundo.", 1.0, 1.85),
+            word("Sigue", 2.1, 2.6),
+        ];
+        let mut harness = Harness::new(OutputMode::En, words);
+        harness.feed(SPEECH, 60);
+        harness.feed(SILENCE, 5);
+        harness.feed(SPEECH, 40);
+        assert_eq!(harness.decisions.len(), 1);
+        // La decisión llega tras 600 ms de audio posterior a la pausa.
+        let (from, to) = harness.decisions[0];
+        assert_eq!(from, 0);
+        assert!(to >= window_end(65) + ms_to_samples(600));
+        assert_eq!(harness.closed.len(), 1);
+        let segment = &harness.closed[0];
+        assert_eq!(segment.cut, CutKind::Sentence);
+        assert_eq!(segment.own_end, (window_end(60) + window_end(65)) / 2);
+        // El segmento siguiente se abre en el punto de corte.
+        let next = harness.segmenter.take().unwrap().finish().unwrap();
+        assert_eq!((next.id, next.own_start), (1, segment.own_end));
+        assert_eq!(next.cut, CutKind::End);
     }
 
-    /// Habla continua hasta el máximo sin silencio: corta en el máximo y el
-    /// segmento siguiente nace en el corte con 1 s de contexto.
+    /// Una palabra cuyo inicio el reconocedor marcó antes del límite sigue
+    /// siendo del segmento si su punto medio no queda antes.
     #[test]
-    fn forced_cut_at_maximum_keeps_one_second_of_context() {
-        let mut h = Harness::new();
-        h.feed(SPEECH, 800);
-        assert_eq!(h.closed.len(), 2);
-        let first = h.closed[0];
-        let second = h.closed[1];
-        assert_eq!(first.own_start, 0);
-        assert_eq!(first.own_end, 192_000);
-        assert!(first.forced_cut);
-        assert_eq!(second.id, 1);
-        assert_eq!(second.own_start, 192_000);
-        assert_eq!(second.context_start, 176_000);
-        assert_eq!(second.own_end, 384_000);
-        assert!(second.forced_cut);
-        let last = h.finish().unwrap();
-        assert_eq!(last.id, 2);
-        assert_eq!(last.own_start, 384_000);
-        assert_eq!(last.context_start, 368_000);
-        assert_eq!(last.own_end, window_end(800));
-        assert!(!last.forced_cut);
+    fn word_belongs_to_the_segment_by_its_midpoint() {
+        assert!(owns_word(2.0, &word("pongo", 1.9, 2.3)));
+        assert!(!owns_word(2.0, &word("pimientos,", 1.2, 1.9)));
     }
 
-    /// Con un silencio breve reciente, el corte forzado cae en ese silencio.
     #[test]
-    fn forced_cut_prefers_the_recent_silence_candidate() {
-        let mut h = Harness::new();
-        h.feed(SPEECH, 100);
-        h.feed(SILENCE, 5);
-        h.feed(SPEECH, 300);
-        assert_eq!(h.closed.len(), 1);
-        let first = h.closed[0];
-        let silence_start = window_end(100);
-        let silence_end = window_end(105);
-        let cut = silence_start + (silence_end - silence_start) / 2;
-        assert_eq!(first.own_end, cut);
-        assert!(first.forced_cut);
-        // El habla posterior ya estaba confirmada: el segmento siguiente se abre
-        // en el corte, con el margen previo acotado por él y 1 s de contexto.
-        let last = h.finish().unwrap();
-        assert_eq!(last.own_start, cut);
-        assert_eq!(last.context_start, cut - 16_000);
-        assert_eq!(last.own_end, window_end(405));
+    fn short_clause_is_not_cut() {
+        let words = vec![
+            word("Hola", 0.25, 0.9),
+            word("mundo,", 1.0, 1.85),
+            word("sigue", 2.1, 2.6),
+        ];
+        let mut harness = Harness::new(OutputMode::En, words);
+        harness.feed(SPEECH, 60);
+        harness.feed(SILENCE, 5);
+        harness.feed(SPEECH, 40);
+        assert!(!harness.decisions.is_empty());
+        assert!(harness.closed.is_empty());
     }
 
-    /// Un corte forzado con silencio en curso deja la espera sin segmento hasta
-    /// que haya habla confirmada.
     #[test]
-    fn forced_cut_during_silence_waits_for_new_speech() {
-        let mut h = Harness::new();
-        h.feed(SPEECH, 370);
-        h.feed(SILENCE, 10);
-        assert_eq!(h.closed.len(), 1);
-        assert!(h.closed[0].forced_cut);
-        assert_eq!(h.finish(), None);
+    fn segment_shorter_than_a_second_asks_no_decision() {
+        let mut harness = Harness::new(OutputMode::En, Vec::new());
+        harness.feed(SPEECH, 10);
+        harness.feed(SILENCE, 5);
+        harness.feed(SPEECH, 30);
+        harness.feed(SILENCE, 20);
+        assert!(harness.decisions.is_empty());
+        assert_eq!(harness.closed.len(), 1);
+        assert_eq!(harness.closed[0].cut, CutKind::Natural);
     }
 
-    /// Fin de entrada con una unidad abierta: se cierra con las muestras
-    /// disponibles y los segmentos salen en orden.
     #[test]
-    fn finish_closes_the_open_segment_after_earlier_ones() {
-        let mut h = Harness::new();
-        h.feed(SPEECH, 10);
-        h.feed(SILENCE, 13);
-        h.feed(SPEECH, 10);
-        assert_eq!(h.closed.len(), 1);
-        let last = h.finish().unwrap();
-        assert_eq!(last.id, 1);
-        assert!(last.own_start >= h.closed[0].own_end);
-        assert_eq!(last.own_end, window_end(33));
-        assert!(!last.forced_cut);
-    }
-
-    /// Una candidata de inicio sin confirmar al terminar no genera segmento.
-    #[test]
-    fn finish_discards_an_unconfirmed_start_candidate() {
-        let mut h = Harness::new();
-        h.feed(SILENCE, 4);
-        h.feed(SPEECH, 2);
-        assert_eq!(h.finish(), None);
-    }
-
-    /// Una solicitud de modo durante un silencio se aplica al segmento siguiente
-    /// y no cambia los ya cerrados.
-    #[test]
-    fn mode_request_during_silence_applies_to_the_next_segment() {
-        let mut h = Harness::new();
-        h.feed(SPEECH, 10);
-        h.feed(SILENCE, 13);
-        h.request(OutputMode::Es);
-        h.feed(SILENCE, 5);
-        h.feed(SPEECH, 10);
-        let last = h.finish().unwrap();
-        assert_eq!(h.closed[0].mode, OutputMode::Original);
-        assert_eq!(last.mode, OutputMode::Es);
-    }
-
-    /// Con varias solicitudes antes del límite gana la última, y el segmento
-    /// abierto conserva el modo con que se abrió.
-    #[test]
-    fn last_mode_request_before_the_boundary_wins() {
-        let mut h = Harness::with_mode(OutputMode::En);
-        h.feed(SPEECH, 10);
-        h.request(OutputMode::Es);
-        h.feed(SPEECH, 5);
-        h.request(OutputMode::Original);
-        h.request(OutputMode::Es);
-        h.request(OutputMode::En);
-        h.request(OutputMode::Es);
-        h.feed(SILENCE, 13);
-        h.feed(SPEECH, 10);
-        let last = h.finish().unwrap();
-        assert_eq!(h.closed[0].mode, OutputMode::En);
-        assert_eq!(last.mode, OutputMode::Es);
-    }
-
-    /// Un cambio de modo pedido durante un corte forzado aplica desde el corte.
-    #[test]
-    fn mode_request_applies_at_a_forced_cut_boundary() {
-        let mut h = Harness::new();
-        h.feed(SPEECH, 200);
-        h.request(OutputMode::En);
-        h.feed(SPEECH, 200);
-        assert_eq!(h.closed[0].mode, OutputMode::Original);
-        assert!(h.closed[0].forced_cut);
-        assert_eq!(h.finish().unwrap().mode, OutputMode::En);
-    }
-
-    /// El tiempo se cuenta por muestras: ventanas de otro tamaño dan los mismos
-    /// segundos de silencio de cierre.
-    #[test]
-    fn time_is_counted_in_samples_not_calls() {
-        let mut segmenter =
-            AudioSegmenter::new(SegmenterParams::default(), 256, OutputMode::Original);
-        let mut start = 0;
-        let mut closed = None;
-        for _ in 0..8 {
-            assert!(segmenter.push_window(SPEECH, start).is_none());
-            start += 256;
+    fn original_mode_never_decides_and_caps_at_the_longest_pause() {
+        let mut harness = Harness::new(OutputMode::Original, Vec::new());
+        // Habla con pausas breves; la tercera es la más larga.
+        for pause in [5, 5, 8, 5, 5, 5, 5, 5, 5, 5, 5] {
+            harness.feed(SPEECH, 60);
+            harness.feed(SILENCE, pause);
         }
-        // 4 800 muestras de silencio son 19 ventanas de 256, no 10.
-        for call in 1..=19 {
-            let result = segmenter.push_window(SILENCE, start);
-            start += 256;
-            if call < 19 {
-                assert!(result.is_none(), "cerró en la llamada {call}");
-            } else {
-                closed = result;
-            }
-        }
-        assert!(closed.is_some());
+        assert!(harness.decisions.is_empty());
+        let segment = &harness.closed[0];
+        assert_eq!(segment.cut, CutKind::Safety);
+        let pause_start = window_end(60 + 5 + 60 + 5 + 60);
+        assert_eq!(segment.own_end, pause_start + window_end(8) / 2);
+        assert!(segment.own_end - segment.own_start <= ms_to_samples(MAX_SEGMENT_MS));
     }
 
-    /// El historial de audio de la sesión se dimensiona con `max_span_samples`,
-    /// así que esa suma ha de cubrir de verdad el segmento que más abarca: el
-    /// corte forzado más largo posible, con el solape de contexto descontado.
     #[test]
-    fn max_span_covers_every_closed_segment() {
-        let mut harness = Harness::new();
-        harness.feed(SPEECH, 800);
-        harness.feed(SILENCE, 40);
-        harness.feed(SPEECH, 800);
-        let span = harness
+    fn mode_request_applies_to_the_next_segment() {
+        let mut harness = Harness::new(OutputMode::En, Vec::new());
+        harness.feed(SPEECH, 40);
+        harness
             .segmenter
-            .as_ref()
-            .expect("el segmentador sigue abierto")
-            .max_span_samples();
-        if let Some(closed) = harness.finish() {
-            harness.closed.push(closed);
-        }
-        assert!(harness.closed.len() >= 2, "hacen falta varios segmentos");
-        for closed in &harness.closed {
-            let covered = closed.own_end - closed.context_start;
-            assert!(
-                covered <= span,
-                "el segmento {} abarca {covered} muestras y el tope es {span}",
-                closed.id
-            );
-        }
+            .as_mut()
+            .unwrap()
+            .request_mode(OutputMode::Es);
+        assert_eq!(harness.segmenter.as_ref().unwrap().next_segment_id(), 1);
+        harness.feed(SILENCE, 20);
+        harness.feed(SPEECH, 40);
+        harness.feed(SILENCE, 20);
+        let modes: Vec<OutputMode> = harness.closed.iter().map(|s| s.mode).collect();
+        assert_eq!(modes, vec![OutputMode::En, OutputMode::Es]);
+    }
+
+    /// El historial de audio de la sesión se dimensiona con `max_span_samples`:
+    /// ha de cubrir el segmento más largo con el contexto de su decisión.
+    #[test]
+    fn max_span_covers_the_longest_decision_window() {
+        let segmenter = AudioSegmenter::new(WINDOW, OutputMode::En);
+        assert!(
+            segmenter.max_span_samples()
+                >= ms_to_samples(MAX_SEGMENT_MS + PRIOR_CONTEXT_MS) + WINDOW as u64
+        );
     }
 }

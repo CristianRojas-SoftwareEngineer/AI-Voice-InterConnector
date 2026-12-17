@@ -91,7 +91,8 @@ const DRAIN_TIMEOUT: Duration = Duration::from_secs(20 * 60);
 /// Lo que los envoltorios anotan durante una repetición.
 #[derive(Default)]
 struct Recorder {
-    /// Muestras a 16 kHz que recibe el reconocedor, una entrada por segmento.
+    /// Muestras a 16 kHz que recibe el reconocedor, una entrada por llamada:
+    /// las que deciden un corte y las de los segmentos.
     stt_inputs: Mutex<Vec<usize>>,
 }
 
@@ -114,6 +115,18 @@ impl SttEngine for RecordingStt {
             .unwrap()
             .push(audio_pcm.len());
         self.inner.transcribe(audio_pcm)
+    }
+
+    fn transcribe_with_words(
+        &self,
+        audio_pcm: &[i16],
+    ) -> anyhow::Result<avi_core::engine::TranscriptWithWords> {
+        self.recorder
+            .stt_inputs
+            .lock()
+            .unwrap()
+            .push(audio_pcm.len());
+        self.inner.transcribe_with_words(audio_pcm)
     }
 }
 
@@ -205,6 +218,97 @@ async fn rig() -> Rig {
         port,
         recorder,
     }
+}
+
+/// Audio, a cada lado de un borde, que transcribe sin cortar la referencia con
+/// que se atribuye un error de unión al corte.
+const UNCUT_REACH_SAMPLES_16K: usize = 4 * 16_000;
+
+/// Transcribe sin cortar el audio alrededor de una posición de la entrada, con
+/// el mismo reconocedor que la sesión. Un error junto a un borde que esta
+/// transcripción también comete es del reconocedor, no del corte.
+struct UncutTranscriber {
+    stt: Arc<dyn SttEngine>,
+    /// La entrada enviada, a 16 kHz.
+    audio16: Vec<i16>,
+}
+
+impl UncutTranscriber {
+    fn new(engines: &Arc<DaemonState>, audio48: &[i16]) -> Self {
+        let samples: Vec<f32> = audio48.iter().map(|s| f32::from(*s) / 32768.0).collect();
+        let audio16 = avi_audio::resample_antialias(&samples, NATIVE_RATE, 16_000)
+            .expect("remuestreo a 16 kHz")
+            .iter()
+            .map(|s| (s * 32768.0).round().clamp(-32768.0, 32767.0) as i16)
+            .collect();
+        Self {
+            stt: engines.session_engines().stt,
+            audio16,
+        }
+    }
+
+    /// Texto de ±4 s alrededor de la muestra nativa `native`; vacío si el
+    /// reconocedor falla.
+    fn transcribe(&self, native: u64) -> String {
+        let center = (native / u64::from(NATIVE_RATE / 16_000)) as usize;
+        let from = center.saturating_sub(UNCUT_REACH_SAMPLES_16K);
+        let to = (center + UNCUT_REACH_SAMPLES_16K).min(self.audio16.len());
+        self.stt
+            .transcribe(&self.audio16[from..to])
+            .unwrap_or_default()
+    }
+}
+
+/// Pausa máxima de la variante de habla continua: quien encadena las frases sin
+/// las pausas de 300 ms que cierran un segmento.
+const CONTINUOUS_PAUSE_MS: usize = 150;
+
+/// Variante de habla continua del corpus: cada racha de no-voz de Silero más
+/// larga que `CONTINUOUS_PAUSE_MS` se acorta a ese largo, quitando su centro y
+/// conservando mitades iguales en los extremos. El habla no se toca.
+fn compress_pauses(engines: &DaemonState, pcm48: &[i16]) -> Vec<i16> {
+    let silero = engines
+        .model_store
+        .model_snapshot_path(avi_shared::paths::SILERO_VAD_MODEL)
+        .expect("falta el modelo de Silero: ejecuta setup")
+        .join(avi_shared::paths::SILERO_VAD_MODEL_FILE);
+    let model = avi_stt::SileroVadModel::new(silero).expect("modelo de Silero");
+    let mut detector = avi_core::VadModel::detector(&model).expect("detector de Silero");
+    let window = detector.window_len();
+    let samples: Vec<f32> = pcm48.iter().map(|s| f32::from(*s) / 32768.0).collect();
+    let pcm16 =
+        avi_audio::resample_antialias(&samples, NATIVE_RATE, 16_000).expect("remuestreo a 16 kHz");
+    let speech: Vec<bool> = pcm16
+        .chunks_exact(window)
+        .map(|w| {
+            detector
+                .speech_probability(w)
+                .expect("inferencia de Silero")
+                >= 0.5
+        })
+        .collect();
+    // Con 48 kHz cada muestra de 16 kHz son exactamente tres nativas.
+    let ratio = (NATIVE_RATE / 16_000) as usize;
+    let span = window * ratio;
+    let keep = CONTINUOUS_PAUSE_MS * NATIVE_RATE as usize / 1_000;
+    let mut out = Vec::with_capacity(pcm48.len());
+    let mut i = 0;
+    while i < speech.len() {
+        let mut j = i;
+        while j < speech.len() && speech[j] == speech[i] {
+            j += 1;
+        }
+        let (a, b) = (i * span, (j * span).min(pcm48.len()));
+        if !speech[i] && b - a > keep {
+            out.extend_from_slice(&pcm48[a..a + keep / 2]);
+            out.extend_from_slice(&pcm48[b - keep / 2..b]);
+        } else {
+            out.extend_from_slice(&pcm48[a..b]);
+        }
+        i = j;
+    }
+    out.extend_from_slice(&pcm48[(speech.len() * span).min(pcm48.len())..]);
+    out
 }
 
 /// Sintetiza los párrafos con la voz `default` y la semilla fija, los concatena
@@ -599,6 +703,9 @@ fn mean(values: &[f64]) -> f64 {
 struct Metrics {
     segments: usize,
     forced_cuts: usize,
+    /// Llamadas al reconocedor y audio que recibió, en segundos a 16 kHz.
+    stt_calls: usize,
+    stt_audio_s: f64,
     incidents: usize,
     /// Incidencias por etapa y motivo.
     incident_reasons: BTreeMap<String, usize>,
@@ -620,11 +727,16 @@ struct Metrics {
 
 /// Errores de la unión de una repetición.
 struct JoinStats {
+    /// Errores junto a un borde atribuidos al corte.
     affected: usize,
     wer: f64,
+    /// Oclusivas omitidas junto a un borde atribuidas al corte.
     lost_plosives: Vec<String>,
     plosive_boundaries: usize,
     boundary_errors: Vec<String>,
+    /// Errores y oclusivas omitidas junto a un borde, atribuidos o no.
+    unattributed_affected: usize,
+    unattributed_plosives: Vec<String>,
 }
 
 impl Metrics {
@@ -662,7 +774,15 @@ struct Segment {
     end: u64,
 }
 
-fn compute(log: &RepetitionLog, source: &str, language: &str) -> Metrics {
+/// `transcribe_uncut` transcribe, sin cortar, el audio alrededor de una
+/// posición nativa de la entrada; con él la unión solo cuenta los errores
+/// atribuibles al corte.
+fn compute(
+    log: &RepetitionLog,
+    source: &str,
+    language: &str,
+    transcribe_uncut: &dyn Fn(u64) -> String,
+) -> Metrics {
     let segments: Vec<Segment> = log
         .events
         .iter()
@@ -673,18 +793,23 @@ fn compute(log: &RepetitionLog, source: &str, language: &str) -> Metrics {
             end: e["end_sample"].as_u64().unwrap(),
         })
         .collect();
-    assert_eq!(
-        log.stt_inputs.len(),
-        segments.len(),
-        "el reconocedor debe recibir un segmento por cada segment.closed"
-    );
-    // Con 48 kHz la posición nativa es exactamente el triple de la de 16 kHz.
-    let ratio = u64::from(NATIVE_RATE / 16_000);
-    let mut forced = vec![false; segments.len()];
-    for k in 1..segments.len() {
-        let own = ((segments[k].end - segments[k].start) / ratio) as usize;
-        forced[k - 1] = log.stt_inputs[k] > own;
-    }
+    // Un borde cae dentro del habla si el segmento no terminó en una pausa
+    // natural ni en el fin de la entrada: ahí puede perderse una palabra.
+    let cuts: Vec<&str> = segments
+        .iter()
+        .map(|s| {
+            log.events
+                .iter()
+                .find(|e| e["type"] == "segment.cut" && e["segment_id"] == s.id)
+                .expect("cada segmento registra el motivo de su corte")["cut"]
+                .as_str()
+                .unwrap()
+        })
+        .collect();
+    let forced: Vec<bool> = cuts
+        .iter()
+        .map(|cut| !matches!(*cut, "natural" | "end"))
+        .collect();
     let incidents: Vec<&Value> = log
         .events
         .iter()
@@ -699,8 +824,7 @@ fn compute(log: &RepetitionLog, source: &str, language: &str) -> Metrics {
         .filter(|k| !failed_transcription.contains(&segments[*k].id))
         .collect();
     // El texto confirmado de un segmento es la unión, en orden, de las partes
-    // que el registro de la sesión anotó para él: un segmento con corte forzado
-    // puede confirmarse en dos partes.
+    // que el registro de la sesión anotó para él.
     let confirmed: Vec<String> = confirmed_ids
         .iter()
         .filter_map(|k| {
@@ -724,14 +848,24 @@ fn compute(log: &RepetitionLog, source: &str, language: &str) -> Metrics {
     let reference = words(source);
     let segment_texts: Vec<(usize, &String)> =
         confirmed_ids.iter().copied().zip(&confirmed).collect();
+    // Palabras, con los números deletreados, de la transcripción sin cortar
+    // alrededor del borde con que empieza el segmento `k`.
+    let starts: Vec<u64> = segments.iter().map(|s| s.start).collect();
+    let uncut = |k: usize| -> Vec<String> {
+        words(&transcribe_uncut(starts[k]))
+            .iter()
+            .flat_map(|w| spell_number(w, language))
+            .collect()
+    };
     let join = join_stats(
         &reference,
         &segment_texts,
         &forced,
         Some(language),
         language,
+        Some(&uncut),
     );
-    let raw = join_stats(&reference, &segment_texts, &forced, None, language);
+    let raw = join_stats(&reference, &segment_texts, &forced, None, language, None);
 
     // Tiempos: primer audio y demora desde el fin de cada segmento. De paso
     // se acumulan las muestras dobladas por segmento para el cociente de
@@ -803,6 +937,8 @@ fn compute(log: &RepetitionLog, source: &str, language: &str) -> Metrics {
     Metrics {
         segments: segments.len(),
         forced_cuts: forced.iter().filter(|f| **f).count(),
+        stt_calls: log.stt_inputs.len(),
+        stt_audio_s: log.stt_inputs.iter().sum::<usize>() as f64 / 16_000.0,
         incidents: incidents.len(),
         incident_reasons: incidents.iter().fold(BTreeMap::new(), |mut acc, e| {
             *acc.entry(format!("{}:{}", e["stage"], e["reason"]))
@@ -837,14 +973,15 @@ fn recompose(
     segment_texts: &[(usize, &String)],
     forced: &[bool],
     spell: Option<&str>,
-) -> (Vec<String>, Vec<usize>) {
+) -> (Vec<String>, Vec<(usize, usize)>) {
     let mut hypothesis = Vec::new();
+    // (posición de palabra, índice del segmento que empieza en el borde)
     let mut boundaries = Vec::new();
     let mut previous: Option<usize> = None;
     for (k, text) in segment_texts {
         if let Some(prev) = previous {
             if forced[prev..*k].iter().any(|f| *f) {
-                boundaries.push(hypothesis.len());
+                boundaries.push((hypothesis.len(), *k));
             }
         }
         for word in words(text) {
@@ -859,19 +996,30 @@ fn recompose(
 }
 
 /// Errores de la unión del texto recompuesto frente al texto fuente.
+///
+/// Con `uncut`, que devuelve las palabras de la transcripción sin cortar del
+/// audio alrededor del borde con que empieza el segmento indicado, un error
+/// junto a un borde solo se atribuye al corte si esa transcripción no lo
+/// comete: una omisión o sustitución, si la palabra fuente sale bien en ella;
+/// una inserción, si ella no inserta la misma palabra. Así la unión mide lo
+/// que pierde el corte y no el error propio del reconocedor, que cambia de
+/// lugar con la ventana y cae junto a un borde más a menudo cuanto más bordes
+/// hay. Sin `uncut` todo error junto a un borde cuenta.
 fn join_stats(
     reference: &[String],
     segment_texts: &[(usize, &String)],
     forced: &[bool],
     spell: Option<&str>,
     language: &str,
+    uncut: Option<&dyn Fn(usize) -> Vec<String>>,
 ) -> JoinStats {
     let (hypothesis, boundaries) = recompose(segment_texts, forced, spell);
     let ops = align(reference, &hypothesis);
     let near = |op: &Op| {
         boundaries
             .iter()
-            .any(|b| distance_to_boundary(op, *b) <= BOUNDARY_REACH)
+            .find(|(b, _)| distance_to_boundary(op, *b) <= BOUNDARY_REACH)
+            .map(|(_, k)| *k)
     };
     let errors = ops.iter().filter(|op| op.kind != OpKind::Match).count();
     let mut stats = JoinStats {
@@ -880,18 +1028,57 @@ fn join_stats(
         lost_plosives: Vec::new(),
         plosive_boundaries: 0,
         boundary_errors: Vec::new(),
+        unattributed_affected: 0,
+        unattributed_plosives: Vec::new(),
     };
-    for op in ops.iter().filter(|op| op.kind != OpKind::Match && near(op)) {
-        stats.affected += 1;
+    let mut uncut_ops: BTreeMap<usize, (Vec<String>, Vec<Op>)> = BTreeMap::new();
+    for op in ops.iter().filter(|op| op.kind != OpKind::Match) {
+        let Some(k) = near(op) else {
+            continue;
+        };
         let source_word = op.reference.map(|i| reference[i].as_str()).unwrap_or("-");
         let heard = op.hypothesis.map(|j| hypothesis[j].as_str()).unwrap_or("-");
-        stats
-            .boundary_errors
-            .push(format!("{:?} {source_word} -> {heard}", op.kind));
-        if op.kind == OpKind::Deletion && plosive_initial(source_word, language) {
-            stats.lost_plosives.push(source_word.to_string());
+        let lost_plosive = op.kind == OpKind::Deletion && plosive_initial(source_word, language);
+        stats.unattributed_affected += 1;
+        if lost_plosive {
+            stats.unattributed_plosives.push(source_word.to_string());
+        }
+        let attributed = match uncut {
+            None => true,
+            Some(uncut) => {
+                let (uncut_words, uncut_alignment) = uncut_ops.entry(k).or_insert_with(|| {
+                    let words = uncut(k);
+                    let alignment = align(reference, &words);
+                    (words, alignment)
+                });
+                match op.reference {
+                    Some(i) => uncut_alignment
+                        .iter()
+                        .any(|u| u.reference == Some(i) && u.kind == OpKind::Match),
+                    None => !uncut_alignment.iter().any(|u| {
+                        u.kind == OpKind::Insertion
+                            && u.hypothesis.map(|j| uncut_words[j].as_str()) == Some(heard)
+                    }),
+                }
+            }
+        };
+        stats.boundary_errors.push(format!(
+            "{:?} {source_word} -> {heard}{}",
+            op.kind,
+            if attributed {
+                ""
+            } else {
+                " (también sin cortar)"
+            }
+        ));
+        if attributed {
+            stats.affected += 1;
+            if lost_plosive {
+                stats.lost_plosives.push(source_word.to_string());
+            }
         }
     }
+    let boundaries: Vec<usize> = boundaries.iter().map(|(b, _)| *b).collect();
     // Un borde cae en una oclusiva si la palabra fuente alineada con la última
     // palabra anterior o la primera posterior, o una omitida justo en él,
     // empieza por oclusiva.
@@ -1058,6 +1245,10 @@ fn print_repetition(label: &str, index: usize, m: &Metrics) {
         m.sync_median(),
         m.sync_p95(),
     );
+    println!(
+        "  reconocedor: {} llamadas, {:.1} s de audio",
+        m.stt_calls, m.stt_audio_s
+    );
     println!("  backlog por segundo: {:?}", m.backlog);
     if !m.incident_reasons.is_empty() {
         println!("  incidencias por etapa y motivo: {:?}", m.incident_reasons);
@@ -1100,6 +1291,19 @@ fn join_verdict(results: &[Metrics]) -> (f64, usize, bool) {
             .collect::<Vec<_>>(),
     );
     let lost: usize = results.iter().map(|m| m.join.lost_plosives.len()).sum();
+    println!(
+        "  sin atribuir al corte: afectadas mediana {:.2} %, oclusivas omitidas {}",
+        median(
+            &results
+                .iter()
+                .map(|m| 100.0 * m.join.unattributed_affected as f64 / m.source_words as f64)
+                .collect::<Vec<_>>()
+        ),
+        results
+            .iter()
+            .map(|m| m.join.unattributed_plosives.len())
+            .sum::<usize>()
+    );
     println!(
         "  referencia sin deletrear números: afectadas mediana {:.2} %, oclusivas omitidas {}",
         median(
@@ -1183,25 +1387,35 @@ async fn live_session_gate_synthetic_corpus() {
             .iter()
             .filter(|w| plosive_initial(w, language))
             .count();
+        let continuous = compress_pauses(&rig.engines, &audio);
         println!(
-            "Corpus {language}: {} palabras, {:.1} % con oclusiva inicial, {:.1} s de audio, sintetizado en {:.0} s",
+            "Corpus {language}: {} palabras, {:.1} % con oclusiva inicial, {:.1} s de audio ({:.1} s en habla continua), sintetizado en {:.0} s",
             source_words.len(),
             100.0 * plosives as f64 / source_words.len() as f64,
             audio.len() as f64 / f64::from(NATIVE_RATE),
+            continuous.len() as f64 / f64::from(NATIVE_RATE),
             started.elapsed().as_secs_f64()
         );
-        audios.push((language, source, audio));
+        audios.push((language, source.clone(), "original", audio));
+        audios.push((language, source, "continua", continuous));
     }
 
     print_cpu_baseline(&cpu_baseline().await);
     println!("{TABLE_HEADER}");
     let mut verdicts = Vec::new();
-    for ((language, mode), (_, source, audio)) in directions.iter().zip(&audios) {
-        let label = format!("{language}→{mode}");
+    for (language, source, variant, audio) in &audios {
+        let language = *language;
+        let mode = directions
+            .iter()
+            .find(|(l, _)| *l == language)
+            .map(|(_, m)| *m)
+            .unwrap();
+        let label = format!("{language}→{mode} {variant}");
         let mut results = Vec::new();
+        let uncut = UncutTranscriber::new(&rig.engines, audio);
         for index in 0..REPETITIONS {
             let log = run_repetition(&rig, audio, language, mode).await;
-            let metrics = compute(&log, source, language);
+            let metrics = compute(&log, source, language, &|native| uncut.transcribe(native));
             print_repetition(&label, index, &metrics);
             assert_valid(&metrics);
             results.push(metrics);
@@ -1250,9 +1464,10 @@ async fn live_session_gate_real_voice() {
     print_cpu_baseline(&cpu_baseline().await);
     println!("{TABLE_HEADER}");
     let mut results = Vec::new();
+    let uncut = UncutTranscriber::new(&rig.engines, &audio);
     for index in 0..REPETITIONS {
         let log = run_repetition(&rig, &audio, "es", "en").await;
-        let metrics = compute(&log, &source, "es");
+        let metrics = compute(&log, &source, "es", &|native| uncut.transcribe(native));
         print_repetition("voz real es→en", index, &metrics);
         assert_valid(&metrics);
         results.push(metrics);

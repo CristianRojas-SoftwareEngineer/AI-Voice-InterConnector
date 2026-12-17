@@ -7,11 +7,13 @@
 //! Sesión en vivo, independiente del transporte.
 //!
 //! [`LiveSession`] recibe el audio capturado a la frecuencia nativa del
-//! dispositivo, lo conserva íntegro, lo lleva a 16 kHz, lo puntúa con el detector
-//! de actividad vocal y entrega los segmentos al recorrido de
-//! [`crate::pipeline`]. Todo lo que ocurre en la sesión sale por un
-//! [`SessionSink`] como mensajes del catálogo v1 y bloques `audio.out`, y se
-//! registra en `events.jsonl`.
+//! dispositivo, lo conserva íntegro, lo lleva a 16 kHz y lo puntúa con el
+//! detector de actividad vocal. Un hilo propio segmenta ese audio, transcribe
+//! cada segmento con su propio audio y lo entrega ya transcrito al recorrido de
+//! [`crate::pipeline`]; así el hilo que recibe el audio nunca espera al
+//! reconocedor. Todo lo que ocurre en la sesión sale por un [`SessionSink`]
+//! como mensajes del catálogo v1 y bloques `audio.out`, y se registra en
+//! `events.jsonl`, incluido el motivo de cada corte (`segment.cut`).
 //!
 //! El reloj de sesión cuenta las muestras nativas recibidas, desde 0. El
 //! remuestreador descarta su retardo propio al inicio, de modo que la muestra
@@ -22,12 +24,15 @@
 //! `original.pcm`, y la discontinuidad queda registrada.
 
 use std::collections::VecDeque;
-use std::sync::atomic::{AtomicBool, AtomicU64};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::thread::JoinHandle;
 use std::time::Instant;
 
 use anyhow::{bail, ensure, Context};
 use avi_audio::AntialiasStreamResampler;
+use avi_core::engine::{transcribe_speech, transcribe_speech_with_words, SttEngine, WordTimestamp};
 use avi_core::{VadModel, VoiceActivityDetector, VoiceSelection, ENGINE_SAMPLE_RATE};
 use avi_store::{SessionStatus, SessionWriter};
 use serde_json::{json, Value};
@@ -36,8 +41,10 @@ use crate::events::{
     AudioOut, ClientMessage, InputLanguage, OutputMode, OutputStatus, ServerMessage, TakeAction,
 };
 pub use crate::pipeline::SessionEngines;
-use crate::pipeline::{PipelineConfig, PipelineEvent, PipelineSink, SegmentJob, SegmentPipeline};
-use crate::segmenter::{AudioSegmenter, ClosedSegment, SegmenterParams, SAMPLE_RATE};
+use crate::pipeline::{
+    PipelineConfig, PipelineEvent, PipelineSink, SegmentInput, SegmentJob, SegmentPipeline,
+};
+use crate::segmenter::{AudioSegmenter, ClosedSegment, Step, SAMPLE_RATE};
 
 /// Parámetros de una sesión.
 #[derive(Debug, Clone)]
@@ -225,22 +232,19 @@ impl PipelineSink for LiveSink {
 /// Sesión en vivo. Sus métodos los invoca un solo hilo a la vez, el que atiende
 /// el canal de audio y control.
 pub struct LiveSession {
-    native_rate: u32,
     shared: Arc<Mutex<Shared>>,
-    pipeline: SegmentPipeline,
+    progress: Arc<AtomicU64>,
+    cancel: Arc<AtomicBool>,
     resampler: AntialiasStreamResampler,
     detector: Box<dyn VoiceActivityDetector>,
-    segmenter: Option<AudioSegmenter>,
+    /// Canal hacia el hilo de segmentación; se cierra al detener la sesión.
+    windows: Option<Sender<WorkerInput>>,
+    /// Hilo de segmentación, que al terminar devuelve el recorrido.
+    worker: Option<JoinHandle<SegmentPipeline>>,
     /// Muestras a 16 kHz que aún no completan una ventana.
     window_buf: Vec<f32>,
     window_len: usize,
     next_window_start: u64,
-    /// Últimos segundos de audio a 16 kHz y la posición de su primera muestra.
-    history: Vec<i16>,
-    history_base: u64,
-    /// Muestras que hay que conservar en `history` para poder extraer el audio
-    /// de cualquier segmento, derivadas de la geometría del segmentador.
-    history_keep: usize,
     expected_seq: Option<u32>,
     /// Muestras nativas recibidas.
     received: u64,
@@ -282,6 +286,7 @@ impl LiveSession {
             live_output_bytes: 0,
             failure: None,
         }));
+        let stt = engines.stt.clone();
         let pipeline = SegmentPipeline::start(
             PipelineConfig {
                 input_language: config.input_language,
@@ -292,24 +297,38 @@ impl LiveSession {
                 shared: shared.clone(),
             }),
         )?;
-        let segmenter =
-            AudioSegmenter::new(SegmenterParams::default(), window_len, config.initial_mode);
-        // El historial ha de cubrir el segmento más largo posible; si no, la
-        // extracción del audio de un segmento se sale de él.
+        let progress = pipeline.progress_counter();
+        let cancel = pipeline.cancel_flag();
+        let segmenter = AudioSegmenter::new(window_len, config.initial_mode);
+        // El historial ha de cubrir la transcripción más larga posible; si no,
+        // la extracción del audio se sale de él.
         let history_keep = segmenter.max_span_samples() as usize;
-        Ok(Self {
-            native_rate: config.native_sample_rate,
-            shared,
+        let worker = SegmentationWorker {
+            segmenter,
+            stt,
             pipeline,
-            resampler,
-            detector,
-            segmenter: Some(segmenter),
-            window_buf: Vec::new(),
-            window_len,
-            next_window_start: 0,
+            shared: shared.clone(),
+            native_rate: config.native_sample_rate,
             history: Vec::new(),
             history_base: 0,
             history_keep,
+        };
+        let (windows, inputs) = mpsc::channel();
+        let worker = std::thread::Builder::new()
+            .name("avi-session-segmentation".to_string())
+            .spawn(move || worker.run(inputs))
+            .context("no se pudo arrancar el hilo de segmentación")?;
+        Ok(Self {
+            shared,
+            progress,
+            cancel,
+            resampler,
+            detector,
+            windows: Some(windows),
+            worker: Some(worker),
+            window_buf: Vec::new(),
+            window_len,
+            next_window_start: 0,
             expected_seq: None,
             received: 0,
             take_open: false,
@@ -363,17 +382,11 @@ impl LiveSession {
     }
 
     /// Solicita un modo de salida. Rige desde el siguiente segmento que se abra
-    /// y se informa de inmediato con `mode.applied`.
+    /// tras el audio ya recibido, y lo informa `mode.applied` en cuanto el hilo
+    /// de segmentación llega a ese punto.
     pub fn request_mode(&mut self, mode: OutputMode) -> anyhow::Result<()> {
         ensure!(!self.stopped, "la sesión ya no acepta solicitudes");
-        let segmenter = self.segmenter.as_mut().expect("la sesión sigue abierta");
-        segmenter.request_mode(mode);
-        let from_segment_id = segmenter.next_segment_id();
-        lock(&self.shared).send(ServerMessage::ModeApplied {
-            mode,
-            from_segment_id,
-        });
-        Ok(())
+        self.send(WorkerInput::Mode(mode))
     }
 
     /// Registra el inicio o el fin de una toma. Abrir una toma abierta o cerrar
@@ -401,19 +414,19 @@ impl LiveSession {
     /// Contador de progreso del recorrido: avanza con cada segmento completado
     /// y con cada bloque de audio emitido.
     pub fn progress(&self) -> u64 {
-        self.pipeline.progress()
+        self.progress.load(Ordering::SeqCst)
     }
 
     /// Mismo contador que [`LiveSession::progress`], para consultarlo desde otro
     /// hilo, por ejemplo durante una parada ordenada.
     pub fn progress_counter(&self) -> Arc<AtomicU64> {
-        self.pipeline.progress_counter()
+        self.progress.clone()
     }
 
     /// Indicador que aborta el recorrido: se corta la síntesis en curso y se
     /// descartan los segmentos pendientes.
     pub fn cancel_flag(&self) -> Arc<AtomicBool> {
-        self.pipeline.cancel_flag()
+        self.cancel.clone()
     }
 
     /// Termina la sesión: cierra la toma abierta y el segmento abierto, vacía la
@@ -428,12 +441,16 @@ impl LiveSession {
                 action: TakeAction::End,
             });
         }
-        let segmenter = self.segmenter.take().expect("la sesión sigue abierta");
-        if let Some(closed) = segmenter.finish() {
-            self.handle_closed(closed)?;
-        }
-        lock(&self.shared).send(ServerMessage::SessionDraining {});
-        self.pipeline.finish()?;
+        // Al cerrarse el canal, el hilo de segmentación cierra el segmento
+        // abierto, emite `session.draining` y devuelve el recorrido.
+        self.windows = None;
+        let mut pipeline = self
+            .worker
+            .take()
+            .expect("la sesión sigue abierta")
+            .join()
+            .map_err(|_| anyhow::anyhow!("el hilo de segmentación terminó con un pánico"))?;
+        pipeline.finish()?;
 
         let mut shared = lock(&self.shared);
         let end = SessionEnd {
@@ -461,81 +478,192 @@ impl LiveSession {
         lock(&self.shared).log(value);
     }
 
-    /// Convierte una posición de 16 kHz en muestras nativas, redondeando.
-    fn to_native(&self, position_16k: u64) -> u64 {
-        let rate = u128::from(self.native_rate);
-        let rounded = (u128::from(position_16k) * rate + u128::from(SAMPLE_RATE) / 2)
-            / u128::from(SAMPLE_RATE);
-        rounded as u64
+    /// Entrega una ventana o una solicitud al hilo de segmentación.
+    fn send(&self, input: WorkerInput) -> anyhow::Result<()> {
+        self.windows
+            .as_ref()
+            .context("la sesión ya no acepta audio")?
+            .send(input)
+            .map_err(|_| anyhow::anyhow!("el hilo de segmentación terminó antes de tiempo"))
     }
 
-    /// Añade audio a 16 kHz al historial y puntúa las ventanas completas.
+    /// Puntúa las ventanas completas de audio a 16 kHz y las entrega, con su
+    /// audio, al hilo de segmentación.
     fn feed_16k(&mut self, samples: &[f32]) -> anyhow::Result<()> {
-        self.history.extend(
-            samples
-                .iter()
-                .map(|s| (s * 32768.0).round().clamp(-32768.0, 32767.0) as i16),
-        );
         self.window_buf.extend_from_slice(samples);
         while self.window_buf.len() >= self.window_len {
             let window: Vec<f32> = self.window_buf.drain(..self.window_len).collect();
             let probability = self.detector.speech_probability(&window)?;
             let start = self.next_window_start;
             self.next_window_start += self.window_len as u64;
-            let closed = self
-                .segmenter
-                .as_mut()
-                .expect("la sesión sigue abierta")
-                .push_window(probability, start);
-            if let Some(closed) = closed {
-                self.handle_closed(closed)?;
-            }
-        }
-        let keep = self.history_keep;
-        if self.history.len() > keep {
-            let excess = self.history.len() - keep;
-            self.history.drain(..excess);
-            self.history_base += excess as u64;
+            let samples = window
+                .iter()
+                .map(|s| (s * 32768.0).round().clamp(-32768.0, 32767.0) as i16)
+                .collect();
+            self.send(WorkerInput::Window {
+                probability,
+                start,
+                samples,
+            })?;
         }
         Ok(())
     }
+}
 
-    /// Anuncia un segmento cerrado y lo entrega al recorrido.
-    fn handle_closed(&mut self, closed: ClosedSegment) -> anyhow::Result<()> {
-        let start_sample = self.to_native(closed.own_start);
-        let end_sample = self.to_native(closed.own_end);
-        {
-            let mut shared = lock(&self.shared);
-            shared.send(ServerMessage::SegmentClosed {
-                segment_id: closed.id,
-                start_sample,
-                end_sample,
-                mode: closed.mode,
-            });
-            shared.pending.push_back(Pending {
-                segment_id: closed.id,
-                mode: closed.mode,
-                enqueued: Instant::now(),
-            });
-            shared.publish_backlog();
+/// Lo que recibe el hilo de segmentación, en el orden en que ocurrió.
+enum WorkerInput {
+    /// Ventana puntuada por el detector, con su audio a 16 kHz.
+    Window {
+        probability: f32,
+        start: u64,
+        samples: Vec<i16>,
+    },
+    Mode(OutputMode),
+}
+
+/// Hilo que segmenta y transcribe. Segmentar requiere al reconocedor, y el
+/// reconocedor es uno solo: por eso este hilo hace tanto las transcripciones
+/// que deciden un corte como las de los segmentos, en el orden del audio, y
+/// el hilo que recibe el audio nunca espera al reconocedor.
+struct SegmentationWorker {
+    segmenter: AudioSegmenter,
+    stt: Arc<dyn SttEngine>,
+    pipeline: SegmentPipeline,
+    shared: Arc<Mutex<Shared>>,
+    native_rate: u32,
+    /// Últimos segundos de audio a 16 kHz y la posición de su primera muestra.
+    history: Vec<i16>,
+    history_base: u64,
+    history_keep: usize,
+}
+
+impl SegmentationWorker {
+    fn run(mut self, inputs: Receiver<WorkerInput>) -> SegmentPipeline {
+        for input in inputs {
+            match input {
+                WorkerInput::Mode(mode) => {
+                    self.segmenter.request_mode(mode);
+                    let from_segment_id = self.segmenter.next_segment_id();
+                    lock(&self.shared).send(ServerMessage::ModeApplied {
+                        mode,
+                        from_segment_id,
+                    });
+                }
+                WorkerInput::Window {
+                    probability,
+                    start,
+                    samples,
+                } => {
+                    self.history.extend_from_slice(&samples);
+                    let mut step = self.segmenter.push_window(probability, start);
+                    if let Step::Decide { from, to } = step {
+                        let words = self.decision_words(from, to);
+                        step = self.segmenter.decide(words);
+                    }
+                    if let Step::Closed(segment) = step {
+                        self.announce(&segment);
+                        self.submit(segment);
+                    }
+                    if self.history.len() > self.history_keep {
+                        let excess = self.history.len() - self.history_keep;
+                        self.history.drain(..excess);
+                        self.history_base += excess as u64;
+                    }
+                }
+            }
         }
-        let audio = if closed.mode == OutputMode::Original {
-            Vec::new()
-        } else {
-            let from = (closed.context_start - self.history_base) as usize;
-            let to = (closed.own_end - self.history_base) as usize;
-            self.history[from..to].to_vec()
-        };
-        self.pipeline.submit(SegmentJob {
-            segment_id: closed.id,
-            mode: closed.mode,
-            forced_cut: closed.forced_cut,
-            audio,
-            // Duración propia del segmento, sin el contexto de un corte
-            // forzado: es el original del control de tempo.
-            own_secs: (closed.own_end - closed.own_start) as f64 / 16_000.0,
+        // Fin de la entrada: el segmento abierto se cierra, y se anuncia el
+        // vaciado antes de procesarlo.
+        let last = self.segmenter.finish();
+        if let Some(segment) = &last {
+            self.announce(segment);
+        }
+        lock(&self.shared).send(ServerMessage::SessionDraining {});
+        if let Some(segment) = last {
+            self.submit(segment);
+        }
+        self.pipeline
+    }
+
+    /// Audio a 16 kHz de `[from, to)`, recortado al historial.
+    fn audio(&self, from: u64, to: u64) -> (&[i16], u64) {
+        let from = from.max(self.history_base);
+        let slice =
+            &self.history[(from - self.history_base) as usize..(to - self.history_base) as usize];
+        (slice, from)
+    }
+
+    /// Palabras de la transcripción que decide un corte, con tiempos en
+    /// segundos desde el inicio de la sesión. Un fallo del reconocedor no
+    /// decide nada.
+    fn decision_words(&self, from: u64, to: u64) -> Vec<WordTimestamp> {
+        let (audio, from) = self.audio(from, to);
+        let offset = from as f64 / SAMPLE_RATE as f64;
+        transcribe_speech_with_words(self.stt.as_ref(), audio).map_or(Vec::new(), |t| {
+            t.words
+                .into_iter()
+                .map(|w| WordTimestamp {
+                    word: w.word,
+                    start_sec: w.start_sec + offset,
+                    end_sec: w.end_sec + offset,
+                })
+                .collect()
         })
     }
+
+    /// Anuncia un segmento cerrado y lo suma a la cola.
+    fn announce(&self, segment: &ClosedSegment) {
+        let mut shared = lock(&self.shared);
+        shared.send(ServerMessage::SegmentClosed {
+            segment_id: segment.id,
+            start_sample: to_native(self.native_rate, segment.own_start),
+            end_sample: to_native(self.native_rate, segment.own_end),
+            mode: segment.mode,
+        });
+        // El motivo del corte solo queda en el registro de la sesión.
+        shared.log(json!({
+            "type": "segment.cut",
+            "segment_id": segment.id,
+            "cut": segment.cut.as_str(),
+        }));
+        shared.pending.push_back(Pending {
+            segment_id: segment.id,
+            mode: segment.mode,
+            enqueued: Instant::now(),
+        });
+        shared.publish_backlog();
+    }
+
+    /// Entrega el segmento al recorrido con su texto, transcrito solo con su
+    /// propio audio: todo corte cae en no-voz, así que el segmento empieza y
+    /// termina en silencio y no necesita contexto. Medido sobre la puerta, el
+    /// contexto previo y la ventana de la decisión, que acaba dentro del habla
+    /// siguiente, degradaban las palabras de los bordes.
+    fn submit(&self, segment: ClosedSegment) {
+        let input = if segment.mode == OutputMode::Original {
+            SegmentInput::Audio(Vec::new())
+        } else {
+            let (audio, _) = self.audio(segment.own_start, segment.own_end);
+            SegmentInput::Transcribed(transcribe_speech(self.stt.as_ref(), audio))
+        };
+        let submitted = self.pipeline.submit(SegmentJob {
+            segment_id: segment.id,
+            mode: segment.mode,
+            input,
+            own_secs: (segment.own_end - segment.own_start) as f64 / SAMPLE_RATE as f64,
+        });
+        if let Err(e) = submitted {
+            lock(&self.shared).failure.get_or_insert(e);
+        }
+    }
+}
+
+/// Convierte una posición de 16 kHz en muestras nativas, redondeando.
+fn to_native(native_rate: u32, position_16k: u64) -> u64 {
+    let rate = u128::from(native_rate);
+    let rounded =
+        (u128::from(position_16k) * rate + u128::from(SAMPLE_RATE) / 2) / u128::from(SAMPLE_RATE);
+    rounded as u64
 }
 
 #[cfg(test)]

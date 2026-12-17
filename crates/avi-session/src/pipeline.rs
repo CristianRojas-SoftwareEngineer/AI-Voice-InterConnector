@@ -10,13 +10,9 @@
 //! que entrega un segmento tras otro, como a un solo segmento con el audio
 //! completo. Corre en dos hilos dedicados:
 //!
-//! 1. La transcripción de cada segmento en cuanto llega.
-//! 2. La confirmación del texto, la traducción y la síntesis, en el orden de los
-//!    segmentos. De un segmento cerrado por corte forzado se confirma enseguida
-//!    todo salvo las últimas palabras, que esperan a que se transcriba el
-//!    siguiente, para unir los textos y confirmar la cola, o al fin de la
-//!    entrada. Cada síntesis lleva las cifras en palabras y sale con el
-//!    silencio de sus bordes recortado.
+//! 1. La transcripción de cada segmento en cuanto llega, salvo que llegue ya
+//!    transcrito por quien lo segmentó.
+//! 2. La traducción y la síntesis, en el orden de los segmentos.
 //!
 //! Cada fallo se convierte en una incidencia del segmento afectado y no
 //! bloquea a los siguientes. Un segmento en modo original no usa ningún motor.
@@ -32,7 +28,6 @@ use avi_core::exit_codes::CliError;
 use avi_core::{validate_synthesis_text, SpeechSynthesizer, SynthesisRequest, VoiceSelection};
 
 use crate::events::{IncidentStage, InputLanguage, OutputMode, OutputStatus};
-use crate::merge::{merge_window_text, Word, ACCUMULATED_TAIL_WORDS};
 use crate::tempo::TempoController;
 use avi_core::spoken::spoken_text;
 
@@ -86,21 +81,26 @@ pub struct PipelineConfig {
 }
 
 /// Segmento que entra al recorrido.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug)]
 pub struct SegmentJob {
     pub segment_id: u32,
     /// Modo vigente del segmento. En modo original no se usa ningún motor.
     pub mode: OutputMode,
-    /// El segmento terminó por un corte forzado: su texto se confirma al
-    /// transcribir el siguiente.
-    pub forced_cut: bool,
-    /// Audio PCM mono a 16 kHz que se transcribe. Puede ir vacío en modo
-    /// original.
-    pub audio: Vec<i16>,
-    /// Duración propia del segmento en segundos (sin el contexto previo de
-    /// un corte forzado): es el original contra el que el control de tempo
-    /// elige el ritmo de la síntesis.
+    pub input: SegmentInput,
+    /// Duración propia del segmento en segundos: es el original contra el que
+    /// el control de tempo elige el ritmo de la síntesis.
     pub own_secs: f64,
+}
+
+/// Lo que se entrega de un segmento.
+#[derive(Debug)]
+pub enum SegmentInput {
+    /// Audio PCM mono a 16 kHz que transcribe el recorrido. Puede ir vacío en
+    /// modo original.
+    Audio(Vec<i16>),
+    /// Texto que ya reconoció quien segmentó, o el fallo de ese
+    /// reconocimiento.
+    Transcribed(Result<String, CliError>),
 }
 
 /// Evento del recorrido de un segmento.
@@ -143,14 +143,13 @@ pub trait PipelineSink: Send + Sync {
 struct SegmentMeta {
     segment_id: u32,
     mode: OutputMode,
-    forced_cut: bool,
     own_secs: f64,
 }
 
 enum Transcription {
     /// Segmento en modo original: no se transcribe.
     Skipped,
-    Text(Vec<Word>),
+    Text(String),
     /// Fallo de la transcripción, con su motivo y su mensaje.
     Failed(CliError),
 }
@@ -194,7 +193,6 @@ impl SegmentPipeline {
             sink,
             progress: progress.clone(),
             cancel: cancel.clone(),
-            held: None,
             tempo: TempoController::new(),
         };
         let confirmation = std::thread::Builder::new()
@@ -270,14 +268,20 @@ fn transcription_stage(
         let meta = SegmentMeta {
             segment_id: job.segment_id,
             mode: job.mode,
-            forced_cut: job.forced_cut,
             own_secs: job.own_secs,
         };
         let outcome = if job.mode == OutputMode::Original {
             Transcription::Skipped
         } else {
-            match transcribe_speech(stt, &job.audio) {
-                Ok(text) => Transcription::Text(text.split_whitespace().map(Word::plain).collect()),
+            let result = match job.input {
+                SegmentInput::Audio(audio) => transcribe_speech(stt, &audio),
+                SegmentInput::Transcribed(result) => result,
+            };
+            match result {
+                // Palabras separadas por un único espacio.
+                Ok(text) => {
+                    Transcription::Text(text.split_whitespace().collect::<Vec<_>>().join(" "))
+                }
                 Err(e) => Transcription::Failed(e),
             }
         };
@@ -285,27 +289,6 @@ fn transcription_stage(
             return;
         }
     }
-}
-
-/// Cola de un segmento cortado a la fuerza, a la espera del siguiente. Si el
-/// segmento era largo, su prefijo ya se confirmó como primera parte y aquí
-/// queda solo la cola, con la duración propia que le corresponde.
-struct Held {
-    meta: SegmentMeta,
-    words: Vec<Word>,
-    /// Número de secuencia del siguiente bloque de audio del segmento.
-    next_seq: u32,
-    /// La primera parte falló y el segmento ya se completó: la cola solo
-    /// sirve para la unión con el siguiente texto y no se sintetiza.
-    finished: bool,
-}
-
-/// Resultado de confirmar una parte de un segmento.
-struct PartOutcome {
-    /// Número de secuencia del siguiente bloque de audio del segmento.
-    next_seq: u32,
-    /// La parte falló o se canceló: el segmento ya no admite más partes.
-    failed: bool,
 }
 
 /// Duración de cada tramo con el que se clasifica el audio como voz o
@@ -397,20 +380,13 @@ impl EdgeSilenceTrimmer {
     }
 }
 
-/// Indica si la palabra termina en un signo de puntuación que cierra un tramo
-/// del discurso.
-fn ends_with_break(word: &str) -> bool {
-    word.ends_with(['.', ',', ';', ':', '!', '?'])
-}
-
-/// Segunda etapa: une los textos, traduce y sintetiza.
+/// Segunda etapa: traduce y sintetiza.
 struct Confirmer {
     config: PipelineConfig,
     engines: SessionEngines,
     sink: Arc<dyn PipelineSink>,
     progress: Arc<AtomicU64>,
     cancel: Arc<AtomicBool>,
-    held: Option<Held>,
     /// Control de tempo del recorrido: vive en este hilo y procesa los
     /// segmentos en orden, así su retraso acumulado sigue el orden de
     /// entrega.
@@ -426,11 +402,9 @@ impl Confirmer {
             let meta = item.meta;
             match item.outcome {
                 Transcription::Skipped => {
-                    self.flush_held();
                     self.complete(meta.segment_id, OutputStatus::Complete);
                 }
                 Transcription::Failed(error) => {
-                    self.flush_held();
                     self.fail(
                         meta.segment_id,
                         IncidentStage::Transcription,
@@ -438,89 +412,13 @@ impl Confirmer {
                         error.message,
                     );
                 }
-                Transcription::Text(words) => {
-                    let words = match self.held.take() {
-                        Some(held) => {
-                            let merged = merge_window_text(&held.words, &words);
-                            let mut joined = merged.words;
-                            let rest = joined.split_off(merged.kept_accumulated);
-                            self.finish_held(held, joined);
-                            rest
-                        }
-                        None => words,
-                    };
-                    if meta.forced_cut {
-                        self.hold(meta, words);
-                    } else {
-                        self.confirm(meta, words);
-                    }
-                }
+                Transcription::Text(text) => self.confirm(meta, text),
             }
-        }
-        if !self.cancelled() {
-            self.flush_held();
         }
     }
 
     fn cancelled(&self) -> bool {
         self.cancel.load(Ordering::SeqCst)
-    }
-
-    /// Confirma la cola pendiente sin el texto de un vecino.
-    fn flush_held(&mut self) {
-        if let Some(mut held) = self.held.take() {
-            let words = std::mem::take(&mut held.words);
-            self.finish_held(held, words);
-        }
-    }
-
-    /// Confirma como última parte del segmento retenido el texto indicado. Si
-    /// la primera parte falló, el segmento ya está completado y no se hace
-    /// nada.
-    fn finish_held(&mut self, held: Held, words: Vec<Word>) {
-        if held.finished {
-            return;
-        }
-        self.confirm_part(held.meta, words, held.meta.own_secs, held.next_seq, true);
-    }
-
-    /// Retiene la cola de un segmento cortado a la fuerza. La unión con el
-    /// texto siguiente solo compara y cambia las últimas palabras del
-    /// segmento: si el texto supera ese tramo, el prefijo se confirma ya como
-    /// primera parte y solo se retiene la cola. Retener el segmento entero
-    /// hacía llegar dos segmentos a la vez al único hilo de síntesis y creaba
-    /// la cola.
-    fn hold(&mut self, meta: SegmentMeta, mut words: Vec<Word>) {
-        if words.len() <= ACCUMULATED_TAIL_WORDS {
-            self.held = Some(Held {
-                meta,
-                words,
-                next_seq: 0,
-                finished: false,
-            });
-            return;
-        }
-        // El corte cae tras la última palabra con puntuación que deje al menos
-        // las palabras que la unión puede cambiar; sin puntuación, justo ahí.
-        let max_cut = words.len() - ACCUMULATED_TAIL_WORDS;
-        let cut = (1..=max_cut)
-            .rev()
-            .find(|&s| ends_with_break(&words[s - 1].text))
-            .unwrap_or(max_cut);
-        let tail = words.split_off(cut);
-        let prefix_chars = joined_text(&words).chars().count();
-        let total_chars = prefix_chars + 1 + joined_text(&tail).chars().count();
-        let share = prefix_chars as f64 / total_chars as f64;
-        let outcome = self.confirm_part(meta, words, meta.own_secs * share, 0, false);
-        self.held = Some(Held {
-            meta: SegmentMeta {
-                own_secs: meta.own_secs * (1.0 - share),
-                ..meta
-            },
-            words: tail,
-            next_seq: outcome.next_seq,
-            finished: outcome.failed,
-        });
     }
 
     fn emit(&self, event: PipelineEvent) {
@@ -534,73 +432,27 @@ impl Confirmer {
 
     /// Registra una incidencia y omite el segmento.
     fn fail(&self, segment_id: u32, stage: IncidentStage, reason: String, message: String) {
-        self.fail_part(segment_id, stage, reason, message, 0);
-    }
-
-    /// Registra una incidencia y completa el segmento: parcial si ya se
-    /// entregó audio (`next_seq > 0`) y omitido si no.
-    fn fail_part(
-        &self,
-        segment_id: u32,
-        stage: IncidentStage,
-        reason: String,
-        message: String,
-        next_seq: u32,
-    ) {
         self.emit(PipelineEvent::Incident {
             segment_id,
             stage,
             reason,
             message,
         });
-        let status = if next_seq > 0 {
-            OutputStatus::Partial
-        } else {
-            OutputStatus::Omitted
-        };
-        self.complete(segment_id, status);
+        self.complete(segment_id, OutputStatus::Omitted);
     }
 
-    /// Traduce y sintetiza el texto confirmado de un segmento entero.
-    fn confirm(&mut self, meta: SegmentMeta, words: Vec<Word>) {
-        self.confirm_part(meta, words, meta.own_secs, 0, true);
-    }
-
-    /// Traduce y sintetiza una parte del segmento, con la duración propia
-    /// indicada y numerando los bloques de audio desde `seq_start`. Con
-    /// `finish` emite `Completed` al terminar con éxito; un fallo siempre
-    /// completa el segmento.
-    fn confirm_part(
-        &mut self,
-        meta: SegmentMeta,
-        words: Vec<Word>,
-        own_secs: f64,
-        seq_start: u32,
-        finish: bool,
-    ) -> PartOutcome {
+    /// Traduce y sintetiza el texto de un segmento.
+    fn confirm(&mut self, meta: SegmentMeta, text: String) {
         let id = meta.segment_id;
-        let text = joined_text(&words);
-        if text.trim().is_empty() {
-            if seq_start > 0 {
-                // Una segunda parte vacía no resta lo ya entregado.
-                if finish {
-                    self.complete(id, OutputStatus::Complete);
-                }
-                return PartOutcome {
-                    next_seq: seq_start,
-                    failed: false,
-                };
-            }
+        let own_secs = meta.own_secs;
+        if text.is_empty() {
             self.fail(
                 id,
                 IncidentStage::Transcription,
                 "empty_transcript".into(),
                 "No se reconoció voz en el audio.".into(),
             );
-            return PartOutcome {
-                next_seq: seq_start,
-                failed: true,
-            };
+            return;
         }
         self.emit(PipelineEvent::Transcribed {
             segment_id: id,
@@ -633,11 +485,8 @@ impl Confirmer {
                         Some(cli) => (cli.reason.clone(), cli.message.clone()),
                         None => ("translation_failed".to_string(), e.to_string()),
                     };
-                    self.fail_part(id, IncidentStage::Translation, reason, message, seq_start);
-                    return PartOutcome {
-                        next_seq: seq_start,
-                        failed: true,
-                    };
+                    self.fail(id, IncidentStage::Translation, reason, message);
+                    return;
                 }
             }
         };
@@ -645,13 +494,10 @@ impl Confirmer {
         // cuenta el control de tempo, va con ellas en palabras.
         let final_text = spoken_text(&final_text, token);
         if let Err(e) = validate_synthesis_text(&final_text) {
-            self.fail_part(id, IncidentStage::Synthesis, e.reason, e.message, seq_start);
-            return PartOutcome {
-                next_seq: seq_start,
-                failed: true,
-            };
+            self.fail(id, IncidentStage::Synthesis, e.reason, e.message);
+            return;
         }
-        self.synthesize(id, final_text, token, own_secs, seq_start, finish)
+        self.synthesize(id, final_text, token, own_secs);
     }
 
     /// Emite un bloque de audio ya recortado y avanza la numeración.
@@ -669,15 +515,7 @@ impl Confirmer {
         self.progress.fetch_add(1, Ordering::SeqCst);
     }
 
-    fn synthesize(
-        &mut self,
-        id: u32,
-        text: String,
-        language: &str,
-        own_secs: f64,
-        seq_start: u32,
-        finish: bool,
-    ) -> PartOutcome {
+    fn synthesize(&mut self, id: u32, text: String, language: &str, own_secs: f64) {
         // El control de tempo elige el ritmo según la duración propia del
         // segmento y el retraso acumulado; solo este recorrido lo pide.
         let rate = self.tempo.plan(&text, language, own_secs);
@@ -689,7 +527,7 @@ impl Confirmer {
             seed: None,
             rate: Some(rate),
         };
-        let mut seq = seq_start;
+        let mut seq = 0;
         let mut delivered_samples = 0usize;
         let mut trimmer = EdgeSilenceTrimmer::new();
         let result = self.engines.synthesizer.synthesize_streaming(
@@ -707,13 +545,10 @@ impl Confirmer {
             self.emit_audio(id, &mut seq, &mut delivered_samples, tail);
         }
         if self.cancelled() {
-            return PartOutcome {
-                next_seq: seq,
-                failed: true,
-            };
+            return;
         }
         let (reason, message) = match result {
-            Ok(()) if seq > seq_start => {
+            Ok(()) if seq > 0 => {
                 // Solo una síntesis con éxito y con audio actualiza el
                 // control: las fallidas, canceladas u omitidas no cuentan.
                 self.tempo.observe(
@@ -723,13 +558,8 @@ impl Confirmer {
                     delivered_samples as f64 / avi_core::ENGINE_SAMPLE_RATE as f64,
                     rate,
                 );
-                if finish {
-                    self.complete(id, OutputStatus::Complete);
-                }
-                return PartOutcome {
-                    next_seq: seq,
-                    failed: false,
-                };
+                self.complete(id, OutputStatus::Complete);
+                return;
             }
             Ok(()) => (
                 "synthesis_failed".to_string(),
@@ -749,20 +579,7 @@ impl Confirmer {
             OutputStatus::Omitted
         };
         self.complete(id, status);
-        PartOutcome {
-            next_seq: seq,
-            failed: true,
-        }
     }
-}
-
-/// Palabras unidas por espacios.
-fn joined_text(words: &[Word]) -> String {
-    words
-        .iter()
-        .map(|w| w.text.as_str())
-        .collect::<Vec<_>>()
-        .join(" ")
 }
 
 /// Dobles deterministas de los motores, compartidos por las pruebas del crate.
@@ -799,6 +616,30 @@ pub(crate) mod test_doubles {
                 Some(Err(e)) => Err(anyhow::anyhow!(e)),
                 None => Err(anyhow::anyhow!("sin más resultados en el guion")),
             }
+        }
+
+        /// Las palabras ocupan el último milisegundo de audio por palabra: así
+        /// caen dentro del segmento y no en el contexto previo que lo acompaña.
+        fn transcribe_with_words(
+            &self,
+            audio_pcm: &[i16],
+        ) -> anyhow::Result<avi_core::engine::TranscriptWithWords> {
+            let text = self.transcribe(audio_pcm)?;
+            let length = audio_pcm.len() as f64 / 16_000.0;
+            let tokens: Vec<&str> = text.split_whitespace().collect();
+            let words = tokens
+                .iter()
+                .enumerate()
+                .map(|(k, word)| {
+                    let start_sec = length - 0.001 * (tokens.len() - k) as f64;
+                    avi_core::engine::WordTimestamp {
+                        word: word.to_string(),
+                        start_sec,
+                        end_sec: start_sec + 0.0005,
+                    }
+                })
+                .collect();
+            Ok(avi_core::engine::TranscriptWithWords { text, words })
         }
     }
 
@@ -916,23 +757,17 @@ mod tests {
         }
     }
 
-    fn job(segment_id: u32, mode: OutputMode, forced_cut: bool) -> SegmentJob {
-        job_with_own_secs(segment_id, mode, forced_cut, 0.01)
+    fn job(segment_id: u32, mode: OutputMode) -> SegmentJob {
+        job_with_own_secs(segment_id, mode, 0.01)
     }
 
     /// Trabajo con la duración propia indicada, para las pruebas del control
     /// de tempo: el texto guionado y `own_secs` fijan el `rate` esperado.
-    fn job_with_own_secs(
-        segment_id: u32,
-        mode: OutputMode,
-        forced_cut: bool,
-        own_secs: f64,
-    ) -> SegmentJob {
+    fn job_with_own_secs(segment_id: u32, mode: OutputMode, own_secs: f64) -> SegmentJob {
         SegmentJob {
             segment_id,
             mode,
-            forced_cut,
-            audio: vec![0; 160],
+            input: SegmentInput::Audio(vec![0; 160]),
             own_secs,
         }
     }
@@ -953,7 +788,7 @@ mod tests {
         )
         .unwrap();
         pipeline
-            .submit(job_with_own_secs(1, OutputMode::En, false, own_secs))
+            .submit(job_with_own_secs(1, OutputMode::En, own_secs))
             .unwrap();
         pipeline.finish().unwrap();
         let received = rates.lock().unwrap().clone();
@@ -1014,7 +849,7 @@ mod tests {
         let (events, progress) = run(
             InputLanguage::Es,
             stt,
-            vec![job(0, OutputMode::En, false), job(1, OutputMode::En, false)],
+            vec![job(0, OutputMode::En), job(1, OutputMode::En)],
         );
         assert_eq!(
             events,
@@ -1072,7 +907,7 @@ mod tests {
     #[test]
     fn same_language_skips_translation() {
         let stt = ScriptedStt::new(&[Ok("buenas tardes")]);
-        let (events, _) = run(InputLanguage::Es, stt, vec![job(0, OutputMode::Es, false)]);
+        let (events, _) = run(InputLanguage::Es, stt, vec![job(0, OutputMode::Es)]);
         assert!(!events
             .iter()
             .any(|e| matches!(e, PipelineEvent::Translated { .. })));
@@ -1085,10 +920,7 @@ mod tests {
         let (events, _) = run(
             InputLanguage::Es,
             stt.clone(),
-            vec![
-                job(0, OutputMode::Original, false),
-                job(1, OutputMode::En, false),
-            ],
+            vec![job(0, OutputMode::Original), job(1, OutputMode::En)],
         );
         assert_eq!(
             events[0],
@@ -1110,7 +942,7 @@ mod tests {
         let (events, _) = run(
             InputLanguage::Es,
             stt,
-            vec![job(0, OutputMode::En, false), job(1, OutputMode::En, false)],
+            vec![job(0, OutputMode::En), job(1, OutputMode::En)],
         );
         assert_eq!(
             incidents(&events),
@@ -1129,7 +961,7 @@ mod tests {
     #[test]
     fn empty_transcript_is_an_incident() {
         let stt = ScriptedStt::new(&[Ok("   ")]);
-        let (events, _) = run(InputLanguage::Es, stt, vec![job(0, OutputMode::En, false)]);
+        let (events, _) = run(InputLanguage::Es, stt, vec![job(0, OutputMode::En)]);
         assert_eq!(
             incidents(&events),
             vec![(0, IncidentStage::Transcription, "empty_transcript".into())]
@@ -1143,7 +975,7 @@ mod tests {
         let (events, _) = run(
             InputLanguage::Es,
             stt,
-            vec![job(0, OutputMode::En, false), job(1, OutputMode::En, false)],
+            vec![job(0, OutputMode::En), job(1, OutputMode::En)],
         );
         assert_eq!(
             incidents(&events),
@@ -1158,7 +990,7 @@ mod tests {
     #[test]
     fn synthesis_failure_before_audio_is_omitted() {
         let stt = ScriptedStt::new(&[Ok("falla-antes")]);
-        let (events, _) = run(InputLanguage::Es, stt, vec![job(0, OutputMode::Es, false)]);
+        let (events, _) = run(InputLanguage::Es, stt, vec![job(0, OutputMode::Es)]);
         assert_eq!(
             incidents(&events),
             vec![(0, IncidentStage::Synthesis, "synthesis_failed".into())]
@@ -1172,7 +1004,7 @@ mod tests {
         let (events, _) = run(
             InputLanguage::Es,
             stt,
-            vec![job(0, OutputMode::Es, false), job(1, OutputMode::Es, false)],
+            vec![job(0, OutputMode::Es), job(1, OutputMode::Es)],
         );
         assert_eq!(
             incidents(&events),
@@ -1189,53 +1021,37 @@ mod tests {
         assert_eq!(first_chunks, 1);
     }
 
+    /// Un segmento que llega transcrito no vuelve a pasar por el reconocedor, y
+    /// el fallo de ese reconocimiento es una incidencia del segmento.
     #[test]
-    fn forced_cut_waits_for_next_segment_and_merges_overlap() {
-        let stt = ScriptedStt::new(&[
-            Ok("uno dos tres cuatro cinco"),
-            Ok("cuatro cinco seis siete"),
-        ]);
+    fn transcribed_input_skips_the_recognizer() {
+        let stt = ScriptedStt::new(&[]);
+        let transcribed = |segment_id, result| SegmentJob {
+            segment_id,
+            mode: OutputMode::Es,
+            input: SegmentInput::Transcribed(result),
+            own_secs: 0.01,
+        };
+        let empty = CliError::new(
+            avi_core::exit_codes::ExitCode::InvalidInput,
+            "empty_transcript",
+            "No se reconoció voz en el audio.",
+        );
         let (events, _) = run(
             InputLanguage::Es,
             stt,
-            vec![job(0, OutputMode::Es, true), job(1, OutputMode::Es, false)],
-        );
-        let texts: Vec<(u32, String)> = events
-            .iter()
-            .filter_map(|e| match e {
-                PipelineEvent::Transcribed { segment_id, text } => {
-                    Some((*segment_id, text.clone()))
-                }
-                _ => None,
-            })
-            .collect();
-        assert_eq!(
-            texts,
             vec![
-                (0, "uno dos tres cuatro cinco".to_string()),
-                (1, "seis siete".to_string())
-            ]
-        );
-    }
-
-    #[test]
-    fn forced_cut_at_end_of_input_is_confirmed_alone() {
-        let stt = ScriptedStt::new(&[Ok("palabras sueltas")]);
-        let (events, _) = run(InputLanguage::Es, stt, vec![job(0, OutputMode::Es, true)]);
-        assert_eq!(completed(&events), vec![(0, OutputStatus::Complete)]);
-    }
-
-    #[test]
-    fn forced_cut_followed_by_failure_confirms_the_tail_first() {
-        let stt = ScriptedStt::new(&[Ok("una frase larga"), Err("fallo")]);
-        let (events, _) = run(
-            InputLanguage::Es,
-            stt,
-            vec![job(0, OutputMode::Es, true), job(1, OutputMode::Es, false)],
+                transcribed(0, Ok("hola mundo".to_string())),
+                transcribed(1, Err(empty)),
+            ],
         );
         assert_eq!(
             completed(&events),
             vec![(0, OutputStatus::Complete), (1, OutputStatus::Omitted)]
+        );
+        assert_eq!(
+            incidents(&events),
+            vec![(1, IncidentStage::Transcription, "empty_transcript".into())]
         );
     }
 
@@ -1265,117 +1081,6 @@ mod tests {
         let translated = format!("EN:{text}");
         let expected = crate::tempo::TempoController::new().plan(&translated, "en", own_secs);
         assert_eq!(rates[0], Some(expected));
-    }
-
-    fn audio_seqs(events: &[PipelineEvent], segment: u32) -> Vec<u32> {
-        events
-            .iter()
-            .filter_map(|e| match e {
-                PipelineEvent::AudioChunk {
-                    segment_id, seq, ..
-                } if *segment_id == segment => Some(*seq),
-                _ => None,
-            })
-            .collect()
-    }
-
-    fn transcribed_texts(events: &[PipelineEvent], segment: u32) -> Vec<String> {
-        events
-            .iter()
-            .filter_map(|e| match e {
-                PipelineEvent::Transcribed { segment_id, text } if *segment_id == segment => {
-                    Some(text.clone())
-                }
-                _ => None,
-            })
-            .collect()
-    }
-
-    /// Un segmento forzado de más de 10 palabras emite el audio de su prefijo
-    /// antes de que llegue el texto siguiente, y al llegar este completa con la
-    /// cola unida y la numeración continua.
-    #[test]
-    fn long_forced_cut_confirms_prefix_before_next_text() {
-        let stt = ScriptedStt::new(&[
-            Ok("a1 a2 a3 a4. a5 a6 a7 a8 a9 a10 a11 a12 a13 a14"),
-            Ok("b1 b2"),
-        ]);
-        let collector = Arc::new(Collector::default());
-        let mut pipeline = SegmentPipeline::start(
-            PipelineConfig {
-                input_language: InputLanguage::Es,
-                voice: voice(),
-            },
-            engines(stt),
-            collector.clone(),
-        )
-        .unwrap();
-        pipeline.submit(job(0, OutputMode::Es, true)).unwrap();
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
-        while audio_seqs(&collector.events(), 0).len() < 2 {
-            assert!(
-                std::time::Instant::now() < deadline,
-                "sin audio del prefijo"
-            );
-            std::thread::sleep(std::time::Duration::from_millis(5));
-        }
-        // El prefijo ya sonó y el segmento sigue abierto.
-        assert!(completed(&collector.events()).is_empty());
-
-        pipeline.submit(job(1, OutputMode::Es, false)).unwrap();
-        pipeline.finish().unwrap();
-        let events = collector.events();
-        assert_eq!(audio_seqs(&events, 0), vec![0, 1, 2, 3]);
-        assert_eq!(
-            transcribed_texts(&events, 0),
-            vec![
-                "a1 a2 a3 a4.".to_string(),
-                "a5 a6 a7 a8 a9 a10 a11 a12 a13 a14".to_string()
-            ]
-        );
-        assert_eq!(
-            completed(&events),
-            vec![(0, OutputStatus::Complete), (1, OutputStatus::Complete)]
-        );
-    }
-
-    /// Sin puntuación el corte deja justo las últimas 10 palabras en la cola.
-    #[test]
-    fn long_forced_cut_without_punctuation_keeps_ten_word_tail() {
-        let stt = ScriptedStt::new(&[Ok("a1 a2 a3 a4 a5 a6 a7 a8 a9 a10 a11 a12 a13")]);
-        let (events, _) = run(InputLanguage::Es, stt, vec![job(0, OutputMode::Es, true)]);
-        assert_eq!(
-            transcribed_texts(&events, 0),
-            vec![
-                "a1 a2 a3".to_string(),
-                "a4 a5 a6 a7 a8 a9 a10 a11 a12 a13".to_string()
-            ]
-        );
-        assert_eq!(audio_seqs(&events, 0), vec![0, 1, 2, 3]);
-        assert_eq!(completed(&events), vec![(0, OutputStatus::Complete)]);
-    }
-
-    /// Con 10 palabras o menos el segmento se retiene entero.
-    #[test]
-    fn short_forced_cut_is_held_whole() {
-        let stt = ScriptedStt::new(&[Ok("a1 a2 a3 a4 a5 a6 a7 a8 a9 a10")]);
-        let (events, _) = run(InputLanguage::Es, stt, vec![job(0, OutputMode::Es, true)]);
-        assert_eq!(transcribed_texts(&events, 0).len(), 1);
-        assert_eq!(audio_seqs(&events, 0), vec![0, 1]);
-    }
-
-    /// Si la primera parte falla, el segmento se completa y la cola no se
-    /// sintetiza.
-    #[test]
-    fn failed_first_part_completes_and_drops_the_tail() {
-        let stt = ScriptedStt::new(&[Ok("falla-antes a2 a3 a4 a5 a6 a7 a8 a9 a10 a11 a12 a13")]);
-        let (events, _) = run(InputLanguage::Es, stt, vec![job(0, OutputMode::Es, true)]);
-        assert_eq!(
-            incidents(&events),
-            vec![(0, IncidentStage::Synthesis, "synthesis_failed".into())]
-        );
-        assert_eq!(completed(&events), vec![(0, OutputStatus::Omitted)]);
-        assert_eq!(transcribed_texts(&events, 0).len(), 1);
     }
 
     /// Un bloque de 10 ms de silencio.
@@ -1465,7 +1170,7 @@ mod tests {
         )
         .unwrap();
         pipeline.cancel();
-        pipeline.submit(job(0, OutputMode::En, false)).unwrap();
+        pipeline.submit(job(0, OutputMode::En)).unwrap();
         pipeline.finish().unwrap();
         assert!(collector.events().is_empty());
         assert_eq!(stt.calls_left(), 1);

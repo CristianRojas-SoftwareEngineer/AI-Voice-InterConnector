@@ -12,9 +12,8 @@
 //! contratos de `avi-core`. Reúne tres piezas puras y deterministas:
 //!
 //! - [`segmenter`]: convierte las probabilidades de voz de ventanas consecutivas
-//!   en segmentos acotados, contando el tiempo por muestras a 16 kHz.
-//! - [`merge`]: une el texto de dos ventanas que comparten audio tras un corte
-//!   forzado, alineando las palabras por su texto normalizado.
+//!   en segmentos que terminan en una pausa o en el fin de una oración,
+//!   contando el tiempo por muestras a 16 kHz.
 //! - [`events`]: mensajes JSON y tramas binarias del protocolo de la sesión, con
 //!   su codificación y decodificación.
 //! - [`tempo`]: elige por frase el ritmo de síntesis del doblaje para no
@@ -22,14 +21,14 @@
 //!
 //! Sobre ellas se apoyan dos piezas con hilos:
 //!
-//! - [`pipeline`]: recorrido de un segmento (transcripción, unión del texto,
-//!   traducción y síntesis), que sirve a la sesión en vivo y a un segmento suelto.
-//! - [`live`]: la sesión en vivo, que recibe el audio, lo segmenta, lo entrega al
-//!   recorrido y registra todo en el almacén de la sesión.
+//! - [`pipeline`]: recorrido de un segmento (transcripción, traducción y
+//!   síntesis), que sirve a la sesión en vivo y a un segmento suelto.
+//! - [`live`]: la sesión en vivo, que recibe el audio, lo segmenta y transcribe
+//!   en un hilo propio, lo entrega al recorrido y registra todo en el almacén de
+//!   la sesión.
 
 pub mod events;
 pub mod live;
-pub mod merge;
 pub mod pipeline;
 pub mod segmenter;
 pub mod tempo;
