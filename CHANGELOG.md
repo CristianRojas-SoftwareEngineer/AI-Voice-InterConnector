@@ -158,6 +158,13 @@ La migración al motor de síntesis 2.1.2 abarata la síntesis y mueve el ajuste
 - El motor `qwen-tts-engine` pasa a la 2.1.2: genera cada síntesis con un 19,4 % menos de cómputo por segundo de audio entregado en el equipo de referencia (de 0,759 s a 0,605 s por segundo, medido en frases pareadas) y acepta un `rate` por petición que estira el audio ya generado conservando el tono.
 - Un control de tempo por frase elige ese `rate` (entre 1,0 y 1,40; nunca ralentiza) en la sesión de doblaje en vivo, en `POST /dub` del daemon y en la vía local de `speech dub`, estimando la duración natural del texto traducido y recuperando la mitad del retraso acumulado tras cada frase. No se expone en ninguna interfaz pública: `synthesize` y `say` siguen al ritmo natural.
 - El clonado acepta WAV de cualquier frecuencia, canales y profundidad, FLAC, MP3, Ogg Vorbis y M4A (con AAC o ALAC) en la CLI, el daemon y la interfaz gráfica, reconociendo el formato por el contenido; la referencia se valida decodificándola antes de llamar al motor, también cuando se pide `--denoise`.
+- La sesión de doblaje en vivo registra el texto confirmado de cada segmento, o de cada parte de un segmento, como `segment.transcribed` en `events.jsonl`. El evento no se envía al navegador.
+
+### Corregido
+
+- Toda síntesis lleva las cifras escritas en palabras del idioma de destino: horas, porcentajes, decimales, miles, años y cardinales, con concordancia de género y apócope en español. Antes, el motor leía las cifras inglesas como en español («7:15» sonaba «Sede Kifise») y confundía cantidades («2500» salía «two hundred and fifteen»). Aplica a la sesión en vivo, a `POST /dub`, a `speech dub`, a `say` y a `synthesize`.
+- En el doblaje en vivo, la cola ya no crece cuando un segmento se corta por llegar al máximo. Antes ese segmento se retenía entero hasta transcribir el siguiente, y los dos llegaban a la vez a la síntesis. Ahora se sintetiza enseguida todo salvo las últimas 10 palabras, las únicas que la unión con el texto siguiente puede cambiar.
+- `speech transcribe --word-timestamps` ya no pega una palabra a la anterior cuando el reconocedor emite el inicio de palabra como token suelto, lo que pasaba ante cifras y algunas vocales acentuadas («tiene12», «buenánimo»).
 
 ### Cambios incompatibles
 
@@ -167,6 +174,9 @@ La migración al motor de síntesis 2.1.2 abarata la síntesis y mueve el ajuste
 ### Cambiado
 
 - El motor recibe el archivo de referencia original (o la salida del denoise si se pidió `--denoise`) en vez de una conversión previa de AVI a WAV mono de 24 kHz, así la huella de timbre coincide con la que produciría el propio motor.
+- El control de tempo estima la duración natural de cada frase con un término fijo, otro por carácter y otro por límite de frase, por idioma, calibrados con un corpus de 40 frases por idioma. Adapta solo el término por carácter, y lo hace despacio. Antes estimaba en proporción a los caracteres, subestimaba las frases cortas y no las aceleraba.
+- En la sesión en vivo y en `POST /dub`, que comparten el recorrido de segmentos, cada síntesis conserva a lo sumo 0,10 s del silencio que el motor añade en cada borde.
+- Parakeet usa 4 hilos por sesión ONNX y sin espera activa. Antes usaba todos los núcleos físicos con espera activa, lo que encarecía un 13–24 % la síntesis simultánea del doblaje en vivo; ahora el sobrecosto es de 5–9 %. Su efecto sobre la transcripción de archivos largos no está medido.
 
 ## [0.52.0] — 2026-12-06
 

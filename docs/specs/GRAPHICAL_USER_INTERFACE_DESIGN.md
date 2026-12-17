@@ -641,6 +641,45 @@ es→en cumple cola y unión, pero no la sincronía: su p95 mediano es 1,141 fre
   - en→es ya cumple con el estimador actual (p95 1,058).
   - La simulación usa el mismo corpus que la puerta: la mejora solo se confirma repitiendo la puerta con el estimador implementado y sin cambiar ningún umbral.
 
+**Correcciones adoptadas y veredicto (2026-12-17).** Con estas cuatro correcciones, y sin cambiar ningún umbral, la puerta cumple en las dos direcciones en sus tres repeticiones, con el equipo limpio.
+
+- **Retención parcial.** De un segmento con corte forzado se confirma enseguida todo salvo las últimas 10 palabras, las únicas que la unión puede cambiar. El corte cae tras la última puntuación anterior a ese tramo. La cola se sintetiza al llegar el texto siguiente, con el mismo segmento y la numeración de bloques continua.
+- **Cifras en palabras.** El motor pronuncia mal las cifras: en inglés «7:15» suena como en español y «2500» sale como «two hundred and fifteen»; en español, «2500 copias» sale como «200 quietas». Toda síntesis viaja ahora con las cifras escritas en palabras del idioma de destino (horas, porcentajes, decimales, miles, años y cardinales, con concordancia de género y apócope en español). El control de tempo cuenta ese mismo texto.
+- **Recorte de bordes.** Cada síntesis de la sesión conserva a lo sumo 0,10 s de silencio en cada borde (tramos de 10 ms bajo −40 dBFS).
+  - Con el audio recortado, el reconocedor cometió 16 errores en 80 frases, frente a 14 sin recortar.
+  - Al rellenar con ceros hasta el largo original, 79 de 80 transcripciones son idénticas y los errores quedan en 14 = 14. La diferencia la causa el largo del audio, no habla borrada: la energía máxima recortada es −45,5 dBFS.
+- **Estimador calibrado.** La duración natural se estima como `a + b·caracteres + c·límites de frase`, por idioma: en inglés a = 0,3639 s, b = 0,0518 s y c = 0,2808 s; en español a = 0,3398 s, b = 0,0563 s y c = 0,2670 s.
+  - Se calibró con un corpus independiente de 40 frases por idioma. Los intervalos de confianza al 95 % de los tres coeficientes excluyen el 0.
+  - Fuera de muestra da p95 1,071 en es→en y 1,057 en en→es.
+  - La puntuación interior alarga una frase unos 0,7 s en promedio, sobre todo por prosodia.
+  - El control adapta solo `b`, con peso 0,05: con 0,3 perseguía el ruido de cada frase.
+
+| Dirección | Cola, primer → último minuto | Unión afectada | Sincronía mediana / p95 | Demora mediana |
+|---|---|---|---|---|
+| es→en | 1 → 1 | 0 % | 0,867 / 1,027 | — |
+| en→es | 1 → 1 (en las tres) | 0,10 % | 0,975 / 1,046 | 3,5–4,7 s (antes 7,6–8,4 s) |
+
+Para comprobar que no hay defectos nuevos se fijaron criterios antes de medir:
+- todas las pruebas del workspace pasan;
+- 17 de 17 frases con cifras se oyen con el número correcto;
+- traducir un segmento en dos partes no empeora la retrotraducción (ΔWER −0,001), y ninguno de 16 prefijos partidos recibe un punto final añadido.
+
+La sesión registra el texto confirmado de cada parte como `segment.transcribed` en `events.jsonl`, sin enviarlo al navegador, y la puerta toma de ahí el texto. Además, Parakeet usa 4 hilos intra-op sin espera activa. En un experimento aislado, con todos los núcleos y espera activa encarecía la síntesis simultánea un 13–24 %; con 4 hilos, un 5–9 %, sin volverse más lento en los segmentos de la sesión. Su efecto sobre la transcripción de archivos largos en la CLI no está medido.
+
+**Segmentación híbrida: hallazgos sin integrar (2026-12-17).** El corte forzado a los 12 s es el defecto de fondo del segmentador. Con habla continua, simulada acortando a 150 ms cada pausa de más de 150 ms, 33 de 34 y 28 de 29 cortes caen dentro del habla, y el WER sube a 7,33 % en español y 8,67 % en inglés, frente a 1,96 % y 3,69 % con las pausas originales. La retención y la unión de textos son remedios de ese corte a ciegas.
+
+Se probó un segmentador híbrido:
+- corta en toda pausa de 300 ms;
+- si no la hay, tras cada pausa breve transcribe la unidad con 2 s previos y 0,6 s posteriores, y corta en el hueco entre palabras que cierra una oración, confirmado como no-voz por el detector;
+- desde 10 s admite el fin de una cláusula, desde 14 s el hueco más largo, y a los 20 s corta en la pausa más larga.
+
+En el experimento aislado, el WER bajó a 1,76 %, 2,17 %, 1,39 % y 1,79 % (español normal, español continuo, inglés normal, inglés continuo). Integrado en la sesión, en una repetición de la puerta ampliada con la variante continua, bajó la demora: p95 de 6,30 a 4,1–5,2 s en es→en y mediana de 3,4 a 2,4–2,8 s en en→es. Pero no se llevó al producto, porque no pasó la puerta completa. Lo aprendido condiciona su diseño:
+
+- **El texto de cada unidad debe transcribirse solo con su propio audio.** Todo corte cae en no-voz, así que la unidad empieza y termina en silencio. Reutilizar el texto de la transcripción que decidió el corte, que termina dentro de la frase siguiente, o añadir 2 s de contexto previo, empeoró el WER en las cuatro corridas (de 0,83 a 0,62 %, de 1,14 a 0,52 % y de 1,10 a 0,80 % en las dos de en→es). Rellenar con silencio lo empeora otra vez.
+- **El criterio de unión debe atribuir los errores al corte.** Los errores propios del reconocedor (~0,5–1 %) cambian de lugar según la ventana de audio. Con 13 a 53 cortes decididos por corrida, frente a 6–10 forzados, caen junto a un borde mucho más a menudo, aunque el corte esté en una pausa real: exigir una pausa mínima de hasta 128 ms no cambia el resultado. El criterio acordado cuenta un error junto a un borde solo si la transcripción sin cortar de ±4 s alrededor del corte no lo comete.
+- **La sincronía queda con poco margen.** El estimador subestima un 5–11 % algunas frases largas en español, y las unidades de una oración corta topan el `rate` en 1,40, porque ya no se promedian con sus vecinas. El p95 de en→es quedó entre 1,054 y 1,101 según la corrida.
+- **El cómputo del reconocedor crece.** Las transcripciones de decisión llevan el audio transcrito a 4–6 veces la duración de la entrada. Con 4 hilos sin espera activa, el reconocedor ocupa entre el 22 % y el 34 % del tiempo de la entrada.
+
 ## Condiciones para aprobar este diseño
 
 El diseño debe concretar las decisiones anteriores, los contratos entre componentes, la asignación de modo a cada segmento y los escenarios de aceptación, con evidencia y restricciones conocidas. Debe resolver la distribución y el alcance de plataformas de manera coherente con el objetivo general del proyecto. Hasta entonces no constituye una especificación de implementación completa.
