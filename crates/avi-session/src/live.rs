@@ -155,7 +155,15 @@ impl PipelineSink for LiveSink {
     fn emit(&self, event: PipelineEvent) {
         let mut shared = lock(&self.shared);
         match event {
-            PipelineEvent::Transcribed { .. } | PipelineEvent::Translated { .. } => {}
+            PipelineEvent::Transcribed { segment_id, text } => {
+                // El texto confirmado solo queda en el registro de la sesión.
+                shared.log(json!({
+                    "type": "segment.transcribed",
+                    "segment_id": segment_id,
+                    "text": text,
+                }));
+            }
+            PipelineEvent::Translated { .. } => {}
             PipelineEvent::AudioChunk {
                 segment_id,
                 seq,
@@ -757,8 +765,8 @@ mod tests {
         let blocks = fx.recorder.blocks();
         let order: Vec<(u32, u32)> = blocks.iter().map(|b| (b.segment_id, b.seq)).collect();
         assert_eq!(order, vec![(0, 0), (0, 1), (1, 0), (1, 1)]);
-        // 4 bloques de 3 muestras de 16 bits en la salida en vivo.
-        assert_eq!(fx.file_len("live-output.pcm"), 24);
+        // 4 bloques de 240 muestras de 16 bits en la salida en vivo.
+        assert_eq!(fx.file_len("live-output.pcm"), 1920);
         assert_eq!(fx.file_len("original.pcm"), 120 * 512 * 2);
 
         let log = fx.events_log();
@@ -768,7 +776,7 @@ mod tests {
         assert!(log.iter().all(|e| e.get("input_sample").is_some()));
         assert!(log
             .iter()
-            .any(|e| e["type"] == "output.ended" && e["live_output_bytes"] == 12));
+            .any(|e| e["type"] == "output.ended" && e["live_output_bytes"] == 960));
     }
 
     #[test]

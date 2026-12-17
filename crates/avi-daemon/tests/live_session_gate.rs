@@ -45,7 +45,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use avi_core::engine::{SttEngine, TranslationEngine};
+use avi_core::engine::SttEngine;
 use avi_core::{normalize_text, SpeechSynthesizer, SynthesisRequest, VoiceSelection};
 use avi_daemon::DaemonState;
 use avi_session::events::{AudioIn, AudioOut};
@@ -93,16 +93,11 @@ const DRAIN_TIMEOUT: Duration = Duration::from_secs(20 * 60);
 struct Recorder {
     /// Muestras a 16 kHz que recibe el reconocedor, una entrada por segmento.
     stt_inputs: Mutex<Vec<usize>>,
-    /// Texto confirmado de cada segmento, en orden.
-    confirmed: Mutex<Vec<String>>,
 }
 
 impl Recorder {
-    fn take(&self) -> (Vec<usize>, Vec<String>) {
-        (
-            std::mem::take(&mut *self.stt_inputs.lock().unwrap()),
-            std::mem::take(&mut *self.confirmed.lock().unwrap()),
-        )
+    fn take(&self) -> Vec<usize> {
+        std::mem::take(&mut *self.stt_inputs.lock().unwrap())
     }
 }
 
@@ -119,22 +114,6 @@ impl SttEngine for RecordingStt {
             .unwrap()
             .push(audio_pcm.len());
         self.inner.transcribe(audio_pcm)
-    }
-}
-
-struct RecordingTranslator {
-    inner: Arc<dyn TranslationEngine>,
-    recorder: Arc<Recorder>,
-}
-
-impl TranslationEngine for RecordingTranslator {
-    fn translate(&self, text: &str) -> anyhow::Result<String> {
-        self.recorder
-            .confirmed
-            .lock()
-            .unwrap()
-            .push(text.to_string());
-        self.inner.translate(text)
     }
 }
 
@@ -183,16 +162,10 @@ fn build_states(recorder: Arc<Recorder>) -> (tempfile::TempDir, Arc<DaemonState>
     let session_engines = SessionEngines {
         stt: Arc::new(RecordingStt {
             inner: plain.stt,
-            recorder: recorder.clone(),
-        }),
-        es_to_en: Arc::new(RecordingTranslator {
-            inner: plain.es_to_en,
-            recorder: recorder.clone(),
-        }),
-        en_to_es: Arc::new(RecordingTranslator {
-            inner: plain.en_to_es,
             recorder,
         }),
+        es_to_en: plain.es_to_en,
+        en_to_es: plain.en_to_es,
         synthesizer: plain.synthesizer,
     };
     // La comprobación de existencia de la voz del canal de sesión consulta este
@@ -333,7 +306,6 @@ struct RepetitionLog {
     received: Vec<(Instant, Received)>,
     events: Vec<Value>,
     stt_inputs: Vec<usize>,
-    confirmed: Vec<String>,
     cpu: Vec<f64>,
     audio_seconds: f64,
 }
@@ -463,13 +435,12 @@ async fn run_repetition(
         .lines()
         .map(|line| serde_json::from_str(line).expect("línea JSON"))
         .collect();
-    let (stt_inputs, confirmed) = rig.recorder.take();
+    let stt_inputs = rig.recorder.take();
     RepetitionLog {
         block_sent,
         received,
         events,
         stt_inputs,
-        confirmed,
         cpu,
         audio_seconds: audio.len() as f64 / f64::from(NATIVE_RATE),
     }
@@ -727,15 +698,32 @@ fn compute(log: &RepetitionLog, source: &str, language: &str) -> Metrics {
     let confirmed_ids: Vec<usize> = (0..segments.len())
         .filter(|k| !failed_transcription.contains(&segments[*k].id))
         .collect();
+    // El texto confirmado de un segmento es la unión, en orden, de las partes
+    // que el registro de la sesión anotó para él: un segmento con corte forzado
+    // puede confirmarse en dos partes.
+    let confirmed: Vec<String> = confirmed_ids
+        .iter()
+        .filter_map(|k| {
+            let parts: Vec<&str> = log
+                .events
+                .iter()
+                .filter(|e| {
+                    e["type"] == "segment.transcribed" && e["segment_id"] == segments[*k].id
+                })
+                .map(|e| e["text"].as_str().unwrap())
+                .collect();
+            (!parts.is_empty()).then(|| parts.join(" "))
+        })
+        .collect();
     assert_eq!(
         confirmed_ids.len(),
-        log.confirmed.len(),
+        confirmed.len(),
         "cada segmento sin incidencia de transcripción confirma un texto"
     );
 
     let reference = words(source);
     let segment_texts: Vec<(usize, &String)> =
-        confirmed_ids.iter().copied().zip(&log.confirmed).collect();
+        confirmed_ids.iter().copied().zip(&confirmed).collect();
     let join = join_stats(
         &reference,
         &segment_texts,

@@ -100,7 +100,8 @@ impl TranslationEngine for PrefixTranslator {
     }
 }
 
-/// Sintetiza dos bloques de tres muestras.
+/// Sintetiza dos bloques de 10 ms con voz (el recorte de silencio de los
+/// bordes descartaría un audio por debajo del umbral).
 struct ChunkSynth;
 
 impl SpeechSynthesizer for ChunkSynth {
@@ -111,8 +112,8 @@ impl SpeechSynthesizer for ChunkSynth {
         sink: &mut dyn FnMut(&[i16]) -> anyhow::Result<()>,
         _on_step: &mut dyn FnMut(SynthesisStep),
     ) -> anyhow::Result<()> {
-        sink(&[1, 2, 3])?;
-        sink(&[4, 5, 6])
+        sink(&[1000; 240])?;
+        sink(&[2000; 240])
     }
 
     fn sample_rate(&self) -> u32 {
@@ -139,7 +140,7 @@ impl SpeechSynthesizer for BlockedSynth {
         while !self.release.load(Ordering::SeqCst) {
             std::thread::sleep(Duration::from_millis(10));
         }
-        sink(&[1, 2, 3])
+        sink(&[1000; 240])
     }
 
     fn sample_rate(&self) -> u32 {
@@ -483,10 +484,10 @@ async fn dropped_connection_drains_finalizes_and_releases() {
     let store = h.state.session_store();
     let meta = store.load(&id).expect("ficha");
     assert_eq!(meta.status, SessionStatus::Finalized);
-    // El segmento pendiente se sintetizó: dos bloques de tres muestras.
+    // El segmento pendiente se sintetizó: dos bloques de 240 muestras.
     let live_output =
         std::fs::metadata(store.session_dir(&id).join("live-output.pcm")).expect("salida en vivo");
-    assert_eq!(live_output.len(), 12);
+    assert_eq!(live_output.len(), 960);
     let original =
         std::fs::metadata(store.session_dir(&id).join("original.pcm")).expect("audio original");
     assert_eq!(original.len(), 60 * WINDOW as u64 * 2);
@@ -925,7 +926,7 @@ async fn shutdown_with_an_active_session_drains_finalizes_and_then_shuts_down() 
     );
     let live_output =
         std::fs::metadata(store.session_dir(&id).join("live-output.pcm")).expect("salida en vivo");
-    assert_eq!(live_output.len(), 12);
+    assert_eq!(live_output.len(), 960);
 }
 
 /// Sin progreso durante el tope, el daemon se apaga con la sesión sin finalizar:
