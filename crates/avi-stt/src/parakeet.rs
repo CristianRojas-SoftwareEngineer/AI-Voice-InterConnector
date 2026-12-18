@@ -172,7 +172,14 @@ fn group_word_timestamps(
     if emitted_tokens.is_empty() || enc_len == 0 || audio_duration_secs <= 0.0 {
         return Vec::new();
     }
-    let frame_sec = audio_duration_secs / enc_len as f64;
+    // El periodo de un frame del encoder es fijo —hop de 160 muestras ×
+    // submuestreo de 8 a 16 kHz = 80 ms—, no la duración del audio repartida
+    // entre los frames: repartirla desplazaría el sesgo de marcas de forma
+    // proporcional a la posición dentro del bloque. Los frames no cubren
+    // necesariamente todo el audio (el último puede terminar antes o
+    // después), y el recorte al final de abajo conserva el contrato
+    // `start < end ≤ duración` sin desplazar los inicios.
+    let frame_sec = 0.08;
     let mut words: Vec<(String, usize, usize)> = Vec::new();
     // Hubo un marcador de palabra desde la última pieza con texto.
     let mut marker = false;
@@ -288,7 +295,12 @@ impl ParakeetEngine {
             let step = argmax(duration_logits).context("logits de duración vacíos")?;
             if token != self.blank {
                 hypothesis.push(token);
-                let end_frame = (t + step.max(1)).min(enc_len);
+                // Fin del token en frames: `t + step`, con `step = 0` para un
+                // token que comparte frame con el siguiente (su fin coincide
+                // con su inicio; la agrupación extiende el fin de la palabra
+                // con el máximo de sus piezas). Forzar `max(step, 1)` daría a
+                // cada token con duración cero un frame entero de más.
+                let end_frame = (t + step).min(enc_len);
                 emitted_tokens.push((self.tokens[token].clone(), t, end_frame));
                 s1.copy_from_slice(&state1);
                 s2.copy_from_slice(&state2);
@@ -471,7 +483,9 @@ mod tests {
     }
 
     #[test]
-    fn group_word_timestamps_merges_subwords_and_scales_seconds() {
+    fn group_word_timestamps_merges_subwords_and_uses_frame_period() {
+        // El periodo de frame es fijo (80 ms): la escala no depende de la
+        // duración del audio ni del número de frames del bloque.
         let emitted = vec![
             (" ho".to_string(), 0, 2),
             ("la".to_string(), 2, 4),
@@ -482,10 +496,10 @@ mod tests {
         assert_eq!(words.len(), 2);
         assert_eq!(words[0].word, "hola");
         assert_eq!(words[0].start_sec, 0.0);
-        assert_eq!(words[0].end_sec, 0.8);
+        assert_eq!(words[0].end_sec, 0.32);
         assert_eq!(words[1].word, "mundo");
-        assert_eq!(words[1].start_sec, 1.0);
-        assert_eq!(words[1].end_sec, 2.0);
+        assert_eq!(words[1].start_sec, 0.4);
+        assert_eq!(words[1].end_sec, 0.8);
     }
 
     /// El marcador de palabra puede llegar como token suelto, antes de una
