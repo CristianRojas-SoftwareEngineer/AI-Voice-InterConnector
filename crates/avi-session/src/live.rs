@@ -38,7 +38,8 @@ use avi_store::{SessionStatus, SessionWriter};
 use serde_json::{json, Value};
 
 use crate::events::{
-    AudioOut, ClientMessage, InputLanguage, OutputMode, OutputStatus, ServerMessage, TakeAction,
+    AudioOut, ClientMessage, IncidentStage, InputLanguage, OutputMode, OutputStatus, ServerMessage,
+    TakeAction,
 };
 pub use crate::pipeline::SessionEngines;
 use crate::pipeline::{
@@ -557,8 +558,24 @@ impl SegmentationWorker {
                     self.history.extend_from_slice(&samples);
                     let mut step = self.segmenter.push_window(probability, start);
                     if let Step::Decide { from, to } = step {
-                        let words = self.decision_words(from, to);
-                        step = self.segmenter.decide(words);
+                        step = match self.decision_words(from, to) {
+                            Ok(words) => self.segmenter.decide(words),
+                            Err(reason) if reason == "empty_transcript" => {
+                                self.segmenter.decide(Vec::new())
+                            }
+                            Err(reason) => {
+                                let segment_id = self
+                                    .segmenter
+                                    .current_segment_id()
+                                    .expect("una decisión pendiente tiene su segmento abierto");
+                                lock(&self.shared).send(ServerMessage::Incident {
+                                    segment_id,
+                                    stage: IncidentStage::Segmentation,
+                                    reason,
+                                });
+                                self.segmenter.decide_failed()
+                            }
+                        };
                     }
                     if let Step::Closed(segment) = step {
                         self.announce(&segment);
@@ -594,21 +611,24 @@ impl SegmentationWorker {
     }
 
     /// Palabras de la transcripción que decide un corte, con tiempos en
-    /// segundos desde el inicio de la sesión. Un fallo del reconocedor no
-    /// decide nada.
-    fn decision_words(&self, from: u64, to: u64) -> Vec<WordTimestamp> {
+    /// segundos desde el inicio de la sesión. El error conserva su `reason`:
+    /// `empty_transcript` significa «sin palabras» y cualquier otro es un
+    /// fallo visible que el bucle resuelve sin cortar.
+    fn decision_words(&self, from: u64, to: u64) -> Result<Vec<WordTimestamp>, String> {
         let (audio, from) = self.audio(from, to);
         let offset = from as f64 / SAMPLE_RATE as f64;
-        transcribe_speech(self.stt.as_ref(), audio).map_or(Vec::new(), |t| {
-            t.words
-                .into_iter()
-                .map(|w| WordTimestamp {
-                    word: w.word,
-                    start_sec: w.start_sec + offset,
-                    end_sec: w.end_sec + offset,
-                })
-                .collect()
-        })
+        transcribe_speech(self.stt.as_ref(), audio)
+            .map(|t| {
+                t.words
+                    .into_iter()
+                    .map(|w| WordTimestamp {
+                        word: w.word,
+                        start_sec: w.start_sec + offset,
+                        end_sec: w.end_sec + offset,
+                    })
+                    .collect()
+            })
+            .map_err(|e| e.reason)
     }
 
     /// Anuncia un segmento cerrado y lo suma a la cola.
@@ -993,6 +1013,49 @@ mod tests {
                 (1, IncidentStage::Synthesis, "synthesis_failed".into()),
             ]
         );
+    }
+
+    /// Un fallo del reconocedor en la transcripción que decide un corte es
+    /// una incidencia `segmentation` visible; la sesión sigue sin cortar ese
+    /// segmento y lo procesa al cerrarse por su pausa natural.
+    #[test]
+    fn failed_decision_is_a_visible_segmentation_incident_and_session_continues() {
+        // Habla con una pausa breve (ventanas 70-75) que pide una decisión:
+        // la primera llamada transcribe la decisión y falla; la segunda
+        // transcribe el segmento al cerrarse.
+        let vad = script(220, &[(10, 70), (75, 140)]);
+        let stt = ScriptedStt::new(&[Err("motor caído"), Ok("hola mundo")]);
+        let mut fx = fixture(16_000, OutputMode::Es, vad, stt.clone());
+        fx.push_windows(0, 220, 16_000);
+        let end = fx.stop().unwrap();
+        assert_eq!(end.emitted, 1);
+        assert_eq!(end.omitted, 0);
+        assert_eq!(stt.calls_left(), 0);
+
+        let messages = fx.recorder.messages();
+        let incidents: Vec<(u32, IncidentStage, String)> = messages
+            .iter()
+            .filter_map(|m| match m {
+                ServerMessage::Incident {
+                    segment_id,
+                    stage,
+                    reason,
+                } => Some((*segment_id, *stage, reason.clone())),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            incidents,
+            vec![(
+                0,
+                IncidentStage::Segmentation,
+                "transcription_failed".into()
+            )]
+        );
+        assert!(messages.contains(&ServerMessage::OutputEnded {
+            segment_id: 0,
+            status: OutputStatus::Complete
+        }));
     }
 
     #[test]

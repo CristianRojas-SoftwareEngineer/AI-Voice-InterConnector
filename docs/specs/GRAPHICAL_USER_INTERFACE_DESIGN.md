@@ -449,7 +449,7 @@ Daemon -> navegador (JSON)
   segment.closed   {segment_id, start_sample, end_sample, mode}
   output.started   {segment_id, mode}        modo que está sonando
   output.ended     {segment_id, status: complete|partial|omitted}
-  incident         {segment_id, stage: transcription|translation|synthesis,
+  incident         {segment_id, stage: segmentation|transcription|translation|synthesis,
                     reason}
   backlog          {pending_segments, oldest_wait_ms}
   session.draining {}
@@ -471,7 +471,7 @@ CANAL DE VIDEO (WebSocket 2)
 
 **Registro de la sesión:** una línea JSON por evento, con los eventos del daemon `segment.closed`, `output.started`, `output.ended`, `incident`, `mode.applied` y `session.ended`, más `take.mark` y `output.played` enviados por el navegador y, por cada trozo de video escrito, su número de secuencia y el tamaño acumulado del archivo. Dos eventos solo quedan en el registro y no viajan al navegador: `segment.cut`, con el motivo del corte de cada segmento (`natural`, `sentence`, `clause`, `longest_gap`, `safety` o `end`), y `segment.transcribed`, con su texto confirmado.
 
-**Errores:** el campo `reason` reutiliza el vocabulario del contrato de la CLI y añade los de sesión `unauthorized`, `unsupported_version`, `invalid_frame` y el rechazo de otras peticiones mientras hay una sesión activa, que lleva el nombre que fije el contrato de la CLI al documentarlo.
+**Errores:** el campo `reason` reutiliza el vocabulario del contrato de la CLI y añade los de sesión `unauthorized`, `unsupported_version`, `invalid_frame` y el rechazo de otras peticiones mientras hay una sesión activa, que lleva el nombre que fije el contrato de la CLI al documentarlo. La etapa `segmentation` se emite cuando la transcripción que decide un corte falla: la sesión continúa sin cortar ese segmento, que se cierra en su pausa natural o en el tope de 20 s.
 
 #### Evaluación del decisor de frase completa
 

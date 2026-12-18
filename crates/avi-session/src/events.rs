@@ -73,6 +73,7 @@ pub enum OutputStatus {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum IncidentStage {
+    Segmentation,
     Transcription,
     Translation,
     Synthesis,
@@ -455,6 +456,11 @@ mod tests {
             segment_id: 3,
             stage: IncidentStage::Translation,
             reason: "translation_failed".to_string(),
+        });
+        round_trip(ServerMessage::Incident {
+            segment_id: 4,
+            stage: IncidentStage::Segmentation,
+            reason: "transcription_failed".to_string(),
         });
         round_trip(ServerMessage::Backlog {
             pending_segments: 2,

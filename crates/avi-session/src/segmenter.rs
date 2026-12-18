@@ -200,6 +200,12 @@ impl AudioSegmenter {
         self.next_id
     }
 
+    /// Identificador del segmento abierto, si hay uno: el de la decisión
+    /// pendiente cuando `awaiting` está presente.
+    pub fn current_segment_id(&self) -> Option<u32> {
+        self.open.as_ref().map(|open| open.id)
+    }
+
     /// Muestras que hay que conservar para extraer el audio de cualquier
     /// transcripción: el segmento más largo, el contexto previo de una decisión
     /// y la ventana que lo cierra.
@@ -275,8 +281,9 @@ impl AudioSegmenter {
     }
 
     /// Recibe las palabras de la transcripción pedida, con tiempos en segundos
-    /// desde el inicio de la sesión, y decide si el segmento se corta. Un fallo
-    /// del reconocedor se entrega como una lista vacía.
+    /// desde el inicio de la sesión, y decide si el segmento se corta. Un
+    /// audio sin palabras reconocidas se entrega como una lista vacía; un
+    /// fallo del reconocedor se resuelve con [`AudioSegmenter::decide_failed`].
     pub fn decide(&mut self, words: Vec<WordTimestamp>) -> Step {
         let end = self
             .awaiting
@@ -301,6 +308,24 @@ impl AudioSegmenter {
             open.scheduled = Some(open.scheduled.map_or(at, |s| s.min(at)));
         }
         open.pauses_at_decision = counted;
+        self.cap(end)
+    }
+
+    /// Resuelve la decisión pendiente cuando la transcripción falló: consume
+    /// la espera, fija el instante de la última decisión, conserva las
+    /// palabras de la última decisión válida, no programa ninguna decisión
+    /// nueva y evalúa el tope duro. Nunca corta por la decisión fallida; el
+    /// segmento sigue abierto hasta su pausa natural o el tope.
+    pub fn decide_failed(&mut self) -> Step {
+        let end = self
+            .awaiting
+            .take()
+            .expect("solo se resuelve un fallo tras pedirlo con Step::Decide");
+        let open = self
+            .open
+            .as_mut()
+            .expect("una decisión pendiente tiene su segmento abierto");
+        open.last_decision_at = Some(end);
         self.cap(end)
     }
 
@@ -501,13 +526,14 @@ mod tests {
     const SILENCE: f32 = 0.1;
 
     /// Alimenta el segmentador y responde cada decisión con las palabras
-    /// guionadas.
+    /// guionadas, o con un fallo si `fail_decisions` está activo.
     struct Harness {
         segmenter: Option<AudioSegmenter>,
         next_start: u64,
         closed: Vec<ClosedSegment>,
         decisions: Vec<(u64, u64)>,
         words: Vec<WordTimestamp>,
+        fail_decisions: bool,
     }
 
     impl Harness {
@@ -518,6 +544,7 @@ mod tests {
                 closed: Vec::new(),
                 decisions: Vec::new(),
                 words,
+                fail_decisions: false,
             }
         }
 
@@ -527,7 +554,11 @@ mod tests {
                 let mut step = segmenter.push_window(probability, self.next_start);
                 if let Step::Decide { from, to } = step {
                     self.decisions.push((from, to));
-                    step = segmenter.decide(self.words.clone());
+                    step = if self.fail_decisions {
+                        segmenter.decide_failed()
+                    } else {
+                        segmenter.decide(self.words.clone())
+                    };
                 }
                 if let Step::Closed(segment) = step {
                     self.closed.push(segment);
@@ -596,6 +627,89 @@ mod tests {
         let next = harness.segmenter.take().unwrap().finish().unwrap();
         assert_eq!((next.id, next.own_start), (1, segment.own_end));
         assert_eq!(next.cut, CutKind::End);
+    }
+
+    /// Un fallo de la decisión no corta, conserva las palabras de la última
+    /// decisión válida y deja el segmento abierto hasta su pausa natural.
+    #[test]
+    fn failed_decision_does_not_cut_and_keeps_last_words() {
+        let words = vec![
+            word("Hola", 0.25, 0.9),
+            word("mundo,", 1.0, 1.85),
+            word("sigue", 2.1, 2.6),
+        ];
+        let mut harness = Harness::new(OutputMode::En, words.clone());
+        harness.feed(SPEECH, 60);
+        harness.feed(SILENCE, 5);
+        harness.feed(SPEECH, 40);
+        assert!(!harness.decisions.is_empty());
+        assert!(harness.closed.is_empty());
+        assert_eq!(
+            harness
+                .segmenter
+                .as_ref()
+                .unwrap()
+                .open
+                .as_ref()
+                .unwrap()
+                .last_words,
+            words
+        );
+        let decisions = harness.decisions.len();
+        harness.fail_decisions = true;
+        harness.feed(SILENCE, 5);
+        harness.feed(SPEECH, 40);
+        assert!(
+            harness.decisions.len() > decisions,
+            "la segunda pausa pide otra decisión"
+        );
+        assert!(harness.closed.is_empty(), "el fallo no corta");
+        assert_eq!(
+            harness
+                .segmenter
+                .as_ref()
+                .unwrap()
+                .open
+                .as_ref()
+                .unwrap()
+                .last_words,
+            words,
+            "el fallo conserva las palabras de la última decisión válida"
+        );
+        harness.fail_decisions = false;
+        harness.feed(SILENCE, 20);
+        // La pausa natural cierra el mismo segmento (id 0), sin corte decidido.
+        assert_eq!(harness.closed.len(), 1);
+        let segment = &harness.closed[0];
+        assert_eq!(segment.id, 0);
+        assert_eq!(segment.cut, CutKind::Natural);
+    }
+
+    /// Tras una decisión fallida el tope de 20 s sigue aplicando en la pausa
+    /// más larga.
+    #[test]
+    fn failed_decision_still_hits_the_safety_cap() {
+        let mut harness = Harness::new(OutputMode::En, Vec::new());
+        harness.fail_decisions = true;
+        // Una pausa breve dispara la decisión (que falla); luego habla
+        // continua hasta superar el tope.
+        harness.feed(SPEECH, 60);
+        harness.feed(SILENCE, 5);
+        harness.feed(SPEECH, 40);
+        assert!(
+            !harness.decisions.is_empty(),
+            "la pausa breve pide una decisión"
+        );
+        assert!(harness.closed.is_empty());
+        harness.feed(SPEECH, 700);
+        let safety: Vec<&ClosedSegment> = harness
+            .closed
+            .iter()
+            .filter(|s| s.cut == CutKind::Safety)
+            .collect();
+        assert!(!safety.is_empty(), "el tope debe cortar pese al fallo");
+        assert_eq!(safety[0].id, 0);
+        assert!(safety[0].own_end - safety[0].own_start <= ms_to_samples(MAX_SEGMENT_MS));
     }
 
     /// Una palabra cuyo inicio el reconocedor marcó antes del límite sigue
