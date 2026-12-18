@@ -407,12 +407,9 @@ impl CpuSampler {
 
 // ─── Repetición ──────────────────────────────────────────────────────
 
-/// Lo que llega del servidor, con el instante de llegada. Los mensajes JSON
-/// solo se conservan como marca de llegada: las magnitudes se calculan del
-/// audio y del registro de la sesión, no de ellos.
+/// Lo que llega del servidor, con el instante de llegada. Solo el audio se
+/// usa: las magnitudes se calculan del audio y del registro de la sesión.
 enum Received {
-    #[allow(dead_code)]
-    Json(Value),
     Audio(AudioOut),
 }
 
@@ -496,10 +493,9 @@ async fn run_repetition(
             while let Some(message) = stream.next().await {
                 let at = Instant::now();
                 match message {
-                    Ok(Message::Text(text)) => {
-                        let value: Value = serde_json::from_str(&text).expect("JSON del protocolo");
-                        received.push((at, Received::Json(value)));
-                    }
+                    Ok(Message::Text(_)) => {}
+                    // Los mensajes JSON solo confirman el canal: el audio y
+                    // el registro de la sesión llevan las magnitudes.
                     Ok(Message::Binary(bytes)) => {
                         let block = AudioOut::decode(&bytes).expect("bloque audio.out");
                         if played.insert(block.segment_id) {
@@ -1111,10 +1107,9 @@ fn compute(
     let mut first_audio: BTreeMap<u32, Instant> = BTreeMap::new();
     let mut delivered_samples: BTreeMap<u32, usize> = BTreeMap::new();
     for (at, item) in &log.received {
-        if let Received::Audio(block) = item {
-            first_audio.entry(block.segment_id).or_insert(*at);
-            *delivered_samples.entry(block.segment_id).or_default() += block.pcm.len();
-        }
+        let Received::Audio(block) = item;
+        first_audio.entry(block.segment_id).or_insert(*at);
+        *delivered_samples.entry(block.segment_id).or_default() += block.pcm.len();
     }
     let first_audio_s = first_audio
         .values()

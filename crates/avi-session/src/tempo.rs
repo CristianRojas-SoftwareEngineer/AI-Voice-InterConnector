@@ -17,8 +17,8 @@
 //! duración objetivo que recupera la mitad del atraso que excede los 3 s
 //! de objetivo y acota la velocidad para no ralentizar nunca ni superar el
 //! máximo medido. El atraso que entra a `plan` es el real proyectado de la
-//! línea de reproducción (véase [`crate::timeline`]), no una suma de
-//! excesos. Tras cada frase sintetizada con éxito ajusta el coste por
+//! línea de reproducción, no una suma de excesos. Tras cada frase sintetizada
+//! con éxito ajusta el coste por
 //! carácter con la duración realmente entregada. La adaptación es lenta
 //! para no perseguir el ruido de una sola frase.
 //!
