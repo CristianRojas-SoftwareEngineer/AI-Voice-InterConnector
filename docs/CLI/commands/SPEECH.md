@@ -152,7 +152,7 @@ ai-voice-interconnector speech transcribe (--audio <archivo.wav> | --mic) [--dur
 | `--duration` | u64 | — | Duración fija de grabación en segundos, mayor que cero (el parser rechaza el 0 con exit 2 `usage_error`). Solo válido con `--mic` (el parser lo declara incompatible con `--audio`): con `--audio` sale con exit 2 `usage_error` |
 | `--source-language` | `es`\|`en` | — | Obligatorio. Idioma hablado en el audio |
 | `--denoise` | flag | `false` | Limpia el audio antes de transcribir; requiere `native-denoise` y el modelo DPDFNet provisionado |
-| `--word-timestamps` | flag | `false` | Añade `words: [{word, start_sec, end_sec}]` al contrato `--json` y al evento `result` del daemon. Cada entrada es una palabra con su inicio y fin en segundos; los motores sin alineación devuelven una lista vacía |
+| `--word-timestamps` | flag | `false` | Añade `words: [{word, start_sec, end_sec}]` al contrato `--json` y al evento `result` del daemon. Cada entrada es una palabra con su inicio y fin en segundos; con texto, `words` nunca es vacía |
 | `--daemon` / `--no-daemon` | flag | — | Despacho tri-modal; mutuamente excluyentes |
 
 El parser exige exactamente uno de `--audio` o `--mic` y rechaza
@@ -199,8 +199,8 @@ Despacho:
  exit 4 `model_missing` antes de instanciar nada); si el binario se compiló
  sin el feature `native-stt`, exit 1 `stt_unsupported`; si el feature está
  activo, instancia `ParakeetEngine` (`crates/avi-stt/src/lib.rs`) y transcribe
- con `avi_core::engine::transcribe_speech` o `transcribe_speech_with_words` si
- se solicita `--word-timestamps`: las mismas funciones que usa el daemon.
+ con `avi_core::engine::transcribe_speech`, la misma función que usa el daemon;
+ `--word-timestamps` solo decide si `words` se serializa.
 
 `ParakeetEngine` solo transcribe, nunca traduce: el idioma declarado selecciona el modelo y la respuesta, pero la transcripción es directa sin traducción intermedia.
 
@@ -225,7 +225,7 @@ detalle de `--json`.
 }
 ```
 
-`words` solo aparece con `--word-timestamps`: es la lista ordenada de palabras con su inicio y fin en segundos desde el comienzo del audio. Los motores sin alineación devuelven `[]`. Las marcas permiten alinear texto y audio para subtítulos, resaltados, búsqueda o análisis. El resto de claves comunes (`context`, `total_ms`, `stages`, `warnings`) y el comportamiento sin `--json` (`Transcripción: <texto>`, con `│` en la terminal) no cambian. Mismo envelope en la rama local y vía daemon.
+`words` solo aparece con `--word-timestamps`: es la lista ordenada de palabras con su inicio y fin en segundos desde el comienzo del audio. Con texto, `words` nunca es vacía. Las marcas permiten alinear texto y audio para subtítulos, resaltados, búsqueda o análisis. El resto de claves comunes (`context`, `total_ms`, `stages`, `warnings`) y el comportamiento sin `--json` (`Transcripción: <texto>`, con `│` en la terminal) no cambian. Mismo envelope en la rama local y vía daemon.
 
 ---
 

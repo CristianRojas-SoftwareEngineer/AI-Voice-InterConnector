@@ -23,7 +23,7 @@ use std::sync::Arc;
 use std::thread::JoinHandle;
 
 use anyhow::Context;
-use avi_core::engine::{transcribe_speech, SttEngine, TranslationEngine};
+use avi_core::engine::{transcribe_speech, SttEngine, TranscriptWithWords, TranslationEngine};
 use avi_core::exit_codes::CliError;
 use avi_core::{validate_synthesis_text, SpeechSynthesizer, SynthesisRequest, VoiceSelection};
 
@@ -98,9 +98,9 @@ pub enum SegmentInput {
     /// Audio PCM mono a 16 kHz que transcribe el recorrido. Puede ir vacío en
     /// modo original.
     Audio(Vec<i16>),
-    /// Texto que ya reconoció quien segmentó, o el fallo de ese
+    /// Resultado que ya reconoció quien segmentó, o el fallo de ese
     /// reconocimiento.
-    Transcribed(Result<String, CliError>),
+    Transcribed(Result<TranscriptWithWords, CliError>),
 }
 
 /// Evento del recorrido de un segmento.
@@ -279,9 +279,13 @@ fn transcription_stage(
             };
             match result {
                 // Palabras separadas por un único espacio.
-                Ok(text) => {
-                    Transcription::Text(text.split_whitespace().collect::<Vec<_>>().join(" "))
-                }
+                Ok(outcome) => Transcription::Text(
+                    outcome
+                        .text
+                        .split_whitespace()
+                        .collect::<Vec<_>>()
+                        .join(" "),
+                ),
                 Err(e) => Transcription::Failed(e),
             }
         };
@@ -610,21 +614,17 @@ pub(crate) mod test_doubles {
     }
 
     impl SttEngine for ScriptedStt {
-        fn transcribe(&self, _audio_pcm: &[i16]) -> anyhow::Result<String> {
-            match self.0.lock().unwrap().pop_front() {
-                Some(Ok(text)) => Ok(text),
-                Some(Err(e)) => Err(anyhow::anyhow!(e)),
-                None => Err(anyhow::anyhow!("sin más resultados en el guion")),
-            }
-        }
-
         /// Las palabras ocupan el último milisegundo de audio por palabra: así
         /// caen dentro del segmento y no en el contexto previo que lo acompaña.
-        fn transcribe_with_words(
+        fn transcribe(
             &self,
             audio_pcm: &[i16],
         ) -> anyhow::Result<avi_core::engine::TranscriptWithWords> {
-            let text = self.transcribe(audio_pcm)?;
+            let text = match self.0.lock().unwrap().pop_front() {
+                Some(Ok(text)) => text,
+                Some(Err(e)) => return Err(anyhow::anyhow!(e)),
+                None => return Err(anyhow::anyhow!("sin más resultados en el guion")),
+            };
             let length = audio_pcm.len() as f64 / 16_000.0;
             let tokens: Vec<&str> = text.split_whitespace().collect();
             let words = tokens
@@ -1041,7 +1041,24 @@ mod tests {
             InputLanguage::Es,
             stt,
             vec![
-                transcribed(0, Ok("hola mundo".to_string())),
+                transcribed(
+                    0,
+                    Ok(avi_core::engine::TranscriptWithWords {
+                        text: "hola mundo".to_string(),
+                        words: vec![
+                            avi_core::engine::WordTimestamp {
+                                word: "hola".to_string(),
+                                start_sec: 0.0,
+                                end_sec: 0.0005,
+                            },
+                            avi_core::engine::WordTimestamp {
+                                word: "mundo".to_string(),
+                                start_sec: 0.001,
+                                end_sec: 0.0015,
+                            },
+                        ],
+                    }),
+                ),
                 transcribed(1, Err(empty)),
             ],
         );

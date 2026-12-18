@@ -80,12 +80,16 @@ mod tests {
         let pcm = avi_audio::load_wav_16k_mono_pcm(std::path::Path::new(wav_path))
             .expect("el WAV fixture debe cargarse");
 
-        let text = engine
+        let outcome = engine
             .transcribe(&pcm)
             .expect("transcribe debe ejecutar sobre el modelo cargado");
         assert!(
-            !text.trim().is_empty(),
+            !outcome.text.trim().is_empty(),
             "la transcripción no debe estar vacía"
+        );
+        assert!(
+            !outcome.words.is_empty(),
+            "con texto, las marcas por palabra no deben estar vacías"
         );
     }
 
@@ -182,7 +186,8 @@ mod tests {
                 )
                 .unwrap_or_else(|_| panic!("el WAV fixture parakeet_sample_16k.wav debe cargarse")),
             )
-            .expect("la transcripción debe completarse");
+            .expect("la transcripción debe completarse")
+            .text;
         assert!(
             !sample.trim().is_empty(),
             "parakeet_sample debe transcribirse sin vaciarse"
@@ -216,6 +221,7 @@ mod tests {
             let actual = engine
                 .transcribe(&pcm)
                 .expect("la transcripción debe completarse")
+                .text
                 .trim()
                 .to_string();
 

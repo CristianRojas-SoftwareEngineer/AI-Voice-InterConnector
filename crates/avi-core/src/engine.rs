@@ -28,8 +28,9 @@ impl WordTimestamp {
     }
 }
 
-/// Resultado de una transcripción que conserva el texto completo y, cuando el
-/// motor lo soporta, la lista ordenada de palabras con sus tiempos.
+/// Resultado de una transcripción: el texto completo y la lista ordenada de
+/// palabras con sus tiempos. Si el texto no está vacío tras `trim`, la lista
+/// nunca está vacía: es el invariante del contrato del reconocedor.
 #[derive(Debug, Clone, PartialEq)]
 pub struct TranscriptWithWords {
     pub text: String,
@@ -37,19 +38,10 @@ pub struct TranscriptWithWords {
 }
 
 pub trait SttEngine: Send + Sync {
-    fn transcribe(&self, audio_pcm: &[i16]) -> anyhow::Result<String>;
-
-    /// Transcribe el audio devolviendo también marcas temporales por palabra.
-    /// Por defecto delega en `transcribe` con `words` vacío para motores sin
-    /// alineación; las marcas permiten alinear texto y audio en subtítulos,
+    /// Transcribe el audio devolviendo el texto y las marcas temporales por
+    /// palabra. Las marcas permiten alinear texto y audio en subtítulos,
     /// resaltados, búsqueda o análisis.
-    fn transcribe_with_words(&self, audio_pcm: &[i16]) -> anyhow::Result<TranscriptWithWords> {
-        let text = self.transcribe(audio_pcm)?;
-        Ok(TranscriptWithWords {
-            text,
-            words: Vec::new(),
-        })
-    }
+    fn transcribe(&self, audio_pcm: &[i16]) -> anyhow::Result<TranscriptWithWords>;
 }
 
 fn map_stt_result(
@@ -70,6 +62,17 @@ fn map_stt_result(
             "No se reconoció voz en el audio.",
         ));
     }
+    if outcome.words.is_empty() {
+        return Err(CliError::new(
+            ExitCode::TranscriptionFailed,
+            "transcription_failed",
+            "No se pudo transcribir el audio.",
+        )
+        .with_detail(
+            "El motor devolvió texto sin marcas temporales por palabra, \
+             incumpliendo el contrato del reconocedor.",
+        ));
+    }
     Ok(outcome)
 }
 
@@ -77,28 +80,18 @@ fn map_stt_result(
 /// con el motor, trata el texto vacío como un error y da el error en el formato
 /// común. Ningún otro sitio de producción llama a `SttEngine::transcribe`.
 ///
-/// Devuelve:
-/// - el texto tal como lo dio el motor, si tiene contenido;
+/// Devuelve el texto y las palabras tal como los dio el motor, o un error:
 /// - `empty_transcript` (código 2, sin detalle) si el texto queda vacío tras
 ///   `trim`, es decir, el motor no reconoció voz;
 /// - `transcription_failed` (código 10) si el motor falla, con la cadena de
-///   causas de la biblioteca solo en `detail`, nunca en el mensaje.
-pub fn transcribe_speech(engine: &dyn SttEngine, pcm: &[i16]) -> Result<String, CliError> {
-    map_stt_result(engine.transcribe(pcm).map(|text| TranscriptWithWords {
-        text,
-        words: Vec::new(),
-    }))
-    .map(|outcome| outcome.text)
-}
-
-/// Variante de `transcribe_speech` que conserva las marcas temporales por
-/// palabra para alinear texto y audio en subtítulos, resaltados, búsqueda o
-/// análisis.
-pub fn transcribe_speech_with_words(
+///   causas de la biblioteca solo en `detail`, nunca en el mensaje;
+/// - `transcription_failed` si hay texto sin palabras, con la causa solo en
+///   `detail`: el motor incumplió el contrato y nunca se fabrican palabras.
+pub fn transcribe_speech(
     engine: &dyn SttEngine,
     pcm: &[i16],
 ) -> Result<TranscriptWithWords, CliError> {
-    map_stt_result(engine.transcribe_with_words(pcm))
+    map_stt_result(engine.transcribe(pcm))
 }
 
 pub trait TranslationEngine: Send + Sync {
@@ -360,14 +353,39 @@ mod tests {
     use super::*;
     use crate::exit_codes::ExitCode;
 
-    /// Motor falso que devuelve siempre el resultado configurado.
-    struct FakeStt(Result<&'static str, &'static str>);
+    /// Motor falso que devuelve siempre el resultado configurado. En la rama
+    /// `Ok` se dan tantas palabras como términos del texto, salvo en el caso
+    /// explícito de texto sin palabras (`NoWords`), que viola el contrato.
+    enum FakeOutcome {
+        Words(&'static str),
+        NoWords(&'static str),
+        Failure(&'static str),
+    }
+
+    struct FakeStt(FakeOutcome);
 
     impl SttEngine for FakeStt {
-        fn transcribe(&self, _audio_pcm: &[i16]) -> anyhow::Result<String> {
-            match self.0 {
-                Ok(text) => Ok(text.to_string()),
-                Err(cause) => Err(anyhow::anyhow!(cause).context("fallo de la sesión")),
+        fn transcribe(&self, _audio_pcm: &[i16]) -> anyhow::Result<TranscriptWithWords> {
+            match &self.0 {
+                FakeOutcome::Words(text) => Ok(TranscriptWithWords {
+                    text: text.to_string(),
+                    words: text
+                        .split_whitespace()
+                        .enumerate()
+                        .map(|(k, word)| WordTimestamp {
+                            word: word.to_string(),
+                            start_sec: k as f64 * 0.5,
+                            end_sec: k as f64 * 0.5 + 0.4,
+                        })
+                        .collect(),
+                }),
+                FakeOutcome::NoWords(text) => Ok(TranscriptWithWords {
+                    text: text.to_string(),
+                    words: Vec::new(),
+                }),
+                FakeOutcome::Failure(cause) => {
+                    Err(anyhow::anyhow!(cause.to_string()).context("fallo de la sesión"))
+                }
             }
         }
     }
@@ -375,7 +393,7 @@ mod tests {
     #[test]
     fn empty_or_blank_text_is_empty_transcript_without_detail() {
         for text in ["", "  \n"] {
-            let err = transcribe_speech(&FakeStt(Ok(text)), &[0; 16]).unwrap_err();
+            let err = transcribe_speech(&FakeStt(FakeOutcome::Words(text)), &[0; 16]).unwrap_err();
             assert_eq!(err.code, ExitCode::InvalidInput);
             assert_eq!(err.reason, "empty_transcript");
             assert_eq!(err.message, "No se reconoció voz en el audio.");
@@ -385,7 +403,8 @@ mod tests {
 
     #[test]
     fn engine_failure_is_transcription_failed_with_chained_cause_in_detail() {
-        let err = transcribe_speech(&FakeStt(Err("causa interna")), &[0; 16]).unwrap_err();
+        let err = transcribe_speech(&FakeStt(FakeOutcome::Failure("causa interna")), &[0; 16])
+            .unwrap_err();
         assert_eq!(err.code, ExitCode::TranscriptionFailed);
         assert_eq!(err.reason, "transcription_failed");
         assert_eq!(err.message, "No se pudo transcribir el audio.");
@@ -400,14 +419,29 @@ mod tests {
 
     #[test]
     fn normal_text_passes_through_untouched() {
-        let text = transcribe_speech(&FakeStt(Ok(" hola mundo ")), &[0; 16]).unwrap();
-        assert_eq!(text, " hola mundo ");
+        let out =
+            transcribe_speech(&FakeStt(FakeOutcome::Words(" hola mundo ")), &[0; 16]).unwrap();
+        assert_eq!(out.text, " hola mundo ");
+        assert_eq!(
+            out.words
+                .iter()
+                .map(|w| w.word.as_str())
+                .collect::<Vec<_>>(),
+            ["hola", "mundo"]
+        );
     }
 
     #[test]
-    fn transcribe_speech_with_words_preserves_text_and_default_words() {
-        let out = transcribe_speech_with_words(&FakeStt(Ok("hola mundo")), &[0; 16]).unwrap();
-        assert_eq!(out.text, "hola mundo");
-        assert!(out.words.is_empty());
+    fn text_without_words_is_transcription_failed_with_cause_in_detail() {
+        let err =
+            transcribe_speech(&FakeStt(FakeOutcome::NoWords("hola mundo")), &[0; 16]).unwrap_err();
+        assert_eq!(err.code, ExitCode::TranscriptionFailed);
+        assert_eq!(err.reason, "transcription_failed");
+        assert_eq!(err.message, "No se pudo transcribir el audio.");
+        let detail = err.detail.expect("el incumplimiento lleva detalle");
+        assert!(
+            detail.contains("sin marcas temporales"),
+            "detalle: {detail}"
+        );
     }
 }

@@ -86,18 +86,14 @@ fn script(len: usize, speech: &[(usize, usize)]) -> Vec<f32> {
 struct FixedStt(Duration);
 
 impl SttEngine for FixedStt {
-    fn transcribe(&self, _audio_pcm: &[i16]) -> anyhow::Result<String> {
-        std::thread::sleep(self.0);
-        Ok("hola".to_string())
-    }
-
     /// La palabra ocupa el último milisegundo del audio: cae dentro del
     /// segmento y no en el contexto previo que lo acompaña.
-    fn transcribe_with_words(
+    fn transcribe(
         &self,
         audio_pcm: &[i16],
     ) -> anyhow::Result<avi_core::engine::TranscriptWithWords> {
-        let text = self.transcribe(audio_pcm)?;
+        std::thread::sleep(self.0);
+        let text = "hola".to_string();
         let start_sec = audio_pcm.len() as f64 / 16_000.0 - 0.001;
         Ok(avi_core::engine::TranscriptWithWords {
             words: vec![avi_core::engine::WordTimestamp {

@@ -32,7 +32,7 @@ use std::time::Instant;
 
 use anyhow::{bail, ensure, Context};
 use avi_audio::AntialiasStreamResampler;
-use avi_core::engine::{transcribe_speech, transcribe_speech_with_words, SttEngine, WordTimestamp};
+use avi_core::engine::{transcribe_speech, SttEngine, WordTimestamp};
 use avi_core::{VadModel, VoiceActivityDetector, VoiceSelection, ENGINE_SAMPLE_RATE};
 use avi_store::{SessionStatus, SessionWriter};
 use serde_json::{json, Value};
@@ -599,7 +599,7 @@ impl SegmentationWorker {
     fn decision_words(&self, from: u64, to: u64) -> Vec<WordTimestamp> {
         let (audio, from) = self.audio(from, to);
         let offset = from as f64 / SAMPLE_RATE as f64;
-        transcribe_speech_with_words(self.stt.as_ref(), audio).map_or(Vec::new(), |t| {
+        transcribe_speech(self.stt.as_ref(), audio).map_or(Vec::new(), |t| {
             t.words
                 .into_iter()
                 .map(|w| WordTimestamp {

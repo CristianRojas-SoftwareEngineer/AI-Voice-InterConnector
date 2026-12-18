@@ -142,12 +142,8 @@ impl Default for EngineHolder {
 }
 
 impl SttEngine for ParakeetEngine {
-    fn transcribe(&self, audio_pcm: &[i16]) -> anyhow::Result<String> {
-        self.decode_tdt(audio_pcm, false).map(|res| res.text)
-    }
-
-    fn transcribe_with_words(&self, audio_pcm: &[i16]) -> anyhow::Result<TranscriptWithWords> {
-        self.decode_tdt(audio_pcm, true)
+    fn transcribe(&self, audio_pcm: &[i16]) -> anyhow::Result<TranscriptWithWords> {
+        self.decode_tdt(audio_pcm)
     }
 }
 
@@ -213,14 +209,9 @@ fn group_word_timestamps(
 }
 
 impl ParakeetEngine {
-    /// Decodifica el audio con el cabezal TDT. Con `collect_words`, conserva los
-    /// tokens emitidos y sus frames para reconstruir marcas por palabra; sin él,
-    /// evita ese trabajo y devuelve `words` vacío.
-    fn decode_tdt(
-        &self,
-        audio_pcm: &[i16],
-        collect_words: bool,
-    ) -> anyhow::Result<TranscriptWithWords> {
+    /// Decodifica el audio con el cabezal TDT. Conserva los tokens emitidos y
+    /// sus frames para reconstruir las marcas por palabra.
+    fn decode_tdt(&self, audio_pcm: &[i16]) -> anyhow::Result<TranscriptWithWords> {
         // i16 mono 16 kHz → f32 normalizado a [-1, 1] (el preprocesador NeMo
         // espera float con amplitud normalizada a i16::MAX).
         let samples: Vec<f32> = audio_pcm
@@ -292,10 +283,8 @@ impl ParakeetEngine {
             let step = argmax(duration_logits).context("logits de duración vacíos")?;
             if token != self.blank {
                 hypothesis.push(token);
-                if collect_words {
-                    let end_frame = (t + step.max(1)).min(enc_len);
-                    emitted_tokens.push((self.tokens[token].clone(), t, end_frame));
-                }
+                let end_frame = (t + step.max(1)).min(enc_len);
+                emitted_tokens.push((self.tokens[token].clone(), t, end_frame));
                 s1.copy_from_slice(&state1);
                 s2.copy_from_slice(&state2);
                 emitted += 1;
@@ -316,11 +305,7 @@ impl ParakeetEngine {
             .join("")
             .trim()
             .to_string();
-        let words = if collect_words {
-            group_word_timestamps(&emitted_tokens, enc_len, audio_duration_secs)
-        } else {
-            Vec::new()
-        };
+        let words = group_word_timestamps(&emitted_tokens, enc_len, audio_duration_secs);
         Ok(TranscriptWithWords { text, words })
     }
 }

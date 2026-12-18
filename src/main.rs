@@ -4079,16 +4079,7 @@ async fn handle_speech(json_mode: bool, action: SpeechCommands) -> Result<(), Cl
                             .with_detail(format!("{e:#}"))
                         })?;
                     let outcome = progress.while_running(|| {
-                        if word_timestamps {
-                            avi_core::engine::transcribe_speech_with_words(engine, &pcm_for_stt)
-                        } else {
-                            avi_core::engine::transcribe_speech(engine, &pcm_for_stt).map(|text| {
-                                avi_core::engine::TranscriptWithWords {
-                                    text,
-                                    words: Vec::new(),
-                                }
-                            })
-                        }
+                        avi_core::engine::transcribe_speech(engine, &pcm_for_stt)
                     })?;
                     Ok(outcome)
                 }
@@ -4658,9 +4649,9 @@ async fn handle_speech(json_mode: bool, action: SpeechCommands) -> Result<(), Cl
                             )
                             .with_detail(format!("{e:#}"))
                         })?;
-                    let transcribed = progress.while_running(|| {
-                        avi_core::engine::transcribe_speech(stt, &pcm_for_stt)
-                    })?;
+                    let transcribed = progress
+                        .while_running(|| avi_core::engine::transcribe_speech(stt, &pcm_for_stt))?
+                        .text;
                     // La transcripción sale por stdout en cuanto existe, antes de
                     // que suene el audio.
                     progress.result(Some("Transcripción"), &transcribed);
@@ -7344,6 +7335,11 @@ async fn transcribe_via_daemon(
     } else {
         Vec::new()
     };
+    if word_timestamps && !text.trim().is_empty() && words.is_empty() {
+        return Err(words_protocol_error(
+            "El daemon devolvió texto sin marcas temporales por palabra.",
+        ));
+    }
     Ok(avi_core::engine::TranscriptWithWords {
         text: text.to_string(),
         words,

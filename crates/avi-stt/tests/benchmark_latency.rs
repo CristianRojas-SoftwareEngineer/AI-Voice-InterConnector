@@ -75,7 +75,7 @@ fn benchmark_latency_quality() {
         let mut text = String::new();
         for _ in 0..5 {
             let t = Instant::now();
-            text = engine.transcribe(&pcm).expect("transcripcion");
+            text = engine.transcribe(&pcm).expect("transcripcion").text;
             samples_ms.push(t.elapsed().as_secs_f64() * 1000.0);
         }
 

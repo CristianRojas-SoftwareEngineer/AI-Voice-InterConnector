@@ -4311,7 +4311,8 @@ mod tts {
             .expect("el modelo Parakeet TDT v3 debe existir");
         let transcribed = engine
             .transcribe(&pcm)
-            .expect("la transcripción no debe fallar");
+            .expect("la transcripción no debe fallar")
+            .text;
         let a = normalize(&transcribed);
         let b = normalize(text);
         if b.is_empty() {
@@ -12704,6 +12705,31 @@ fn transcribe_daemon_word_timestamps_without_words_is_daemon_error() {
             .contains("marcas temporales"),
         "{actual}"
     );
+}
+
+/// Con `--word-timestamps`, un `result` con texto y `words: []` también
+/// incumple el contrato: exit 1 `daemon_error`.
+#[test]
+fn transcribe_daemon_word_timestamps_empty_words_is_daemon_error() {
+    let events = vec![
+        serde_json::json!({ "event": "started" }),
+        serde_json::json!({ "event": "progress", "stage": "transcribe" }),
+        serde_json::json!({
+            "event": "result",
+            "text": "Hola mundo",
+            "source_language": "es",
+            "words": []
+        }),
+    ];
+    let (code, stdout, stderr) = transcribe_against_fake_daemon_with(
+        "transcribe-word-ts-empty",
+        true,
+        events,
+        &["--word-timestamps"],
+    );
+    assert_eq!(code, 1, "{stderr}");
+    let actual: Value = serde_json::from_str(stdout.trim()).expect("JSON válido");
+    assert_eq!(actual["reason"], "daemon_error");
 }
 
 /// Con `--word-timestamps`, una marca incompleta también es `daemon_error`.

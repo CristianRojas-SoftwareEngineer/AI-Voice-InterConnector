@@ -1252,18 +1252,10 @@ async fn transcribe_handler(
 
         let stt_state = state.clone();
         let stt_work = tokio::task::spawn_blocking(move || {
-            stt_state.inference_engines.as_ref().map(|engines| {
-                if word_timestamps {
-                    avi_core::engine::transcribe_speech_with_words(&engines.stt_engine, &pcm)
-                } else {
-                    avi_core::engine::transcribe_speech(&engines.stt_engine, &pcm).map(|text| {
-                        avi_core::engine::TranscriptWithWords {
-                            text,
-                            words: Vec::new(),
-                        }
-                    })
-                }
-            })
+            stt_state
+                .inference_engines
+                .as_ref()
+                .map(|engines| avi_core::engine::transcribe_speech(&engines.stt_engine, &pcm))
         });
         match with_heartbeats(&tx, "transcribe", stt_work).await {
             None => {}

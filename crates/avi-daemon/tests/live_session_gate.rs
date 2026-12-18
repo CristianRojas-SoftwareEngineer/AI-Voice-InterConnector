@@ -108,16 +108,7 @@ struct RecordingStt {
 }
 
 impl SttEngine for RecordingStt {
-    fn transcribe(&self, audio_pcm: &[i16]) -> anyhow::Result<String> {
-        self.recorder
-            .stt_inputs
-            .lock()
-            .unwrap()
-            .push(audio_pcm.len());
-        self.inner.transcribe(audio_pcm)
-    }
-
-    fn transcribe_with_words(
+    fn transcribe(
         &self,
         audio_pcm: &[i16],
     ) -> anyhow::Result<avi_core::engine::TranscriptWithWords> {
@@ -126,7 +117,7 @@ impl SttEngine for RecordingStt {
             .lock()
             .unwrap()
             .push(audio_pcm.len());
-        self.inner.transcribe_with_words(audio_pcm)
+        self.inner.transcribe(audio_pcm)
     }
 }
 
@@ -255,6 +246,7 @@ impl UncutTranscriber {
         let to = (center + UNCUT_REACH_SAMPLES_16K).min(self.audio16.len());
         self.stt
             .transcribe(&self.audio16[from..to])
+            .map(|outcome| outcome.text)
             .unwrap_or_default()
     }
 }

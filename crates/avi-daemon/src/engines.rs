@@ -58,16 +58,7 @@ impl DaemonState {
 struct DaemonStt(Arc<DaemonState>);
 
 impl SttEngine for DaemonStt {
-    fn transcribe(&self, audio_pcm: &[i16]) -> anyhow::Result<String> {
-        let engines = self
-            .0
-            .inference_engines
-            .as_ref()
-            .context("El estado de contrato no puede transcribir.")?;
-        engines.stt_engine.transcribe(audio_pcm)
-    }
-
-    fn transcribe_with_words(
+    fn transcribe(
         &self,
         audio_pcm: &[i16],
     ) -> anyhow::Result<avi_core::engine::TranscriptWithWords> {
@@ -76,7 +67,7 @@ impl SttEngine for DaemonStt {
             .inference_engines
             .as_ref()
             .context("El estado de contrato no puede transcribir.")?;
-        engines.stt_engine.transcribe_with_words(audio_pcm)
+        engines.stt_engine.transcribe(audio_pcm)
     }
 }
 
@@ -191,7 +182,10 @@ struct PhasedStt {
 }
 
 impl SttEngine for PhasedStt {
-    fn transcribe(&self, audio_pcm: &[i16]) -> anyhow::Result<String> {
+    fn transcribe(
+        &self,
+        audio_pcm: &[i16],
+    ) -> anyhow::Result<avi_core::engine::TranscriptWithWords> {
         let inner = self.inner.clone();
         let pcm = audio_pcm.to_vec();
         let work = self
