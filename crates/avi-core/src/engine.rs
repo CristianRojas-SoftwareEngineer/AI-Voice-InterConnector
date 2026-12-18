@@ -47,13 +47,25 @@ pub trait SttEngine: Send + Sync {
 fn map_stt_result(
     res: anyhow::Result<TranscriptWithWords>,
 ) -> Result<TranscriptWithWords, CliError> {
-    let outcome = res.map_err(|e| {
-        CliError::new(
-            ExitCode::TranscriptionFailed,
-            "transcription_failed",
-            "No se pudo transcribir el audio.",
-        )
-        .with_detail(format!("{e:#}"))
+    let outcome = res.map_err(|e| -> CliError {
+        // Un motor que distingue causas devuelve ya el `CliError` tipado
+        // (por ejemplo `stt_unsupported` sin soporte compilado): se conserva
+        // tal cual y nunca se degrada al genérico de transcripción.
+        if let Some(cli) = e.downcast_ref::<CliError>() {
+            CliError {
+                code: cli.code,
+                reason: cli.reason.clone(),
+                message: cli.message.clone(),
+                detail: cli.detail.clone(),
+            }
+        } else {
+            CliError::new(
+                ExitCode::TranscriptionFailed,
+                "transcription_failed",
+                "No se pudo transcribir el audio.",
+            )
+            .with_detail(format!("{e:#}"))
+        }
     })?;
     if outcome.text.trim().is_empty() {
         return Err(CliError::new(
@@ -428,6 +440,30 @@ mod tests {
                 .map(|w| w.word.as_str())
                 .collect::<Vec<_>>(),
             ["hola", "mundo"]
+        );
+    }
+
+    /// Un `CliError` tipado que devuelve el motor se conserva tal cual: nunca
+    /// se degrada al genérico de transcripción.
+    #[test]
+    fn typed_cli_error_from_the_engine_is_preserved() {
+        struct Unsupported;
+        impl SttEngine for Unsupported {
+            fn transcribe(&self, _audio_pcm: &[i16]) -> anyhow::Result<TranscriptWithWords> {
+                Err(CliError::new(
+                    ExitCode::Error,
+                    "stt_unsupported",
+                    "Este binario se compiló sin soporte de transcripción.",
+                )
+                .into())
+            }
+        }
+        let err = transcribe_speech(&Unsupported, &[0; 16]).unwrap_err();
+        assert_eq!(err.reason, "stt_unsupported");
+        assert_eq!(err.code, ExitCode::Error);
+        assert_eq!(
+            err.message,
+            "Este binario se compiló sin soporte de transcripción."
         );
     }
 

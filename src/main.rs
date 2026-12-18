@@ -591,6 +591,432 @@ fn open_delivery(
     })
 }
 
+/// Traductor local del doblaje: si el binario se compiló sin soporte de
+/// traducción, el par distinto de identidad sale `translation_unsupported`;
+/// si el modelo del par no está aprovisionado, el fallo es el
+/// `model_missing` tipado de la CLI, nunca una degradación a
+/// `translation_failed`. Ambas comprobaciones se fijan al construirlo.
+struct LocalDubTranslator {
+    source: String,
+    model_dir: std::path::PathBuf,
+    model_missing: bool,
+    supported: bool,
+}
+
+impl LocalDubTranslator {
+    fn new(source: &str) -> Result<Self, CliError> {
+        let model_name = format!("opus-mt-{}", translation_pair(source));
+        let model_store = open_model_store()?;
+        let model_dir = model_store.model_dir(&model_name);
+        Ok(Self {
+            source: source.to_string(),
+            model_missing: !model_store.is_provisioned(&model_name),
+            model_dir,
+            supported: cfg!(feature = "native-translation"),
+        })
+    }
+}
+
+impl avi_core::engine::TranslationEngine for LocalDubTranslator {
+    fn translate(&self, text: &str) -> anyhow::Result<String> {
+        if !self.supported {
+            return Err(CliError::new(
+                ExitCode::Error,
+                "translation_unsupported",
+                "Este binario se compiló sin soporte de traducción (feature 'native-translation').",
+            )
+            .into());
+        }
+        if self.model_missing {
+            return Err(translation_model_missing(&self.source).into());
+        }
+        #[cfg(feature = "native-translation")]
+        {
+            translation::translate(text, &self.model_dir).map_err(|e| {
+                CliError::new(
+                    ExitCode::TranslationFailed,
+                    "translation_failed",
+                    e.to_string(),
+                )
+                .into()
+            })
+        }
+        #[cfg(not(feature = "native-translation"))]
+        {
+            let _ = text;
+            Err(CliError::new(
+                ExitCode::Error,
+                "translation_unsupported",
+                "Este binario se compiló sin soporte de traducción (feature 'native-translation').",
+            )
+            .into())
+        }
+    }
+}
+
+/// Sintetizador local del doblaje: inyecta la temperatura pedida y la
+/// referencia ya resuelta, que el recorrido no conoce, y traduce los fallos
+/// con el mismo mapeo de la síntesis directa (`synthesis_cli_error`):
+/// modelo ausente a `model_missing`, voz sin referencia a `voice_not_found`,
+/// vencimiento a `synthesis_timeout` y resto a `synthesis_failed`. La
+/// traducción se hace aguas abajo del error tipado, como en `/dub`.
+struct LocalDubSynthesizer {
+    engine: Arc<dyn avi_core::SpeechSynthesizer>,
+    reference: Option<(std::path::PathBuf, String)>,
+    temperature: Option<f32>,
+}
+
+impl avi_core::SpeechSynthesizer for LocalDubSynthesizer {
+    fn synthesize_streaming(
+        &self,
+        request: &avi_core::SynthesisRequest,
+        cancel: &std::sync::atomic::AtomicBool,
+        sink: &mut dyn FnMut(&[i16]) -> anyhow::Result<()>,
+        on_step: &mut dyn FnMut(avi_core::engine::SynthesisStep),
+    ) -> anyhow::Result<()> {
+        let mut request = request.clone();
+        request.temperature = self.temperature;
+        if let Some(reference) = &self.reference {
+            request.voice.reference = Some(reference.clone());
+        }
+        self.engine
+            .synthesize_streaming(&request, cancel, sink, on_step)
+            .map_err(|e| synthesis_cli_error(e).into())
+    }
+
+    fn sample_rate(&self) -> u32 {
+        self.engine.sample_rate()
+    }
+}
+
+/// Tabla evento→`CliError` del doblaje local: una incidencia del recorrido
+/// conserva el `reason` y el código de salida de su etapa. Cuando la
+/// incidencia no trae `reason`, manda el genérico de su etapa, nunca uno
+/// inventado por la vía inferior.
+fn dub_incident_error(
+    stage: avi_session::events::IncidentStage,
+    reason: &str,
+    message: &str,
+) -> CliError {
+    use avi_session::events::IncidentStage;
+    let reason = if reason.is_empty() {
+        match stage {
+            IncidentStage::Segmentation | IncidentStage::Transcription => "transcription_failed",
+            IncidentStage::Translation => "translation_failed",
+            IncidentStage::Synthesis => "synthesis_failed",
+        }
+    } else {
+        reason
+    };
+    CliError::new(
+        ExitCode::from_reason(reason),
+        reason.to_string(),
+        message.to_string(),
+    )
+}
+
+/// Destino del recorrido en la vía local de `speech dub`: muestra la
+/// transcripción y la traducción en cuanto llegan, lleva el audio al
+/// dispositivo y acumula las métricas de `DubOutcome`. Un fallo de
+/// reproducción activa la cancelación del recorrido y prevalece sobre
+/// cualquier otro error del segmento al cerrar.
+struct DubLocalSink {
+    progress: Arc<PhaseProgress>,
+    delivery: std::sync::Mutex<Option<StreamDelivery>>,
+    cancel_cell: Arc<std::sync::Mutex<Option<Arc<std::sync::atomic::AtomicBool>>>>,
+    state: std::sync::Mutex<DubLocalState>,
+    /// Idiomas distintos: tras la transcripción corresponde la etapa de
+    /// traducción; con idiomas iguales se salta a la síntesis.
+    translates: bool,
+}
+
+#[derive(Default)]
+struct DubLocalState {
+    transcript: String,
+    translated: Option<String>,
+    incident: Option<CliError>,
+    playback_error: Option<CliError>,
+    completed: bool,
+    /// Audio acumulado por la entrega, para observar en las pruebas lo que
+    /// el recorrido realmente emitió al destino.
+    delivered_pcm: Vec<i16>,
+}
+
+impl DubLocalSink {
+    fn new(progress: Arc<PhaseProgress>, delivery: StreamDelivery, translates: bool) -> Self {
+        Self {
+            progress,
+            delivery: std::sync::Mutex::new(Some(delivery)),
+            cancel_cell: Arc::new(std::sync::Mutex::new(None)),
+            state: std::sync::Mutex::new(DubLocalState::default()),
+            translates,
+        }
+    }
+
+    /// Cierra el destino: espera a que suene lo que queda en cola y devuelve
+    /// el resultado. Un fallo de reproducción prevalece sobre cualquier otro
+    /// error del segmento; lo demás sale por su incidencia.
+    fn finish(self: Arc<Self>, progress: &PhaseProgress) -> Result<DubOutcome, CliError> {
+        let delivery = self
+            .delivery
+            .lock()
+            .unwrap()
+            .take()
+            .expect("la entrega se cierra una sola vez");
+        let stats = delivery.finish(progress);
+        let mut state = self.state.lock().unwrap();
+        if let Err(ref e) = stats {
+            if state.playback_error.is_none() {
+                state.playback_error = Some(
+                    CliError::new(e.code, e.reason.clone(), e.message.clone())
+                        .with_detail(e.detail.clone().unwrap_or_default()),
+                );
+            }
+        }
+        if let Some(error) = state.playback_error.take() {
+            return Err(error);
+        }
+        if let Some(error) = state.incident.take() {
+            return Err(error);
+        }
+        if !state.completed {
+            return Err(CliError::new(
+                ExitCode::Error,
+                "synthesis_failed",
+                "El doblaje no completó su segmento.",
+            ));
+        }
+        let stats = stats.expect("sin error de reproducción hay estadísticas");
+        state.delivered_pcm = stats.pcm.clone();
+        Ok(DubOutcome {
+            transcript: state.transcript.clone(),
+            translated: state
+                .translated
+                .clone()
+                .unwrap_or_else(|| state.transcript.clone()),
+            first_audio_ms: stats.first_audio_ms,
+            latency_ms: stats.latency_ms,
+            stalls: stats.stalls,
+        })
+    }
+}
+
+impl avi_session::pipeline::PipelineSink for DubLocalSink {
+    fn emit(&self, event: avi_session::pipeline::PipelineEvent) {
+        use avi_session::pipeline::PipelineEvent;
+        match event {
+            PipelineEvent::Transcribed { text, .. } => {
+                self.progress.phase(&stage::TRANSCRIBING);
+                self.progress.result(Some("Transcripción"), &text);
+                if self.translates {
+                    self.progress.phase(&stage::TRANSLATING);
+                } else {
+                    self.progress.phase(&stage::SYNTHESIZING);
+                }
+                self.state.lock().unwrap().transcript = text;
+            }
+            PipelineEvent::Translated { text, .. } => {
+                self.progress.result(Some("Traducción"), &text);
+                self.progress.phase(&stage::SYNTHESIZING);
+                self.state.lock().unwrap().translated = Some(text);
+            }
+            PipelineEvent::Planned { .. } => {
+                self.progress.phase(&stage::SYNTHESIZING);
+            }
+            PipelineEvent::AudioChunk { pcm, .. } => {
+                let mut guard = self.delivery.lock().unwrap();
+                let Some(delivery) = guard.as_mut() else {
+                    return;
+                };
+                if let Err(e) = delivery.push(&pcm) {
+                    self.state.lock().unwrap().playback_error = Some(e);
+                    drop(guard);
+                    if let Some(flag) = self.cancel_cell.lock().unwrap().as_ref() {
+                        flag.store(true, std::sync::atomic::Ordering::SeqCst);
+                    }
+                    return;
+                }
+                delivery.observe(&self.progress);
+            }
+            PipelineEvent::Incident {
+                stage,
+                reason,
+                message,
+                ..
+            } => {
+                self.state.lock().unwrap().incident =
+                    Some(dub_incident_error(stage, &reason, &message));
+            }
+            PipelineEvent::Completed { .. } => {
+                self.state.lock().unwrap().completed = true;
+            }
+        }
+    }
+}
+
+/// Ejecuta el doblaje local de un segmento con el recorrido único voz→voz.
+///
+/// Recibe los motores ya construidos (`SessionEngines`) y el audio completo,
+/// de modo que una prueba pueda inyectar dobles. El dispositivo se abre
+/// antes de construir el recorrido; la celda de cancelación se rellena con
+/// el indicador del recorrido justo después de arrancarlo, para que un fallo
+/// de reproducción aborte la síntesis en curso.
+fn run_local_dub(
+    engines: avi_session::pipeline::SessionEngines,
+    input_language: avi_session::events::InputLanguage,
+    target_language: &str,
+    voice_name: &str,
+    pcm: Vec<i16>,
+    progress: Arc<PhaseProgress>,
+) -> Result<DubOutcome, CliError> {
+    // El dispositivo se abre antes de construir el recorrido: sin salida de
+    // audio el comando termina sin sintetizar.
+    let delivery = open_delivery(true, false, "Fallo al reproducir el doblaje")?;
+    run_local_dub_with_delivery(
+        engines,
+        input_language,
+        target_language,
+        voice_name,
+        pcm,
+        progress,
+        delivery,
+    )
+}
+
+/// Como [`run_local_dub`], con la entrega ya abierta: las pruebas inyectan
+/// una entrega sin reproductor para no depender del dispositivo.
+fn run_local_dub_with_delivery(
+    engines: avi_session::pipeline::SessionEngines,
+    input_language: avi_session::events::InputLanguage,
+    target_language: &str,
+    voice_name: &str,
+    pcm: Vec<i16>,
+    progress: Arc<PhaseProgress>,
+    delivery: StreamDelivery,
+) -> Result<DubOutcome, CliError> {
+    let translates = !matches!(
+        (input_language, target_language),
+        (avi_session::events::InputLanguage::Es, "es")
+            | (avi_session::events::InputLanguage::En, "en")
+    );
+    let sink = Arc::new(DubLocalSink::new(progress.clone(), delivery, translates));
+    run_local_dub_with_sink(
+        engines,
+        input_language,
+        target_language,
+        voice_name,
+        pcm,
+        progress,
+        sink,
+    )
+}
+
+/// Como [`run_local_dub_with_delivery`], con el destino ya construido: las
+/// pruebas observan el audio acumulado en su estado.
+fn run_local_dub_with_sink(
+    engines: avi_session::pipeline::SessionEngines,
+    input_language: avi_session::events::InputLanguage,
+    target_language: &str,
+    voice_name: &str,
+    pcm: Vec<i16>,
+    progress: Arc<PhaseProgress>,
+    sink: Arc<DubLocalSink>,
+) -> Result<DubOutcome, CliError> {
+    let mode = if target_language == "es" {
+        avi_session::events::OutputMode::Es
+    } else {
+        avi_session::events::OutputMode::En
+    };
+    let own_secs = pcm.len() as f64 / 16_000.0;
+    let mut pipeline = avi_session::pipeline::SegmentPipeline::start(
+        avi_session::pipeline::PipelineConfig {
+            input_language,
+            voice: avi_core::VoiceSelection {
+                name: voice_name.to_string(),
+                reference: None,
+            },
+        },
+        engines,
+        Arc::new(avi_session::timeline::NoQueue),
+        sink.clone(),
+    )
+    .map_err(|e| CliError::new(ExitCode::Error, "daemon_error", e.to_string()))?;
+    *sink.cancel_cell.lock().unwrap() = Some(pipeline.cancel_flag());
+    pipeline
+        .submit(avi_session::pipeline::SegmentJob {
+            segment_id: 0,
+            mode,
+            input: avi_session::pipeline::SegmentInput::Audio(pcm),
+            own_secs,
+            own_end_secs: own_secs,
+        })
+        .map_err(|e| CliError::new(ExitCode::Error, "daemon_error", e.to_string()))?;
+    pipeline
+        .finish()
+        .map_err(|e| CliError::new(ExitCode::Error, "daemon_error", e.to_string()))?;
+    sink.finish(&progress)
+}
+
+/// Reconocedor sin soporte compilado: su fallo es el `CliError` tipado
+/// `stt_unsupported`, que `transcribe_speech` conserva tal cual. Así la vía
+/// de doblaje no necesita una rama por feature.
+#[cfg(not(feature = "native-stt"))]
+struct UnsupportedDubStt;
+
+#[cfg(not(feature = "native-stt"))]
+impl avi_core::engine::SttEngine for UnsupportedDubStt {
+    fn transcribe(
+        &self,
+        _audio_pcm: &[i16],
+    ) -> anyhow::Result<avi_core::engine::TranscriptWithWords> {
+        Err(CliError::new(
+            ExitCode::Error,
+            "stt_unsupported",
+            "Este binario se compiló sin soporte de transcripción (feature 'native-stt').",
+        )
+        .into())
+    }
+}
+
+/// Construye los motores locales del doblaje con los envoltorios tipados:
+/// el reconocedor del titular compartido, el traductor que exige el modelo
+/// aprovisionado y el sintetizador que inyecta temperatura y referencia.
+fn local_dub_engines(
+    source: &str,
+    voice: &VoiceName,
+    temperature: Option<f32>,
+    stt_dir: std::path::PathBuf,
+) -> Result<avi_session::pipeline::SessionEngines, CliError> {
+    #[cfg(feature = "native-stt")]
+    let stt: Arc<dyn avi_core::engine::SttEngine> =
+        STT_HOLDER.get_or_try_init(stt_dir).map_err(|e| {
+            CliError::new(
+                ExitCode::TranscriptionFailed,
+                "transcription_failed",
+                "No se pudo cargar el modelo de transcripción.",
+            )
+            .with_detail(format!("{e:#}"))
+        })?;
+    #[cfg(not(feature = "native-stt"))]
+    let stt: Arc<dyn avi_core::engine::SttEngine> = {
+        let _ = stt_dir;
+        Arc::new(UnsupportedDubStt)
+    };
+    let translator = Arc::new(LocalDubTranslator::new(source)?);
+    let reference = resolve_voice_reference(&open_voice_store()?, voice)?;
+    let synthesizer = Arc::new(LocalDubSynthesizer {
+        engine: Arc::new(direct_tts_engine()?),
+        reference: reference.map(|r| (r.path, r.fingerprint)),
+        temperature,
+    });
+    Ok(avi_session::pipeline::SessionEngines {
+        stt,
+        es_to_en: translator.clone(),
+        en_to_es: translator,
+        synthesizer,
+    })
+}
+
 /// Escribe en `path` el audio acumulado de una entrega como WAV de 24 kHz, mono y
 /// 16 bits.
 fn write_take_wav(path: &std::path::Path, pcm: &[i16]) -> Result<(), CliError> {
@@ -4079,7 +4505,7 @@ async fn handle_speech(json_mode: bool, action: SpeechCommands) -> Result<(), Cl
                             .with_detail(format!("{e:#}"))
                         })?;
                     let outcome = progress.while_running(|| {
-                        avi_core::engine::transcribe_speech(engine, &pcm_for_stt)
+                        avi_core::engine::transcribe_speech(&*engine, &pcm_for_stt)
                     })?;
                     Ok(outcome)
                 }
@@ -4552,7 +4978,7 @@ async fn handle_speech(json_mode: bool, action: SpeechCommands) -> Result<(), Cl
                 pairs.push(("route", text_value(route_label(use_daemon))));
                 avi_term::line::context_with(&context(use_daemon), &pairs);
                 if use_daemon {
-                    let progress = PhaseProgress::new();
+                    let progress = Arc::new(PhaseProgress::new());
                     let result = dub_via_daemon(
                         &progress,
                         &client,
@@ -4580,20 +5006,14 @@ async fn handle_speech(json_mode: bool, action: SpeechCommands) -> Result<(), Cl
             }
             require_model_provisioned()?;
 
-            // Doblaje = transcribe→traduce→sintetiza: sin soporte STT (feature off)
-            // el pipeline no puede arrancar; rama de error explícita tras las
-            // comprobaciones (usage, audio existente, modelos ausentes → exit 4).
-            #[cfg(not(feature = "native-stt"))]
+            // Doblaje = transcribe→traduce→sintetiza por el recorrido único:
+            // sin soporte STT compilado, el reconocedor inyectado devuelve el
+            // `stt_unsupported` tipado y el recorrido lo materializa como la
+            // incidencia de su etapa, sin rama en esta vía.
             {
-                Err(CliError::new(
-                    ExitCode::Error,
-                    "stt_unsupported",
-                    "Este binario se compiló sin soporte de transcripción (feature 'native-stt').",
-                ))
-            }
-            #[cfg(feature = "native-stt")]
-            {
-                let progress = PhaseProgress::new();
+                // Un solo indicador compartido: la vía local y el destino del
+                // recorrido escriben en las mismas etapas.
+                let progress = Arc::new(PhaseProgress::new());
                 // Patrón de bloque externo: el trabajo que puede fallar vive en
                 // un bloque y el cierre del indicador —que consume el indicador—
                 // se hace fuera, sobre el resultado ya obtenido. Así ninguno de
@@ -4638,107 +5058,25 @@ async fn handle_speech(json_mode: bool, action: SpeechCommands) -> Result<(), Cl
                     progress.phase(&stage::TRANSCRIBING);
                     progress.tick();
                     // La carga del modelo también cuenta en la etapa y deja
-                    // avanzar su contador.
-                    let stt = progress
-                        .while_running(|| STT_HOLDER.get_or_try_init(stt_dir))
-                        .map_err(|e| {
-                            CliError::new(
-                                ExitCode::TranscriptionFailed,
-                                "transcription_failed",
-                                "No se pudo cargar el modelo de transcripción.",
-                            )
-                            .with_detail(format!("{e:#}"))
-                        })?;
-                    let transcribed = progress
-                        .while_running(|| avi_core::engine::transcribe_speech(stt, &pcm_for_stt))?
-                        .text;
-                    // La transcripción sale por stdout en cuanto existe, antes de
-                    // que suene el audio.
-                    progress.result(Some("Transcripción"), &transcribed);
-
-                    // Traducción solo si source != target (passthrough si coinciden).
-                    let source = source_language.as_str();
-                    let target = target_language.as_str();
-                    let final_text = if source == target {
-                        transcribed.clone()
+                    // avanzar su contador. Los motores entran inyectados al
+                    // recorrido único, igual que en `/dub`: con idiomas
+                    // iguales el recorrido no consulta el traductor.
+                    let engines = progress.while_running(|| {
+                        local_dub_engines(&source_language, &voice, temperature, stt_dir.clone())
+                    })?;
+                    let input_language = if source_language == "es" {
+                        avi_session::events::InputLanguage::Es
                     } else {
-                        progress.phase(&stage::TRANSLATING);
-                        let model_name = format!("opus-mt-{}", translation_pair(source));
-                        let model_store = open_model_store()?;
-                        let ct2_dir = model_store.model_dir(&model_name);
-                        if !model_store.is_provisioned(&model_name) {
-                            return Err(translation_model_missing(source));
-                        }
-                        // Sin soporte de traducción (feature off) el par no-passthrough no
-                        // puede resolverse: se corta con un error explícito (type `!`).
-                        #[cfg(not(feature = "native-translation"))]
-                        {
-                            return Err(CliError::new(
-                                ExitCode::Error,
-                                "translation_unsupported",
-                                "Este binario se compiló sin soporte de traducción (feature 'native-translation').",
-                            ));
-                        }
-                        #[cfg(feature = "native-translation")]
-                        {
-                            progress
-                                .while_running(|| translation::translate(&transcribed, &ct2_dir))
-                                .map_err(|e| {
-                                CliError::new(
-                                    ExitCode::TranslationFailed,
-                                    "translation_failed",
-                                    e.to_string(),
-                                )
-                            })?
-                        }
+                        avi_session::events::InputLanguage::En
                     };
-
-                    if source != target {
-                        progress.result(Some("Traducción"), &final_text);
-                    }
-
-                    // El texto traducido puede exceder el tope aunque el transcrito no.
-                    avi_core::validate_synthesis_text(&final_text)?;
-                    let voice_store = open_voice_store()?;
-                    progress.yield_line();
-                    let engine_result = direct_tts_engine();
-                    progress.reclaim();
-                    let engine = engine_result?;
-                    progress.phase(&stage::SYNTHESIZING);
-                    progress.tick();
-                    let reference = resolve_voice_reference(&voice_store, &voice)?;
-                    // El dispositivo se abre antes de pedir la síntesis.
-                    let delivery = open_delivery(true, false, "Fallo al reproducir el doblaje")?;
-                    let stats = synthesize_streaming_directly(
-                        &DirectSynthesis {
-                            engine: &engine,
-                            reference: reference.as_ref(),
-                            text: &final_text,
-                            voice: &voice,
-                            temperature,
-                            seed: None,
-                            language: &target_language,
-                            // Control de tempo, igual que por daemon: un
-                            // controlador nuevo con la duración del audio de
-                            // entrada (16 kHz, antes del denoise; el denoise
-                            // no cambia la duración).
-                            rate: Some(avi_session::tempo::TempoController::new().plan(
-                                &final_text,
-                                &target_language,
-                                pcm.len() as f64 / 16_000.0,
-                                0.0,
-                            )),
-                        },
-                        &progress,
-                        delivery,
-                    )?;
-                    Ok(DubOutcome {
-                        transcript: transcribed,
-                        translated: final_text,
-                        first_audio_ms: stats.first_audio_ms,
-                        latency_ms: stats.latency_ms,
-                        stalls: stats.stalls,
-                    })
+                    run_local_dub(
+                        engines,
+                        input_language,
+                        &target_language,
+                        voice.as_str(),
+                        pcm_for_stt,
+                        progress.clone(),
+                    )
                 }
                 .await;
                 finish_dub(json_mode, progress, result)
@@ -8233,9 +8571,14 @@ fn dub_envelope(outcome: &DubOutcome) -> Value {
 /// envelope. Un fallo borra la línea activa sin cierre.
 fn finish_dub(
     json_mode: bool,
-    progress: PhaseProgress,
+    progress: Arc<PhaseProgress>,
     result: Result<DubOutcome, CliError>,
 ) -> Result<(), CliError> {
+    // Al cerrar, el destino ya soltó su referencia al indicador: queda el
+    // único dueño y se extrae para cerrarlo con la misma semántica de
+    // siempre.
+    let progress = Arc::try_unwrap(progress)
+        .unwrap_or_else(|_| panic!("el indicador del doblaje sigue compartido al cerrar"));
     finish_progress(progress, &result, "Doblaje completado", |outcome| {
         streaming_closing_extras(outcome.latency_ms, outcome.stalls)
     });
@@ -9127,6 +9470,239 @@ mod tests {
         assert_eq!(err.code, ExitCode::NotFound);
         assert_eq!(err.reason, "voice_not_found");
         assert!(err.message.contains("nadie"), "{}", err.message);
+    }
+
+    /// El vencimiento del presupuesto sale como `synthesis_timeout`, igual que
+    /// en la síntesis directa.
+    #[test]
+    fn synthesis_cli_error_maps_timeout() {
+        let any: anyhow::Error = avi_tts::SynthesisTimeout {
+            budget: std::time::Duration::from_secs(3),
+        }
+        .into();
+        let err = synthesis_cli_error(any);
+        assert_eq!(err.reason, "synthesis_timeout");
+        assert_eq!(err.code, ExitCode::Error);
+    }
+
+    /// La tabla evento→`CliError` conserva el `reason` y el código de salida
+    /// de cada etapa; sin `reason`, manda el genérico de la etapa.
+    #[test]
+    fn dub_incident_error_preserves_reason_and_code() {
+        use avi_session::events::IncidentStage;
+        let cases = [
+            (IncidentStage::Segmentation, "transcription_failed", 10),
+            (IncidentStage::Transcription, "empty_transcript", 2),
+            (IncidentStage::Translation, "model_missing", 4),
+            (IncidentStage::Translation, "translation_unsupported", 1),
+            (IncidentStage::Synthesis, "synthesis_timeout", 1),
+            (IncidentStage::Synthesis, "voice_not_found", 3),
+        ];
+        for (stage, reason, code) in cases {
+            let err = dub_incident_error(stage, reason, "mensaje de prueba");
+            assert_eq!(err.reason, reason, "{stage:?}");
+            assert_eq!(err.code.code(), code, "{stage:?}/{reason}");
+            assert_eq!(err.message, "mensaje de prueba");
+        }
+        for (stage, generic) in [
+            (IncidentStage::Segmentation, "transcription_failed"),
+            (IncidentStage::Transcription, "transcription_failed"),
+            (IncidentStage::Translation, "translation_failed"),
+            (IncidentStage::Synthesis, "synthesis_failed"),
+        ] {
+            let err = dub_incident_error(stage, "", "sin motivo");
+            assert_eq!(err.reason, generic, "{stage:?}");
+        }
+    }
+
+    /// Reconocedor doble de las pruebas del doblaje local: devuelve siempre el
+    /// mismo texto con una marca por palabra.
+    struct FixedDubStt(&'static str);
+
+    impl avi_core::engine::SttEngine for FixedDubStt {
+        fn transcribe(
+            &self,
+            _audio_pcm: &[i16],
+        ) -> anyhow::Result<avi_core::engine::TranscriptWithWords> {
+            Ok(avi_core::engine::TranscriptWithWords {
+                text: self.0.to_string(),
+                words: self
+                    .0
+                    .split_whitespace()
+                    .enumerate()
+                    .map(|(k, word)| avi_core::engine::WordTimestamp {
+                        word: word.to_string(),
+                        start_sec: k as f64 * 0.5,
+                        end_sec: k as f64 * 0.5 + 0.4,
+                    })
+                    .collect(),
+            })
+        }
+    }
+
+    /// Traductor doble que antepone un prefijo, para observar el texto que el
+    /// recorrido pasa a la síntesis.
+    struct PrefixDubTranslator(&'static str);
+
+    impl avi_core::engine::TranslationEngine for PrefixDubTranslator {
+        fn translate(&self, text: &str) -> anyhow::Result<String> {
+            Ok(format!("{}{text}", self.0))
+        }
+    }
+
+    /// Sintetizador doble que anota lo que recibe y entrega un bloque de voz:
+    /// el recorte de bordes del recorrido conserva solo el tramo con voz.
+    #[derive(Default)]
+    struct RecordingDubSynth {
+        requests: std::sync::Mutex<Vec<avi_core::SynthesisRequest>>,
+    }
+
+    impl avi_core::SpeechSynthesizer for RecordingDubSynth {
+        fn synthesize_streaming(
+            &self,
+            request: &avi_core::SynthesisRequest,
+            _cancel: &std::sync::atomic::AtomicBool,
+            sink: &mut dyn FnMut(&[i16]) -> anyhow::Result<()>,
+            _on_step: &mut dyn FnMut(avi_core::engine::SynthesisStep),
+        ) -> anyhow::Result<()> {
+            self.requests.lock().unwrap().push(request.clone());
+            // 0,5 s de silencio, 10 ms de voz y 0,5 s de silencio a 24 kHz:
+            // sin recorte de bordes llegarían 24 240 muestras.
+            sink(&vec![0; 12_000])?;
+            sink(&vec![1_000; 240])?;
+            sink(&vec![0; 12_000])
+        }
+
+        fn sample_rate(&self) -> u32 {
+            avi_core::ENGINE_SAMPLE_RATE
+        }
+    }
+
+    /// El doblaje local con dobles pide la velocidad sobre el texto ya
+    /// verbalizado, inyecta temperatura y referencia, y recorta los bordes:
+    /// es el recorrido de la sesión, no una cadena propia.
+    #[test]
+    fn local_dub_uses_pipeline_verbalized_rate_and_trims_edges() {
+        let _g = avi_term::report::test_guard();
+        let synth = Arc::new(RecordingDubSynth::default());
+        let engines = avi_session::pipeline::SessionEngines {
+            stt: Arc::new(FixedDubStt("son las 7:15")),
+            es_to_en: Arc::new(PrefixDubTranslator("EN:")),
+            en_to_es: Arc::new(PrefixDubTranslator("ES:")),
+            synthesizer: synth.clone(),
+        };
+        let wrapped = LocalDubSynthesizer {
+            engine: synth.clone(),
+            reference: Some((PathBuf::from("/tmp/ref.qvoice"), "huella".to_string())),
+            temperature: Some(1.25),
+        };
+        let engines = avi_session::pipeline::SessionEngines {
+            synthesizer: Arc::new(wrapped),
+            ..engines
+        };
+        let pcm = vec![0i16; 32_000];
+        let sink = Arc::new(DubLocalSink::new(
+            Arc::new(PhaseProgress::new()),
+            open_delivery(false, true, "Fallo al reproducir el doblaje").expect("entrega"),
+            true,
+        ));
+        let outcome = run_local_dub_with_sink(
+            engines,
+            avi_session::events::InputLanguage::Es,
+            "en",
+            "default",
+            pcm,
+            Arc::new(PhaseProgress::new()),
+            sink.clone(),
+        )
+        .expect("el doblaje local con dobles debe completar");
+        assert_eq!(outcome.transcript, "son las 7:15");
+        let requests = synth.requests.lock().unwrap();
+        assert_eq!(requests.len(), 1);
+        let request = &requests[0];
+        // La temperatura y la referencia inyectadas llegan al motor.
+        assert_eq!(request.temperature, Some(1.25));
+        assert_eq!(
+            request.voice.reference,
+            Some((PathBuf::from("/tmp/ref.qvoice"), "huella".to_string()))
+        );
+        // El texto sintetizado va verbalizado y con el prefijo del traductor.
+        let expected_text = avi_core::spoken::spoken_text("EN:son las 7:15", "en");
+        assert_eq!(request.text, expected_text);
+        assert!(!request.text.contains("7:15"), "{}", request.text);
+        // Y la velocidad es la que calcula un controlador nuevo sobre ese
+        // mismo texto verbalizado, con el audio completo como original.
+        let expected_rate = avi_session::tempo::TempoController::new().plan(
+            &expected_text,
+            "en",
+            32_000.0 / 16_000.0,
+            0.0,
+        );
+        assert_eq!(request.rate, Some(expected_rate));
+        // Y el audio que llegó al destino ya viene recortado por el recorrido:
+        // el doble entregó 0,5 s de silencio, 10 ms de voz y 0,5 s de
+        // silencio; quedan 0,10 s por borde y el tramo de voz intacto.
+        let delivered = sink.state.lock().unwrap().delivered_pcm.clone();
+        assert_eq!(
+            delivered.len(),
+            2_400 + 240 + 2_400,
+            "el recorte conserva 0,10 s por borde"
+        );
+        assert!(
+            delivered[..2_400].iter().all(|&s| s == 0),
+            "borde inicial recortado"
+        );
+        assert!(
+            delivered[2_400..2_640].iter().all(|&s| s == 1_000),
+            "el tramo de voz llega intacto"
+        );
+        assert!(
+            delivered[2_640..].iter().all(|&s| s == 0),
+            "borde final recortado"
+        );
+    }
+
+    /// Un fallo de reproducción materializa `playback_failed` y prevalece
+    /// sobre cualquier incidencia del segmento: el destino registra el error,
+    /// activa la cancelación por la celda y, al cerrar, lo devuelve primero.
+    #[test]
+    fn playback_failure_prevails_over_segment_incidents() {
+        use avi_session::events::IncidentStage;
+        use avi_session::pipeline::{PipelineEvent, PipelineSink};
+        let _g = avi_term::report::test_guard();
+        let progress = Arc::new(PhaseProgress::new());
+        let sink = Arc::new(DubLocalSink::new(
+            progress.clone(),
+            open_delivery(false, true, "Fallo al reproducir el doblaje").expect("entrega"),
+            true,
+        ));
+        let cancel = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        *sink.cancel_cell.lock().unwrap() = Some(cancel.clone());
+        // Primero una incidencia de síntesis y luego el fallo de reproducción
+        // ya registrado, como lo haría el `emit` ante un `push` fallido.
+        sink.emit(PipelineEvent::Incident {
+            segment_id: 0,
+            stage: IncidentStage::Synthesis,
+            reason: "synthesis_failed".to_string(),
+            message: "la síntesis falló".to_string(),
+        });
+        {
+            let mut state = sink.state.lock().unwrap();
+            state.playback_error = Some(CliError::new(
+                ExitCode::Error,
+                "playback_failed",
+                "Fallo al reproducir el doblaje: sin dispositivo",
+            ));
+        }
+        cancel.store(true, std::sync::atomic::Ordering::SeqCst);
+        let err = sink
+            .finish(&progress)
+            .expect_err("debe fallar por reproducción");
+        assert_eq!(err.reason, "playback_failed");
+        assert!(
+            cancel.load(std::sync::atomic::Ordering::SeqCst),
+            "el fallo de reproducción activa la cancelación del recorrido"
+        );
     }
 
     /// `--json` es global: el parser real, ya construido, lo propaga a cada

@@ -123,7 +123,7 @@ mod tests {
             .get_or_try_init(&dir)
             .expect("la segunda resolución reutiliza");
         assert!(
-            std::ptr::eq(first, second),
+            std::sync::Arc::ptr_eq(&first, &second),
             "el titular debe devolver siempre la misma instancia"
         );
     }

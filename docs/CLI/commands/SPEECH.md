@@ -433,13 +433,18 @@ ai-voice-interconnector speech dub (--audio <archivo.wav> | --mic) [--duration <
 ```
 
 Pipeline voz→voz: transcribe → traduce (si `source != target`) → sintetiza →
-reproduce. Informa la transcripción y el texto sintetizado (ver «Contrato
-`--json` (CLI)» más abajo). La síntesis ajusta el tempo de la frase al audio
-de entrada con un `rate` interno entre 1,0 y 1,40 (sin opción pública en la
-CLI ni en `/dub`), igual por la vía local y por el daemon, a partir de la
-duración del audio de entrada completo; así la voz doblada no se alarga
-sobre su original y arrastra retraso. El mismo ajuste rige en la sesión en
-vivo, por segmento.
+reproduce. Las dos vías comparten el mismo recorrido `SegmentPipeline` de
+`avi-session` (el mismo de `/dub` y de la sesión en vivo): la vía local
+inyecta sus motores con envoltorios que aportan la temperatura, la
+referencia de voz y los errores tipados de cada etapa, y un destino propio
+que muestra la transcripción y la traducción en cuanto llegan y lleva el
+audio al dispositivo. Informa la transcripción y el texto sintetizado (ver
+«Contrato `--json` (CLI)» más abajo). La síntesis ajusta el tempo de la frase
+al audio de entrada con un `rate` interno entre 1,0 y 1,40 (sin opción
+pública en la CLI ni en `/dub`), igual por la vía local y por el daemon, a
+partir de la duración del audio de entrada completo; así la voz doblada no
+se alarga sobre su original y arrastra retraso. El mismo ajuste rige en la
+sesión en vivo, por segmento.
 
 | Flag | Tipo | Default | Descripción |
 |---|---|---|---|

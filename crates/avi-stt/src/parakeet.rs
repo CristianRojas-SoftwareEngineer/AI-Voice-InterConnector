@@ -107,7 +107,7 @@ impl ParakeetEngine {
 /// proceso. Pensado para vivir en un estático de cada binario, nunca como
 /// global oculto de la librería.
 pub struct EngineHolder {
-    engine: std::sync::OnceLock<anyhow::Result<ParakeetEngine>>,
+    engine: std::sync::OnceLock<anyhow::Result<std::sync::Arc<ParakeetEngine>>>,
 }
 
 impl EngineHolder {
@@ -121,14 +121,19 @@ impl EngineHolder {
     /// concurrentes se serializan y reciben la misma instancia. Si la primera
     /// carga falla, el fallo queda retenido y las siguientes resoluciones lo
     /// repiten sin reintentar (los procesos que lo usan son de vida corta y
-    /// salen con error).
-    pub fn get_or_try_init(&self, model_dir: impl AsRef<Path>) -> anyhow::Result<&ParakeetEngine> {
+    /// salen con error). El motor viaja en un `Arc` porque el recorrido lo
+    /// recibe como `Arc<dyn SttEngine>`; el estático nunca se suelta, así que
+    /// ningún destructor de ONNX Runtime corre al salir.
+    pub fn get_or_try_init(
+        &self,
+        model_dir: impl AsRef<Path>,
+    ) -> anyhow::Result<std::sync::Arc<ParakeetEngine>> {
         match self
             .engine
-            .get_or_init(|| ParakeetEngine::new(model_dir))
+            .get_or_init(|| ParakeetEngine::new(model_dir).map(std::sync::Arc::new))
             .as_ref()
         {
-            Ok(engine) => Ok(engine),
+            Ok(engine) => Ok(engine.clone()),
             Err(failure) => Err(anyhow::anyhow!("{failure}")),
         }
     }
