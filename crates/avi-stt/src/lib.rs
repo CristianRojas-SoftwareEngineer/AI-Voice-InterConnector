@@ -265,6 +265,115 @@ mod tests {
         }
     }
 
+    /// Lee el WAV PCM16 crudo, muestra a muestra, sin normalizar ni
+    /// remuestrear: la fidelidad se juzga sobre las muestras tal cual están
+    /// en el fixture. El loader general reparte la escala (`/32768` y
+    /// truncado `×32767`) y desplaza la entrada lo bastante para cruzar
+    /// bordes de decisión en arranques silenciosos.
+    #[cfg(feature = "native-stt")]
+    fn read_wav_i16_raw(path: &std::path::Path) -> Vec<i16> {
+        let bytes = std::fs::read(path).expect("el WAV fixture debe existir");
+        let mut pos = 12usize;
+        while bytes.get(pos..pos + 4) != Some(b"data") {
+            let size = u32::from_le_bytes(bytes[pos + 4..pos + 8].try_into().unwrap()) as usize;
+            pos += 8 + size + (size % 2);
+        }
+        bytes[pos + 8..]
+            .chunks_exact(2)
+            .map(|b| i16::from_le_bytes([b[0], b[1]]))
+            .collect()
+    }
+
+    /// Regresión de fidelidad contra la referencia int8 (`parakeet_reference_int8.txt`).
+    ///
+    /// El dorado se generó contrastando este decodificador contra `onnx-asr`
+    /// int8 con el mismo `nemo128.onnx` del pin: tokens y texto exactos en los
+    /// 4 audios fijados. Esta prueba fija esa equivalencia sin acoplar el
+    /// producto a Python: texto y palabras exactos; marcas dentro de ±80 ms
+    /// (un frame), porque los frames de token pueden desplazarse un frame
+    /// entre versiones de ONNX Runtime sin que cambie la secuencia.
+    #[cfg(feature = "native-stt")]
+    #[test]
+    #[ignore = "requiere Parakeet"]
+    fn parakeet_matches_int8_reference_golden() {
+        let model_dir = require_parakeet();
+        let engine = ParakeetEngine::new(model_dir).expect("el modelo Parakeet debe cargar");
+        let assets = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/assets");
+        let golden_text = std::fs::read_to_string(assets.join("parakeet_reference_int8.txt"))
+            .expect("el dorado de referencia debe existir");
+
+        // Formato: «audio <stem>», «texto <texto exacto>», una línea
+        // «palabra <inicio_s> <fin_s> <palabra>» por palabra; `#` comenta.
+        struct GoldenAudio {
+            stem: String,
+            text: String,
+            words: Vec<(f64, f64, String)>,
+        }
+        let mut audios: Vec<GoldenAudio> = Vec::new();
+        for line in golden_text.lines() {
+            if let Some(rest) = line.strip_prefix("audio ") {
+                audios.push(GoldenAudio {
+                    stem: rest.trim().to_string(),
+                    text: String::new(),
+                    words: Vec::new(),
+                });
+            } else if let Some(rest) = line.strip_prefix("texto ") {
+                audios.last_mut().expect("texto tras audio").text = rest.to_string();
+            } else if let Some(rest) = line.strip_prefix("palabra ") {
+                let mut it = rest.splitn(3, ' ');
+                let start: f64 = it.next().unwrap().parse().expect("inicio del dorado");
+                let end: f64 = it.next().unwrap().parse().expect("fin del dorado");
+                let word = it.next().expect("palabra del dorado").to_string();
+                audios
+                    .last_mut()
+                    .expect("palabra tras audio")
+                    .words
+                    .push((start, end, word));
+            }
+        }
+        assert!(!audios.is_empty(), "el dorado debe listar audios");
+
+        for GoldenAudio {
+            stem,
+            text: expected_text,
+            words: expected_words,
+        } in &audios
+        {
+            let pcm = read_wav_i16_raw(&assets.join(format!("{stem}.wav")));
+            let outcome = engine
+                .transcribe(&pcm)
+                .expect("la transcripción debe completarse");
+            assert_eq!(
+                outcome.text, *expected_text,
+                "el texto debe coincidir exactamente con la referencia int8 en {stem}"
+            );
+            assert_eq!(
+                outcome.words.len(),
+                expected_words.len(),
+                "la secuencia de palabras debe coincidir con la referencia en {stem}"
+            );
+            for (got, (want_start, want_end, want_word)) in
+                outcome.words.iter().zip(expected_words.iter())
+            {
+                assert_eq!(got.word, *want_word, "palabra exacta en {stem}");
+                // La tolerancia es un frame (80 ms); el épsilon absorbe el
+                // redondeo binario de los segundos decimales del dorado.
+                assert!(
+                    (got.start_sec - want_start).abs() <= 0.08 + 1e-9,
+                    "inicio de «{want_word}» a ±80 ms de la referencia en {stem}: \
+                     dorado {want_start}, obtenido {}",
+                    got.start_sec
+                );
+                assert!(
+                    (got.end_sec - want_end).abs() <= 0.08 + 1e-9,
+                    "fin de «{want_word}» a ±80 ms de la referencia en {stem}: \
+                     dorado {want_end}, obtenido {}",
+                    got.end_sec
+                );
+            }
+        }
+    }
+
     /// Distancia de Levenshtein a nivel de palabra entre `reference` e
     /// `hypothesis`, usada para calcular la tasa de error de palabras de la prueba
     /// de paridad.
