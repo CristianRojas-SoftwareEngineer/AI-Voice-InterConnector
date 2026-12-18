@@ -2490,17 +2490,22 @@ async fn dub_handler(State(state): State<SharedState>, Json(payload): Json<Value
             // El original del control de tempo es el audio de entrada
             // completo, PCM mono a 16 kHz, igual que en la vía local.
             let own_secs = pcm.len() as f64 / 16_000.0;
-            let pipeline =
-                avi_session::pipeline::SegmentPipeline::start(config, session_engines, sink)
-                    .and_then(|pipeline| {
-                        pipeline.submit(avi_session::pipeline::SegmentJob {
-                            segment_id: 0,
-                            mode,
-                            input: avi_session::pipeline::SegmentInput::Audio(pcm),
-                            own_secs,
-                        })?;
-                        Ok(pipeline)
-                    });
+            let pipeline = avi_session::pipeline::SegmentPipeline::start(
+                config,
+                session_engines,
+                std::sync::Arc::new(avi_session::timeline::NoQueue),
+                sink,
+            )
+            .and_then(|pipeline| {
+                pipeline.submit(avi_session::pipeline::SegmentJob {
+                    segment_id: 0,
+                    mode,
+                    input: avi_session::pipeline::SegmentInput::Audio(pcm),
+                    own_secs,
+                    own_end_secs: own_secs,
+                })?;
+                Ok(pipeline)
+            });
             let mut pipeline = match pipeline {
                 Ok(pipeline) => pipeline,
                 Err(e) => {

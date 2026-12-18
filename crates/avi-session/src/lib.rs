@@ -32,3 +32,4 @@ pub mod live;
 pub mod pipeline;
 pub mod segmenter;
 pub mod tempo;
+pub mod timeline;

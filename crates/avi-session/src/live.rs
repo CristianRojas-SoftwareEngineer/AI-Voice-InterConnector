@@ -86,12 +86,17 @@ struct Pending {
     segment_id: u32,
     mode: OutputMode,
     enqueued: Instant,
+    /// Muestras de salida entregadas hasta ahora: al completar el segmento
+    /// es su duración entregada para la línea de tiempo.
+    delivered_samples: usize,
 }
 
 /// Estado compartido entre el hilo que recibe el audio y los del recorrido.
 struct Shared {
-    /// Origen del reloj común de la sesión (`session_ms` en el registro).
-    started_at: Instant,
+    /// Línea de tiempo de la reproducción: su atraso proyectado alimenta el
+    /// lazo de tempo. El orden de locks es `Shared` primero y esta línea
+    /// después; nunca al revés, y nunca se retiene durante la síntesis.
+    timeline: Arc<crate::timeline::OutputTimeline>,
     writer: Option<SessionWriter>,
     sink: Arc<dyn SessionSink>,
     pending: VecDeque<Pending>,
@@ -114,7 +119,7 @@ impl Shared {
         if let Value::Object(fields) = &mut event {
             fields.insert(
                 "session_ms".into(),
-                json!(self.started_at.elapsed().as_millis() as u64),
+                json!((self.timeline.now_secs() * 1_000.0) as u64),
             );
             fields.insert("input_sample".into(), json!(self.input_sample));
             fields.insert("live_output_bytes".into(), json!(self.live_output_bytes));
@@ -210,6 +215,18 @@ impl PipelineSink for LiveSink {
                     if let Some(mode) = shared.mode_of(segment_id) {
                         shared.send(ServerMessage::OutputStarted { segment_id, mode });
                     }
+                    // Solo el doblaje ocupa la línea de reproducción; el modo
+                    // original suena al margen de ella.
+                    if shared.mode_of(segment_id) != Some(OutputMode::Original) {
+                        shared.timeline.note_first_audio(segment_id);
+                    }
+                }
+                if let Some(pending) = shared
+                    .pending
+                    .iter_mut()
+                    .find(|p| p.segment_id == segment_id)
+                {
+                    pending.delivered_samples += pcm.len();
                 }
                 if let Some(writer) = shared.writer.as_mut() {
                     match writer.append_live_output(&pcm) {
@@ -250,6 +267,24 @@ impl PipelineSink for LiveSink {
                     OutputStatus::Omitted => shared.omitted += 1,
                     OutputStatus::Complete | OutputStatus::Partial => shared.emitted += 1,
                 }
+                // La duración realmente entregada entra en la línea de
+                // reproducción al completar el segmento; un segmento que
+                // falló sin audio no registra ninguna y el siguiente se
+                // proyecta desde su propia emisión. El modo original nunca
+                // se registró y tampoco aporta duración.
+                let delivered_samples = shared
+                    .pending
+                    .iter()
+                    .find(|p| p.segment_id == segment_id)
+                    .map_or(0, |p| p.delivered_samples);
+                if delivered_samples > 0
+                    && matches!(status, OutputStatus::Complete | OutputStatus::Partial)
+                {
+                    shared.timeline.note_delivered(
+                        segment_id,
+                        delivered_samples as f64 / ENGINE_SAMPLE_RATE as f64,
+                    );
+                }
                 shared.send(ServerMessage::OutputEnded { segment_id, status });
                 shared.pending.retain(|p| p.segment_id != segment_id);
                 shared.publish_backlog();
@@ -262,6 +297,9 @@ impl PipelineSink for LiveSink {
 /// el canal de audio y control.
 pub struct LiveSession {
     shared: Arc<Mutex<Shared>>,
+    /// Frecuencia nativa de la entrada, para convertir `output.played` y el
+    /// fin propio de cada segmento al reloj de sesión.
+    native_rate: u32,
     progress: Arc<AtomicU64>,
     cancel: Arc<AtomicBool>,
     resampler: AntialiasStreamResampler,
@@ -304,8 +342,10 @@ impl LiveSession {
         let resampler =
             AntialiasStreamResampler::new(config.native_sample_rate, SAMPLE_RATE as u32)
                 .context("no se pudo crear el remuestreador de entrada")?;
+        // Un único origen para `session_ms` y para la línea de tiempo.
+        let timeline = Arc::new(crate::timeline::OutputTimeline::new(Instant::now()));
         let shared = Arc::new(Mutex::new(Shared {
-            started_at: Instant::now(),
+            timeline: timeline.clone(),
             writer: Some(writer),
             sink,
             pending: VecDeque::new(),
@@ -323,6 +363,7 @@ impl LiveSession {
                 voice: config.voice,
             },
             engines,
+            timeline,
             Arc::new(LiveSink {
                 shared: shared.clone(),
             }),
@@ -350,6 +391,7 @@ impl LiveSession {
             .context("no se pudo arrancar el hilo de segmentación")?;
         Ok(Self {
             shared,
+            native_rate: config.native_sample_rate,
             progress,
             cancel,
             resampler,
@@ -433,12 +475,21 @@ impl LiveSession {
         Ok(())
     }
 
-    /// Registra la muestra de entrada en que empezó a sonar una salida.
+    /// Registra la muestra de entrada en que empezó a sonar una salida y
+    /// alimenta la línea de tiempo de reproducción con ella, convertida al
+    /// reloj de sesión: si la cuenta por muestra difiere de la llegada en
+    /// más de 0,5 s (entrada terminada, aviso tardío o desfase de orígenes),
+    /// manda la llegada; en cualquier otro caso manda la cuenta.
     pub fn output_played(&mut self, segment_id: u32, input_sample: u64) {
         self.log_client(&ClientMessage::OutputPlayed {
             segment_id,
             input_sample,
         });
+        let shared = lock(&self.shared);
+        let arrival_secs = shared.timeline.now_secs();
+        let start_secs =
+            crate::timeline::converted_start(input_sample, self.native_rate, arrival_secs);
+        shared.timeline.note_played(segment_id, start_secs);
     }
 
     /// Contador de progreso del recorrido: avanza con cada segmento completado
@@ -701,6 +752,7 @@ impl SegmentationWorker {
             segment_id: segment.id,
             mode: segment.mode,
             enqueued: Instant::now(),
+            delivered_samples: 0,
         });
         shared.publish_backlog();
     }
@@ -722,6 +774,8 @@ impl SegmentationWorker {
             mode: segment.mode,
             input,
             own_secs: (segment.own_end - segment.own_start) as f64 / SAMPLE_RATE as f64,
+            own_end_secs: to_native(self.native_rate, segment.own_end) as f64
+                / self.native_rate as f64,
         });
         if let Err(e) = submitted {
             lock(&self.shared).failure.get_or_insert(e);
@@ -1002,7 +1056,10 @@ mod tests {
         for event in &tempo {
             assert!(event["rate"].as_f64().is_some());
             assert!(event["original_secs"].as_f64().is_some());
-            assert_eq!(event["projected_lag_secs"], 0.0);
+            // El atraso proyectado es el real de la línea de tiempo: en esta
+            // sesión sin reproducción en curso es la latencia del primer
+            // audio menos el fin propio, un valor pequeño y no un cero fijo.
+            assert!(event["projected_lag_secs"].as_f64().is_some());
         }
         assert!(
             !log.iter().any(|e| e["type"] == "segment.decision"),

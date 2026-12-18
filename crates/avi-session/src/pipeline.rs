@@ -29,6 +29,7 @@ use avi_core::{validate_synthesis_text, SpeechSynthesizer, SynthesisRequest, Voi
 
 use crate::events::{IncidentStage, InputLanguage, OutputMode, OutputStatus};
 use crate::tempo::TempoController;
+use crate::timeline::LagSource;
 use avi_core::spoken::spoken_text;
 
 /// Motores que usa una sesión: un traductor por par de idiomas, que se elige
@@ -90,6 +91,9 @@ pub struct SegmentJob {
     /// Duración propia del segmento en segundos: es el original contra el que
     /// el control de tempo elige el ritmo de la síntesis.
     pub own_secs: f64,
+    /// Instante en que terminó el audio original del segmento, en segundos
+    /// del reloj de sesión: contra él se mide el atraso proyectado.
+    pub own_end_secs: f64,
 }
 
 /// Lo que se entrega de un segmento.
@@ -152,6 +156,7 @@ struct SegmentMeta {
     segment_id: u32,
     mode: OutputMode,
     own_secs: f64,
+    own_end_secs: f64,
 }
 
 enum Transcription {
@@ -177,10 +182,13 @@ pub struct SegmentPipeline {
 }
 
 impl SegmentPipeline {
-    /// Arranca los dos hilos del recorrido.
+    /// Arranca los dos hilos del recorrido. `lag_source` provee el atraso
+    /// proyectado de la reproducción que el control de tempo usa al
+    /// planificar cada segmento.
     pub fn start(
         config: PipelineConfig,
         engines: SessionEngines,
+        lag_source: Arc<dyn LagSource>,
         sink: Arc<dyn PipelineSink>,
     ) -> anyhow::Result<Self> {
         let progress = Arc::new(AtomicU64::new(0));
@@ -198,6 +206,7 @@ impl SegmentPipeline {
         let mut confirmer = Confirmer {
             config,
             engines,
+            lag_source,
             sink,
             progress: progress.clone(),
             cancel: cancel.clone(),
@@ -277,6 +286,7 @@ fn transcription_stage(
             segment_id: job.segment_id,
             mode: job.mode,
             own_secs: job.own_secs,
+            own_end_secs: job.own_end_secs,
         };
         let outcome = if job.mode == OutputMode::Original {
             Transcription::Skipped
@@ -396,11 +406,14 @@ impl EdgeSilenceTrimmer {
 struct Confirmer {
     config: PipelineConfig,
     engines: SessionEngines,
+    /// Atraso proyectado de la reproducción, consultado al planificar cada
+    /// segmento. Nunca se retiene durante la síntesis.
+    lag_source: Arc<dyn LagSource>,
     sink: Arc<dyn PipelineSink>,
     progress: Arc<AtomicU64>,
     cancel: Arc<AtomicBool>,
     /// Control de tempo del recorrido: vive en este hilo y procesa los
-    /// segmentos en orden, así su retraso acumulado sigue el orden de
+    /// segmentos en orden, así su coeficiente ajustado sigue el orden de
     /// entrega.
     tempo: TempoController,
 }
@@ -456,7 +469,6 @@ impl Confirmer {
     /// Traduce y sintetiza el texto de un segmento.
     fn confirm(&mut self, meta: SegmentMeta, text: String) {
         let id = meta.segment_id;
-        let own_secs = meta.own_secs;
         if text.is_empty() {
             self.fail(
                 id,
@@ -509,7 +521,7 @@ impl Confirmer {
             self.fail(id, IncidentStage::Synthesis, e.reason, e.message);
             return;
         }
-        self.synthesize(id, final_text, token, own_secs);
+        self.synthesize(id, final_text, token, meta.own_secs, meta.own_end_secs);
     }
 
     /// Emite un bloque de audio ya recortado y avanza la numeración.
@@ -527,15 +539,27 @@ impl Confirmer {
         self.progress.fetch_add(1, Ordering::SeqCst);
     }
 
-    fn synthesize(&mut self, id: u32, text: String, language: &str, own_secs: f64) {
+    fn synthesize(
+        &mut self,
+        id: u32,
+        text: String,
+        language: &str,
+        own_secs: f64,
+        own_end_secs: f64,
+    ) {
         // El control de tempo elige el ritmo según la duración propia del
-        // segmento y el retraso acumulado; solo este recorrido lo pide.
-        let rate = self.tempo.plan(&text, language, own_secs);
+        // segmento y el atraso proyectado de la reproducción; solo este
+        // recorrido lo pide. La consulta no retiene ningún bloqueo durante
+        // la síntesis: la fuente responde y suelta al instante.
+        let projected_lag_secs = self.lag_source.projected_lag_secs(own_end_secs);
+        let rate = self
+            .tempo
+            .plan(&text, language, own_secs, projected_lag_secs);
         self.emit(PipelineEvent::Planned {
             segment_id: id,
             rate,
             original_secs: own_secs,
-            projected_lag_secs: 0.0,
+            projected_lag_secs,
         });
         let request = SynthesisRequest {
             text: text.clone(),
@@ -776,13 +800,16 @@ mod tests {
     }
 
     /// Trabajo con la duración propia indicada, para las pruebas del control
-    /// de tempo: el texto guionado y `own_secs` fijan el `rate` esperado.
+    /// de tempo: el texto guionado y `own_secs` fijan el `rate` esperado. El
+    /// fin propio es la misma duración (la sesión de las pruebas empieza en
+    /// cero), sin atraso por delante.
     fn job_with_own_secs(segment_id: u32, mode: OutputMode, own_secs: f64) -> SegmentJob {
         SegmentJob {
             segment_id,
             mode,
             input: SegmentInput::Audio(vec![0; 160]),
             own_secs,
+            own_end_secs: own_secs,
         }
     }
 
@@ -798,6 +825,40 @@ mod tests {
                 voice: voice(),
             },
             engines_recording_rates(stt, rates.clone()),
+            Arc::new(crate::timeline::NoQueue),
+            collector,
+        )
+        .unwrap();
+        pipeline
+            .submit(job_with_own_secs(1, OutputMode::En, own_secs))
+            .unwrap();
+        pipeline.finish().unwrap();
+        let received = rates.lock().unwrap().clone();
+        received
+    }
+
+    /// Fuente de atraso constante para las pruebas del lazo de tempo.
+    struct FixedLag(f64);
+
+    impl crate::timeline::LagSource for FixedLag {
+        fn projected_lag_secs(&self, _own_end_secs: f64) -> f64 {
+            self.0
+        }
+    }
+
+    /// Como [`run_recording_rate`], pero con una fuente de atraso alto: el
+    /// recorrido debe pedir una velocidad mayor que sin atraso.
+    fn run_recording_rate_with_lag(text: &str, own_secs: f64, lag_secs: f64) -> Vec<Option<f32>> {
+        let rates: ReceivedRates = Arc::new(Mutex::new(Vec::new()));
+        let collector = Arc::new(Collector::default());
+        let stt = ScriptedStt::new(&[Ok(text)]);
+        let mut pipeline = SegmentPipeline::start(
+            PipelineConfig {
+                input_language: InputLanguage::Es,
+                voice: voice(),
+            },
+            engines_recording_rates(stt, rates.clone()),
+            Arc::new(FixedLag(lag_secs)),
             collector,
         )
         .unwrap();
@@ -822,6 +883,7 @@ mod tests {
                 voice: voice(),
             },
             engines(stt),
+            Arc::new(crate::timeline::NoQueue),
             collector.clone(),
         )
         .unwrap();
@@ -1057,6 +1119,7 @@ mod tests {
             mode: OutputMode::Es,
             input: SegmentInput::Transcribed(result),
             own_secs: 0.01,
+            own_end_secs: 0.01,
         };
         let empty = CliError::new(
             avi_core::exit_codes::ExitCode::InvalidInput,
@@ -1122,7 +1185,7 @@ mod tests {
         assert_eq!(rates.len(), 1, "una sola síntesis: {rates:?}");
         // La traducción del doble antepone «EN:» al texto transcrito.
         let translated = format!("EN:{text}");
-        let expected = crate::tempo::TempoController::new().plan(&translated, "en", own_secs);
+        let expected = crate::tempo::TempoController::new().plan(&translated, "en", own_secs, 0.0);
         assert_eq!(rates[0], Some(expected));
     }
 
@@ -1187,6 +1250,32 @@ mod tests {
         assert!(out.is_empty());
     }
 
+    /// Con un atraso proyectado alto el recorrido pide una velocidad mayor
+    /// que sin atraso, y el evento `Planned` publica el atraso usado.
+    #[test]
+    fn high_projected_lag_requests_a_higher_rate() {
+        let text = "hola mundo esto es una frase de prueba";
+        let own_secs = 2.0;
+        let without = run_recording_rate(text, own_secs);
+        let with_lag = run_recording_rate_with_lag(text, own_secs, 8.0);
+        assert_eq!(without.len(), 1);
+        assert_eq!(with_lag.len(), 1);
+        let without = without[0].expect("el recorrido siempre pide ritmo");
+        let with_lag = with_lag[0].expect("el recorrido siempre pide ritmo");
+        assert!(
+            with_lag > without,
+            "con atraso {with_lag} debe superar a sin atraso {without}"
+        );
+        // Y coincide con lo que calcula un controlador nuevo con ese atraso.
+        let expected = crate::tempo::TempoController::new().plan(
+            &spoken_text(&format!("EN:{text}"), "en"),
+            "en",
+            own_secs,
+            8.0,
+        );
+        assert_eq!(with_lag, expected);
+    }
+
     /// El control de tempo cuenta el texto ya verbalizado que va al motor.
     #[test]
     fn tempo_counts_the_verbalized_text() {
@@ -1195,7 +1284,7 @@ mod tests {
         let rates = run_recording_rate(text, own_secs);
         let spoken = spoken_text(&format!("EN:{text}"), "en");
         assert!(!spoken.contains("7:15"), "{spoken}");
-        let expected = crate::tempo::TempoController::new().plan(&spoken, "en", own_secs);
+        let expected = crate::tempo::TempoController::new().plan(&spoken, "en", own_secs, 0.0);
         assert_eq!(rates, vec![Some(expected)]);
     }
 
@@ -1209,6 +1298,7 @@ mod tests {
                 voice: voice(),
             },
             engines(stt.clone()),
+            Arc::new(crate::timeline::NoQueue),
             collector.clone(),
         )
         .unwrap();

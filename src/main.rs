@@ -4726,6 +4726,7 @@ async fn handle_speech(json_mode: bool, action: SpeechCommands) -> Result<(), Cl
                                 &final_text,
                                 &target_language,
                                 pcm.len() as f64 / 16_000.0,
+                                0.0,
                             )),
                         },
                         &progress,
