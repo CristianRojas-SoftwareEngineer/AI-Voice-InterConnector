@@ -104,12 +104,20 @@ pub enum SegmentInput {
 }
 
 /// Evento del recorrido de un segmento.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum PipelineEvent {
     /// Texto confirmado del segmento, ya unido con el de su vecino.
     Transcribed { segment_id: u32, text: String },
     /// Texto traducido; solo si el idioma de salida difiere del de entrada.
     Translated { segment_id: u32, text: String },
+    /// Velocidad elegida para el segmento, con la duración propia y el
+    /// atraso proyectado que la motivó. Solo lo registra la sesión.
+    Planned {
+        segment_id: u32,
+        rate: f32,
+        original_secs: f64,
+        projected_lag_secs: f64,
+    },
     /// Bloque de audio sintetizado (PCM mono a 24 kHz), numerado desde 0 en
     /// cada segmento.
     AudioChunk {
@@ -523,6 +531,12 @@ impl Confirmer {
         // El control de tempo elige el ritmo según la duración propia del
         // segmento y el retraso acumulado; solo este recorrido lo pide.
         let rate = self.tempo.plan(&text, language, own_secs);
+        self.emit(PipelineEvent::Planned {
+            segment_id: id,
+            rate,
+            original_secs: own_secs,
+            projected_lag_secs: 0.0,
+        });
         let request = SynthesisRequest {
             text: text.clone(),
             voice: self.config.voice.clone(),
@@ -862,6 +876,12 @@ mod tests {
                     segment_id: 0,
                     text: "EN:hola uno".into()
                 },
+                PipelineEvent::Planned {
+                    segment_id: 0,
+                    rate: crate::tempo::MAX_RATE,
+                    original_secs: 0.01,
+                    projected_lag_secs: 0.0,
+                },
                 PipelineEvent::AudioChunk {
                     segment_id: 0,
                     seq: 0,
@@ -883,6 +903,12 @@ mod tests {
                 PipelineEvent::Translated {
                     segment_id: 1,
                     text: "EN:hola dos".into()
+                },
+                PipelineEvent::Planned {
+                    segment_id: 1,
+                    rate: crate::tempo::MAX_RATE,
+                    original_secs: 0.01,
+                    projected_lag_secs: 0.0,
                 },
                 PipelineEvent::AudioChunk {
                     segment_id: 1,

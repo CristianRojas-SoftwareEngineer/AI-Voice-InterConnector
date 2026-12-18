@@ -90,6 +90,8 @@ struct Pending {
 
 /// Estado compartido entre el hilo que recibe el audio y los del recorrido.
 struct Shared {
+    /// Origen del reloj común de la sesión (`session_ms` en el registro).
+    started_at: Instant,
     writer: Option<SessionWriter>,
     sink: Arc<dyn SessionSink>,
     pending: VecDeque<Pending>,
@@ -106,10 +108,14 @@ struct Shared {
 }
 
 impl Shared {
-    /// Anota un evento en `events.jsonl` con la posición de entrada y el tamaño
-    /// de la salida en vivo en ese instante.
+    /// Anota un evento en `events.jsonl` con el instante de sesión, la
+    /// posición de entrada y el tamaño de la salida en vivo en ese instante.
     fn log(&mut self, mut event: Value) {
         if let Value::Object(fields) = &mut event {
+            fields.insert(
+                "session_ms".into(),
+                json!(self.started_at.elapsed().as_millis() as u64),
+            );
             fields.insert("input_sample".into(), json!(self.input_sample));
             fields.insert("live_output_bytes".into(), json!(self.live_output_bytes));
         }
@@ -171,7 +177,29 @@ impl PipelineSink for LiveSink {
                     "text": text,
                 }));
             }
-            PipelineEvent::Translated { .. } => {}
+            PipelineEvent::Translated { segment_id, text } => {
+                // La traducción solo queda en el registro de la sesión.
+                shared.log(json!({
+                    "type": "segment.translated",
+                    "segment_id": segment_id,
+                    "text": text,
+                }));
+            }
+            PipelineEvent::Planned {
+                segment_id,
+                rate,
+                original_secs,
+                projected_lag_secs,
+            } => {
+                // La velocidad elegida solo queda en el registro de la sesión.
+                shared.log(json!({
+                    "type": "segment.tempo",
+                    "segment_id": segment_id,
+                    "rate": rate,
+                    "original_secs": original_secs,
+                    "projected_lag_secs": projected_lag_secs,
+                }));
+            }
             PipelineEvent::AudioChunk {
                 segment_id,
                 seq,
@@ -277,6 +305,7 @@ impl LiveSession {
             AntialiasStreamResampler::new(config.native_sample_rate, SAMPLE_RATE as u32)
                 .context("no se pudo crear el remuestreador de entrada")?;
         let shared = Arc::new(Mutex::new(Shared {
+            started_at: Instant::now(),
             writer: Some(writer),
             sink,
             pending: VecDeque::new(),
@@ -558,16 +587,24 @@ impl SegmentationWorker {
                     self.history.extend_from_slice(&samples);
                     let mut step = self.segmenter.push_window(probability, start);
                     if let Step::Decide { from, to } = step {
-                        step = match self.decision_words(from, to) {
+                        let segment_id = self
+                            .segmenter
+                            .current_segment_id()
+                            .expect("una decisión pendiente tiene su segmento abierto");
+                        let started = Instant::now();
+                        let outcome = self.decision_words(from, to);
+                        let elapsed_ms = started.elapsed().as_millis() as u64;
+                        let (words, result) = match &outcome {
+                            Ok(words) => (words.clone(), "ok"),
+                            Err(reason) if reason == "empty_transcript" => (Vec::new(), "empty"),
+                            Err(_) => (Vec::new(), "failed"),
+                        };
+                        step = match outcome {
                             Ok(words) => self.segmenter.decide(words),
                             Err(reason) if reason == "empty_transcript" => {
                                 self.segmenter.decide(Vec::new())
                             }
                             Err(reason) => {
-                                let segment_id = self
-                                    .segmenter
-                                    .current_segment_id()
-                                    .expect("una decisión pendiente tiene su segmento abierto");
                                 lock(&self.shared).send(ServerMessage::Incident {
                                     segment_id,
                                     stage: IncidentStage::Segmentation,
@@ -576,6 +613,20 @@ impl SegmentationWorker {
                                 self.segmenter.decide_failed()
                             }
                         };
+                        let decision_outcome = match (result, &step) {
+                            ("failed", _) => "failed",
+                            (_, Step::Closed(_)) => "cut",
+                            _ => "no_cut",
+                        };
+                        lock(&self.shared).log(json!({
+                            "type": "segment.decision",
+                            "segment_id": segment_id,
+                            "from_sample": to_native(self.native_rate, from),
+                            "to_sample": to_native(self.native_rate, to),
+                            "words": words.iter().map(|w| w.to_json()).collect::<Vec<_>>(),
+                            "outcome": decision_outcome,
+                            "elapsed_ms": elapsed_ms,
+                        }));
                     }
                     if let Step::Closed(segment) = step {
                         self.announce(&segment);
@@ -922,9 +973,52 @@ mod tests {
         assert!(logged.contains(&"segment.closed"));
         assert_eq!(logged.last(), Some(&"session.ended"));
         assert!(log.iter().all(|e| e.get("input_sample").is_some()));
+        assert!(log.iter().all(|e| e.get("session_ms").is_some()));
+        let session_ms: Vec<u64> = log
+            .iter()
+            .map(|e| e["session_ms"].as_u64().unwrap())
+            .collect();
+        assert!(
+            session_ms.windows(2).all(|w| w[0] <= w[1]),
+            "session_ms es monotónico: {session_ms:?}"
+        );
         assert!(log
             .iter()
             .any(|e| e["type"] == "output.ended" && e["live_output_bytes"] == 960));
+        // La traducción, la velocidad elegida y las decisiones solo quedan
+        // en el registro, con sus campos de línea de tiempo por etapa.
+        let translated: Vec<&Value> = log
+            .iter()
+            .filter(|e| e["type"] == "segment.translated")
+            .collect();
+        assert_eq!(translated.len(), 2);
+        assert_eq!(translated[0]["text"], "EN:hola uno");
+        assert_eq!(translated[1]["text"], "EN:hola dos");
+        let tempo: Vec<&Value> = log
+            .iter()
+            .filter(|e| e["type"] == "segment.tempo")
+            .collect();
+        assert_eq!(tempo.len(), 2);
+        for event in &tempo {
+            assert!(event["rate"].as_f64().is_some());
+            assert!(event["original_secs"].as_f64().is_some());
+            assert_eq!(event["projected_lag_secs"], 0.0);
+        }
+        assert!(
+            !log.iter().any(|e| e["type"] == "segment.decision"),
+            "ambos segmentos cierran por pausa natural, sin decisiones"
+        );
+        for event in log.iter().filter(|e| e["type"] == "segment.decision") {
+            assert!(event["segment_id"].as_u64().is_some());
+            assert!(event["from_sample"].as_u64().is_some());
+            assert!(event["to_sample"].as_u64().is_some());
+            assert!(event["words"].is_array());
+            assert!(matches!(
+                event["outcome"].as_str(),
+                Some("cut" | "no_cut" | "failed")
+            ));
+            assert!(event["elapsed_ms"].as_u64().is_some());
+        }
     }
 
     #[test]
@@ -1056,6 +1150,11 @@ mod tests {
             segment_id: 0,
             status: OutputStatus::Complete
         }));
+        // La decisión fallida queda en el registro con resultado `failed`.
+        let log = fx.events_log();
+        assert!(log.iter().any(|e| e["type"] == "segment.decision"
+            && e["segment_id"] == 0
+            && e["outcome"] == "failed"));
     }
 
     #[test]

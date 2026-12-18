@@ -404,6 +404,9 @@ impl PipelineSink for DubSink {
                 self.send_event(json!({"event": "translation", "text": text.as_str()}));
                 texts.translated = Some(text);
             }
+            // La velocidad elegida es un dato de diagnóstico de la sesión;
+            // `/dub` no la publica.
+            PipelineEvent::Planned { .. } => {}
             PipelineEvent::AudioChunk { pcm, .. } => self.send(crate::audio_event_line(&pcm)),
             PipelineEvent::Incident {
                 reason, message, ..
