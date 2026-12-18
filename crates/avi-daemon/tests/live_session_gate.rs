@@ -8,33 +8,45 @@
 //!
 //! Cada prueba sintetiza (o carga) habla continua, la envía por
 //! `/app/ws/session` en bloques de 20 ms a ritmo de tiempo real y a 48 kHz, y
-//! mide la cola, las demoras, la carga del equipo y las palabras afectadas en
-//! los bordes de los cortes forzados. Los criterios son fijos:
+//! mide la estabilidad de la reproducción, la carga del equipo y las palabras
+//! afectadas en los bordes de los cortes forzados. Debe correrse compilada en
+//! release, con el equipo limpio: sin optimizar, los tiempos no representan al
+//! producto. Las dos pruebas fallan al arrancar si se compilaron sin optimizar.
 //!
-//! - **Cola:** la mediana de `backlog.pending_segments` muestreado cada segundo
-//!   en los últimos 60 s no supera en más del 20 % la de los primeros 60 s; si
-//!   la de los primeros es 0, la de los últimos debe ser 0. Se aplica a la
-//!   mediana de las repeticiones de cada dirección.
-//! - **Unión:** como máximo un 2 % de palabras afectadas (mediana de las
-//!   repeticiones) y ninguna palabra con oclusiva inicial omitida junto a un
-//!   corte forzado en ninguna repetición.
-//! - **Sincronía:** el cociente entre la duración del audio doblado de un
-//!   segmento y la de su intervalo propio debe tener mediana ≤ 1,0 y
-//!   percentil 95 ≤ 1,10, calculados sobre la mediana de las tres
-//!   repeticiones de cada dirección. Es lo que persigue el control de tempo:
-//!   que ninguna frase doblada se alargue sobre su original y arrastre
-//!   retraso a la cola.
+//! El lector emula un navegador que reproduce en serie: al llegar el primer
+//! bloque de un segmento calcula cuándo empezaría a sonar — el mayor entre su
+//! llegada y el fin del segmento anterior — y programa el `output.played` para
+//! ese instante. Ese mensaje alimenta el control de tempo de la sesión y debe
+//! tener la semántica real, no la de la llegada.
+//!
+//! La estabilidad se juzga por repetición sobre el atraso de la línea de
+//! reproducción, `L_i = inicio_i − fin_propio_i`, y cada repetición debe
+//! cumplir todo:
+//!
+//! - **Δ atraso:** la media de `L_i` en el último minuto menos la del primero
+//!   (por el fin propio de cada segmento) es ≤ 3 s.
+//! - **Ocupación:** la suma de lo entregado entre la duración de la entrada es
+//!   ≤ 0,95. Cerca de 1 la línea de salida no tiene margen y el atraso crece
+//!   en sesiones largas.
+//! - **p95 del atraso:** el percentil 95 de `L_i` es ≤ 11 s.
+//! - **Unión:** como máximo un 2 % de palabras afectadas y ninguna palabra con
+//!   oclusiva inicial omitida junto a un corte forzado. Un error junto a un
+//!   borde solo cuenta si la transcripción sin cortar de ±4 s tampoco lo
+//!   comete: si el reconocedor falla también sin cortar, el error es suyo y no
+//!   del corte; si el propio reconocedor sin cortar falla, la prueba se
+//!   detiene con su error.
+//!
+//! El texto confirmado de cada segmento se lee de `segment.transcribed` en el
+//! registro de la sesión, y el motivo de cada corte de `segment.cut`. Cualquier
+//! incidencia en una repetición invalida su medición: un segmento omitido no
+//! puede aprobar la estabilidad en silencio.
 //!
 //! El audio sintetizado o grabado vive solo en memoria y en un directorio
 //! temporal que se borra al terminar: la voz `default` es la voz clonada del
 //! mantenedor y nada de ese audio se versiona.
 //!
-//! El texto confirmado de cada segmento no figura en el registro de la sesión:
-//! se captura con un envoltorio del traductor, que recibe exactamente ese texto
-//! en el orden de los segmentos, porque en estas pruebas el modo de salida
-//! siempre es el otro idioma. Un envoltorio del reconocedor anota cuántas
-//! muestras recibe cada segmento: si recibe más que su intervalo propio, el
-//! segmento anterior terminó en corte forzado.
+//! Comando (con `ORT_DYLIB_PATH`, `QWEN3_TTS_BIN` y `ffmpeg-bundle` en `PATH`):
+//! `cargo test --release --locked -p avi-daemon --features native-stt,native-translation --test live_session_gate -- --ignored --exact live_session_gate_synthetic_corpus --nocapture`
 
 #![cfg(all(feature = "native-stt", feature = "native-translation"))]
 
@@ -66,17 +78,22 @@ const BLOCK: Duration = Duration::from_millis(20);
 const REPETITIONS: usize = 3;
 /// Semilla fija con la que se sintetiza el corpus.
 const CORPUS_SEED: u64 = 4;
-/// Segundos de cola que se comparan al principio y al final.
-const QUEUE_WINDOW_SECONDS: usize = 60;
-/// Tolerancia de la cola: los últimos 60 s pueden superar a los primeros en un
-/// 20 % como máximo.
-const QUEUE_TOLERANCE: f64 = 1.2;
 /// Máximo de palabras afectadas, en porcentaje de las palabras del texto fuente.
 const MAX_AFFECTED_PERCENT: f64 = 2.0;
-/// Mediana máxima del cociente duración doblada / propia del segmento.
-const MAX_SYNC_MEDIAN: f64 = 1.0;
-/// Percentil 95 máximo del mismo cociente.
-const MAX_SYNC_P95: f64 = 1.10;
+/// Δ atraso máximo entre el primer y el último minuto, en segundos. Con los
+/// casos medidos (HEAD en release, el corpus derivante y la simulación del
+/// lazo de tempo) 3 s separa lo que deriva de lo que es estable con margen
+/// frente al ruido entre corridas (±0,5–1 s en el p95).
+const MAX_LAG_RISE_SECS: f64 = 3.0;
+/// Ocupación de reproducción máxima: Σ entregado / duración de la entrada.
+/// 0,95 deja un mínimo de margen para absorber la variabilidad por frase sin
+/// que la línea de salida quede al límite, como en el en→es medido (0,974).
+const MAX_PLAYBACK_OCCUPANCY: f64 = 0.95;
+/// Percentil 95 máximo del atraso de reproducción, en segundos.
+const MAX_LAG_P95_SECS: f64 = 11.0;
+/// Velocidad en el tope del control de tempo, para la proporción de frases que
+/// lo alcanzan en el diagnóstico.
+const TEMPO_CAP_RATE: f64 = 1.40;
 /// Distancia máxima, en palabras, a un borde de corte forzado.
 const BOUNDARY_REACH: usize = 3;
 /// Tiempo máximo que se espera el vaciado tras `session.stop`.
@@ -238,8 +255,9 @@ impl UncutTranscriber {
         }
     }
 
-    /// Texto de ±4 s alrededor de la muestra nativa `native`; vacío si el
-    /// reconocedor falla.
+    /// Texto de ±4 s alrededor de la muestra nativa `native`. Un fallo del
+    /// reconocedor detiene la prueba con su error: atribuir con un texto
+    /// vacío inventado sesgaría la unión.
     fn transcribe(&self, native: u64) -> String {
         let center = (native / u64::from(NATIVE_RATE / 16_000)) as usize;
         let from = center.saturating_sub(UNCUT_REACH_SAMPLES_16K);
@@ -247,7 +265,7 @@ impl UncutTranscriber {
         self.stt
             .transcribe(&self.audio16[from..to])
             .map(|outcome| outcome.text)
-            .unwrap_or_default()
+            .expect("el reconocedor sin cortar debe transcribir para atribuir la unión")
     }
 }
 
@@ -389,8 +407,11 @@ impl CpuSampler {
 
 // ─── Repetición ──────────────────────────────────────────────────────
 
-/// Lo que llega del servidor, con el instante de llegada.
+/// Lo que llega del servidor, con el instante de llegada. Los mensajes JSON
+/// solo se conservan como marca de llegada: las magnitudes se calculan del
+/// audio y del registro de la sesión, no de ellos.
 enum Received {
+    #[allow(dead_code)]
     Json(Value),
     Audio(AudioOut),
 }
@@ -451,14 +472,27 @@ async fn run_repetition(
     let sent_samples = Arc::new(AtomicU64::new(0));
     let cpu = CpuSampler::start();
 
-    // Lector: anota todo y responde `output.played` al primer bloque de cada
-    // salida con la muestra de entrada enviada hasta ese momento.
+    // Origen del reloj emulado, definido antes de lanzar el lector: es el
+    // instante del primer bloque que enviará el escritor, y el lector lo
+    // comparte para programar cada `output.played` en su inicio de
+    // reproducción.
+    let t0 = Instant::now();
+
+    // Lector: anota todo y emula la reproducción en serie de un navegador.
+    // Al llegar el primer bloque de un segmento calcula su inicio (`max` entre
+    // la llegada y el fin del anterior, ya completo porque la síntesis es en
+    // serie) y lanza una tarea que envía `output.played` en ese instante, con
+    // la muestra calculada desde el reloj emulado y nunca desde el contador
+    // de enviadas — un retardo del escritor no debe fechar el mensaje.
     let reader = {
         let sink = sink.clone();
-        let sent_samples = sent_samples.clone();
+        let total_samples = audio.len() as u64;
         tokio::spawn(async move {
             let mut received = Vec::new();
             let mut played = std::collections::HashSet::new();
+            let mut delivered_by_segment: BTreeMap<u32, usize> = BTreeMap::new();
+            let mut previous_start: f64 = 0.0;
+            let mut previous_delivered_secs: f64 = 0.0;
             while let Some(message) = stream.next().await {
                 let at = Instant::now();
                 match message {
@@ -469,17 +503,38 @@ async fn run_repetition(
                     Ok(Message::Binary(bytes)) => {
                         let block = AudioOut::decode(&bytes).expect("bloque audio.out");
                         if played.insert(block.segment_id) {
-                            let played_msg = json!({
-                                "type": "output.played",
-                                "segment_id": block.segment_id,
-                                "input_sample": sent_samples.load(Ordering::SeqCst),
+                            let arrival_s = at.duration_since(t0).as_secs_f64();
+                            let start_s = arrival_s.max(previous_start + previous_delivered_secs);
+                            let segment_id = block.segment_id;
+                            let played_at = t0 + Duration::from_secs_f64(start_s);
+                            let sink = sink.clone();
+                            tokio::spawn(async move {
+                                tokio::time::sleep_until(tokio::time::Instant::from_std(played_at))
+                                    .await;
+                                let sample = emulated_sample(start_s, total_samples);
+                                let played_msg = json!({
+                                    "type": "output.played",
+                                    "segment_id": segment_id,
+                                    "input_sample": sample,
+                                });
+                                sink.lock()
+                                    .await
+                                    .send(Message::Text(played_msg.to_string()))
+                                    .await
+                                    .ok();
                             });
-                            sink.lock()
-                                .await
-                                .send(Message::Text(played_msg.to_string()))
-                                .await
-                                .ok();
+                            previous_start = start_s;
+                            // El segmento anterior ya está completo (la
+                            // síntesis es en serie): su duración entregada es
+                            // la acumulada hasta ahora, que es la del mayor
+                            // identificador menor que el actual.
+                            let previous_id = block.segment_id.saturating_sub(1);
+                            previous_delivered_secs =
+                                delivered_by_segment.get(&previous_id).copied().unwrap_or(0) as f64
+                                    / f64::from(TTS_RATE);
                         }
+                        *delivered_by_segment.entry(block.segment_id).or_default() +=
+                            block.pcm.len();
                         received.push((at, Received::Audio(block)));
                     }
                     Ok(Message::Close(_)) | Err(_) => break,
@@ -490,7 +545,7 @@ async fn run_repetition(
         })
     };
 
-    let t0 = tokio::time::Instant::now();
+    let t0 = tokio::time::Instant::from_std(t0);
     let mut block_sent = Vec::with_capacity(audio.len() / BLOCK_SAMPLES + 1);
     for (i, pcm) in audio.chunks(BLOCK_SAMPLES).enumerate() {
         tokio::time::sleep_until(t0 + BLOCK * i as u32).await;
@@ -691,6 +746,201 @@ fn mean(values: &[f64]) -> f64 {
     values.iter().sum::<f64>() / values.len() as f64
 }
 
+/// Muestra de entrada que corresponde a un inicio de reproducción emulado:
+/// el tiempo emulado por la frecuencia nativa, acotado por el total enviado.
+fn emulated_sample(start_secs: f64, total_samples: u64) -> u64 {
+    ((start_secs * f64::from(NATIVE_RATE)) as u64).min(total_samples)
+}
+
+/// Estilo del veredicto de un criterio.
+fn verdict(ok: bool) -> &'static str {
+    if ok {
+        "CUMPLE"
+    } else {
+        "NO CUMPLE"
+    }
+}
+
+/// Mediana y percentil 95 de una serie, o `(NaN, NaN)` si está vacía.
+fn median_p95(values: &[f64]) -> (f64, f64) {
+    if values.is_empty() {
+        (f64::NAN, f64::NAN)
+    } else {
+        (median(values), percentile(values, 0.95))
+    }
+}
+
+/// Magnitudes de estabilidad de una repetición, calculadas sobre la
+/// reproducción en serie.
+#[derive(Debug, Clone, PartialEq)]
+struct Stability {
+    /// Atraso por segmento con audio, en segundos, en orden de segmento.
+    lags_secs: Vec<f64>,
+    /// Fin propio de cada segmento, en segundos desde el primer bloque.
+    own_end_secs: Vec<f64>,
+    /// Δ atraso: media del último minuto menos la del primero.
+    lag_rise_secs: f64,
+    /// Ocupación de la reproducción: Σ entregado / duración de la entrada.
+    occupancy: f64,
+    /// Percentil 95 del atraso.
+    lag_p95_secs: f64,
+}
+
+/// Calcula las magnitudes de estabilidad con la recursión de la reproducción
+/// en serie sobre los segmentos con audio, en orden de `segment_id`.
+/// `fin_propio` es el instante de envío del bloque que contiene el fin del
+/// segmento, relativo a `t0`. Las ventanas del Δ son los primeros y los
+/// últimos 60 s por ese fin, con al menos 3 segmentos por ventana.
+fn stability_magnitudes(
+    segments: &[Segment],
+    first_audio: &BTreeMap<u32, Instant>,
+    delivered_samples: &BTreeMap<u32, usize>,
+    block_sent: &[Instant],
+    t0: Instant,
+    audio_seconds: f64,
+) -> Stability {
+    let mut lags_secs = Vec::new();
+    let mut own_end_secs = Vec::new();
+    let mut previous_start = 0.0_f64;
+    let mut previous_delivered_secs = 0.0_f64;
+    let mut delivered_total_secs = 0.0_f64;
+    for segment in segments {
+        let (Some(first), Some(samples)) = (
+            first_audio.get(&segment.id),
+            delivered_samples.get(&segment.id),
+        ) else {
+            continue;
+        };
+        if *samples == 0 {
+            continue;
+        }
+        let delivered_secs = *samples as f64 / f64::from(TTS_RATE);
+        let arrival_s = first.duration_since(t0).as_secs_f64();
+        let start_s = arrival_s.max(previous_start + previous_delivered_secs);
+        let block = ((segment.end.max(1) - 1) as usize / BLOCK_SAMPLES).min(block_sent.len() - 1);
+        let own_end_s = block_sent[block].duration_since(t0).as_secs_f64();
+        lags_secs.push(start_s - own_end_s);
+        own_end_secs.push(own_end_s);
+        delivered_total_secs += delivered_secs;
+        previous_start = start_s;
+        previous_delivered_secs = delivered_secs;
+    }
+    let first_window: Vec<f64> = lags_secs
+        .iter()
+        .zip(&own_end_secs)
+        .filter(|(_, end)| **end < 60.0)
+        .map(|(lag, _)| *lag)
+        .collect();
+    let last_window: Vec<f64> = lags_secs
+        .iter()
+        .zip(&own_end_secs)
+        .filter(|(_, end)| **end > audio_seconds - 60.0)
+        .map(|(lag, _)| *lag)
+        .collect();
+    assert!(
+        first_window.len() >= 3 && last_window.len() >= 3,
+        "segmentos por ventana del Δ: primeros {} y últimos {}, se exigen al menos 3",
+        first_window.len(),
+        last_window.len()
+    );
+    Stability {
+        lag_rise_secs: mean(&last_window) - mean(&first_window),
+        occupancy: delivered_total_secs / audio_seconds,
+        lag_p95_secs: percentile(&lags_secs, 0.95),
+        lags_secs,
+        own_end_secs,
+    }
+}
+
+/// Diagnóstico por etapa de una repetición, desde `session_ms` del registro:
+/// cuánto tarda cada tramo y cuánto espera la reproducción, las decisiones
+/// por resultado y la velocidad elegida.
+#[derive(Debug, Clone, PartialEq)]
+struct StageDiagnostics {
+    /// cierre → `segment.transcribed`.
+    close_to_transcribed_ms: Vec<f64>,
+    /// → `segment.translated`.
+    transcribed_to_translated_ms: Vec<f64>,
+    /// → primer audio (`output.started`).
+    translated_to_first_audio_ms: Vec<f64>,
+    /// Espera de reproducción: `L_i` en milisegundos.
+    playback_wait_ms: Vec<f64>,
+    /// Decisiones por resultado: (conteo, segundos de audio a 16 kHz).
+    decisions: BTreeMap<String, (usize, f64)>,
+    /// Velocidad media elegida y proporción en el tope.
+    tempo_mean_rate: f64,
+    tempo_cap_fraction: f64,
+    tempo_count: usize,
+}
+
+fn stage_diagnostics(
+    events: &[Value],
+    lags_secs: &[f64],
+    segment_ids_with_audio: &[u32],
+) -> StageDiagnostics {
+    let ms_of = |event: &Value| event["session_ms"].as_f64().unwrap_or(f64::NAN);
+    let find = |segment_id: u32, kind: &str| {
+        events
+            .iter()
+            .find(|e| e["type"] == kind && e["segment_id"].as_u64() == Some(u64::from(segment_id)))
+    };
+    let mut close_to_transcribed_ms = Vec::new();
+    let mut transcribed_to_translated_ms = Vec::new();
+    let mut translated_to_first_audio_ms = Vec::new();
+    for &segment_id in segment_ids_with_audio {
+        let Some(closed) = find(segment_id, "segment.closed") else {
+            continue;
+        };
+        let Some(transcribed) = find(segment_id, "segment.transcribed") else {
+            continue;
+        };
+        close_to_transcribed_ms.push(ms_of(transcribed) - ms_of(closed));
+        if let Some(translated) = find(segment_id, "segment.translated") {
+            transcribed_to_translated_ms.push(ms_of(translated) - ms_of(transcribed));
+            if let Some(started) = find(segment_id, "output.started") {
+                translated_to_first_audio_ms.push(ms_of(started) - ms_of(translated));
+            }
+        }
+    }
+    let playback_wait_ms = lags_secs.iter().map(|lag| lag * 1_000.0).collect();
+    let mut decisions: BTreeMap<String, (usize, f64)> = BTreeMap::new();
+    for event in events.iter().filter(|e| e["type"] == "segment.decision") {
+        let outcome = event["outcome"].as_str().unwrap_or("?").to_string();
+        let audio_s = (event["to_sample"].as_f64().unwrap_or(0.0)
+            - event["from_sample"].as_f64().unwrap_or(0.0))
+            / f64::from(NATIVE_RATE);
+        let entry = decisions.entry(outcome).or_default();
+        entry.0 += 1;
+        entry.1 += audio_s;
+    }
+    let rates: Vec<f64> = events
+        .iter()
+        .filter(|e| e["type"] == "segment.tempo")
+        .map(|e| e["rate"].as_f64().unwrap_or(f64::NAN))
+        .collect();
+    let tempo_count = rates.len();
+    let tempo_mean_rate = if rates.is_empty() {
+        f64::NAN
+    } else {
+        mean(&rates)
+    };
+    let tempo_cap_fraction = if rates.is_empty() {
+        f64::NAN
+    } else {
+        rates.iter().filter(|r| **r >= TEMPO_CAP_RATE).count() as f64 / rates.len() as f64
+    };
+    StageDiagnostics {
+        close_to_transcribed_ms,
+        transcribed_to_translated_ms,
+        translated_to_first_audio_ms,
+        playback_wait_ms,
+        decisions,
+        tempo_mean_rate,
+        tempo_cap_fraction,
+        tempo_count,
+    }
+}
+
 /// Resultado de una repetición.
 struct Metrics {
     segments: usize,
@@ -702,12 +952,11 @@ struct Metrics {
     /// Incidencias por etapa y motivo.
     incident_reasons: BTreeMap<String, usize>,
     first_audio_s: f64,
-    delays_s: Vec<f64>,
-    /// Cociente duración doblada / propia por segmento con audio.
-    sync_ratios: Vec<f64>,
-    backlog: Vec<u32>,
-    queue_first: f64,
-    queue_last: f64,
+    /// Magnitudes de estabilidad de la reproducción en serie; `None` solo en
+    /// la puerta de voz real, que juzga únicamente la unión.
+    stability: Option<Stability>,
+    /// Diagnóstico por etapa desde `session_ms`.
+    stages: StageDiagnostics,
     source_words: usize,
     /// Unión con los números en cifras deletreados: la que juzga el criterio.
     join: JoinStats,
@@ -740,22 +989,19 @@ impl Metrics {
         100.0 * self.raw.affected as f64 / self.source_words as f64
     }
 
-    /// Mediana del cociente de sincronía; `NaN` si ningún segmento entregó audio.
-    fn sync_median(&self) -> f64 {
-        if self.sync_ratios.is_empty() {
-            f64::NAN
-        } else {
-            median(&self.sync_ratios)
-        }
+    /// La repetición cumple la estabilidad: cada magnitud bajo su cota. Sin
+    /// magnitudes calculadas no hay estabilidad que juzgar.
+    fn stability_ok(&self) -> bool {
+        self.stability.as_ref().is_some_and(|stability| {
+            stability.lag_rise_secs <= MAX_LAG_RISE_SECS
+                && stability.occupancy <= MAX_PLAYBACK_OCCUPANCY
+                && stability.lag_p95_secs <= MAX_LAG_P95_SECS
+        })
     }
 
-    /// Percentil 95 del cociente de sincronía; `NaN` si no hubo audio.
-    fn sync_p95(&self) -> f64 {
-        if self.sync_ratios.is_empty() {
-            f64::NAN
-        } else {
-            percentile(&self.sync_ratios, 0.95)
-        }
+    /// La repetición cumple la unión: afectadas y oclusivas bajo su criterio.
+    fn join_ok(&self) -> bool {
+        self.affected_percent() <= MAX_AFFECTED_PERCENT && self.join.lost_plosives.is_empty()
     }
 }
 
@@ -859,72 +1105,39 @@ fn compute(
     );
     let raw = join_stats(&reference, &segment_texts, &forced, None, language, None);
 
-    // Tiempos: primer audio y demora desde el fin de cada segmento. De paso
-    // se acumulan las muestras dobladas por segmento para el cociente de
-    // sincronía.
+    // Tiempos: primer audio por segmento y muestras entregadas, para las
+    // magnitudes de estabilidad de la reproducción en serie.
     let t0 = log.block_sent[0];
     let mut first_audio: BTreeMap<u32, Instant> = BTreeMap::new();
     let mut delivered_samples: BTreeMap<u32, usize> = BTreeMap::new();
-    let mut backlog_changes = Vec::new();
     for (at, item) in &log.received {
-        match item {
-            Received::Audio(block) => {
-                first_audio.entry(block.segment_id).or_insert(*at);
-                *delivered_samples.entry(block.segment_id).or_default() += block.pcm.len();
-            }
-            Received::Json(value) if value["type"] == "backlog" => {
-                backlog_changes.push((*at, value["pending_segments"].as_u64().unwrap() as u32));
-            }
-            Received::Json(_) => {}
+        if let Received::Audio(block) = item {
+            first_audio.entry(block.segment_id).or_insert(*at);
+            *delivered_samples.entry(block.segment_id).or_default() += block.pcm.len();
         }
     }
     let first_audio_s = first_audio
         .values()
         .min()
         .map_or(f64::NAN, |at| at.duration_since(t0).as_secs_f64());
-    let delays_s: Vec<f64> = segments
+    let stability = stability_magnitudes(
+        &segments,
+        &first_audio,
+        &delivered_samples,
+        &log.block_sent,
+        t0,
+        log.audio_seconds,
+    );
+    let segment_ids_with_audio: Vec<u32> = segments
         .iter()
-        .filter_map(|s| {
-            let at = first_audio.get(&s.id)?;
-            let block = ((s.end.max(1) - 1) as usize / BLOCK_SAMPLES).min(log.block_sent.len() - 1);
-            Some(
-                at.saturating_duration_since(log.block_sent[block])
-                    .as_secs_f64(),
-            )
+        .filter(|s| {
+            delivered_samples
+                .get(&s.id)
+                .is_some_and(|samples| *samples > 0)
         })
+        .map(|s| s.id)
         .collect();
-
-    // Sincronía: por segmento con audio, duración doblada (muestras a
-    // TTS_RATE) entre la propia (muestras nativas a NATIVE_RATE).
-    let sync_ratios: Vec<f64> = segments
-        .iter()
-        .filter_map(|s| {
-            let samples = *delivered_samples.get(&s.id)?;
-            if samples == 0 || s.end <= s.start {
-                return None;
-            }
-            let delivered = samples as f64 / f64::from(TTS_RATE);
-            let own = (s.end - s.start) as f64 / f64::from(NATIVE_RATE);
-            Some(delivered / own)
-        })
-        .collect();
-
-    // Cola: valor vigente de `pending_segments` en cada segundo del envío.
-    let seconds = log.audio_seconds.floor() as usize;
-    let backlog: Vec<u32> = (1..=seconds)
-        .map(|k| {
-            let instant = t0 + Duration::from_secs(k as u64);
-            backlog_changes
-                .iter()
-                .take_while(|(at, _)| *at <= instant)
-                .last()
-                .map_or(0, |(_, pending)| *pending)
-        })
-        .collect();
-    let as_f64 = |values: &[u32]| values.iter().map(|v| f64::from(*v)).collect::<Vec<_>>();
-    let window = QUEUE_WINDOW_SECONDS.min(backlog.len());
-    let queue_first = median(&as_f64(&backlog[..window]));
-    let queue_last = median(&as_f64(&backlog[backlog.len() - window..]));
+    let stages = stage_diagnostics(&log.events, &stability.lags_secs, &segment_ids_with_audio);
 
     Metrics {
         segments: segments.len(),
@@ -938,11 +1151,8 @@ fn compute(
             acc
         }),
         first_audio_s,
-        delays_s,
-        sync_ratios,
-        backlog,
-        queue_first,
-        queue_last,
+        stability: Some(stability),
+        stages,
         source_words: reference.len(),
         join,
         raw,
@@ -1185,45 +1395,46 @@ fn spell_number(word: &str, language: &str) -> Vec<String> {
     spelled.into_iter().map(str::to_string).collect()
 }
 
-/// Una repetición solo mide la sesión si cada segmento llegó a sintetizarse:
-/// con la síntesis fallando la cola queda vacía sin esfuerzo y los criterios se
-/// cumplirían sin haber medido nada.
+/// Una repetición solo mide la sesión si no hubo ninguna incidencia: un
+/// segmento omitido por cualquier etapa dejaría la reproducción liviana sin
+/// esfuerzo y los criterios se cumplirían sin haber medido nada.
 fn assert_valid(m: &Metrics) {
-    let synthesis_failures: usize = m
-        .incident_reasons
-        .iter()
-        .filter(|(key, _)| key.starts_with("\"synthesis\""))
-        .map(|(_, count)| count)
-        .sum();
     assert_eq!(
-        synthesis_failures, 0,
-        "medición no válida: la síntesis falló en {synthesis_failures} segmentos ({:?})",
-        m.incident_reasons
+        m.incidents, 0,
+        "medición no válida: {} incidencias ({:?})",
+        m.incidents, m.incident_reasons
+    );
+}
+
+/// La puerta solo mide tiempos con la compilación optimizada: sin optimizar,
+/// la CPU de la puerta no representa al producto. Falla al arrancar.
+#[allow(clippy::assertions_on_constants)]
+fn assert_release_build() {
+    assert!(
+        !cfg!(debug_assertions),
+        "esta puerta debe correr compilada en release (--release): sin optimizar los tiempos no representan al producto"
     );
 }
 
 fn print_repetition(label: &str, index: usize, m: &Metrics) {
-    let (delay_median, delay_p95, delay_max) = if m.delays_s.is_empty() {
-        (f64::NAN, f64::NAN, f64::NAN)
-    } else {
-        (
-            median(&m.delays_s),
-            percentile(&m.delays_s, 0.95),
-            m.delays_s.iter().copied().fold(f64::NAN, f64::max),
-        )
+    let (lag_rise, occupancy, lag_p95) = match &m.stability {
+        Some(stability) => (
+            stability.lag_rise_secs,
+            stability.occupancy,
+            stability.lag_p95_secs,
+        ),
+        None => (f64::NAN, f64::NAN, f64::NAN),
     };
     println!(
-        "| {label} | {} | {} | {} | {} | {:.2} | {:.2} / {:.2} / {:.2} | {:.1} | {:.1} | {} ({:.2} %) | {} ({:.2} %) | {:.2} % / {:.2} % | {} | {} | {:.0} / {:.0} | {:.3} / {:.3} |",
+        "| {label} | {} | {} | {} | {} | {:.2} | {:.2} | {:.3} | {:.2} | {} ({:.2} %) | {} ({:.2} %) | {:.2} % / {:.2} % | {} | {} | {:.0} / {:.0} | {} | {} |",
         index + 1,
         m.segments,
         m.forced_cuts,
         m.incidents,
         m.first_audio_s,
-        delay_median,
-        delay_p95,
-        delay_max,
-        m.queue_first,
-        m.queue_last,
+        lag_rise,
+        occupancy,
+        lag_p95,
         m.join.affected,
         m.affected_percent(),
         m.raw.affected,
@@ -1234,14 +1445,31 @@ fn print_repetition(label: &str, index: usize, m: &Metrics) {
         m.join.plosive_boundaries,
         m.cpu_mean,
         m.cpu_max,
-        m.sync_median(),
-        m.sync_p95(),
+        verdict(m.stability_ok()),
+        verdict(m.join_ok()),
     );
     println!(
         "  reconocedor: {} llamadas, {:.1} s de audio",
         m.stt_calls, m.stt_audio_s
     );
-    println!("  backlog por segundo: {:?}", m.backlog);
+    // Diagnóstico por etapa, sin criterio: dónde nace el atraso si lo hay.
+    let (close_t, close_p) = median_p95(&m.stages.close_to_transcribed_ms);
+    let (trans_t, trans_p) = median_p95(&m.stages.transcribed_to_translated_ms);
+    let (first_t, first_p) = median_p95(&m.stages.translated_to_first_audio_ms);
+    let (wait_t, wait_p) = median_p95(&m.stages.playback_wait_ms);
+    println!(
+        "  etapas (ms, mediana/p95): cierre→transcrito {:.0}/{:.0} · transcrito→traducido {:.0}/{:.0} · traducido→primer audio {:.0}/{:.0} · espera de reproducción {:.0}/{:.0}",
+        close_t, close_p, trans_t, trans_p, first_t, first_p, wait_t, wait_p
+    );
+    for (outcome, (count, audio_s)) in &m.stages.decisions {
+        println!("  decisiones {outcome}: {count} ({audio_s:.1} s de audio)");
+    }
+    println!(
+        "  tempo: velocidad media {:.3}, en el tope {:.1} % de {} frases",
+        m.stages.tempo_mean_rate,
+        100.0 * m.stages.tempo_cap_fraction,
+        m.stages.tempo_count
+    );
     if !m.incident_reasons.is_empty() {
         println!("  incidencias por etapa y motivo: {:?}", m.incident_reasons);
     }
@@ -1262,27 +1490,11 @@ fn print_repetition(label: &str, index: usize, m: &Metrics) {
     }
 }
 
-const TABLE_HEADER: &str = "| Dirección | Rep. | Segmentos | Cortes forzados | Incidencias | Primer audio (s) | Demora fin→salida mediana / p95 / máx. (s) | Cola primeros 60 s | Cola últimos 60 s | Afectadas | Afectadas sin deletrear números | WER global / sin deletrear | Oclusivas omitidas | Bordes en oclusiva | CPU media / máx. (%) | Sincronía mediana / p95 |\n|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|";
+const TABLE_HEADER: &str = "| Dirección | Rep. | Segmentos | Cortes forzados | Incidencias | Primer audio (s) | Δ atraso (s) | Ocupación | p95 atraso (s) | Afectadas | Afectadas sin deletrear números | WER global / sin deletrear | Oclusivas omitidas | Bordes en oclusiva | CPU media / máx. (%) | Estabilidad | Unión |\n|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---|";
 
-/// Veredicto de la cola sobre las medianas de las repeticiones.
-fn queue_verdict(first: f64, last: f64) -> bool {
-    if first == 0.0 {
-        last == 0.0
-    } else {
-        last <= first * QUEUE_TOLERANCE
-    }
-}
-
-/// Veredicto de la unión: mediana de palabras afectadas y ninguna oclusiva
-/// omitida en ninguna repetición.
-fn join_verdict(results: &[Metrics]) -> (f64, usize, bool) {
-    let affected = median(
-        &results
-            .iter()
-            .map(Metrics::affected_percent)
-            .collect::<Vec<_>>(),
-    );
-    let lost: usize = results.iter().map(|m| m.join.lost_plosives.len()).sum();
+/// Referencias de la unión sin deletrear números, solo como diagnóstico: la
+/// atribución al corte de cada repetición ya se imprime por repetición.
+fn print_join_references(results: &[Metrics]) {
     println!(
         "  sin atribuir al corte: afectadas mediana {:.2} %, oclusivas omitidas {}",
         median(
@@ -1309,25 +1521,6 @@ fn join_verdict(results: &[Metrics]) -> (f64, usize, bool) {
             .map(|m| m.raw.lost_plosives.len())
             .sum::<usize>()
     );
-    (
-        affected,
-        lost,
-        affected <= MAX_AFFECTED_PERCENT && lost == 0,
-    )
-}
-
-/// Veredicto de sincronía: la mediana de las medianas del cociente no supera
-/// 1,0 y la mediana de los p95 no supera 1,10. Sin segmentos con audio no hay
-/// veredicto: se cumple solo si la síntesis entregó todo, que `assert_valid`
-/// ya exige.
-fn sync_verdict(results: &[Metrics]) -> (f64, f64, bool) {
-    let median_of_medians = median(&results.iter().map(Metrics::sync_median).collect::<Vec<_>>());
-    let median_of_p95 = median(&results.iter().map(Metrics::sync_p95).collect::<Vec<_>>());
-    (
-        median_of_medians,
-        median_of_p95,
-        median_of_medians <= MAX_SYNC_MEDIAN && median_of_p95 <= MAX_SYNC_P95,
-    )
 }
 
 fn print_cpu_baseline(samples: &[f64]) {
@@ -1356,11 +1549,13 @@ fn corpus() -> BTreeMap<String, Vec<String>> {
     serde_json::from_str(&text).expect("corpus JSON")
 }
 
-/// Puerta de cola y unión con el corpus sintético: `es` con modo `en` y `en`
-/// con modo `es`, tres repeticiones por dirección.
+/// Puerta de estabilidad y unión con el corpus sintético: `es` con modo `en`
+/// y `en` con modo `es`, tres repeticiones por configuración. Cada repetición
+/// debe cumplir la unión y las tres magnitudes de estabilidad.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "requiere los modelos de setup, incluido Silero, y el equipo limpio"]
 async fn live_session_gate_synthetic_corpus() {
+    assert_release_build();
     let rig = rig().await;
     let corpus = corpus();
     let directions = [("es", "en"), ("en", "es")];
@@ -1412,25 +1607,22 @@ async fn live_session_gate_synthetic_corpus() {
             assert_valid(&metrics);
             results.push(metrics);
         }
-        let first = median(&results.iter().map(|m| m.queue_first).collect::<Vec<_>>());
-        let last = median(&results.iter().map(|m| m.queue_last).collect::<Vec<_>>());
-        let queue_ok = queue_verdict(first, last);
-        let (affected, lost, join_ok) = join_verdict(&results);
-        let (sync_median, sync_p95, sync_ok) = sync_verdict(&results);
+        print_join_references(&results);
+        let stability_ok = results.iter().all(Metrics::stability_ok);
+        let join_ok = results.iter().all(Metrics::join_ok);
         let first_audio: Vec<f64> = results.iter().map(|m| m.first_audio_s).collect();
         println!(
-            "{label}: cola mediana primeros 60 s {first:.1}, últimos 60 s {last:.1} → {}; afectadas mediana {affected:.2} %, oclusivas omitidas {lost} → {}; primer audio mediana {:.2} s, máximo {:.2} s; sincronía mediana {sync_median:.3}, p95 {sync_p95:.3} → {}",
-            if queue_ok { "CUMPLE" } else { "NO CUMPLE" },
-            if join_ok { "CUMPLE" } else { "NO CUMPLE" },
+            "{label}: estabilidad por repetición → {}; unión por repetición → {}; primer audio mediana {:.2} s, máximo {:.2} s",
+            verdict(stability_ok),
+            verdict(join_ok),
             median(&first_audio),
             first_audio.iter().copied().fold(f64::NAN, f64::max),
-            if sync_ok { "CUMPLE" } else { "NO CUMPLE" },
         );
-        verdicts.push((label, queue_ok, join_ok, sync_ok));
+        verdicts.push((label, stability_ok, join_ok));
     }
     let passed = verdicts
         .iter()
-        .all(|(_, queue, join, sync)| *queue && *join && *sync);
+        .all(|(_, stability, join)| *stability && *join);
     println!(
         "Veredicto de la puerta: {}",
         if passed { "CUMPLE" } else { "NO CUMPLE" }
@@ -1444,6 +1636,7 @@ async fn live_session_gate_synthetic_corpus() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "requiere los modelos de setup, incluido Silero, y el equipo limpio"]
 async fn live_session_gate_real_voice() {
+    assert_release_build();
     let path = std::env::var_os("AVI_GATE_REAL_AUDIO")
         .expect("AVI_GATE_REAL_AUDIO debe apuntar al WAV mono de 16 kHz de la lectura");
     let audio = avi_audio::load_wav_48k_mono_pcm(&path).expect("WAV de la lectura");
@@ -1459,15 +1652,136 @@ async fn live_session_gate_real_voice() {
     let uncut = UncutTranscriber::new(&rig.engines, &audio);
     for index in 0..REPETITIONS {
         let log = run_repetition(&rig, &audio, "es", "en").await;
-        let metrics = compute(&log, &source, "es", &|native| uncut.transcribe(native));
+        let mut metrics = compute(&log, &source, "es", &|native| uncut.transcribe(native));
+        // Con 60 s las ventanas del Δ coinciden: la voz real juzga solo la
+        // unión, sin magnitudes de estabilidad.
+        metrics.stability = None;
         print_repetition("voz real es→en", index, &metrics);
         assert_valid(&metrics);
         results.push(metrics);
     }
-    let (affected, lost, join_ok) = join_verdict(&results);
-    println!(
-        "Voz real: afectadas mediana {affected:.2} %, oclusivas omitidas {lost} → {}",
-        if join_ok { "CUMPLE" } else { "NO CUMPLE" }
-    );
+    print_join_references(&results);
+    let join_ok = results.iter().all(Metrics::join_ok);
+    println!("Voz real: unión por repetición → {}", verdict(join_ok));
     assert!(join_ok, "la unión con voz real no se cumple");
+}
+
+// ─── Pruebas unitarias de las magnitudes ─────────────────────────────
+
+/// Montaje sintético de las pruebas de magnitudes.
+struct MagnitudeFixture {
+    segments: Vec<Segment>,
+    first_audio: BTreeMap<u32, Instant>,
+    delivered_samples: BTreeMap<u32, usize>,
+    block_sent: Vec<Instant>,
+    t0: Instant,
+    audio_seconds: f64,
+}
+
+/// Segmentos sintéticos para las pruebas: `count` segmentos de `own_secs`
+/// seguidos desde la muestra 0, con su llegada y su entregado por segmento.
+fn magnitude_fixture(
+    count: u32,
+    own_secs: f64,
+    arrivals_s: &[f64],
+    delivered_secs: &[f64],
+) -> MagnitudeFixture {
+    let t0 = Instant::now();
+    let mut segments = Vec::new();
+    let mut first_audio = BTreeMap::new();
+    let mut delivered = BTreeMap::new();
+    let mut block_sent = Vec::new();
+    let samples_per_segment = (own_secs * f64::from(NATIVE_RATE)) as u64;
+    for id in 0..count {
+        let start = u64::from(id) * samples_per_segment;
+        let end = start + samples_per_segment;
+        segments.push(Segment { id, start, end });
+        first_audio.insert(id, t0 + Duration::from_secs_f64(arrivals_s[id as usize]));
+        delivered.insert(
+            id,
+            (delivered_secs[id as usize] * f64::from(TTS_RATE)) as usize,
+        );
+    }
+    // Los bloques enviados se indexan por muestras a 20 ms, como en la puerta
+    // real: el bloque `k` contiene las muestras `[k·960, (k+1)·960)`.
+    let total_blocks =
+        (f64::from(count) * own_secs * f64::from(NATIVE_RATE)) as usize / BLOCK_SAMPLES;
+    for block in 0..total_blocks {
+        block_sent.push(t0 + BLOCK * block as u32);
+    }
+    MagnitudeFixture {
+        segments,
+        first_audio,
+        delivered_samples: delivered,
+        block_sent,
+        t0,
+        audio_seconds: f64::from(count) * own_secs,
+    }
+}
+
+/// Caso estable: llegadas por delante de la reproducción y duración entregada
+/// igual a la propia, sin solape: el atraso es la demora de llegada y no
+/// crece — las ventanas del Δ coinciden.
+#[test]
+fn stable_series_has_no_lag_rise_and_full_occupancy_margin() {
+    // 10 segmentos de 12 s: fin propio en 12, 24, …, 120; el primero vence la
+    // ventana del primer minuto, el último la del último.
+    let arrivals: Vec<f64> = (0..10).map(|i| 3.0 + (i as f64 + 1.0) * 12.0).collect();
+    let delivered = vec![12.0; 10];
+    let fixture = magnitude_fixture(10, 12.0, &arrivals, &delivered);
+    let stability = stability_magnitudes(
+        &fixture.segments,
+        &fixture.first_audio,
+        &fixture.delivered_samples,
+        &fixture.block_sent,
+        fixture.t0,
+        fixture.audio_seconds,
+    );
+    // Cada segmento llega 3 s después de su fin propio y la reproducción no
+    // se solapa: atraso constante de 3 s y Δ nulo.
+    assert!(
+        (stability.lag_rise_secs).abs() < 1e-9,
+        "Δ {} != 0",
+        stability.lag_rise_secs
+    );
+    assert!((stability.occupancy - 1.0).abs() < 1e-9);
+    // El fin propio se fecha en el envío del bloque que contiene el fin,
+    // 20 ms antes del borde nominal: el atraso es 3,02 s, no 3,00 s.
+    assert!(
+        (stability.lag_p95_secs - 3.02).abs() < 1e-6,
+        "p95 {}",
+        stability.lag_p95_secs
+    );
+}
+
+/// Caso que deriva: el entregado (15 s) supera al propio (12 s), así que con
+/// solape cada segmento empieza al fin del anterior y el atraso crece 3 s por
+/// segmento — el Δ entre ventanas lo delata.
+#[test]
+fn overlapping_series_rises() {
+    // Llegadas pegadas al inicio (0, 1, 2, …): la reproducción manda desde el
+    // segundo segmento.
+    let arrivals: Vec<f64> = (0..10).map(|i| i as f64).collect();
+    let delivered = vec![15.0; 10];
+    let fixture = magnitude_fixture(10, 12.0, &arrivals, &delivered);
+    let stability = stability_magnitudes(
+        &fixture.segments,
+        &fixture.first_audio,
+        &fixture.delivered_samples,
+        &fixture.block_sent,
+        fixture.t0,
+        fixture.audio_seconds,
+    );
+    assert!(
+        stability.lag_rise_secs > MAX_LAG_RISE_SECS,
+        "Δ {} debe superar la cota",
+        stability.lag_rise_secs
+    );
+    assert!(stability.lag_p95_secs > MAX_LAG_P95_SECS);
+}
+
+#[test]
+fn emulated_sample_is_clamped_to_the_total() {
+    assert_eq!(emulated_sample(1.5, 1_000_000), 72_000);
+    assert_eq!(emulated_sample(1_000.0, 1_000_000), 1_000_000);
 }
