@@ -36,6 +36,11 @@
 //!   del corte; si el propio reconocedor sin cortar falla, la prueba se
 //!   detiene con su error.
 //!
+//! Cada repetición informa además, solo como diagnóstico, la latencia
+//! dicha→oída de cada segmento con la misma reproducción en serie: la de su
+//! primera palabra (`inicio_i` menos el envío de su inicio propio) y la de la
+//! última (`inicio_i + entregado_i` menos el envío de su fin propio).
+//!
 //! El texto confirmado de cada segmento se lee de `segment.transcribed` en el
 //! registro de la sesión, y el motivo de cada corte de `segment.cut`. Cualquier
 //! incidencia en una repetición invalida su medición: un segmento omitido no
@@ -780,6 +785,12 @@ struct Stability {
     occupancy: f64,
     /// Percentil 95 del atraso.
     lag_p95_secs: f64,
+    /// Latencia dicha→oída por segmento con audio, en segundos, solo como
+    /// diagnóstico: la de su primera palabra (inicio de su reproducción menos
+    /// el envío de su inicio propio) y la de la última (fin de su
+    /// reproducción menos el envío de su fin propio).
+    first_word_latency_secs: Vec<f64>,
+    last_word_latency_secs: Vec<f64>,
 }
 
 /// Calcula las magnitudes de estabilidad con la recursión de la reproducción
@@ -797,6 +808,8 @@ fn stability_magnitudes(
 ) -> Stability {
     let mut lags_secs = Vec::new();
     let mut own_end_secs = Vec::new();
+    let mut first_word_latency_secs = Vec::new();
+    let mut last_word_latency_secs = Vec::new();
     let mut previous_start = 0.0_f64;
     let mut previous_delivered_secs = 0.0_f64;
     let mut delivered_total_secs = 0.0_f64;
@@ -815,8 +828,12 @@ fn stability_magnitudes(
         let start_s = arrival_s.max(previous_start + previous_delivered_secs);
         let block = ((segment.end.max(1) - 1) as usize / BLOCK_SAMPLES).min(block_sent.len() - 1);
         let own_end_s = block_sent[block].duration_since(t0).as_secs_f64();
+        let start_block = (segment.start as usize / BLOCK_SAMPLES).min(block_sent.len() - 1);
+        let own_start_s = block_sent[start_block].duration_since(t0).as_secs_f64();
         lags_secs.push(start_s - own_end_s);
         own_end_secs.push(own_end_s);
+        first_word_latency_secs.push(start_s - own_start_s);
+        last_word_latency_secs.push(start_s + delivered_secs - own_end_s);
         delivered_total_secs += delivered_secs;
         previous_start = start_s;
         previous_delivered_secs = delivered_secs;
@@ -845,6 +862,8 @@ fn stability_magnitudes(
         lag_p95_secs: percentile(&lags_secs, 0.95),
         lags_secs,
         own_end_secs,
+        first_word_latency_secs,
+        last_word_latency_secs,
     }
 }
 
@@ -1456,6 +1475,15 @@ fn print_repetition(label: &str, index: usize, m: &Metrics) {
         "  etapas (ms, mediana/p95): cierre→transcrito {:.0}/{:.0} · transcrito→traducido {:.0}/{:.0} · traducido→primer audio {:.0}/{:.0} · espera de reproducción {:.0}/{:.0}",
         close_t, close_p, trans_t, trans_p, first_t, first_p, wait_t, wait_p
     );
+    // Lo que vive quien escucha, sin criterio: cuánto tarda en oírse doblada
+    // la primera y la última palabra de cada segmento.
+    if let Some(stability) = &m.stability {
+        let (first_m, first_p) = median_p95(&stability.first_word_latency_secs);
+        let (last_m, last_p) = median_p95(&stability.last_word_latency_secs);
+        println!(
+            "  latencia dicha→oída (s, mediana/p95): primera palabra {first_m:.2}/{first_p:.2} · última palabra {last_m:.2}/{last_p:.2}"
+        );
+    }
     for (outcome, (count, audio_s)) in &m.stages.decisions {
         println!("  decisiones {outcome}: {count} ({audio_s:.1} s de audio)");
     }
@@ -1747,6 +1775,35 @@ fn stable_series_has_no_lag_rise_and_full_occupancy_margin() {
         "p95 {}",
         stability.lag_p95_secs
     );
+}
+
+/// Latencia dicha→oída con reproducción en serie: cada segmento de 12 s
+/// empieza a sonar 3 s después de su fin propio y dura lo mismo que el propio,
+/// así que su primera palabra se oye 15 s después de dicha y la última
+/// 15,02 s (su fin se fecha en el envío del bloque que lo contiene, 20 ms
+/// antes del borde nominal).
+#[test]
+fn serial_playback_gives_known_spoken_to_heard_latency() {
+    let arrivals: Vec<f64> = (0..10).map(|i| 3.0 + (i as f64 + 1.0) * 12.0).collect();
+    let delivered = vec![12.0; 10];
+    let fixture = magnitude_fixture(10, 12.0, &arrivals, &delivered);
+    let stability = stability_magnitudes(
+        &fixture.segments,
+        &fixture.first_audio,
+        &fixture.delivered_samples,
+        &fixture.block_sent,
+        fixture.t0,
+        fixture.audio_seconds,
+    );
+    assert_eq!(stability.first_word_latency_secs.len(), 10);
+    for (first, last) in stability
+        .first_word_latency_secs
+        .iter()
+        .zip(&stability.last_word_latency_secs)
+    {
+        assert!((first - 15.0).abs() < 1e-6, "primera palabra {first}");
+        assert!((last - 15.02).abs() < 1e-6, "última palabra {last}");
+    }
 }
 
 /// Caso que deriva: el entregado (15 s) supera al propio (12 s), así que con
