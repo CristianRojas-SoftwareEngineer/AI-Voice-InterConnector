@@ -1419,7 +1419,7 @@ mod tests {
     }
 
     #[test]
-    fn safety_cap_uses_the_quietest_window_in_the_longest_gap() {
+    fn safety_cap_uses_the_quietest_window_in_the_widest_gap() {
         let mut harness = Harness::new(OutputMode::En, InputLanguage::Es);
         harness.respond(vec![
             word("uno", 1.0, 2.0),
