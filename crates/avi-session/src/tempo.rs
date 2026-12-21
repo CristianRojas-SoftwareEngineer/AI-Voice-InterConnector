@@ -69,6 +69,15 @@ pub const MIN_RATE: f32 = 1.0;
 /// inteligibilidad de la voz `default` con el motor 2.1.2.
 pub const MAX_RATE: f32 = 1.40;
 
+/// Duración objetivo máxima de una frase larga, en segundos. La
+/// reproducción es en serie: una frase de 15 s entregada a ritmo natural
+/// impone su duración entera a la siguiente, y si esta es corta hereda un
+/// atraso casi igual a aquella menos su propio largo, que el control solo
+/// puede recuperar en las frases siguientes. Acotar el objetivo de las
+/// frases largas reparte ese coste en la propia frase larga (a lo sumo al
+/// ritmo máximo) en vez de descargarlo en las cortas que la siguen.
+pub const LONG_SEGMENT_TARGET_SECS: f64 = 10.0;
+
 /// Control de tempo con estado: el coeficiente por carácter vigente por
 /// idioma de destino. Se usa igual en la sesión en vivo, en `/dub` y en la
 /// vía local del doblaje, siempre con un controlador nuevo por flujo.
@@ -89,8 +98,10 @@ impl TempoController {
 
     /// Elige el `rate` de una frase: estima su duración natural
     /// (`a + b × caracteres + c × límites` del texto ya recortado), fija el
-    /// objetivo `max(original − 0,5 × max(0, atraso − 3), 0,5 × original)` a
-    /// partir del atraso proyectado de la reproducción y acota el cociente
+    /// objetivo `max(original − 0,5 × max(0, atraso − 3), 0,5 × original)`
+    /// a partir del atraso proyectado de la reproducción, lo acota a
+    /// [`LONG_SEGMENT_TARGET_SECS`] para que una frase larga no bloquee la
+    /// reproducción de las siguientes, y acota el cociente
     /// estimada/objetivo entre [`MIN_RATE`] y [`MAX_RATE`]. Un texto vacío,
     /// una duración no positiva o un idioma distinto de `es`/`en` dan el
     /// ritmo natural.
@@ -117,6 +128,7 @@ impl TempoController {
         let excess = (projected_lag_secs - TARGET_LAG_SECS).max(0.0);
         let target =
             (original_secs - RECOVERY_FACTOR * excess).max(RECOVERY_FACTOR * original_secs);
+        let target = target.min(LONG_SEGMENT_TARGET_SECS);
         (estimated / target).clamp(f64::from(MIN_RATE), f64::from(MAX_RATE)) as f32
     }
 
@@ -308,6 +320,33 @@ mod tests {
         let controller = TempoController::new();
         let rate = controller.plan(&text_of(40), "es", 5.0, TARGET_LAG_SECS + 100.0);
         let expected = ((INTERCEPT_SECS_ES + SECONDS_PER_CHAR_ES * 40.0) / 2.5)
+            .clamp(MIN_RATE as f64, MAX_RATE as f64) as f32;
+        assert!((rate - expected).abs() < 1e-6, "rate {rate} != {expected}");
+    }
+
+    /// Una frase larga (15 s de original) sin atraso proyectado no sale a
+    /// ritmo natural: su objetivo se acota a 10 s y el cociente acelera,
+    /// para que su reproducción no imponga su duración entera a la frase
+    /// corta siguiente.
+    #[test]
+    fn plan_long_segment_caps_the_target_at_ten_seconds() {
+        let controller = TempoController::new();
+        let rate = controller.plan(&text_of(200), "es", 15.0, 0.0);
+        let expected = ((INTERCEPT_SECS_ES + SECONDS_PER_CHAR_ES * 200.0)
+            / LONG_SEGMENT_TARGET_SECS)
+            .clamp(MIN_RATE as f64, MAX_RATE as f64) as f32;
+        assert!((rate - expected).abs() < 1e-6, "rate {rate} != {expected}");
+        assert!(rate > MIN_RATE, "rate {rate} debe acelerar la frase larga");
+    }
+
+    /// Una frase dentro del tope conserva su objetivo sin cambios: con
+    /// 9 s de original el objetivo sigue siendo 9 s aunque la estimada
+    /// supere ligeramente el tope.
+    #[test]
+    fn plan_segment_below_the_cap_keeps_its_target() {
+        let controller = TempoController::new();
+        let rate = controller.plan(&text_of(160), "es", 9.0, 0.0);
+        let expected = ((INTERCEPT_SECS_ES + SECONDS_PER_CHAR_ES * 160.0) / 9.0)
             .clamp(MIN_RATE as f64, MAX_RATE as f64) as f32;
         assert!((rate - expected).abs() < 1e-6, "rate {rate} != {expected}");
     }
