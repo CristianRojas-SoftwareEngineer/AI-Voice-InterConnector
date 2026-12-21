@@ -57,26 +57,6 @@ pub fn denoise_wav_with_provider(
     )
 }
 
-/// Procesa un archivo WAV con un proveedor de modelos específico y mezcla opcional dry-blend.
-pub fn denoise_wav_with_provider_and_blend(
-    in_wav: &Path,
-    out_wav: &Path,
-    provider: &dyn ModelsProvider,
-    dry_blend: f32,
-    progress_cb: &dyn Fn(f64, f64),
-) -> Result<(), E> {
-    denoise_wav_with_params(
-        in_wav,
-        out_wav,
-        provider,
-        dry_blend,
-        GATE_CRUSH_DB,
-        false,
-        progress_cb,
-        None,
-    )
-}
-
 /// Procesa un archivo WAV con proveedor, dry-blend, atenuación de pause gate
 /// y filtro pasa-altos opcional configurables.
 #[allow(clippy::too_many_arguments)]
