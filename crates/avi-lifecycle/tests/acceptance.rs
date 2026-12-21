@@ -38,6 +38,8 @@ mod inspect;
 mod install_env;
 #[path = "support/listing.rs"]
 mod listing;
+#[path = "support/lock_snapshot.rs"]
+mod lock_snapshot;
 #[path = "support/net.rs"]
 mod net;
 #[path = "support/no_terminal.rs"]
@@ -78,24 +80,6 @@ fn normalized_receipt(receipt: &InstallReceipt) -> InstallReceipt {
     let mut copy = receipt.clone();
     copy.installed_at = "<instante>".to_string();
     copy
-}
-
-/// Estado del sandbox sin el archivo de bloqueo, que la recuperación crea al tomar el
-/// bloqueo y que no es «nada modificado» sino el mecanismo que serializa las operaciones.
-fn state_without_lock(sandbox: &Sandbox) -> Vec<(String, u64)> {
-    let mut out: Vec<(String, u64)> = sandbox
-        .snapshot()
-        .into_iter()
-        .filter(|(path, _)| {
-            ![
-                avi_lifecycle::LIFECYCLE_LOCK_NAME,
-                avi_lifecycle::LIFECYCLE_GATE_NAME,
-            ]
-            .contains(&path.rsplit('/').next().unwrap_or_default())
-        })
-        .collect();
-    out.sort();
-    out
 }
 
 /// Entradas del directorio padre del programa, que es donde viven el staging hermano, el
@@ -1096,7 +1080,7 @@ fn no_tty_without_yes_refuses() {
     sandbox.seed_env();
     sandbox.seed_state();
     sandbox.install_registered(PathIntegration::none());
-    let before = state_without_lock(&sandbox);
+    let before = lock_snapshot::state_without_lock(&sandbox);
 
     let output =
         no_terminal::run_without_terminal("no_tty_without_yes_refuses", "no-terminal", &sandbox);
@@ -1132,7 +1116,11 @@ fn no_tty_without_yes_refuses() {
     }
 
     // Y nada se borró. El hijo lo afirma también; aquí se comprueba contra el disco.
-    assert_eq!(state_without_lock(&sandbox), before, "no se borró nada");
+    assert_eq!(
+        lock_snapshot::state_without_lock(&sandbox),
+        before,
+        "no se borró nada"
+    );
     assert!(
         inspect::exists(&sandbox.program_dir),
         "el directorio de programa sigue"
@@ -1158,7 +1146,7 @@ fn child_without_terminal() {
     let mut sandbox = Sandbox::at(&tag, root, false);
     sandbox.remove_on_drop = false;
     sandbox.seed_env();
-    let before = state_without_lock(&sandbox);
+    let before = lock_snapshot::state_without_lock(&sandbox);
 
     let receipt = receipt::read_from(&sandbox.program_dir)
         .expect("el hijo lee el recibo")
@@ -1218,7 +1206,7 @@ fn child_without_terminal() {
     // Y el disco está intacto. Sin `--yes` no se puede haber borrado nada, y esta
     // comprobación es la que convierte la negativa en una garantía.
     assert_eq!(
-        state_without_lock(&sandbox),
+        lock_snapshot::state_without_lock(&sandbox),
         before,
         "ninguna de las dos operaciones borró nada"
     );

@@ -41,6 +41,8 @@ mod inspect;
 mod install_env;
 #[path = "support/listing.rs"]
 mod listing;
+#[path = "support/lock_snapshot.rs"]
+mod lock_snapshot;
 #[path = "support/net.rs"]
 mod net;
 #[path = "support/process_env.rs"]
@@ -232,25 +234,6 @@ fn operational_previous_version(sandbox: &Sandbox) -> bool {
             .ok()
             .flatten()
             .is_some_and(|r| r.version == PREVIOUS_VERSION)
-}
-
-/// Estado del sandbox sin el archivo de bloqueo, que la recuperación crea al tomar el
-/// bloqueo —al comienzo de la operación, antes de la recuperación— y que no es «nada
-/// modificado» sino el mecanismo que serializa las operaciones.
-fn state_without_lock(sandbox: &Sandbox) -> Vec<(String, u64)> {
-    let mut out: Vec<(String, u64)> = sandbox
-        .snapshot()
-        .into_iter()
-        .filter(|(path, _)| {
-            ![
-                avi_lifecycle::LIFECYCLE_LOCK_NAME,
-                avi_lifecycle::LIFECYCLE_GATE_NAME,
-            ]
-            .contains(&path.rsplit('/').next().unwrap_or_default())
-        })
-        .collect();
-    out.sort();
-    out
 }
 
 /// **La recuperación**, en cada punto del algoritmo de la transacción.
@@ -757,7 +740,7 @@ fn unreadable_journal_stops_the_operation_without_deleting() {
         "{ esto no es un diario",
     );
     let receipt = sandbox.install_registered(PathIntegration::none());
-    let before = state_without_lock(&sandbox);
+    let before = lock_snapshot::state_without_lock(&sandbox);
 
     let runtime = runtime::runtime();
     runtime
@@ -773,7 +756,7 @@ fn unreadable_journal_stops_the_operation_without_deleting() {
         .expect_err("un diario ilegible detiene la operación");
 
     assert_eq!(
-        state_without_lock(&sandbox),
+        lock_snapshot::state_without_lock(&sandbox),
         before,
         "y no borra nada, ni programa, ni estado, ni modelo"
     );

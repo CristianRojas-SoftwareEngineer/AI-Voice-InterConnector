@@ -58,20 +58,6 @@ pub use avi_shared::paths::{
 };
 pub use avi_store::{canonical_path_entry_matches, canonical_path_key};
 
-/// Superficie pública que el binario necesita para cablear el grupo `self` y para
-/// delegar `cleanup` y `doctor`. Los módulos internos siguen siendo públicos
-/// porque las pruebas de integración los necesitan, pero el cableado entra por aquí y
-/// no por dentro del motor.
-pub mod prelude {
-    pub use crate::cleanup::{self, Roots as CleanupRoots};
-    pub use crate::daemon_stop::{self, ProcessControl};
-    pub use crate::doctor::{self, Env as DoctorEnv};
-    pub use crate::install::{self, Env as InstallEnv, Options as InstallOptions};
-    pub use crate::receipt::{self, InstallReceipt};
-    pub use crate::uninstall::{self, Env as UninstallEnv, Options as UninstallOptions};
-    pub use crate::LifecycleError;
-}
-
 /// Lista canónica de archivos del bundle, embebida desde el archivo de datos del
 /// repositorio. Vive fuera de `avi-store` a propósito: aquel crate depende de
 /// `hf-hub`, y un manifiesto alojado ahí obligaría a `xtask` a compilar el árbol
@@ -224,6 +210,13 @@ pub(crate) mod test_support {
     use std::path::Path;
     use std::sync::Mutex;
     use std::time::Duration;
+
+    /// Direcciones de red de las pruebas, compartidas con las de integración:
+    /// la única definición del puerto muerto y del endpoint que cierra.
+    #[path = "../../tests/support/net.rs"]
+    mod net;
+
+    pub use net::dead_port;
 
     /// Serializa las pruebas que tocan el entorno del proceso: el entorno es
     /// global, así que dos pruebas que lo mutan a la vez se contaminarían. Las
@@ -563,16 +556,6 @@ pub(crate) mod test_support {
             })
         };
         (format!("http://{addr}"), seen, handle)
-    }
-
-    /// Puerto efímero que se enlaza y se suelta: garantiza que no hay nada
-    /// escuchando, sin depender de que 8765 esté libre en la máquina que ejecuta la
-    /// prueba.
-    pub fn dead_port() -> String {
-        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("se enlaza un puerto");
-        let addr = listener.local_addr().expect("dirección local");
-        drop(listener);
-        addr.to_string()
     }
 
     /// Identidad de proceso con el instante de arranque y la imagen dados.

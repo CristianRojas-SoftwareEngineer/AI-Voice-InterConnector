@@ -20,6 +20,8 @@ mod video_channel;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, MutexGuard, PoisonError};
 
+use axum::extract::ws::rejection::WebSocketUpgradeRejection;
+use axum::extract::ws::{WebSocket, WebSocketUpgrade};
 use axum::extract::{Request, State};
 use axum::http::{header, Method, StatusCode};
 use axum::middleware::Next;
@@ -146,6 +148,49 @@ fn is_authorized(state: &DaemonState, request: &Request) -> bool {
             Some(token) => token_valid(state, token),
             None => false,
         }
+}
+
+/// Saludo WebSocket común a los dos canales: sin `Host` y `Origin` exactos
+/// (el `Origin` es obligatorio porque todo navegador lo envía) responde 403;
+/// con ellos acepta la mejora y la entrega a `serve`, el servicio del canal.
+fn validated_upgrade<F, Fut>(
+    state: Arc<DaemonState>,
+    headers: &axum::http::HeaderMap,
+    ws: Result<WebSocketUpgrade, WebSocketUpgradeRejection>,
+    serve: F,
+) -> Response
+where
+    F: FnOnce(Arc<DaemonState>, WebSocket) -> Fut + Send + 'static,
+    Fut: std::future::Future<Output = ()> + Send + 'static,
+{
+    if !host_and_origin_valid(&state, headers, true) {
+        return unauthorized_response();
+    }
+    match ws {
+        Ok(ws) => ws.on_upgrade(move |socket| serve(state, socket)),
+        Err(rejection) => rejection.into_response(),
+    }
+}
+
+/// Puerto publicado que las pruebas gráficas de contrato suponen.
+#[cfg(test)]
+pub(crate) const TEST_PORT: u16 = 8765;
+
+/// Estado de contrato para las pruebas gráficas: almacenes en un temporal y
+/// puerto publicado en `TEST_PORT`. Es la única definición; lo comparten las
+/// pruebas de este módulo y las de los recursos incrustados.
+#[cfg(test)]
+pub(crate) fn contract_state() -> (tempfile::TempDir, Arc<DaemonState>) {
+    use avi_store::{SpeechStore, VoiceStore};
+
+    let dir = tempfile::tempdir().expect("directorio temporal");
+    let state = DaemonState::for_contract_tests(
+        VoiceStore::at(dir.path().join("voices")),
+        SpeechStore::at(dir.path().join("speech")),
+    )
+    .expect("estado de contrato");
+    state.set_graphic_port(TEST_PORT);
+    (dir, Arc::new(state))
 }
 
 /// Compara un token recibido con el de este proceso.
@@ -338,23 +383,11 @@ impl DaemonState {
 mod tests {
     use super::*;
     use crate::build_router_with_state;
-    use avi_store::{SpeechStore, VoiceStore};
     use axum::body::Body;
     use http_body_util::BodyExt;
     use tower::ServiceExt;
 
-    const PORT: u16 = 8765;
-
-    fn state() -> (tempfile::TempDir, Arc<DaemonState>) {
-        let dir = tempfile::tempdir().expect("directorio temporal");
-        let state = DaemonState::for_contract_tests(
-            VoiceStore::at(dir.path().join("voices")),
-            SpeechStore::at(dir.path().join("speech")),
-        )
-        .expect("estado de contrato");
-        state.set_graphic_port(PORT);
-        (dir, Arc::new(state))
-    }
+    use super::{contract_state as state, TEST_PORT as PORT};
 
     /// Envía una petición al router completo y devuelve estado, cabeceras y cuerpo JSON.
     async fn send(

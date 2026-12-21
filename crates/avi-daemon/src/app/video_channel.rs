@@ -31,7 +31,7 @@ use axum::extract::ws::rejection::WebSocketUpgradeRejection;
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
 use axum::extract::State;
 use axum::http::HeaderMap;
-use axum::response::{IntoResponse, Response};
+use axum::response::Response;
 use axum::routing::get;
 use axum::Router;
 use serde_json::Value;
@@ -52,13 +52,7 @@ async fn upgrade(
     headers: HeaderMap,
     ws: Result<WebSocketUpgrade, WebSocketUpgradeRejection>,
 ) -> Response {
-    if !super::host_and_origin_valid(&state, &headers, true) {
-        return super::unauthorized_response();
-    }
-    match ws {
-        Ok(ws) => ws.on_upgrade(move |socket| serve(state, socket)),
-        Err(rejection) => rejection.into_response(),
-    }
+    super::validated_upgrade(state, &headers, ws, serve)
 }
 
 /// Cómo termina el saludo sin canal.

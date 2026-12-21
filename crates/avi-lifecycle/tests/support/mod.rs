@@ -11,7 +11,7 @@
 //! eso este módulo solo lleva lo que usan **todos** los crates (el sandbox base y
 //! `write`), y lo demás vive en módulos hermanos que cada prueba declara con `#[path]`
 //! según lo que necesita: `bundle`, `inert`, `inspect`, `install_env`, `listing`,
-//! `net`, `no_terminal`, `process_env`, `registered`, `release_server`, `repo`,
+//! `lock_snapshot`, `net`, `no_terminal`, `process_env`, `registered`, `release_server`, `repo`,
 //! `runtime` y `shared`. Cada módulo hermano solo contiene elementos que usan todas las
 //! pruebas que lo declaran, y esa condición se comprueba compilando las pruebas con y
 //! sin el feature `faults`, porque algunas pruebas solo existen con él.

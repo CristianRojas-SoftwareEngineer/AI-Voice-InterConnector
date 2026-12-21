@@ -77,24 +77,11 @@ fn mime_for(path: &str) -> &'static str {
 #[cfg(all(test, feature = "app"))]
 mod tests {
     use super::*;
+    use crate::app::{contract_state as state, TEST_PORT as PORT};
     use crate::build_router_with_state;
-    use avi_store::{SpeechStore, VoiceStore};
     use axum::body::Body;
     use http_body_util::BodyExt;
     use tower::ServiceExt;
-
-    const PORT: u16 = 8765;
-
-    fn state() -> (tempfile::TempDir, Arc<DaemonState>) {
-        let dir = tempfile::tempdir().expect("directorio temporal");
-        let state = DaemonState::for_contract_tests(
-            VoiceStore::at(dir.path().join("voices")),
-            SpeechStore::at(dir.path().join("speech")),
-        )
-        .expect("estado de contrato");
-        state.set_graphic_port(PORT);
-        (dir, Arc::new(state))
-    }
 
     async fn get(
         state: &Arc<DaemonState>,
