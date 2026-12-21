@@ -16,14 +16,16 @@
 //! Cada pieza —el audio entre dos pausas tenidas en cuenta— se transcribe una
 //! sola vez. La ventana de una pieza lleva hasta 600 ms de lo que sigue tras
 //! el fin de la pausa, para que el reconocedor oiga cómo continúa la voz y
-//! puntúe bien su última palabra, y empieza siempre con voz ya en curso: se
-//! busca hacia atrás al menos 1 s de voz antes de la pieza, sin pasarse de
-//! 3 s de audio previo. Un tramo que empieza en silencio justo antes de una
-//! palabra puede salir transcrito en otro idioma aunque la sesión hable un
-//! solo idioma, porque el reconocedor juzga cada tramo desde cero y nadie le
-//! indica el idioma. Si el fin previsto cae dentro de una racha de voz, el
-//! tramo retrocede al inicio de esa racha: nunca termina a mitad de una
-//! palabra. Las palabras del anticipo posterior
+//! puntúe bien su última palabra, y empieza en un corte de pausa pasado
+//! elegido para que el tramo incluya al menos 1 s de voz antes de la pieza
+//! cuando la sesión ya la tiene: empezar en la pausa justo antes de una
+//! palabra, sin voz previa en el tramo, puede salir transcrito en otro
+//! idioma aunque la sesión hable un solo idioma, porque el reconocedor juzga
+//! cada tramo desde cero y nadie le indica el idioma. Empezar en una pausa
+//! deja además cada pieza anterior completa dentro del tramo, que es lo que
+//! la alineación por texto supone al quitar el audio previo. Si el fin
+//! previsto cae dentro de una racha de voz, el tramo retrocede al inicio de
+//! esa racha: nunca termina a mitad de una palabra. Las palabras del anticipo posterior
 //! pasan a la pieza siguiente por tiempo, y las del audio previo se quitan
 //! alineando por texto. La clase de una pausa es la puntuación de la última
 //! palabra conservada de su pieza, y la unidad se cierra según esa clase y
@@ -57,13 +59,10 @@ const TURN_MIN_WINDOWS: u32 = 32;
 /// Audio posterior al fin de una pausa que se incluye en la ventana de su
 /// pieza, para que el reconocedor oiga cómo sigue y puntúe bien.
 const RIGHT_AUDIO_MS: u64 = 600;
-/// Voz previa mínima de la ventana de una pieza, contada solo en ventanas
-/// de voz. Sin ella, el reconocedor cambia de idioma o funde palabras.
+/// Voz previa mínima que debe incluir la ventana de una pieza, contada solo
+/// en ventanas de voz entre el corte elegido y la pieza. Sin ella, el
+/// reconocedor cambia de idioma o funde palabras.
 const PRIOR_MIN_MS: u64 = 1_000;
-/// Audio previo máximo de la ventana de una pieza: si la racha de voz que
-/// contiene el mínimo previo empezó antes, el tramo empieza aquí, con voz
-/// ya en curso, para no alargar el tramo sin necesidad.
-const PRIOR_MAX_MS: u64 = 3_000;
 /// Las palabras que empiezan a menos de esta distancia del fin de la pausa
 /// pertenecen a la pieza siguiente: las marcas del reconocedor ponen el
 /// inicio de la palabra que vuelve hasta 0,36 s antes del fin de la pausa.
@@ -236,10 +235,13 @@ pub struct AudioSegmenter {
     /// Inicio efectivo de la pieza en curso.
     piece_start: u64,
     queue: VecDeque<PendingPiece>,
-    /// Ventanas recientes con su clasificación de voz, para elegir el
-    /// inicio y el fin de cada tramo con voz en curso. Se conserva solo la
-    /// retención máxima de audio.
+    /// Ventanas recientes con su clasificación de voz, para contar la voz
+    /// previa de cada tramo y no terminarlo dentro de una racha de voz. Se
+    /// conserva solo la retención máxima de audio.
     recent_windows: VecDeque<(u64, bool)>,
+    /// Cortes de toda pausa tenida en cuenta y de los cortes de seguridad:
+    /// el inicio de cada tramo cae en uno de ellos.
+    past_cuts: Vec<u64>,
     /// Palabras conservadas por pieza, con su corte, ya normalizadas: son el
     /// texto contra el que se alinean las palabras del audio previo.
     history: Vec<(u64, Vec<String>)>,
@@ -270,6 +272,7 @@ impl AudioSegmenter {
             piece_start: 0,
             queue: VecDeque::new(),
             recent_windows: VecDeque::new(),
+            past_cuts: vec![0],
             history: Vec::new(),
             unpunctuated: None,
             silence_run: None,
@@ -388,6 +391,7 @@ impl AudioSegmenter {
                         piece_start: self.piece_start,
                         unit_mode,
                     };
+                    self.past_cuts.push(piece.cut);
                     self.queue.push_back(piece);
                     run.consumed_turn = true;
                 }
@@ -494,6 +498,7 @@ impl AudioSegmenter {
             piece_start: self.piece_start,
             unit_mode: open.mode,
         };
+        self.past_cuts.push(cut);
         self.queue.push_back(piece);
         self.piece_start = cut.max(pause_end.saturating_sub(ms_to_samples(PRE_ROLL_MS)));
     }
@@ -590,6 +595,7 @@ impl AudioSegmenter {
         let kept: Vec<WordTimestamp> = aligned.into_iter().take(kept_count).collect();
         self.history
             .push((point, kept.iter().map(|w| word_key(&w.word)).collect()));
+        self.past_cuts.push(point);
         {
             let open = self.open.as_mut().expect("unidad abierta");
             open.words.extend(kept);
@@ -676,28 +682,43 @@ impl AudioSegmenter {
         Step::Decide { from, to }
     }
 
-    /// Inicio del tramo de una pieza: siempre con voz ya en curso. Busca la
-    /// racha de voz que contiene el punto situado 1 s antes de la pieza y
-    /// empieza en su inicio; si esa racha empezó hace más de 3 s y el suelo
-    /// de 3 s cae dentro de la misma racha, empieza en el suelo. Sin voz
-    /// previa suficiente (inicio de la sesión) empieza en la primera voz
-    /// disponible, o en 0 si aún no hubo ninguna.
+    /// Inicio del tramo de una pieza: un corte pasado (una pausa) elegido
+    /// para que el tramo incluya al menos 1 s de voz antes de la pieza
+    /// cuando la sesión ya la tiene. Empezar en una pausa deja cada pieza
+    /// anterior completa dentro del tramo, que es lo que la alineación por
+    /// texto supone al quitar el audio previo; empezar a mitad de una pieza
+    /// dejaba el contexto cortado y la alineación se comía palabras buenas
+    /// del comienzo de la pieza. Si ningún corte deja 1 s de voz previa (sin
+    /// voz suficiente en la historia retenida), se usa el corte pasado más
+    /// reciente que deja al menos 1 s de audio previo, como antes.
     fn window_from(&self, piece_start: u64) -> u64 {
         let limit = piece_start.saturating_sub(ms_to_samples(PRIOR_MIN_MS));
-        let Some(run_start) = self.voiced_run_start_at_or_before(limit) else {
-            return self
-                .recent_windows
-                .iter()
-                .find(|(_, speech)| *speech)
-                .map(|(start, _)| *start)
-                .unwrap_or(0)
-                .min(piece_start);
-        };
-        let floor = piece_start.saturating_sub(ms_to_samples(PRIOR_MAX_MS));
-        if run_start < floor && self.window_voiced_at(floor) {
-            return floor;
+        let mut fallback: Option<u64> = None;
+        for cut in self
+            .past_cuts
+            .iter()
+            .rev()
+            .copied()
+            .filter(|cut| *cut <= limit)
+        {
+            if fallback.is_none() {
+                fallback = Some(cut);
+            }
+            if self.voiced_samples_between(cut, piece_start) >= ms_to_samples(PRIOR_MIN_MS) {
+                return cut;
+            }
         }
-        run_start
+        fallback.unwrap_or(0)
+    }
+
+    /// Muestras clasificadas como voz entre `from` y `to` sobre las ventanas
+    /// recientes retenidas.
+    fn voiced_samples_between(&self, from: u64, to: u64) -> u64 {
+        self.recent_windows
+            .iter()
+            .filter(|(start, speech)| *speech && *start >= from && *start < to)
+            .count() as u64
+            * self.window_len
     }
 
     /// Fin del tramo de una pieza: el previsto, salvo si cae dentro de una
@@ -1436,24 +1457,24 @@ mod tests {
         harness.feed(SILENCE, 5);
         harness.feed(SPEECH, 30);
         assert_eq!(harness.decisions.len(), 3);
-        // La tercera ventana arranca en la ventana 75 (38400), el inicio de
-        // la racha de voz anterior: deja voz en curso y más de 1 s de voz
-        // antes de su pieza, sin empezar en el silencio de la pausa.
+        // La tercera ventana arranca en el primer corte (36864): el corte
+        // pasado más reciente que deja al menos 1 s de voz antes de su
+        // pieza, empezando en una pausa como supone la alineación.
         assert_eq!(harness.decisions[0].0, 0);
         assert_eq!(harness.decisions[1].0, 0);
-        assert_eq!(harness.decisions[2].0, 75 * WINDOW);
+        assert_eq!(harness.decisions[2].0, 70 * WINDOW + 1_024);
         assert_eq!(harness.closed.len(), 1);
         assert_eq!(harness.closed[0].text, "uno dos tres.");
         assert_eq!(harness.closed[0].cut, CutKind::Sentence);
     }
 
     #[test]
-    fn window_starts_and_ends_on_voice_runs() {
+    fn window_starts_at_pause_cut_with_prior_voice_and_ends_on_voice_runs() {
         // Tres ráfagas de voz separadas por pausas. La primera pieza llega
         // hasta el inicio de la segunda ráfaga: su fin previsto caía dentro
-        // de ella y retrocede a su inicio. La segunda pieza empieza 3 s
-        // antes de su inicio propio, con voz ya en curso de la primera
-        // ráfaga, y termina igual, al inicio de la tercera ráfaga.
+        // de ella y retrocede a su inicio. La segunda pieza empieza en el
+        // corte de la única pausa anterior que deja 1 s de voz antes de
+        // ella, y termina igual, al inicio de la tercera ráfaga.
         let mut harness = Harness::new(OutputMode::En, InputLanguage::Es);
         harness.feed(SPEECH, 100);
         harness.feed(SILENCE, 10);
@@ -1462,10 +1483,10 @@ mod tests {
         harness.feed(SPEECH, 30);
         assert_eq!(harness.decisions.len(), 2);
         assert_eq!(harness.decisions[0], (0, 110 * WINDOW));
-        // La segunda pieza empieza en el fin de la pausa menos 200 ms
-        // (53120); el tramo retrocede el máximo previo de 3 s:
-        // 53120 - 48000 = 5120, dentro de la primera ráfaga de voz.
-        assert_eq!(harness.decisions[1], (5_120, 215 * WINDOW));
+        // La segunda pieza empieza tras el fin de la pausa menos 200 ms
+        // (53120); el único corte que deja 1 s de audio previo es el 0, y
+        // la primera ráfaga aporta 100 ventanas de voz dentro del tramo.
+        assert_eq!(harness.decisions[1], (0, 215 * WINDOW));
     }
 
     #[test]

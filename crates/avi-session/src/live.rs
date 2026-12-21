@@ -34,7 +34,8 @@ use std::time::Instant;
 use anyhow::{bail, ensure, Context};
 use avi_audio::AntialiasStreamResampler;
 use avi_core::engine::{
-    leading_voice_offset, transcribe_speech, SttEngine, TranscriptWithWords, WordTimestamp,
+    ensure_trailing_silence, leading_voice_offset, transcribe_speech, SttEngine,
+    TranscriptWithWords, WordTimestamp,
 };
 use avi_core::{VadModel, VoiceActivityDetector, VoiceSelection, ENGINE_SAMPLE_RATE};
 use avi_store::{SessionStatus, SessionWriter};
@@ -796,7 +797,12 @@ impl SegmentationWorker {
         }
         let effective_from = from + trim as u64;
         let offset = effective_from as f64 / SAMPLE_RATE as f64;
-        transcribe_speech(self.stt.as_ref(), &self.history[begin + trim..end]).map(|t| {
+        // Silencio garantizado tras la última voz del fragmento: sin él, un
+        // fragmento que termina en el onset de la palabra siguiente puede
+        // vaciar la decodificación entera aunque empiece bien.
+        let mut audio: Vec<i16> = self.history[begin + trim..end].to_vec();
+        ensure_trailing_silence(&mut audio);
+        transcribe_speech(self.stt.as_ref(), &audio).map(|t| {
             (
                 t.words
                     .into_iter()
@@ -1056,9 +1062,9 @@ mod tests {
     #[test]
     fn dubs_two_segments_in_order_and_records_everything() {
         let vad = script(130, &[(10, 30), (70, 90)]);
-        // El segundo tramo empieza dentro de la primera ráfaga, así que el
-        // reconocedor devuelve también su texto; la alineación lo descarta.
-        let stt = ScriptedStt::new(&[Ok("hola uno"), Ok("hola uno hola dos")]);
+        // El segundo tramo empieza en el corte de la pausa tras la primera
+        // ráfaga: el reconocedor solo devuelve su propio texto.
+        let stt = ScriptedStt::new(&[Ok("hola uno"), Ok("hola dos")]);
         let mut fx = fixture(16_000, OutputMode::En, vad, stt);
         fx.push_windows(0, 130, 16_000);
         let end = fx.stop().unwrap();
