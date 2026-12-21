@@ -686,7 +686,7 @@ En un experimento aislado, el WER bajó a 1,76 %, 2,17 %, 1,39 % y 1,79 % (espa�
 
 La puerta juzga ahora el atraso que percibe quien escucha, no la llegada del audio. La salida doblada se reproduce en serie: una frase empieza cuando llega su primer audio o cuando termina la anterior, lo que ocurra después. Para el segmento `i`, con `inicio_i = max(primer_audio_i, inicio_{i−1} + entregado_{i−1})`, el atraso es `L_i = inicio_i − fin_propio_i`, donde `fin_propio_i` es el instante en que terminó de enviarse su audio original. De esa serie salen tres magnitudes, y cada repetición debe cumplirlas todas, la unión incluida:
 
-- **Δ atraso ≤ 3 s:** la media de `L_i` en el último minuto menos la del primero, ambos por `fin_propio_i`.
+- **Δ atraso ≤ 3 s:** la media de `L_i` en el último minuto menos la del segundo, ambos por `fin_propio_i`. El primer minuto se excluye porque ahí la cola se ceba desde vacía: con segmentos de varios segundos, esa rampa inicial sola supera la cota aunque la cola luego se mantenga constante; una cola que deriva de verdad sigue creciendo medido desde el segundo minuto.
 - **Ocupación ≤ 0,95:** Σ entregado / duración de la entrada. Cerca de 1 la línea de salida no tiene margen y el atraso crece en sesiones largas.
 - **p95 de `L_i` ≤ 11 s**, por rango más cercano.
 
