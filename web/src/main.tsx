@@ -7,6 +7,7 @@
 import { render } from "preact";
 import { useState } from "preact/hooks";
 import { Prepare, type PrepareParams } from "./screens/Prepare";
+import { Capture } from "./screens/Capture";
 import type { ApiConfig } from "./protocol/api";
 
 /// Token y puerto que el daemon inyecta en los `meta` de `index.html` antes de
@@ -37,7 +38,8 @@ function Placeholder({ screen }: { screen: Screen }) {
 
 function App({ config }: { config: ApiConfig }) {
   const [screen, setScreen] = useState<Screen>("prepare");
-  const [, setPrepareParams] = useState<PrepareParams | null>(null);
+  const [prepareParams, setPrepareParams] = useState<PrepareParams | null>(null);
+  const [videoWarning, setVideoWarning] = useState<string | null>(null);
 
   const handleStart = (params: PrepareParams) => {
     setPrepareParams(params);
@@ -51,8 +53,28 @@ function App({ config }: { config: ApiConfig }) {
       </main>
     );
   }
+  if (screen === "capture" && prepareParams) {
+    return (
+      <main data-screen="capture">
+        <Capture
+          config={config}
+          params={prepareParams}
+          onFinished={(info) => {
+            setVideoWarning(info.videoWarning);
+            setScreen("review");
+          }}
+          onBackToPrepare={() => setScreen("prepare")}
+        />
+      </main>
+    );
+  }
   return (
     <main data-screen={screen}>
+      {screen === "review" && videoWarning && (
+        <p role="status" class="aviso" data-testid="video-warning">
+          {videoWarning}
+        </p>
+      )}
       <Placeholder screen={screen} />
     </main>
   );

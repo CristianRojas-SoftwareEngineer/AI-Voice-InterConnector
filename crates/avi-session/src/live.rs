@@ -501,10 +501,20 @@ impl LiveSession {
     /// más de 0,5 s (entrada terminada, aviso tardío o desfase de orígenes),
     /// manda la llegada; en cualquier otro caso manda la cuenta.
     pub fn output_played(&mut self, segment_id: u32, input_sample: u64) {
-        self.log_client(&ClientMessage::OutputPlayed {
+        // Se anota la muestra tal como la informó el navegador en
+        // `reported_input_sample` antes de que el registro sobrescriba el
+        // campo común `input_sample` con el contador de recepción: la
+        // reconstrucción de la tarea 4 y la medición con hardware real de
+        // la tarea 3 leen la declarada, no la de llegada.
+        let mut value = serde_json::to_value(&ClientMessage::OutputPlayed {
             segment_id,
             input_sample,
-        });
+        })
+        .expect("un mensaje del protocolo se serializa");
+        if let Value::Object(fields) = &mut value {
+            fields.insert("reported_input_sample".into(), json!(input_sample));
+        }
+        lock(&self.shared).log(value);
         let shared = lock(&self.shared);
         let arrival_secs = shared.timeline.now_secs();
         let start_secs =
