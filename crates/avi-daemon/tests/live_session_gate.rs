@@ -518,6 +518,13 @@ async fn run_repetition(
                         let block = AudioOut::decode(&bytes).expect("bloque audio.out");
                         if played.insert(block.segment_id) {
                             let arrival_s = at.duration_since(t0).as_secs_f64();
+                            // El segmento anterior con audio ya está completo
+                            // (la síntesis es en serie): su duración entregada
+                            // es la acumulada hasta ahora, la del mayor
+                            // identificador menor que el actual, y entra en el
+                            // cálculo del inicio ANTES de usarla.
+                            previous_delivered_secs =
+                                previous_delivered_secs_of(&delivered_by_segment, block.segment_id);
                             let start_s = arrival_s.max(previous_start + previous_delivered_secs);
                             let segment_id = block.segment_id;
                             let played_at = t0 + Duration::from_secs_f64(start_s);
@@ -538,14 +545,6 @@ async fn run_repetition(
                                     .ok();
                             });
                             previous_start = start_s;
-                            // El segmento anterior ya está completo (la
-                            // síntesis es en serie): su duración entregada es
-                            // la acumulada hasta ahora, que es la del mayor
-                            // identificador menor que el actual.
-                            let previous_id = block.segment_id.saturating_sub(1);
-                            previous_delivered_secs =
-                                delivered_by_segment.get(&previous_id).copied().unwrap_or(0) as f64
-                                    / f64::from(TTS_RATE);
                         }
                         *delivered_by_segment.entry(block.segment_id).or_default() +=
                             block.pcm.len();
@@ -760,6 +759,17 @@ fn mean(values: &[f64]) -> f64 {
     values.iter().sum::<f64>() / values.len() as f64
 }
 
+/// Duración entregada (s) del último segmento con audio anterior al
+/// indicado: al llegar el primer bloque de un segmento, el anterior ya se
+/// entregó entero (la síntesis es en serie), así que su acumulada es la del
+/// mayor identificador menor.
+fn previous_delivered_secs_of(delivered_by_segment: &BTreeMap<u32, usize>, segment_id: u32) -> f64 {
+    delivered_by_segment
+        .range(..segment_id)
+        .next_back()
+        .map_or(0.0, |(_, samples)| *samples as f64 / f64::from(TTS_RATE))
+}
+
 /// Muestra de entrada que corresponde a un inicio de reproducción emulado:
 /// el tiempo emulado por la frecuencia nativa, acotado por el total enviado.
 fn emulated_sample(start_secs: f64, total_samples: u64) -> u64 {
@@ -790,6 +800,10 @@ fn median_p95(values: &[f64]) -> (f64, f64) {
 struct Stability {
     /// Atraso por segmento con audio, en segundos, en orden de segmento.
     lags_secs: Vec<f64>,
+    /// Identificador de cada segmento con audio, en el mismo orden.
+    segment_ids: Vec<u32>,
+    /// Duración entregada de cada segmento con audio, en el mismo orden.
+    delivered_per_segment: Vec<f64>,
     /// Fin propio de cada segmento, en segundos desde el primer bloque.
     own_end_secs: Vec<f64>,
     /// Δ atraso: media del último minuto menos la del segundo.
@@ -824,6 +838,8 @@ fn stability_magnitudes(
     audio_seconds: f64,
 ) -> Stability {
     let mut lags_secs = Vec::new();
+    let mut segment_ids = Vec::new();
+    let mut delivered_per_segment = Vec::new();
     let mut own_end_secs = Vec::new();
     let mut first_word_latency_secs = Vec::new();
     let mut last_word_latency_secs = Vec::new();
@@ -848,6 +864,8 @@ fn stability_magnitudes(
         let start_block = (segment.start as usize / BLOCK_SAMPLES).min(block_sent.len() - 1);
         let own_start_s = block_sent[start_block].duration_since(t0).as_secs_f64();
         lags_secs.push(start_s - own_end_s);
+        segment_ids.push(segment.id);
+        delivered_per_segment.push(delivered_secs);
         own_end_secs.push(own_end_s);
         first_word_latency_secs.push(start_s - own_start_s);
         last_word_latency_secs.push(start_s + delivered_secs - own_end_s);
@@ -896,6 +914,8 @@ fn stability_magnitudes(
         occupancy: delivered_total_secs / audio_seconds,
         lag_p95_secs: percentile(&lags_secs, 0.95),
         lags_secs,
+        segment_ids,
+        delivered_per_segment,
         own_end_secs,
         first_word_latency_secs,
         last_word_latency_secs,
@@ -925,6 +945,9 @@ struct StageDiagnostics {
     tempo_mean_rate: f64,
     tempo_cap_fraction: f64,
     tempo_count: usize,
+    /// (segmento, rate, duración propia, atraso proyectado) de cada evento
+    /// `segment.tempo`, en orden de registro.
+    tempo_rows: Vec<(u32, f64, f64, f64)>,
 }
 
 fn stage_diagnostics(
@@ -967,11 +990,19 @@ fn stage_diagnostics(
         entry.0 += 1;
         entry.1 += audio_s;
     }
-    let rates: Vec<f64> = events
+    let tempo_rows: Vec<(u32, f64, f64, f64)> = events
         .iter()
         .filter(|e| e["type"] == "segment.tempo")
-        .map(|e| e["rate"].as_f64().unwrap_or(f64::NAN))
+        .map(|e| {
+            (
+                e["segment_id"].as_u64().unwrap_or(0) as u32,
+                e["rate"].as_f64().unwrap_or(f64::NAN),
+                e["original_secs"].as_f64().unwrap_or(f64::NAN),
+                e["projected_lag_secs"].as_f64().unwrap_or(f64::NAN),
+            )
+        })
         .collect();
+    let rates: Vec<f64> = tempo_rows.iter().map(|row| row.1).collect();
     let tempo_count = rates.len();
     let tempo_mean_rate = if rates.is_empty() {
         f64::NAN
@@ -992,6 +1023,7 @@ fn stage_diagnostics(
         tempo_mean_rate,
         tempo_cap_fraction,
         tempo_count,
+        tempo_rows,
     }
 }
 
@@ -1572,6 +1604,20 @@ fn print_repetition(label: &str, index: usize, m: &Metrics) {
             .map(|lag| format!("{lag:.2}"))
             .collect();
         println!("  atraso por segmento (s): [{}]", by_segment.join(", "));
+        let tempo_by_id: BTreeMap<u32, (f64, f64, f64)> = m
+            .stages
+            .tempo_rows
+            .iter()
+            .map(|row| (row.0, (row.1, row.2, row.3)))
+            .collect();
+        for (index, id) in stability.segment_ids.iter().enumerate() {
+            if let Some((rate, own, projected)) = tempo_by_id.get(id) {
+                println!(
+                    "  segmento {id}: propio {own:.2} entregada {:.2} rate {rate:.3} proyectado {projected:.2} atraso {:.2}",
+                    stability.delivered_per_segment[index], stability.lags_secs[index]
+                );
+            }
+        }
     }
     // Lo que vive quien escucha, sin criterio: cuánto tarda en oírse doblada
     // la primera y la última palabra de cada segmento.
@@ -1994,6 +2040,30 @@ fn overlapping_series_rises() {
         stability.lag_rise_secs
     );
     assert!(stability.lag_p95_secs > MAX_LAG_P95_SECS);
+}
+
+#[test]
+fn emulated_start_uses_the_previous_segment_delivered_duration() {
+    // El inicio emulado del segmento 5 espera a que termine el 4 (10,13 s
+    // entregadas desde su inicio en 33,99), no al acumulado del segmento 3:
+    // con la llegada en 39,48 el arranque correcto es 44,12.
+    let delivered: BTreeMap<u32, usize> = [
+        (3, (4.21 * f64::from(TTS_RATE)) as usize),
+        (4, (10.13 * f64::from(TTS_RATE)) as usize),
+    ]
+    .into_iter()
+    .collect();
+    let previous = previous_delivered_secs_of(&delivered, 5);
+    assert!((previous - 10.13).abs() < 0.01, "anterior: {previous}");
+    let start = 39.48_f64.max(33.99 + previous);
+    assert!((start - 44.12).abs() < 0.01, "inicio: {start}");
+    // Con hueco de identificadores manda el último segmento con audio.
+    let previous = previous_delivered_secs_of(&delivered, 7);
+    assert!(
+        (previous - 10.13).abs() < 0.01,
+        "anterior con hueco: {previous}"
+    );
+    assert_eq!(previous_delivered_secs_of(&delivered, 0), 0.0);
 }
 
 #[test]
