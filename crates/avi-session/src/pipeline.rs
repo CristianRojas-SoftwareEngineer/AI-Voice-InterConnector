@@ -102,15 +102,16 @@ pub enum SegmentInput {
     /// Audio PCM mono a 16 kHz que transcribe el recorrido. Puede ir vacío en
     /// modo original.
     Audio(Vec<i16>),
-    /// Resultado que ya reconoció quien segmentó, o el fallo de ese
-    /// reconocimiento.
-    Transcribed(Result<TranscriptWithWords, CliError>),
+    /// Texto que ya reconoció quien segmentó, conservado de las piezas de
+    /// la unidad: el recorrido no vuelve a pasarlo por el reconocedor.
+    Transcribed(TranscriptWithWords),
 }
 
 /// Evento del recorrido de un segmento.
 #[derive(Debug, Clone, PartialEq)]
 pub enum PipelineEvent {
-    /// Texto confirmado del segmento, ya unido con el de su vecino.
+    /// Texto confirmado del segmento, tal como lo conservó el segmentador
+    /// de las piezas de la unidad.
     Transcribed { segment_id: u32, text: String },
     /// Texto traducido; solo si el idioma de salida difiere del de entrada.
     Translated { segment_id: u32, text: String },
@@ -293,7 +294,7 @@ fn transcription_stage(
         } else {
             let result = match job.input {
                 SegmentInput::Audio(audio) => transcribe_speech(stt, &audio),
-                SegmentInput::Transcribed(result) => result,
+                SegmentInput::Transcribed(transcript) => Ok(transcript),
             };
             match result {
                 // Palabras separadas por un único espacio.
@@ -1160,56 +1161,40 @@ mod tests {
         assert_eq!(first_chunks, 1);
     }
 
-    /// Un segmento que llega transcrito no vuelve a pasar por el reconocedor, y
-    /// el fallo de ese reconocimiento es una incidencia del segmento.
+    /// Un segmento que llega transcrito no vuelve a pasar por el reconocedor:
+    /// con el guion vacío, cualquier llamada suya sería una incidencia, y el
+    /// texto que sigue a la síntesis es el que entregó quien segmentó.
     #[test]
     fn transcribed_input_skips_the_recognizer() {
         let stt = ScriptedStt::new(&[]);
-        let transcribed = |segment_id, result| SegmentJob {
-            segment_id,
+        let job = SegmentJob {
+            segment_id: 0,
             mode: OutputMode::Es,
-            input: SegmentInput::Transcribed(result),
+            input: SegmentInput::Transcribed(avi_core::engine::TranscriptWithWords {
+                text: "hola mundo".to_string(),
+                words: vec![
+                    avi_core::engine::WordTimestamp {
+                        word: "hola".to_string(),
+                        start_sec: 0.0,
+                        end_sec: 0.0005,
+                    },
+                    avi_core::engine::WordTimestamp {
+                        word: "mundo".to_string(),
+                        start_sec: 0.001,
+                        end_sec: 0.0015,
+                    },
+                ],
+            }),
             own_secs: 0.01,
             own_end_secs: 0.01,
         };
-        let empty = CliError::new(
-            avi_core::exit_codes::ExitCode::InvalidInput,
-            "empty_transcript",
-            "No se reconoció voz en el audio.",
-        );
-        let (events, _) = run(
-            InputLanguage::Es,
-            stt,
-            vec![
-                transcribed(
-                    0,
-                    Ok(avi_core::engine::TranscriptWithWords {
-                        text: "hola mundo".to_string(),
-                        words: vec![
-                            avi_core::engine::WordTimestamp {
-                                word: "hola".to_string(),
-                                start_sec: 0.0,
-                                end_sec: 0.0005,
-                            },
-                            avi_core::engine::WordTimestamp {
-                                word: "mundo".to_string(),
-                                start_sec: 0.001,
-                                end_sec: 0.0015,
-                            },
-                        ],
-                    }),
-                ),
-                transcribed(1, Err(empty)),
-            ],
-        );
-        assert_eq!(
-            completed(&events),
-            vec![(0, OutputStatus::Complete), (1, OutputStatus::Omitted)]
-        );
-        assert_eq!(
-            incidents(&events),
-            vec![(1, IncidentStage::Transcription, "empty_transcript".into())]
-        );
+        let (events, _) = run(InputLanguage::Es, stt, vec![job]);
+        assert_eq!(completed(&events), vec![(0, OutputStatus::Complete)]);
+        assert!(incidents(&events).is_empty(), "{events:?}");
+        assert!(events.iter().any(|event| matches!(
+            event,
+            PipelineEvent::Transcribed { segment_id: 0, text } if text == "hola mundo"
+        )));
     }
 
     /// El control de tempo pide un `rate` mayor que el natural cuando la

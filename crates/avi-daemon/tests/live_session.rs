@@ -519,13 +519,13 @@ async fn dropped_connection_drains_finalizes_and_releases() {
 /// sesión va al final.
 #[tokio::test]
 async fn two_segments_with_a_mode_change_keep_their_event_order() {
-    let h = harness(script(120, &[(10, 30), (70, 90)]), Duration::ZERO, None).await;
+    let h = harness(script(130, &[(10, 30), (70, 90)]), Duration::ZERO, None).await;
     let mut client = h.connect().await;
     send_json(&mut client, h.start_message("original")).await;
     assert_eq!(next_frame(&mut client).await.kind(), "session.ready");
     push_windows(&mut client, 0, 15).await;
     send_json(&mut client, json!({"type": "mode.request", "mode": "en"})).await;
-    push_windows(&mut client, 15, 105).await;
+    push_windows(&mut client, 15, 115).await;
     send_json(&mut client, json!({"type": "session.stop"})).await;
     let frames = read_until_closed(&mut client).await;
     // La reserva ya está libre cuando llega el cierre.
@@ -597,7 +597,7 @@ async fn two_segments_with_a_mode_change_keep_their_event_order() {
     };
     assert_eq!(ended["emitted"], 2);
     assert_eq!(ended["omitted"], 0);
-    assert_eq!(ended["final_input_sample"], 120 * WINDOW as u64);
+    assert_eq!(ended["final_input_sample"], 130 * WINDOW as u64);
 }
 
 // ─── Canal de video ──────────────────────────────────────────────────
@@ -974,7 +974,9 @@ async fn shutdown_gives_up_after_the_stall_cap_and_leaves_the_session_recoverabl
     let Frame::Json(ready) = next_frame(&mut client).await else {
         panic!("se esperaba session.ready");
     };
-    push_windows(&mut client, 0, 60).await;
+    // 80 ventanas: el fin de turno (32 de silencio) cierra la unidad y su
+    // síntesis queda bloqueada a la espera.
+    push_windows(&mut client, 0, 80).await;
     for _ in 0..500 {
         if entered.load(Ordering::SeqCst) {
             break;

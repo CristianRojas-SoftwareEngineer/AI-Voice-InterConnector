@@ -8,9 +8,10 @@
 //!
 //! [`LiveSession`] recibe el audio capturado a la frecuencia nativa del
 //! dispositivo, lo conserva íntegro, lo lleva a 16 kHz y lo puntúa con el
-//! detector de actividad vocal. Un hilo propio segmenta ese audio, transcribe
-//! cada segmento con su propio audio y lo entrega ya transcrito al recorrido de
-//! [`crate::pipeline`]; así el hilo que recibe el audio nunca espera al
+//! detector de actividad vocal. Un hilo propio segmenta ese audio
+//! transcribiendo cada pieza una sola vez y entrega el texto ya conservado
+//! de cada unidad al recorrido de [`crate::pipeline`]; así el hilo que
+//! recibe el audio nunca espera al
 //! reconocedor. Todo lo que ocurre en la sesión sale por un [`SessionSink`]
 //! como mensajes del catálogo v1 y bloques `audio.out`, y se registra en
 //! `events.jsonl`, incluido el motivo de cada corte (`segment.cut`).
@@ -32,7 +33,7 @@ use std::time::Instant;
 
 use anyhow::{bail, ensure, Context};
 use avi_audio::AntialiasStreamResampler;
-use avi_core::engine::{transcribe_speech, SttEngine, WordTimestamp};
+use avi_core::engine::{transcribe_speech, SttEngine, TranscriptWithWords, WordTimestamp};
 use avi_core::{VadModel, VoiceActivityDetector, VoiceSelection, ENGINE_SAMPLE_RATE};
 use avi_store::{SessionStatus, SessionWriter};
 use serde_json::{json, Value};
@@ -370,7 +371,7 @@ impl LiveSession {
         )?;
         let progress = pipeline.progress_counter();
         let cancel = pipeline.cancel_flag();
-        let segmenter = AudioSegmenter::new(window_len, config.initial_mode);
+        let segmenter = AudioSegmenter::new(window_len, config.initial_mode, config.input_language);
         // El historial ha de cubrir la transcripción más larga posible; si no,
         // la extracción del audio se sale de él.
         let history_keep = segmenter.max_span_samples() as usize;
@@ -637,51 +638,22 @@ impl SegmentationWorker {
                 } => {
                     self.history.extend_from_slice(&samples);
                     let mut step = self.segmenter.push_window(probability, start);
-                    if let Step::Decide { from, to } = step {
-                        let segment_id = self
-                            .segmenter
-                            .current_segment_id()
-                            .expect("una decisión pendiente tiene su segmento abierto");
-                        let started = Instant::now();
-                        let outcome = self.decision_words(from, to);
-                        let elapsed_ms = started.elapsed().as_millis() as u64;
-                        let (words, result) = match &outcome {
-                            Ok(words) => (words.clone(), "ok"),
-                            Err(reason) if reason == "empty_transcript" => (Vec::new(), "empty"),
-                            Err(_) => (Vec::new(), "failed"),
-                        };
-                        step = match outcome {
-                            Ok(words) => self.segmenter.decide(words),
-                            Err(reason) if reason == "empty_transcript" => {
-                                self.segmenter.decide(Vec::new())
+                    loop {
+                        match step {
+                            Step::Decide { from, to } => {
+                                step = self.resolve_decision(from, to);
                             }
-                            Err(reason) => {
-                                lock(&self.shared).send(ServerMessage::Incident {
-                                    segment_id,
-                                    stage: IncidentStage::Segmentation,
-                                    reason,
-                                });
-                                self.segmenter.decide_failed()
+                            Step::Closed(units) => {
+                                for unit in &units {
+                                    self.announce(unit);
+                                }
+                                for unit in units {
+                                    self.submit(unit);
+                                }
+                                break;
                             }
-                        };
-                        let decision_outcome = match (result, &step) {
-                            ("failed", _) => "failed",
-                            (_, Step::Closed(_)) => "cut",
-                            _ => "no_cut",
-                        };
-                        lock(&self.shared).log(json!({
-                            "type": "segment.decision",
-                            "segment_id": segment_id,
-                            "from_sample": to_native(self.native_rate, from),
-                            "to_sample": to_native(self.native_rate, to),
-                            "words": words.iter().map(|w| w.to_json()).collect::<Vec<_>>(),
-                            "outcome": decision_outcome,
-                            "elapsed_ms": elapsed_ms,
-                        }));
-                    }
-                    if let Step::Closed(segment) = step {
-                        self.announce(&segment);
-                        self.submit(segment);
+                            Step::Continue => break,
+                        }
                     }
                     if self.history.len() > self.history_keep {
                         let excess = self.history.len() - self.history_keep;
@@ -691,17 +663,78 @@ impl SegmentationWorker {
                 }
             }
         }
-        // Fin de la entrada: el segmento abierto se cierra, y se anuncia el
-        // vaciado antes de procesarlo.
-        let last = self.segmenter.finish();
-        if let Some(segment) = &last {
-            self.announce(segment);
+        // Fin de la entrada: se atienden los pasos de cierre hasta que no
+        // quede ninguno. Cada unidad cerrada se anuncia al salir; el aviso
+        // de vaciado va tras anunciar la última y antes de entregarlas.
+        let mut last_units: Vec<ClosedSegment> = Vec::new();
+        let mut step = self.segmenter.finish();
+        loop {
+            match step {
+                Step::Decide { from, to } => {
+                    step = self.resolve_decision(from, to);
+                }
+                Step::Closed(units) => {
+                    for unit in &units {
+                        self.announce(unit);
+                    }
+                    last_units.extend(units);
+                    step = self.segmenter.finish();
+                }
+                Step::Continue => break,
+            }
         }
         lock(&self.shared).send(ServerMessage::SessionDraining {});
-        if let Some(segment) = last {
-            self.submit(segment);
+        for unit in last_units {
+            self.submit(unit);
         }
         self.pipeline
+    }
+
+    /// Transcribe el tramo que pide el segmentador y le entrega el resultado.
+    /// Un audio sin palabras se entrega como lista vacía; cualquier otro
+    /// fallo es una incidencia visible de segmentación y se resuelve sin
+    /// palabras. Registra la decisión con su desenlace: `cut` solo si esa
+    /// transcripción cerró al menos una unidad.
+    fn resolve_decision(&mut self, from: u64, to: u64) -> Step {
+        let segment_id = self
+            .segmenter
+            .current_segment_id()
+            .expect("una decisión pendiente tiene su segmento abierto");
+        let started = Instant::now();
+        let outcome = self.decision_words(from, to);
+        let elapsed_ms = started.elapsed().as_millis() as u64;
+        let (words, result) = match &outcome {
+            Ok(words) => (words.clone(), "ok"),
+            Err(reason) if reason == "empty_transcript" => (Vec::new(), "empty"),
+            Err(_) => (Vec::new(), "failed"),
+        };
+        let step = match outcome {
+            Ok(words) => self.segmenter.decide(words),
+            Err(reason) if reason == "empty_transcript" => self.segmenter.decide(Vec::new()),
+            Err(reason) => {
+                lock(&self.shared).send(ServerMessage::Incident {
+                    segment_id,
+                    stage: IncidentStage::Segmentation,
+                    reason,
+                });
+                self.segmenter.decide_failed()
+            }
+        };
+        let decision_outcome = match (result, &step) {
+            ("failed", _) => "failed",
+            (_, Step::Closed(units)) if !units.is_empty() => "cut",
+            _ => "no_cut",
+        };
+        lock(&self.shared).log(json!({
+            "type": "segment.decision",
+            "segment_id": segment_id,
+            "from_sample": to_native(self.native_rate, from),
+            "to_sample": to_native(self.native_rate, to),
+            "words": words.iter().map(|w| w.to_json()).collect::<Vec<_>>(),
+            "outcome": decision_outcome,
+            "elapsed_ms": elapsed_ms,
+        }));
+        step
     }
 
     /// Audio a 16 kHz de `[from, to)`, recortado al historial.
@@ -712,10 +745,10 @@ impl SegmentationWorker {
         (slice, from)
     }
 
-    /// Palabras de la transcripción que decide un corte, con tiempos en
-    /// segundos desde el inicio de la sesión. El error conserva su `reason`:
+    /// Palabras del tramo que pide el segmentador, con tiempos en segundos
+    /// desde el inicio de la sesión. El error conserva su `reason`:
     /// `empty_transcript` significa «sin palabras» y cualquier otro es un
-    /// fallo visible que el bucle resuelve sin cortar.
+    /// fallo visible que el bucle resuelve sin palabras para esa pieza.
     fn decision_words(&self, from: u64, to: u64) -> Result<Vec<WordTimestamp>, String> {
         let (audio, from) = self.audio(from, to);
         let offset = from as f64 / SAMPLE_RATE as f64;
@@ -757,17 +790,19 @@ impl SegmentationWorker {
         shared.publish_backlog();
     }
 
-    /// Entrega el segmento al recorrido con su texto, transcrito solo con su
-    /// propio audio: todo corte cae en no-voz, así que el segmento empieza y
-    /// termina en silencio y no necesita contexto. Medido sobre la puerta, el
-    /// contexto previo y la ventana de la decisión, que acaba dentro del habla
-    /// siguiente, degradaban las palabras de los bordes.
+    /// Entrega el segmento al recorrido con el texto que el segmentador
+    /// conservó de sus piezas: ya viene reconocido y este hilo nunca llama
+    /// al reconocedor para obtenerlo. En modo original no hay texto que
+    /// entregar y el audio va vacío, porque el recorrido conserva el
+    /// intervalo sin transcribir.
     fn submit(&self, segment: ClosedSegment) {
         let input = if segment.mode == OutputMode::Original {
             SegmentInput::Audio(Vec::new())
         } else {
-            let (audio, _) = self.audio(segment.own_start, segment.own_end);
-            SegmentInput::Transcribed(transcribe_speech(self.stt.as_ref(), audio))
+            SegmentInput::Transcribed(TranscriptWithWords {
+                text: segment.text.clone(),
+                words: segment.words.clone(),
+            })
         };
         let submitted = self.pipeline.submit(SegmentJob {
             segment_id: segment.id,
@@ -975,15 +1010,15 @@ mod tests {
 
     #[test]
     fn dubs_two_segments_in_order_and_records_everything() {
-        let vad = script(120, &[(10, 30), (70, 90)]);
+        let vad = script(130, &[(10, 30), (70, 90)]);
         let stt = ScriptedStt::new(&[Ok("hola uno"), Ok("hola dos")]);
         let mut fx = fixture(16_000, OutputMode::En, vad, stt);
-        fx.push_windows(0, 120, 16_000);
+        fx.push_windows(0, 130, 16_000);
         let end = fx.stop().unwrap();
         assert_eq!(
             end,
             SessionEnd {
-                final_input_sample: 120 * 512,
+                final_input_sample: 130 * 512,
                 emitted: 2,
                 omitted: 0
             }
@@ -1020,7 +1055,7 @@ mod tests {
         assert_eq!(order, vec![(0, 0), (0, 1), (1, 0), (1, 1)]);
         // 4 bloques de 240 muestras de 16 bits en la salida en vivo.
         assert_eq!(fx.file_len("live-output.pcm"), 1920);
-        assert_eq!(fx.file_len("original.pcm"), 120 * 512 * 2);
+        assert_eq!(fx.file_len("original.pcm"), 130 * 512 * 2);
 
         let log = fx.events_log();
         let logged: Vec<&str> = log.iter().map(|e| e["type"].as_str().unwrap()).collect();
@@ -1061,10 +1096,14 @@ mod tests {
             // audio menos el fin propio, un valor pequeño y no un cero fijo.
             assert!(event["projected_lag_secs"].as_f64().is_some());
         }
-        assert!(
-            !log.iter().any(|e| e["type"] == "segment.decision"),
-            "ambos segmentos cierran por pausa natural, sin decisiones"
-        );
+        // Cada fin de turno transcribe su pieza una sola vez: hay dos
+        // decisiones y ambas cierran su unidad.
+        let decisions: Vec<&Value> = log
+            .iter()
+            .filter(|e| e["type"] == "segment.decision")
+            .collect();
+        assert_eq!(decisions.len(), 2);
+        assert!(decisions.iter().all(|e| e["outcome"] == "cut"));
         for event in log.iter().filter(|e| e["type"] == "segment.decision") {
             assert!(event["segment_id"].as_u64().is_some());
             assert!(event["from_sample"].as_u64().is_some());
@@ -1080,13 +1119,15 @@ mod tests {
 
     #[test]
     fn mode_applies_to_the_next_segment_only() {
-        let vad = script(120, &[(10, 30), (70, 90)]);
-        // Solo el segundo segmento se transcribe: el primero es original.
-        let stt = ScriptedStt::new(&[Ok("segundo")]);
+        let vad = script(130, &[(10, 30), (70, 90)]);
+        // El segmentador transcribe las piezas también en modo original
+        // (sus cortes dependen de la puntuación); el recorrido no dobla la
+        // primera unidad y solo sintetiza la segunda.
+        let stt = ScriptedStt::new(&[Ok("primero"), Ok("segundo")]);
         let mut fx = fixture(16_000, OutputMode::Original, vad, stt.clone());
         fx.push_windows(0, 15, 16_000);
         fx.session().request_mode(OutputMode::En).unwrap();
-        fx.push_windows(15, 105, 16_000);
+        fx.push_windows(15, 115, 16_000);
         fx.stop().unwrap();
 
         let messages = fx.recorder.messages();
@@ -1123,10 +1164,20 @@ mod tests {
         let mut fx = fixture(16_000, OutputMode::Es, vad, stt);
         fx.push_windows(0, 200, 16_000);
         let end = fx.stop().unwrap();
+        // La primera unidad queda sin palabras y no se emite; las dos
+        // siguientes suenan pese al fallo.
         assert_eq!(end.emitted, 2);
-        assert_eq!(end.omitted, 1);
+        assert_eq!(end.omitted, 0);
 
         let messages = fx.recorder.messages();
+        let closed_ids: Vec<u32> = messages
+            .iter()
+            .filter_map(|m| match m {
+                ServerMessage::SegmentClosed { segment_id, .. } => Some(*segment_id),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(closed_ids, vec![1, 2]);
         let ended: Vec<(u32, OutputStatus)> = messages
             .iter()
             .filter_map(|m| match m {
@@ -1136,11 +1187,7 @@ mod tests {
             .collect();
         assert_eq!(
             ended,
-            vec![
-                (0, OutputStatus::Omitted),
-                (1, OutputStatus::Partial),
-                (2, OutputStatus::Complete)
-            ]
+            vec![(1, OutputStatus::Partial), (2, OutputStatus::Complete)]
         );
         let incidents: Vec<(u32, IncidentStage, String)> = messages
             .iter()
@@ -1158,7 +1205,7 @@ mod tests {
             vec![
                 (
                     0,
-                    IncidentStage::Transcription,
+                    IncidentStage::Segmentation,
                     "transcription_failed".into()
                 ),
                 (1, IncidentStage::Synthesis, "synthesis_failed".into()),
@@ -1301,10 +1348,11 @@ mod tests {
         fx.push_windows(0, 80, rate);
         fx.stop().unwrap();
 
-        // Habla de 10 a 30 ventanas, 200 ms de margen previo y cierre en la
-        // mitad del silencio que alcanza los 300 ms (10 ventanas).
+        // Habla de 10 a 30 ventanas, 200 ms de margen previo y fin de turno
+        // al segundo de silencio: el corte cae 2 ventanas del inicio de la
+        // racha.
         let own_start_16k = 10 * 512 - 3_200;
-        let own_end_16k = 30 * 512 + 10 * 512 / 2;
+        let own_end_16k = 30 * 512 + 2 * 512;
         let expected = |p: u64| (p * u64::from(rate) + 8_000) / 16_000;
         let closed = fx
             .recorder

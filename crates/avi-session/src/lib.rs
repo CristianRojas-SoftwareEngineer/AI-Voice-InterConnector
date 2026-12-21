@@ -12,7 +12,8 @@
 //! contratos de `avi-core`. Reúne tres piezas puras y deterministas:
 //!
 //! - [`segmenter`]: convierte las probabilidades de voz de ventanas consecutivas
-//!   en segmentos que terminan en una pausa o en el fin de una oración,
+//!   en unidades cerradas, transcribiendo cada pieza entre pausas una sola
+//!   vez y cerrando según la puntuación de Parakeet y el largo de la unidad,
 //!   contando el tiempo por muestras a 16 kHz.
 //! - [`events`]: mensajes JSON y tramas binarias del protocolo de la sesión, con
 //!   su codificación y decodificación.
@@ -23,9 +24,9 @@
 //!
 //! - [`pipeline`]: recorrido de un segmento (transcripción, traducción y
 //!   síntesis), que sirve a la sesión en vivo y a un segmento suelto.
-//! - [`live`]: la sesión en vivo, que recibe el audio, lo segmenta y transcribe
-//!   en un hilo propio, lo entrega al recorrido y registra todo en el almacén de
-//!   la sesión.
+//! - [`live`]: la sesión en vivo, que recibe el audio, lo segmenta
+//!   transcribiendo cada pieza en un hilo propio, entrega el texto conservado
+//!   al recorrido y registra todo en el almacén de la sesión.
 
 pub mod events;
 pub mod live;
