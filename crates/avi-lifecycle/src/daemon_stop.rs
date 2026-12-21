@@ -290,14 +290,11 @@ pub fn require_stopped(outcome: &StopOutcome) -> Result<(), LifecycleError> {
     if outcome.stopped {
         return Ok(());
     }
-    Err(LifecycleError::new(
-        "daemon_stop_failed",
-        format!(
-            "no se pudo detener el daemon de {}: {}",
-            crate::APP_NAME,
-            outcome.remaining.as_deref().unwrap_or("sigue en ejecución")
-        ),
-    ))
+    Err(LifecycleError::daemon_stop_failed(format!(
+        "no se pudo detener el daemon de {}: {}",
+        crate::APP_NAME,
+        outcome.remaining.as_deref().unwrap_or("sigue en ejecución")
+    )))
 }
 
 /// Ejecuta el protocolo completo de parada sobre `data_dir`.

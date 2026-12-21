@@ -209,13 +209,6 @@ impl LifecycleError {
     pub fn checksum_mismatch(message: impl Into<String>) -> Self {
         Self::new("checksum_mismatch", message.into())
     }
-
-    /// Residuo de la clasificación de un fallo de descarga: la causa no encaja en
-    /// rechazo del Hub, integridad, E/S local ni transporte. Sale con el código
-    /// genérico (1) y sin consejo de reintento.
-    pub fn download_failed(message: impl Into<String>) -> Self {
-        Self::new("download_failed", message.into())
-    }
 }
 
 impl std::fmt::Display for LifecycleError {

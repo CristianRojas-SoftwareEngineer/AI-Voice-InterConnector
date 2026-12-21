@@ -313,15 +313,12 @@ pub fn decide_existing(
 ) -> Result<(), LifecycleError> {
     match existing {
         Existing::Ours(_) => Ok(()),
-        Existing::Foreign if !force => Err(LifecycleError::new(
-            "path_conflict",
-            format!(
-                "ya hay algo en {} que no es el enlace de {}: quítalo o repite la \
-                 operación con `--force`",
-                link.display(),
-                crate::APP_NAME
-            ),
-        )),
+        Existing::Foreign if !force => Err(LifecycleError::path_conflict(format!(
+            "ya hay algo en {} que no es el enlace de {}: quítalo o repite la \
+             operación con `--force`",
+            link.display(),
+            crate::APP_NAME
+        ))),
         Existing::Foreign | Existing::Absent => Ok(()),
     }
 }
@@ -380,17 +377,16 @@ pub fn create_symlink(link: &Path, program_exe: &Path, force: bool) -> Result<()
     let existing = classify_existing(link, program_exe);
     decide_existing(&existing, link, force)?;
     if let Some(parent) = link.parent() {
-        std::fs::create_dir_all(parent).map_err(|e| {
-            LifecycleError::new("path_conflict", format!("{}: {e}", parent.display()))
-        })?;
+        std::fs::create_dir_all(parent)
+            .map_err(|e| LifecycleError::path_conflict(format!("{}: {e}", parent.display())))?;
     }
     let owner = avi_process::current_owner_token()
-        .map_err(|e| LifecycleError::new("path_conflict", format!("{e}")))?;
+        .map_err(|e| LifecycleError::path_conflict(format!("{e}")))?;
     let temp = avi_shared::staging_names::temp_file::sibling(link, &owner).ok_or_else(|| {
-        LifecycleError::new(
-            "path_conflict",
-            format!("{} no tiene un nombre de fichero UTF-8", link.display()),
-        )
+        LifecycleError::path_conflict(format!(
+            "{} no tiene un nombre de fichero UTF-8",
+            link.display()
+        ))
     })?;
     avi_shared::best_effort(
         std::fs::remove_file(&temp),
@@ -400,13 +396,10 @@ pub fn create_symlink(link: &Path, program_exe: &Path, force: bool) -> Result<()
         ),
     );
     std::os::unix::fs::symlink(program_exe, &temp).map_err(|e| {
-        LifecycleError::new(
-            "path_conflict",
-            format!(
-                "no se pudo crear el enlace temporal {}: {e}",
-                temp.display()
-            ),
-        )
+        LifecycleError::path_conflict(format!(
+            "no se pudo crear el enlace temporal {}: {e}",
+            temp.display()
+        ))
     })?;
     // `force` con algo ajeno en medio: se retira solo lo que ya era un enlace, nunca
     // un fichero. Un `--force` que borrara el binario de otro programa sería peor
@@ -426,10 +419,10 @@ pub fn create_symlink(link: &Path, program_exe: &Path, force: bool) -> Result<()
                 std::fs::remove_file(&temp),
                 format_args!("no se pudo borrar el enlace temporal {}", temp.display()),
             );
-            Err(LifecycleError::new(
-                "path_conflict",
-                format!("no se pudo poner el enlace en {}: {e}", link.display()),
-            ))
+            Err(LifecycleError::path_conflict(format!(
+                "no se pudo poner el enlace en {}: {e}",
+                link.display()
+            )))
         }
     }
 }

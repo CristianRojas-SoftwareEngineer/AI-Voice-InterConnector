@@ -301,13 +301,10 @@ pub async fn run(
 ) -> anyhow::Result<Outcome> {
     // ── El canal decide si se puede actuar; luego, recuperación y bloqueo ─
     if env.channel == Channel::Homebrew {
-        return Err(LifecycleError::new(
-            "externally_managed",
-            format!(
-                "esta copia la gestiona Homebrew: ejecuta `{HOMEBREW_UNINSTALL}`, y \
-                 `cleanup --all` para el estado de usuario"
-            ),
-        )
+        return Err(LifecycleError::externally_managed(format!(
+            "esta copia la gestiona Homebrew: ejecuta `{HOMEBREW_UNINSTALL}`, y \
+             `cleanup --all` para el estado de usuario"
+        ))
         .into());
     }
 

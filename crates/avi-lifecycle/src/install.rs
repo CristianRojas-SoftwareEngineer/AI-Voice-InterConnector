@@ -151,9 +151,8 @@ impl Env {
         let registry_subkey = registry_subkey_default();
         // Un registro ilegible se trata igual que al aplicar: `path_conflict`.
         #[cfg(windows)]
-        let registry_path = crate::path_windows::read_path(&registry_subkey).map_err(|e| {
-            LifecycleError::new("path_conflict", format!("integración del PATH: {e}"))
-        })?;
+        let registry_path = crate::path_windows::read_path(&registry_subkey)
+            .map_err(|e| LifecycleError::path_conflict(format!("integración del PATH: {e}")))?;
         // Se clasifica contra el mismo ejecutable que `run` pasa a `apply_path`.
         #[cfg(unix)]
         let link_state = path_unix::classify_existing(
@@ -1120,14 +1119,11 @@ pub fn apply_path(
                         join_paths_es(&failure.unrestored)
                     )
                 };
-                LifecycleError::new(
-                    "io_error",
-                    format!(
-                        "no se pudo escribir {}: {}{unrestored}",
-                        failure.failed.display(),
-                        failure.source
-                    ),
-                )
+                LifecycleError::io_error(format!(
+                    "no se pudo escribir {}: {}{unrestored}",
+                    failure.failed.display(),
+                    failure.source
+                ))
             })?;
         // Se registran todos aunque no hayan cambiado: el bloque está en el perfil, y
         // revertirlo es lo que hace `self uninstall`.
@@ -1136,10 +1132,8 @@ pub fn apply_path(
     #[cfg(windows)]
     {
         let _ = program_exe;
-        let outcome =
-            crate::path_windows::integrate(&env.registry_subkey, &env.bin_dir).map_err(|e| {
-                LifecycleError::new("path_conflict", format!("integración del PATH: {e}"))
-            })?;
+        let outcome = crate::path_windows::integrate(&env.registry_subkey, &env.bin_dir)
+            .map_err(|e| LifecycleError::path_conflict(format!("integración del PATH: {e}")))?;
         // La entrada se registra siempre que la integración se aplicó: después de la
         // operación está en el `PATH`, y eso es lo que hay que revertir. El
         // `changed` es el diff, y vive aparte.
@@ -1588,7 +1582,7 @@ mod tests {
     /// El texto describe cada estado en español y nunca imprime el literal del contrato.
     #[test]
     fn models_describe_in_spanish_and_never_the_contract_literal() {
-        let cause = LifecycleError::new("network_error", "sin red".to_string());
+        let cause = LifecycleError::network_error("sin red");
         let cases = [
             (ModelsState::Skipped, "no se provisionaron (--no-setup)"),
             (ModelsState::AlreadyProvisioned, "ya estaban provisionados"),

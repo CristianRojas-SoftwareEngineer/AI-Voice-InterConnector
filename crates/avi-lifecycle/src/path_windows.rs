@@ -367,10 +367,9 @@ fn check(code: u32, what: &str) -> anyhow::Result<()> {
     if code == windows_sys::Win32::Foundation::ERROR_SUCCESS {
         return Ok(());
     }
-    Err(LifecycleError::new(
-        "path_conflict",
-        format!("no se pudo {what} el valor {PATH_VALUE} de HKCU (código de Windows {code})"),
-    )
+    Err(LifecycleError::path_conflict(format!(
+        "no se pudo {what} el valor {PATH_VALUE} de HKCU (código de Windows {code})"
+    ))
     .into())
 }
 
