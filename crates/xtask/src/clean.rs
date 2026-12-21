@@ -229,31 +229,6 @@ fn prune_old_test_sandboxes(temp_root: &Path, out: &mut Vec<PathBuf>) {
     }
 }
 
-/// Carpetas de un proceso de pruebas muerto dentro de una raíz
-/// `golden-avi-daemon`.
-///
-/// El nombre de cada carpeta es el PID del proceso que la creó. Se borra solo
-/// la de un PID sin vida: la de un PID reutilizado por un proceso vivo se
-/// respeta, porque ese proceso sigue usándola.
-fn prune_dead_process_dirs(parent: &Path, out: &mut Vec<PathBuf>) {
-    let Ok(entries) = std::fs::read_dir(parent) else {
-        return;
-    };
-    for entry in entries.flatten() {
-        let name = entry.file_name();
-        let Some(name) = name.to_str() else { continue };
-        if name.is_empty() || !name.bytes().all(|b| b.is_ascii_digit()) {
-            continue;
-        }
-        let Ok(pid) = name.parse::<u32>() else {
-            continue;
-        };
-        if !avi_process::pid_alive_exact(pid) {
-            out.push(entry.path());
-        }
-    }
-}
-
 /// Residuos de las pruebas del motor en el temporal del sistema.
 ///
 /// Son directorios de pruebas que sobreviven cuando la corrida se interrumpe
@@ -272,10 +247,9 @@ pub(crate) fn prune_system_temp_sandboxes() -> Vec<PathBuf> {
     prune_old_test_sandboxes(&temp_root, &mut out);
     // La raíz de las pruebas golden se barre por PID, no por antigüedad: la
     // carpeta de un proceso vivo se respeta aunque sea vieja.
-    prune_dead_process_dirs(
+    out.extend(avi_process::dead_pid_dirs(
         &temp_root.join(avi_shared::paths::GOLDEN_DAEMON_DIR_NAME),
-        &mut out,
-    );
+    ));
     out
 }
 
@@ -318,10 +292,9 @@ pub(crate) fn prune_targets(root: &Path) -> Vec<PathBuf> {
     }
     // La raíz de las pruebas golden se barre por PID y no por antigüedad: la
     // carpeta de un proceso vivo se respeta aunque sea vieja.
-    prune_dead_process_dirs(
+    out.extend(avi_process::dead_pid_dirs(
         &target.join(avi_shared::paths::GOLDEN_DAEMON_DIR_NAME),
-        &mut out,
-    );
+    ));
     out
 }
 
@@ -1383,7 +1356,7 @@ mod tests {
     /// La poda por PID de la raíz de las pruebas golden borra la carpeta de un
     /// proceso muerto y respeta la de un proceso vivo.
     #[test]
-    fn prune_dead_process_dirs_respects_live_pids() {
+    fn dead_pid_dirs_respects_live_pids() {
         let root_guard = tempfile::Builder::new()
             .prefix("xtask_clean_pid_")
             .tempdir()
@@ -1396,8 +1369,7 @@ mod tests {
             std::fs::create_dir_all(dir).unwrap();
         }
 
-        let mut got = Vec::new();
-        prune_dead_process_dirs(root, &mut got);
+        let got = avi_process::dead_pid_dirs(root);
 
         assert!(got.contains(&dead), "falta la carpeta del PID muerto");
         assert!(!got.contains(&alive), "no debe borrar la de un PID vivo");

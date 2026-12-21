@@ -25,7 +25,7 @@ pub use silero::SileroVadModel;
 #[cfg(all(test, feature = "native-stt"))]
 mod tests {
     use crate::{EngineHolder, ParakeetEngine};
-    use avi_core::engine::{normalize_text, SttEngine};
+    use avi_core::engine::{levenshtein_words, normalize_text, SttEngine};
 
     /// Un lock envenenado por un pánico con el guard vivo se recupera: la
     /// siguiente toma devuelve el guard con el valor intacto en vez de fallar
@@ -370,32 +370,5 @@ mod tests {
                 );
             }
         }
-    }
-
-    /// Distancia de Levenshtein a nivel de palabra entre `reference` e
-    /// `hypothesis`, usada para calcular la tasa de error de palabras de la prueba
-    /// de paridad.
-    #[cfg(feature = "native-stt")]
-    fn levenshtein_words(reference: &[&str], hypothesis: &[&str]) -> usize {
-        let n = reference.len();
-        let m = hypothesis.len();
-        let mut dp = vec![vec![0usize; m + 1]; n + 1];
-
-        for (i, row) in dp.iter_mut().enumerate() {
-            row[0] = i;
-        }
-        for (j, cell) in dp[0].iter_mut().enumerate() {
-            *cell = j;
-        }
-        for i in 1..=n {
-            for j in 1..=m {
-                if reference[i - 1] == hypothesis[j - 1] {
-                    dp[i][j] = dp[i - 1][j - 1];
-                } else {
-                    dp[i][j] = 1 + dp[i - 1][j - 1].min(dp[i - 1][j]).min(dp[i][j - 1]);
-                }
-            }
-        }
-        dp[n][m]
     }
 }

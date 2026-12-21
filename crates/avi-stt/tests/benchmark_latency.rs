@@ -93,28 +93,6 @@ fn benchmark_latency_quality() {
     }
 }
 
-fn levenshtein_words(reference: &[&str], hypothesis: &[&str]) -> usize {
-    let n = reference.len();
-    let m = hypothesis.len();
-    let mut dp = vec![vec![0usize; m + 1]; n + 1];
-    for (i, row) in dp.iter_mut().enumerate() {
-        row[0] = i;
-    }
-    for (j, cell) in dp[0].iter_mut().enumerate() {
-        *cell = j;
-    }
-    for i in 1..=n {
-        for j in 1..=m {
-            if reference[i - 1] == hypothesis[j - 1] {
-                dp[i][j] = dp[i - 1][j - 1];
-            } else {
-                dp[i][j] = 1 + dp[i - 1][j - 1].min(dp[i - 1][j]).min(dp[i][j - 1]);
-            }
-        }
-    }
-    dp[n][m]
-}
-
 fn word_error_rate_text(reference: &str, hypothesis: &str) -> f64 {
     let ref_normalized = avi_core::engine::normalize_text(reference);
     let hyp_normalized = avi_core::engine::normalize_text(hypothesis);
@@ -123,6 +101,6 @@ fn word_error_rate_text(reference: &str, hypothesis: &str) -> f64 {
     if r == h {
         return 0.0;
     }
-    let distance = levenshtein_words(&r, &h);
+    let distance = avi_core::engine::levenshtein_words(&r, &h);
     distance as f64 / r.len().max(1) as f64
 }

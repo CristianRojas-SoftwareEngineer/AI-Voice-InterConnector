@@ -75,21 +75,8 @@ fn process_root() -> &'static std::path::Path {
 /// Borra de `parent` solo las carpetas cuyo nombre es un PID sin vida. Un PID
 /// reutilizado por un proceso vivo se respeta, y cualquier otro nombre se deja.
 fn sweep_dead_process_dirs(parent: &std::path::Path) {
-    let Ok(entries) = std::fs::read_dir(parent) else {
-        return;
-    };
-    for entry in entries.flatten() {
-        let name = entry.file_name();
-        let Some(name) = name.to_str() else { continue };
-        if name.is_empty() || !name.bytes().all(|b| b.is_ascii_digit()) {
-            continue;
-        }
-        let Ok(pid) = name.parse::<u32>() else {
-            continue;
-        };
-        if !avi_process::pid_alive_exact(pid) {
-            let _ = std::fs::remove_dir_all(entry.path());
-        }
+    for dir in avi_process::dead_pid_dirs(parent) {
+        let _ = std::fs::remove_dir_all(dir);
     }
 }
 

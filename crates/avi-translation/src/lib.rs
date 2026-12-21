@@ -243,7 +243,7 @@ mod tests {
     // `HierarchicalSegmenter`/`Segmenter` los usan los tests puros de lote; el
     // trait `TranslationEngine` solo lo usan los tests del motor real (gateados).
     #[cfg(feature = "native-translation")]
-    use avi_core::engine::TranslationEngine;
+    use avi_core::engine::{levenshtein_words, TranslationEngine};
     use avi_core::engine::{HierarchicalSegmenter, Segmenter};
 
     /// Directorio del snapshot del modelo de traducción del par, exigiendo
@@ -558,33 +558,6 @@ mod tests {
     struct ReferencePair {
         input: String,
         expected: String,
-    }
-
-    /// Distancia de Levenshtein a nivel de palabra entre `reference` e
-    /// `hypothesis`, usada para calcular la tasa de error de palabras de la prueba de
-    /// conformidad.
-    #[cfg(feature = "native-translation")]
-    fn levenshtein_words(reference: &[&str], hypothesis: &[&str]) -> usize {
-        let n = reference.len();
-        let m = hypothesis.len();
-        let mut dp = vec![vec![0usize; m + 1]; n + 1];
-
-        for (i, row) in dp.iter_mut().enumerate() {
-            row[0] = i;
-        }
-        for (j, cell) in dp[0].iter_mut().enumerate() {
-            *cell = j;
-        }
-        for i in 1..=n {
-            for j in 1..=m {
-                if reference[i - 1] == hypothesis[j - 1] {
-                    dp[i][j] = dp[i - 1][j - 1];
-                } else {
-                    dp[i][j] = 1 + dp[i - 1][j - 1].min(dp[i - 1][j]).min(dp[i][j - 1]);
-                }
-            }
-        }
-        dp[n][m]
     }
 
     /// End-to-end con el modelo real: un texto multi-párrafo (`"\n\n"` presente

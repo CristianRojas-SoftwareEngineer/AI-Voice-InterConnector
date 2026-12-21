@@ -410,6 +410,31 @@ fn fits_pid_t(pid: u32) -> bool {
     i32::try_from(pid).is_ok()
 }
 
+/// Carpetas de `parent` cuyo nombre es un PID sin vida: las raíces de
+/// proceso que ya no existen. Un PID reutilizado por un proceso vivo se
+/// respeta, porque ese proceso sigue usando su carpeta; cualquier otro
+/// nombre se deja. Un `parent` ilegible no produce ninguna carpeta.
+pub fn dead_pid_dirs(parent: &std::path::Path) -> Vec<std::path::PathBuf> {
+    let Ok(entries) = std::fs::read_dir(parent) else {
+        return Vec::new();
+    };
+    let mut dead = Vec::new();
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let Some(name) = name.to_str() else { continue };
+        if name.is_empty() || !name.bytes().all(|b| b.is_ascii_digit()) {
+            continue;
+        }
+        let Ok(pid) = name.parse::<u32>() else {
+            continue;
+        };
+        if !pid_alive_exact(pid) {
+            dead.push(entry.path());
+        }
+    }
+    dead
+}
+
 /// Plazo de `taskkill`. Responde en milisegundos; 2 s dejan margen ante un
 /// sistema cargado y caben varias veces dentro del plazo global de 8 s de la
 /// parada del daemon, de modo que una herramienta colgada no lo anula.
