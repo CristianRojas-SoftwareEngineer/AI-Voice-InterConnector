@@ -183,3 +183,252 @@ function handleCloneLine(
   }
   return null;
 }
+
+// ─── Revisión y generaciones ─────────────────────────────────────────────
+
+/// Error de las rutas de revisión, con el código HTTP y el `reason` recibidos.
+export class ReviewApiError extends Error {
+  readonly status: number;
+  readonly reason: string;
+
+  constructor(status: number, reason: string, message: string) {
+    super(message);
+    this.name = "ReviewApiError";
+    this.status = status;
+    this.reason = reason;
+  }
+}
+
+export type GenerationVariant = "original" | "live" | "es" | "en";
+export type GenerationStatus = "queued" | "running" | "done" | "failed" | "abandoned";
+
+export interface GenerationVersion {
+  gid: string;
+  session_id: string;
+  variant: GenerationVariant | string;
+  selection: string;
+  status: GenerationStatus | string;
+  reason: string;
+  path: string;
+  start_sample: number;
+  end_sample: number;
+}
+
+export interface SessionSummary {
+  id: string;
+  status: string;
+  voice: string;
+  input_language: string;
+  created_at: string;
+  keep: boolean;
+  versions: GenerationVersion[];
+}
+
+export interface SessionSegment {
+  segment_id: number;
+  start_sample: number;
+  end_sample: number;
+  mode: string;
+}
+
+export interface SessionTake {
+  index: number;
+  start_sample: number;
+  end_sample: number;
+}
+
+export interface SessionDetail {
+  id: string;
+  status: string;
+  voice: string;
+  input_language: string;
+  sample_rate: number;
+  video_mime: string;
+  created_at: string;
+  keep: boolean;
+  final_sample: number;
+  segments: SessionSegment[];
+  takes: SessionTake[];
+  versions: GenerationVersion[];
+}
+
+export interface SelectionCrossing {
+  segment_id: number;
+  boundary: "start" | "end";
+  edge_sample: number;
+}
+
+export interface PhraseWarning {
+  boundary: "start" | "end";
+  proposal_sample: number;
+}
+
+export interface SelectionCheck {
+  included: number[];
+  crossing: SelectionCrossing[];
+  phrase_warnings: PhraseWarning[];
+  model_missing: boolean;
+}
+
+export type BoundaryDecision =
+  | "keep_original"
+  | "move_to_segment_edge"
+  | "move_to_silence_midpoint";
+
+async function reviewError(response: Response): Promise<ReviewApiError> {
+  let reason = "io_error";
+  let message = `El servidor local respondió ${response.status}.`;
+  try {
+    const body = (await response.json()) as { reason?: unknown; message?: unknown };
+    if (typeof body.reason === "string") reason = body.reason;
+    if (typeof body.message === "string") message = body.message;
+  } catch {
+    // Sin JSON legible se conserva el mensaje genérico con el código HTTP.
+  }
+  return new ReviewApiError(response.status, reason, message);
+}
+
+async function reviewJson<T>(
+  config: ApiConfig,
+  path: string,
+  init: RequestInit = {},
+): Promise<T> {
+  const response = await fetch(`${baseUrl(config)}${path}`, {
+    ...init,
+    headers: { ...headers(config), ...(init.headers ?? {}) },
+  });
+  if (!response.ok) {
+    throw await reviewError(response);
+  }
+  return (await response.json()) as T;
+}
+
+function jsonInit(body: unknown): RequestInit {
+  return {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify(body),
+  };
+}
+
+export async function listSessions(config: ApiConfig): Promise<SessionSummary[]> {
+  const body = await reviewJson<{ sessions: SessionSummary[] }>(config, "/app/api/sessions");
+  return body.sessions ?? [];
+}
+
+export async function getSessionDetail(
+  config: ApiConfig,
+  sessionId: string,
+): Promise<SessionDetail> {
+  return reviewJson<SessionDetail>(
+    config,
+    `/app/api/sessions/${encodeURIComponent(sessionId)}`,
+  );
+}
+
+export async function fetchSessionBinary(
+  config: ApiConfig,
+  path: string,
+): Promise<Blob> {
+  const response = await fetch(`${baseUrl(config)}${path}`, { headers: headers(config) });
+  if (!response.ok) {
+    throw await reviewError(response);
+  }
+  return response.blob();
+}
+
+export async function checkSelection(
+  config: ApiConfig,
+  sessionId: string,
+  startSample: number,
+  endSample: number,
+): Promise<SelectionCheck> {
+  return reviewJson<SelectionCheck>(
+    config,
+    `/app/api/sessions/${encodeURIComponent(sessionId)}/check-selection`,
+    jsonInit({ start_sample: startSample, end_sample: endSample }),
+  );
+}
+
+export interface CreateGenerationsParams {
+  sessionId: string;
+  selection: string;
+  variants: GenerationVariant[];
+  boundaryDecisions: { start: BoundaryDecision; end: BoundaryDecision };
+}
+
+export async function createGenerations(
+  config: ApiConfig,
+  params: CreateGenerationsParams,
+): Promise<GenerationVersion[]> {
+  const body = await reviewJson<{ jobs: GenerationVersion[] }>(config, "/app/api/generations", {
+    ...jsonInit({
+      session_id: params.sessionId,
+      selection: params.selection,
+      variants: params.variants,
+      boundary_decisions: params.boundaryDecisions,
+    }),
+  });
+  return body.jobs ?? [];
+}
+
+export async function listGenerations(config: ApiConfig): Promise<GenerationVersion[]> {
+  const body = await reviewJson<{ versions: GenerationVersion[] }>(
+    config,
+    "/app/api/generations",
+  );
+  return body.versions ?? [];
+}
+
+export async function abandonGeneration(
+  config: ApiConfig,
+  gid: string,
+): Promise<GenerationVersion> {
+  return reviewJson<GenerationVersion>(
+    config,
+    `/app/api/generations/${encodeURIComponent(gid)}/abandon`,
+    { method: "POST" },
+  );
+}
+
+export async function retryGeneration(
+  config: ApiConfig,
+  gid: string,
+): Promise<GenerationVersion> {
+  return reviewJson<GenerationVersion>(
+    config,
+    `/app/api/generations/${encodeURIComponent(gid)}/retry`,
+    { method: "POST" },
+  );
+}
+
+export async function keepSession(config: ApiConfig, sessionId: string): Promise<void> {
+  await reviewJson(
+    config,
+    `/app/api/sessions/${encodeURIComponent(sessionId)}/keep`,
+    { method: "POST" },
+  );
+}
+
+export async function discardSession(
+  config: ApiConfig,
+  sessionId: string,
+  force: boolean,
+): Promise<void> {
+  await reviewJson(
+    config,
+    `/app/api/sessions/${encodeURIComponent(sessionId)}/discard`,
+    jsonInit({ force }),
+  );
+}
+
+export async function recoverSession(
+  config: ApiConfig,
+  sessionId: string,
+): Promise<SessionDetail> {
+  return reviewJson<SessionDetail>(
+    config,
+    `/app/api/sessions/${encodeURIComponent(sessionId)}/recover`,
+    { method: "POST" },
+  );
+}

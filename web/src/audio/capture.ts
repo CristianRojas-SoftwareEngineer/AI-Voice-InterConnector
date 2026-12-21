@@ -69,6 +69,7 @@ export interface CaptureSnapshot {
 }
 
 export interface CaptureFinishedInfo {
+  sessionId: string | null;
   videoWarning: string | null;
 }
 
@@ -116,6 +117,7 @@ export class CaptureController {
   private queuedBlocks: Uint8Array[] = [];
   private recorderStarted = false;
   private readySeen = false;
+  private readySessionId: string | null = null;
   private sessionEndedReceived = false;
   private algunaVezAudio = false;
   private algunaVezBacklog = false;
@@ -346,6 +348,7 @@ export class CaptureController {
         sampleRate: ctx.sampleRate,
       });
       readySessionId = ready.session_id;
+      this.readySessionId = readySessionId;
     } catch {
       if ((this.phase as CapturePhase) !== "error") {
         this.fatal(
@@ -603,7 +606,7 @@ export class CaptureController {
     this.videoWarning = warning;
     this.phase = "fin";
     this.emit();
-    this.callbacks.onFinished?.({ videoWarning: warning });
+    this.callbacks.onFinished?.({ sessionId: this.readySessionId, videoWarning: warning });
   }
 
   private stopPoll(): void {
@@ -663,6 +666,7 @@ export class CaptureController {
     this.audioSeq = 0;
     this.queuedBlocks = [];
     this.readySeen = false;
+    this.readySessionId = null;
     this.sessionEndedReceived = false;
     this.algunaVezAudio = false;
     this.algunaVezBacklog = false;

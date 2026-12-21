@@ -3,16 +3,18 @@
 //
 // La voz propia se crea grabando una muestra por micrófono (decodificada,
 // reducida a mono de 16 kHz y recodificada a WAV PCM16) o subiendo un archivo
-// de audio tal cual. La sección de sesiones guardadas es aquí una carcasa
-// inerte que la tarea 5 rellena; el botón de inicio entrega la elección a la
-// pantalla de captura sin abrir dispositivos todavía.
+// de audio tal cual. Abajo se listan las sesiones guardadas para reabrirlas
+// en revisión; el botón de inicio entrega la elección a la pantalla de
+// captura sin abrir dispositivos todavía.
 
 import { useEffect, useRef, useState } from "preact/hooks";
 import {
   cloneVoice,
+  listSessions,
   listVoices,
   VoiceApiError,
   type ApiConfig,
+  type SessionSummary,
 } from "../protocol/api";
 import { checkBrowserSupport } from "../protocol/browser";
 import type { InputLanguage, OutputMode } from "../protocol/messages";
@@ -26,6 +28,7 @@ export interface PrepareParams {
 interface PrepareProps {
   config: ApiConfig;
   onStart: (params: PrepareParams) => void;
+  onOpenSession?: (sessionId: string) => void;
 }
 
 const RECORD_MAX_MS = 30_000;
@@ -106,7 +109,8 @@ function browserEnvironment() {
 
 type Phase = "reposo" | "grabando" | "procesando" | "clonando";
 
-export function Prepare({ config, onStart }: PrepareProps) {
+export function Prepare({ config, onStart, onOpenSession }: PrepareProps) {
+  const [savedSessions, setSavedSessions] = useState<SessionSummary[]>([]);
   const [voices, setVoices] = useState<string[]>(["default"]);
   const [selectedVoice, setSelectedVoice] = useState("default");
   const [newName, setNewName] = useState("");
@@ -139,6 +143,17 @@ export function Prepare({ config, onStart }: PrepareProps) {
       })
       .catch(() => {
         // Sin lista legible se conserva `default`; la preparación no se bloquea.
+      });
+    listSessions(config)
+      .then((sessions) =>
+        setSavedSessions(
+          sessions.filter(
+            (session) => session.status === "finalized" || session.status === "recoverable",
+          ),
+        ),
+      )
+      .catch(() => {
+        // Sin sesiones legibles la sección queda vacía; no bloquea el inicio.
       });
   }, [config]);
 
@@ -421,7 +436,26 @@ export function Prepare({ config, onStart }: PrepareProps) {
 
       <section data-testid="saved-sessions" aria-label="Sesiones guardadas">
         <h2>Sesiones guardadas</h2>
-        <p>Las sesiones conservadas aparecerán aquí cuando exista la revisión.</p>
+        {savedSessions.length === 0 ? (
+          <p>Todavía no hay sesiones guardadas.</p>
+        ) : (
+          <ul>
+            {savedSessions.map((session) => (
+              <li key={session.id}>
+                <span>
+                  {session.id} · {session.created_at}
+                </span>{" "}
+                <button
+                  type="button"
+                  data-testid={`open-session-${session.id}`}
+                  onClick={() => onOpenSession?.(session.id)}
+                >
+                  Abrir en revisión
+                </button>
+              </li>
+            ))}
+          </ul>
+        )}
       </section>
     </section>
   );
