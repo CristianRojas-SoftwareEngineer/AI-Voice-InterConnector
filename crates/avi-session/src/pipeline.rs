@@ -101,6 +101,9 @@ pub struct PipelineConfig {
     pub voice: VoiceSelection,
     /// Forma de traducir los segmentos.
     pub translation_mode: TranslationMode,
+    /// Ritmo natural para la exportación: sintetiza con `rate` explícito 1,0
+    /// sin consultar ni observar el control de tempo.
+    pub natural_rate: bool,
 }
 
 /// Segmento que entra al recorrido.
@@ -670,10 +673,15 @@ impl Confirmer {
         // segmento y el atraso proyectado de la reproducción; solo este
         // recorrido lo pide. La consulta no retiene ningún bloqueo durante
         // la síntesis: la fuente responde y suelta al instante.
-        let projected_lag_secs = self.lag_source.projected_lag_secs(own_end_secs);
-        let rate = self
-            .tempo
-            .plan(&text, language, own_secs, projected_lag_secs);
+        // En modo natural no se consulta el atraso ni se observa el control:
+        // la exportación conserva el ritmo 1,0 explícito.
+        let (projected_lag_secs, rate) = if self.config.natural_rate {
+            (0.0, 1.0)
+        } else {
+            let projected = self.lag_source.projected_lag_secs(own_end_secs);
+            let planned = self.tempo.plan(&text, language, own_secs, projected);
+            (projected, planned)
+        };
         self.emit(PipelineEvent::Planned {
             segment_id: id,
             rate,
@@ -711,14 +719,17 @@ impl Confirmer {
         let (reason, message) = match result {
             Ok(()) if seq > 0 => {
                 // Solo una síntesis con éxito y con audio actualiza el
-                // control: las fallidas, canceladas u omitidas no cuentan.
-                self.tempo.observe(
-                    &text,
-                    language,
-                    own_secs,
-                    delivered_samples as f64 / avi_core::ENGINE_SAMPLE_RATE as f64,
-                    rate,
-                );
+                // control: las fallidas, canceladas u omitidas no cuentan, y
+                // el modo natural tampoco lo observa.
+                if !self.config.natural_rate {
+                    self.tempo.observe(
+                        &text,
+                        language,
+                        own_secs,
+                        delivered_samples as f64 / avi_core::ENGINE_SAMPLE_RATE as f64,
+                        rate,
+                    );
+                }
                 self.complete(id, OutputStatus::Complete);
                 return;
             }
@@ -995,6 +1006,7 @@ mod tests {
                 input_language: InputLanguage::Es,
                 voice: voice(),
                 translation_mode: TranslationMode::BySentences,
+                natural_rate: false,
             },
             engines_recording_rates(stt, rates.clone()),
             Arc::new(crate::timeline::NoQueue),
@@ -1029,6 +1041,7 @@ mod tests {
                 input_language: InputLanguage::Es,
                 voice: voice(),
                 translation_mode: TranslationMode::BySentences,
+                natural_rate: false,
             },
             engines_recording_rates(stt, rates.clone()),
             Arc::new(FixedLag(lag_secs)),
@@ -1043,6 +1056,35 @@ mod tests {
         received
     }
 
+    /// Como [`run_recording_rate_with_lag`], pero en modo natural: el ritmo
+    /// pedido debe ser exactamente el natural y el `Planned`, 1,0.
+    fn run_recording_rate_natural(
+        text: &str,
+        own_secs: f64,
+    ) -> (Vec<Option<f32>>, Vec<PipelineEvent>) {
+        let rates: ReceivedRates = Arc::new(Mutex::new(Vec::new()));
+        let collector = Arc::new(Collector::default());
+        let stt = ScriptedStt::new(&[Ok(text)]);
+        let mut pipeline = SegmentPipeline::start(
+            PipelineConfig {
+                input_language: InputLanguage::Es,
+                voice: voice(),
+                translation_mode: TranslationMode::BySentences,
+                natural_rate: true,
+            },
+            engines_recording_rates(stt, rates.clone()),
+            Arc::new(FixedLag(8.0)),
+            collector.clone(),
+        )
+        .unwrap();
+        pipeline
+            .submit(job_with_own_secs(1, OutputMode::En, own_secs))
+            .unwrap();
+        pipeline.finish().unwrap();
+        let received = rates.lock().unwrap().clone();
+        (received, collector.events())
+    }
+
     /// Procesa los segmentos con la entrada indicada y devuelve los eventos.
     fn run(
         input: InputLanguage,
@@ -1055,6 +1097,7 @@ mod tests {
                 input_language: input,
                 voice: voice(),
                 translation_mode: TranslationMode::BySentences,
+                natural_rate: false,
             },
             engines(stt),
             Arc::new(crate::timeline::NoQueue),
@@ -1108,6 +1151,7 @@ mod tests {
                 input_language: InputLanguage::Es,
                 voice: voice(),
                 translation_mode: TranslationMode::BySentences,
+                natural_rate: false,
             },
             SessionEngines {
                 stt: ScriptedStt::new(&[Ok("hola")]),
@@ -1505,6 +1549,19 @@ mod tests {
         assert_eq!(with_lag, expected);
     }
 
+    /// El modo natural pide exactamente `Some(1.0)` incluso con un atraso
+    /// proyectado alto, y su `Planned` lleva ese ritmo.
+    #[test]
+    fn natural_rate_requests_exactly_one_even_with_high_lag() {
+        let (rates, events) =
+            run_recording_rate_natural("hola mundo esto es una frase de prueba", 2.0);
+        assert_eq!(rates, vec![Some(1.0)]);
+        assert!(events.iter().any(|event| matches!(
+            event,
+            PipelineEvent::Planned { segment_id: 1, rate, .. } if *rate == 1.0
+        )));
+    }
+
     /// El control de tempo cuenta el texto ya verbalizado que va al motor.
     #[test]
     fn tempo_counts_the_verbalized_text() {
@@ -1526,6 +1583,7 @@ mod tests {
                 input_language: InputLanguage::Es,
                 voice: voice(),
                 translation_mode: TranslationMode::BySentences,
+                natural_rate: false,
             },
             engines(stt.clone()),
             Arc::new(crate::timeline::NoQueue),
@@ -1568,6 +1626,7 @@ mod tests {
                 input_language: InputLanguage::Es,
                 voice: voice(),
                 translation_mode,
+                natural_rate: false,
             },
             SessionEngines {
                 stt: ScriptedStt::new(&[]),

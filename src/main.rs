@@ -991,6 +991,7 @@ fn run_local_dub_with_sink(
                 reference: None,
             },
             translation_mode: avi_session::pipeline::TranslationMode::BySentences,
+            natural_rate: false,
         },
         engines,
         Arc::new(avi_session::timeline::NoQueue),

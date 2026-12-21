@@ -29,6 +29,8 @@
 //!   al recorrido y registra todo en el almacén de la sesión.
 
 pub mod events;
+pub mod export;
+pub mod generation;
 pub mod live;
 pub mod pipeline;
 pub mod segmenter;

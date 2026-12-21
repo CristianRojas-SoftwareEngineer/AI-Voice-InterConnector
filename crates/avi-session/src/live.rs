@@ -378,6 +378,7 @@ impl LiveSession {
                 input_language: config.input_language,
                 voice: config.voice,
                 translation_mode: TranslationMode::WithContext,
+                natural_rate: false,
             },
             engines,
             timeline,
@@ -985,10 +986,12 @@ mod tests {
                 id: id.clone(),
                 input_language: "es".into(),
                 voice: "default".into(),
+                voice_sha256: String::new(),
                 status: SessionStatus::Recording,
                 sample_rate: rate,
                 video_mime: "video/webm".into(),
                 created_at: "2026-01-01T00:00:00Z".into(),
+                keep: false,
                 versions: Vec::new(),
             })
             .unwrap();

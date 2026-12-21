@@ -415,6 +415,15 @@ fn start_session(
             })
         }
     }
+    // La huella identifica la voz de esta sesión para las versiones
+    // posteriores; un error de lectura impide crear la carpeta.
+    let voice_sha256 = state
+        .voice_store
+        .voice_fingerprint(voice.as_str())
+        .map_err(|e| Failure {
+            reason: "daemon_error",
+            message: format!("No se pudo leer la referencia de la voz: {e}"),
+        })?;
     let id = SessionId::generate().map_err(|e| Failure {
         reason: "daemon_error",
         message: e.to_string(),
@@ -432,10 +441,12 @@ fn start_session(
             id: id.clone(),
             input_language: language_code(params.input_language).to_string(),
             voice: voice.to_string(),
+            voice_sha256,
             status: SessionStatus::Recording,
             sample_rate: params.sample_rate,
             video_mime: DEFAULT_VIDEO_MIME.to_string(),
             created_at: chrono::Utc::now().to_rfc3339(),
+            keep: false,
             versions: Vec::new(),
         })
         .map_err(|e| Failure {

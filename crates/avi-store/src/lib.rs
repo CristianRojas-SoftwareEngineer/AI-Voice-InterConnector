@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 use sha1::Sha1;
 use sha2::{Digest, Sha256};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use avi_shared::paths::{
     data_dir, models_cache_dir, models_root_is_shared, ModelSource, MODELS_XET_SUBDIR,
@@ -534,6 +534,16 @@ impl VoiceStore {
         };
         let fingerprint = sha256_file(&path)?;
         Ok(Some(VoiceReference { path, fingerprint }))
+    }
+
+    /// Huella de la voz: la del `reference.qvoice` que calcula [`Self::resolve`].
+    /// Vacía cuando la voz no tiene ese fichero; un error de lectura se
+    /// propaga y nunca se disfraza de huella vacía.
+    pub fn voice_fingerprint(&self, name: &str) -> Result<String> {
+        let name = VoiceName::parse(name)?;
+        Ok(self
+            .resolve(&name)?
+            .map_or_else(String::new, |reference| reference.fingerprint))
     }
 
     /// Directorio de una voz.
@@ -2051,10 +2061,22 @@ pub enum SessionStatus {
 /// en qué estado está y dónde quedó su archivo.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SessionVersion {
+    /// Identificador estable de la versión (`gen-<n>`), asignado una sola vez
+    /// al encolar y conservado en los reintentos.
+    #[serde(default)]
+    pub gid: String,
     pub variant: String,
     pub selection: String,
     pub status: String,
+    /// Motivo del último fallo, o vacío mientras no lo haya fallado.
+    #[serde(default)]
+    pub reason: String,
     pub path: PathBuf,
+    /// Límites finales ya decididos, en muestras de entrada de la sesión.
+    #[serde(default)]
+    pub start_sample: u64,
+    #[serde(default)]
+    pub end_sample: u64,
 }
 
 /// Contenido de `session.json`.
@@ -2063,10 +2085,17 @@ pub struct SessionMeta {
     pub id: SessionId,
     pub input_language: String,
     pub voice: String,
+    /// Huella del `reference.qvoice` al crear la sesión; vacía en las
+    /// sesiones anteriores a este campo.
+    #[serde(default)]
+    pub voice_sha256: String,
     pub status: SessionStatus,
     pub sample_rate: u32,
     pub video_mime: String,
     pub created_at: String,
+    /// Conservación pedida por la persona tras terminar la grabación.
+    #[serde(default)]
+    pub keep: bool,
     pub versions: Vec<SessionVersion>,
 }
 
@@ -2131,6 +2160,8 @@ fn samples_to_le_bytes(samples: &[i16]) -> Vec<u8> {
 #[derive(Clone)]
 pub struct SessionStore {
     base_dir: PathBuf,
+    /// Serializa la publicación completa de metadatos dentro del proceso.
+    lock: Arc<Mutex<()>>,
 }
 
 impl SessionStore {
@@ -2143,7 +2174,14 @@ impl SessionStore {
     /// Ancla el almacén de sesiones en el directorio indicado (el del propio
     /// almacén, no la raíz de datos).
     pub fn at(base_dir: PathBuf) -> Self {
-        Self { base_dir }
+        Self {
+            base_dir,
+            lock: Arc::new(Mutex::new(())),
+        }
+    }
+
+    fn meta_lock(&self) -> MutexGuard<'_, ()> {
+        self.lock.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     /// Directorio donde el almacén guarda las sesiones.
@@ -2229,8 +2267,89 @@ impl SessionStore {
         Ok(metas)
     }
 
+    /// Fichas legibles de todas las sesiones: omite con aviso en el registro
+    /// de errores las carpetas cuya ficha no se puede leer, en lugar de
+    /// fallar el listado entero por una carpeta huérfana.
+    pub fn list_tolerant(&self) -> Vec<SessionMeta> {
+        if let Err(error) = self.ensure_initialized() {
+            eprintln!("No se pudo preparar el almacén de sesiones: {error}");
+            return Vec::new();
+        }
+        let Ok(entries) = std::fs::read_dir(&self.base_dir) else {
+            eprintln!(
+                "No se pudo leer el almacén de sesiones {}",
+                self.base_dir.display()
+            );
+            return Vec::new();
+        };
+        let mut metas = Vec::new();
+        for entry in entries {
+            let Ok(entry) = entry else { continue };
+            let Ok(file_type) = entry.file_type() else {
+                continue;
+            };
+            if !file_type.is_dir() {
+                continue;
+            }
+            let name = entry.file_name().to_string_lossy().into_owned();
+            let Ok(id) = SessionId::parse(&name) else {
+                continue;
+            };
+            match self.load(&id) {
+                Ok(meta) => metas.push(meta),
+                Err(error) => {
+                    eprintln!("Se omitió la sesión '{name}' sin ficha legible: {error}");
+                }
+            }
+        }
+        metas.sort_by(|a, b| a.id.cmp(&b.id));
+        metas
+    }
+
+    /// Ruta del audio original guardado de una sesión.
+    pub fn original_path(&self, id: &SessionId) -> PathBuf {
+        self.session_dir(id).join(ORIGINAL_FILE)
+    }
+
+    /// Ruta del audio de salida en vivo guardado de una sesión.
+    pub fn live_output_path(&self, id: &SessionId) -> PathBuf {
+        self.session_dir(id).join(LIVE_OUTPUT_FILE)
+    }
+
+    /// Ruta del registro de eventos de una sesión.
+    pub fn events_path(&self, id: &SessionId) -> PathBuf {
+        self.session_dir(id).join(EVENTS_FILE)
+    }
+
+    /// Ruta del vídeo guardado de una sesión, según el tipo anunciado al
+    /// crearla; un tipo desconocido es un error, como al crearla.
+    pub fn video_path(&self, id: &SessionId) -> Result<PathBuf> {
+        let meta = self.load(id)?;
+        Ok(self.session_dir(id).join(video_file_name(&meta)?))
+    }
+
+    /// Líneas JSON legibles del registro de eventos de una sesión. La línea
+    /// final incompleta de un cierre inesperado se omite con aviso.
+    pub fn event_lines(&self, id: &SessionId) -> Result<Vec<serde_json::Value>> {
+        let path = self.events_path(id);
+        let text = std::fs::read_to_string(&path)
+            .with_context(|| format!("no se pudo leer {}", path.display()))?;
+        let mut events = Vec::new();
+        for line in text.lines().filter(|line| !line.trim().is_empty()) {
+            match serde_json::from_str(line) {
+                Ok(event) => events.push(event),
+                Err(error) => eprintln!(
+                    "Se omitió una línea ilegible de {}: {error}",
+                    path.display()
+                ),
+            }
+        }
+        Ok(events)
+    }
+
     /// Borra la carpeta completa de una sesión existente.
     pub fn remove(&self, id: &SessionId) -> Result<()> {
+        let _lock = self.meta_lock();
         let dir = self.session_dir(id);
         anyhow::ensure!(dir.is_dir(), "La sesión '{id}' no existe.");
         std::fs::remove_dir_all(&dir)
@@ -2244,6 +2363,7 @@ impl SessionStore {
         id: &SessionId,
         f: impl FnOnce(&mut SessionMeta),
     ) -> Result<SessionMeta> {
+        let _lock = self.meta_lock();
         let mut meta = self.load(id)?;
         f(&mut meta);
         anyhow::ensure!(
@@ -2318,7 +2438,7 @@ impl SessionStore {
     /// identificadores recuperados.
     pub fn recover_unfinished(&self) -> Result<Vec<SessionId>> {
         let mut recovered = Vec::new();
-        for meta in self.list()? {
+        for meta in self.list_tolerant() {
             if !matches!(
                 meta.status,
                 SessionStatus::Recording | SessionStatus::Draining
@@ -4272,15 +4392,21 @@ mod tests {
             id: SessionId::parse(id).unwrap(),
             input_language: "es".to_string(),
             voice: "default".to_string(),
+            voice_sha256: String::new(),
             status: SessionStatus::Recording,
             sample_rate: 16_000,
             video_mime: "video/webm;codecs=vp9".to_string(),
             created_at: "2026-01-01T00:00:00+00:00".to_string(),
+            keep: false,
             versions: vec![SessionVersion {
+                gid: String::new(),
                 variant: "en".to_string(),
                 selection: "todo".to_string(),
                 status: "pending".to_string(),
+                reason: String::new(),
                 path: PathBuf::from("out.wav"),
+                start_sample: 0,
+                end_sample: 0,
             }],
         }
     }
