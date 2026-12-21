@@ -2,6 +2,61 @@
 
 import { describe, expect, it } from "vitest";
 import { applyFadeIn, BlockAssembler, downmixMono, floatToPcm16 } from "./pcm";
+import { PlaybackQueue } from "./playback";
+
+function playbackHarness() {
+  const starts: number[] = [];
+  const reports: number[][] = [];
+  const ctx = {
+    currentTime: 0,
+    createGain: () => ({ gain: {}, connect() {} }),
+    createBuffer: (_: number, size: number) => ({ getChannelData: () => new Float32Array(size) }),
+    createBufferSource: () => ({ connect() {}, start: (when: number) => starts.push(when) }),
+  };
+  const queue = new PlaybackQueue(ctx as unknown as AudioContext, (id, when) => reports.push([id, when]));
+  const send = (seq: number, ms: number, arrivalMs: number) => {
+    ctx.currentTime = arrivalMs / 1000;
+    queue.enqueue({ segmentId: 2, seq, pcm: new Int16Array(ms * 24) });
+  };
+  return { queue, send, starts, reports };
+}
+
+describe("Reproducción por bloques", () => {
+  it.each([[80, 110, 50, 400], [100, 90, 130, 130]])(
+    "mantiene el inicio continuo con un primer bloque de %i ms",
+    (a, b, c, d) => {
+      const { queue, starts, send, reports } = playbackHarness();
+      send(0, a, 0);
+      send(1, b, 180);
+      expect(queue.isDrained(1)).toBe(false);
+      send(2, c, 450.667);
+      send(3, d, 660);
+      expect(starts).toHaveLength(4);
+      [a, b, c].forEach((ms, i) => expect(starts[i + 1] - starts[i]).toBeCloseTo(ms / 1000, 8));
+      expect(reports).toEqual([[2, starts[0]]]);
+      expect(starts[0]).toBeCloseTo(0.69);
+    },
+  );
+
+  it("libera una frase corta al terminar y avisa una sola vez", () => {
+    const { queue, starts, send, reports } = playbackHarness();
+    send(0, 80, 0);
+    expect(starts).toHaveLength(0);
+    queue.finishSegment(2);
+    queue.finishSegment(2);
+    expect(starts).toEqual([0.03]);
+    expect(reports).toEqual([[2, 0.03]]);
+    expect(queue.isDrained(0.12)).toBe(true);
+  });
+
+  it("reanuda inmediatamente si se agota la reserva dentro de la frase", () => {
+    const { send, starts, reports } = playbackHarness();
+    send(0, 400, 0);
+    send(1, 110, 450);
+    expect(starts).toEqual([0.03, 0.45]);
+    expect(reports).toEqual([[2, 0.03]]);
+  });
+});
 
 describe("downmixMono", () => {
   it("promedia dos canales muestra a muestra", () => {

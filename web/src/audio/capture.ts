@@ -298,7 +298,7 @@ export class CaptureController {
       return;
     }
 
-    this.playback = new PlaybackQueue(ctx);
+    this.playback = new PlaybackQueue(ctx, (id, when) => this.clock?.registerStart(id, when));
     this.playback.setMonitored(this.monitorOn);
     this.clock = new PlayedClock({
       ctx,
@@ -450,10 +450,8 @@ export class CaptureController {
     this.algunaVezAudio = true;
     const playback = this.playback;
     if (!playback) return;
-    const programmed = playback.enqueue(frame);
-    if (programmed.firstOfSegment) {
-      this.clock?.registerStart(frame.segmentId, programmed.when);
-    }
+    playback.enqueue(frame);
+    if (this.stopState) this.stopState.drainedAtPerf = 0;
   }
 
   private handleServerMessage(message: ServerMessage): void {
@@ -471,6 +469,7 @@ export class CaptureController {
         this.soundingMode = message.mode;
         break;
       case "output.ended":
+        this.playback?.finishSegment(message.segment_id);
         this.endedBySegment = { ...this.endedBySegment, [message.segment_id]: message.status };
         break;
       case "incident":
