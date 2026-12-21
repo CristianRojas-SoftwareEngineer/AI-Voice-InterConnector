@@ -132,44 +132,20 @@ fn relative_path(root: &Path, relative: &str) -> PathBuf {
 /// Triple del host según la tabla de targets soportados, derivado de la plataforma de
 /// compilación (este binario siempre corre donde se compiló).
 pub(crate) fn host_triple() -> Result<&'static str> {
-    match (std::env::consts::ARCH, std::env::consts::OS) {
-        ("x86_64", "windows") => Ok("x86_64-pc-windows-msvc"),
-        ("x86_64", "linux") => Ok("x86_64-unknown-linux-gnu"),
-        ("aarch64", "linux") => Ok("aarch64-unknown-linux-gnu"),
-        ("aarch64", "macos") => Ok("aarch64-apple-darwin"),
-        (arch, os) => bail!(
+    let (arch, os) = (std::env::consts::ARCH, std::env::consts::OS);
+    avi_shared::target::triple_for_platform(arch, os).ok_or_else(|| {
+        anyhow!(
             "la plataforma de este host ({arch}-{os}) no está soportada: compila desde el código fuente (docs/BUILD.md)"
-        ),
-    }
+        )
+    })
 }
 
-/// Raíz de arquitectura de la convención de nombres (`aarch64-*` → `arm64`).
-fn release_arch(triple: &str) -> Result<&'static str> {
-    match triple {
-        "x86_64-pc-windows-msvc" | "x86_64-unknown-linux-gnu" => Ok("x86_64"),
-        "aarch64-unknown-linux-gnu" | "aarch64-apple-darwin" => Ok("arm64"),
-        other => bail!("triple no soportado: {other}"),
-    }
-}
-
-/// Etiqueta de SO y extensión del archivo de release de un triple.
-fn release_os(triple: &str) -> Result<(&'static str, &'static str)> {
-    match triple {
-        "x86_64-pc-windows-msvc" => Ok(("windows", "zip")),
-        "x86_64-unknown-linux-gnu" | "aarch64-unknown-linux-gnu" => Ok(("linux", "tar.gz")),
-        "aarch64-apple-darwin" => Ok(("macos", "tar.gz")),
-        other => bail!("triple no soportado: {other}"),
-    }
-}
-
-/// Nombre convencional del archivo de release, el que fija la tabla de targets:
-/// `ai-voice-interconnector-<ver>-<arch>-<os>.<ext>`, sin la `v` del tag.
+/// Nombre convencional del archivo de release, el que fija la tabla de targets
+/// de `avi_shared::target`: `ai-voice-interconnector-<ver>-<arch>-<os>.<ext>`,
+/// sin la `v` del tag.
 pub(crate) fn release_asset_name(triple: &str, version: &str) -> Result<String> {
-    let arch = release_arch(triple)?;
-    let (os, ext) = release_os(triple)?;
-    Ok(format!(
-        "ai-voice-interconnector-{version}-{arch}-{os}.{ext}"
-    ))
+    avi_shared::target::release_asset_name(triple, version)
+        .ok_or_else(|| anyhow!("triple no soportado: {triple}"))
 }
 
 /// Puerta tag-versión: falla de inmediato si la versión del CLI no es la
@@ -510,21 +486,12 @@ pub(crate) fn engine_binary_name(triple: &str) -> Result<&'static str> {
     }
 }
 
-/// SHA-256 en hexadecimal minúsculo de unos bytes.
-fn hex_sha256(bytes: &[u8]) -> String {
-    use sha2::Digest;
-    sha2::Sha256::digest(bytes)
-        .iter()
-        .map(|byte| format!("{byte:02x}"))
-        .collect()
-}
-
 /// Falla si el fichero descargado no tiene el SHA-256 fijado: un asset
 /// alterado, truncado o de otra versión no llega al bundle.
 fn verify_sha256(path: &Path, expected: &str) -> Result<()> {
     let bytes = std::fs::read(path)
         .map_err(|e| anyhow::anyhow!("no se pudo leer {}: {e}", path.display()))?;
-    let actual = hex_sha256(&bytes);
+    let actual = avi_store::sha256_hex(&bytes);
     if actual != expected {
         bail!(
             "el SHA-256 de {} no coincide con el fijado en packaging/pins.json (esperado {expected}, obtenido {actual})",
@@ -2230,7 +2197,7 @@ mod tests {
         let bytes = b"fuentes del motor";
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("..").join("..");
         let mut pins = pins::load_from_root(&root).unwrap();
-        pins.qwen_tts_engine_source_sha256 = hex_sha256(bytes);
+        pins.qwen_tts_engine_source_sha256 = avi_store::sha256_hex(bytes);
         let (_, expected_url) = engine_source_download(&pins.qwen_tts_engine);
         verify_engine_source_with(&pins, &|url, dest| {
             assert_eq!(url, expected_url);
@@ -2246,7 +2213,7 @@ mod tests {
     fn engine_source_with_another_content_fails_verification() {
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("..").join("..");
         let mut pins = pins::load_from_root(&root).unwrap();
-        pins.qwen_tts_engine_source_sha256 = hex_sha256(b"contenido fijado");
+        pins.qwen_tts_engine_source_sha256 = avi_store::sha256_hex(b"contenido fijado");
         let err = verify_engine_source_with(&pins, &|_, dest| {
             std::fs::write(dest, b"contenido republicado")?;
             Ok(())
@@ -2258,7 +2225,7 @@ mod tests {
             "{message}"
         );
         assert!(
-            message.contains(&hex_sha256(b"contenido republicado")),
+            message.contains(&avi_store::sha256_hex(b"contenido republicado")),
             "{message}"
         );
     }

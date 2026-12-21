@@ -15,6 +15,14 @@ use anyhow::{anyhow, Result};
 use std::io::Read;
 use std::path::{Path, PathBuf};
 
+/// Raíz del repositorio para las pruebas de este crate: el directorio del
+/// paquete (`crates/xtask`) sube dos niveles. Única definición para los
+/// módulos de prueba que escanean el árbol real.
+#[cfg(test)]
+pub(crate) fn repo_root() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
+}
+
 /// Raíces de archivos propios que se recorren. Una raíz que no exista se ignora: el
 /// fallo ante un barrido sin archivos lo da cada regla.
 const ROOTS: &[&str] = &[

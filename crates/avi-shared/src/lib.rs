@@ -26,6 +26,7 @@ pub mod owner;
 pub mod paths;
 pub mod pins;
 pub mod staging_names;
+pub mod target;
 pub mod temp_wav;
 
 pub use owner::{OwnerState, OwnerToken};

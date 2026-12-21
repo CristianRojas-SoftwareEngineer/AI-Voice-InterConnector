@@ -254,7 +254,7 @@ fn release_response(
             let asset = avi_lifecycle::target::release_asset_name(triple, &version)
                 .expect("el target soportado tiene archivo");
             let bytes = release_bundle(&mut locked, triple, &version);
-            lines.push_str(&format!("{}  {asset}\n", sha256_hex(&bytes)));
+            lines.push_str(&format!("{}  {asset}\n", avi_store::sha256_hex(&bytes)));
         }
         return (200, "OK", Vec::new(), lines.into_bytes());
     }
@@ -343,16 +343,4 @@ fn pack_release_zip(files: &[(String, String)]) -> Vec<u8> {
             .expect("se escriben los ficheros del release");
     }
     writer.finish().expect("se cierra el zip").into_inner()
-}
-
-/// SHA-256 en hexadecimal minúsculo, el formato que `SHA256SUMS.txt` exige.
-fn sha256_hex(bytes: &[u8]) -> String {
-    use sha2::Digest;
-    use std::fmt::Write;
-    let digest = sha2::Sha256::digest(bytes);
-    let mut out = String::with_capacity(64);
-    for byte in digest {
-        write!(out, "{byte:02x}").expect("escribir en un String no falla");
-    }
-    out
 }

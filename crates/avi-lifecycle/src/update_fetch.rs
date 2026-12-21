@@ -516,7 +516,7 @@ pub fn verify_sums_bytes(
                  el release no publica su hash"
             ))
         })?;
-    let actual = hex_sha256(asset_bytes);
+    let actual = avi_store::sha256_hex(asset_bytes);
     if expected == actual {
         return Ok(());
     }
@@ -542,22 +542,6 @@ fn parse_sums_line(line: &str) -> Option<(String, String)> {
 /// `true` si el byte es un dígito hexadecimal.
 fn is_hex(byte: u8) -> bool {
     byte.is_ascii_hexdigit()
-}
-
-/// SHA-256 en hexadecimal minúsculo.
-fn hex_sha256(bytes: &[u8]) -> String {
-    use sha2::Digest;
-    use std::fmt::Write;
-    let digest = sha2::Sha256::digest(bytes);
-    let mut out = String::with_capacity(64);
-    for byte in digest {
-        #[expect(
-            clippy::let_underscore_must_use,
-            reason = "escribir en un String no falla"
-        )]
-        let _ = write!(out, "{byte:02x}");
-    }
-    out
 }
 
 /// Extrae el archivo descargado en `staging`. `.zip` en Windows, `.tar.gz` en
@@ -758,7 +742,7 @@ mod tests {
 
     /// Suma de mentira sobre unos bytes: el hash real de `b"contenido"`.
     fn sums_for(asset_name: &str, asset_bytes: &[u8]) -> String {
-        format!("{}  {asset_name}\n", hex_sha256(asset_bytes))
+        format!("{}  {asset_name}\n", avi_store::sha256_hex(asset_bytes))
     }
 
     /// La entrada que coincide se acepta.
@@ -774,7 +758,7 @@ mod tests {
     fn update_fetch_verify_accepts_uppercase_hash() {
         let bytes = b"contenido del archivo";
         let asset = "ai-voice-interconnector-0.24.0-x86_64-linux.tar.gz";
-        let sums = format!("{}  {asset}\n", hex_sha256(bytes).to_uppercase());
+        let sums = format!("{}  {asset}\n", avi_store::sha256_hex(bytes).to_uppercase());
         assert!(verify_sums_bytes(&sums, asset, bytes).is_ok());
     }
 
@@ -783,7 +767,7 @@ mod tests {
     fn update_fetch_verify_accepts_binary_mode_marker() {
         let bytes = b"contenido del archivo";
         let asset = "ai-voice-interconnector-0.24.0-x86_64-linux.tar.gz";
-        let sums = format!("{} *{asset}\n", hex_sha256(bytes));
+        let sums = format!("{} *{asset}\n", avi_store::sha256_hex(bytes));
         assert!(verify_sums_bytes(&sums, asset, bytes).is_ok());
     }
 
@@ -812,7 +796,7 @@ mod tests {
     fn update_fetch_verify_rejects_inexact_name() {
         let bytes = b"contenido del archivo";
         let asset = "ai-voice-interconnector-0.24.0-x86_64-linux.tar.gz";
-        let sums = format!("{}  {asset}.sig\n", hex_sha256(bytes));
+        let sums = format!("{}  {asset}.sig\n", avi_store::sha256_hex(bytes));
         let err = verify_sums_bytes(&sums, asset, bytes).unwrap_err();
         assert_eq!(err.reason, "checksum_mismatch");
     }

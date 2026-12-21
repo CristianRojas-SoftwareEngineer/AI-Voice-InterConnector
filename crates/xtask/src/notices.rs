@@ -900,7 +900,7 @@ pub(crate) fn render_notices(root: &Path, packages: &[DistPackage], ort: &str) -
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::path::PathBuf;
+    use crate::first_party::repo_root;
 
     fn ids(expression: &str) -> Vec<String> {
         required_licenses(expression)
@@ -1113,10 +1113,6 @@ mod tests {
         assert!(block.contains("LZ4 - Fast\nCopyright (C) 2011, Yann"));
         assert!(block.contains("  * item"));
         assert!(!block.contains("int"));
-    }
-
-    fn repo_root() -> PathBuf {
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("..").join("..")
     }
 
     #[test]

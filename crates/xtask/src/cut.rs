@@ -282,17 +282,6 @@ pub(crate) fn validate_plan(plan: &CutPlan) -> Result<()> {
     validate_changelog_text(changelog, &plan.version)
 }
 
-/// Huella SHA-256 en hexadecimal minúscula.
-fn sha256_hex(bytes: &[u8]) -> String {
-    use sha2::{Digest, Sha256};
-    let digest = Sha256::digest(bytes);
-    let mut out = String::with_capacity(64);
-    for b in digest.iter() {
-        out.push_str(&format!("{:02x}", b));
-    }
-    out
-}
-
 /// Directorio del registro de corte dentro del directorio git del worktree, de
 /// modo que sobreviva a `clean` y no aparezca nunca en `git status`.
 fn registry_dir() -> Result<PathBuf> {
@@ -337,8 +326,8 @@ fn save_registry(reg: &Path, plan: &CutPlan) -> Result<()> {
         entries.push(serde_json::json!({
             "path": rel_path,
             "key": storage_key(&rel_path),
-            "original_sha256": sha256_hex(f.original.as_bytes()),
-            "expected_sha256": sha256_hex(f.expected.as_bytes()),
+            "original_sha256": avi_store::sha256_hex(f.original.as_bytes()),
+            "expected_sha256": avi_store::sha256_hex(f.expected.as_bytes()),
             "estado": "pendiente",
         }));
     }
@@ -438,7 +427,7 @@ pub(crate) fn recover_at(reg: &Path) -> Result<ResumeOutcome> {
             .as_str()
             .ok_or_else(|| anyhow!("registro de corte con entrada sin ruta"))?;
         let sha_actual = match std::fs::read_to_string(rel_path) {
-            Ok(text) => sha256_hex(text.as_bytes()),
+            Ok(text) => avi_store::sha256_hex(text.as_bytes()),
             Err(_) => {
                 ajenos.push(rel_path.to_string());
                 continue;
@@ -469,7 +458,7 @@ pub(crate) fn recover_at(reg: &Path) -> Result<ResumeOutcome> {
     }
     for entry in files {
         let rel_path = entry["path"].as_str().unwrap_or_default();
-        let sha_actual = sha256_hex(std::fs::read_to_string(rel_path)?.as_bytes());
+        let sha_actual = avi_store::sha256_hex(std::fs::read_to_string(rel_path)?.as_bytes());
         if sha_actual == entry["expected_sha256"].as_str().unwrap_or_default() {
             continue;
         }
@@ -578,6 +567,7 @@ fn tests_os_line(os: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::first_party::repo_root;
 
     /// La línea final nombra el SO recibido y dice que en él corrieron las pruebas.
     #[test]
@@ -588,10 +578,6 @@ mod tests {
     }
 
     /// Raíz del repositorio, resuelta desde el manifiesto del crate.
-    fn repo_root() -> PathBuf {
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
-    }
-
     /// Versión de ensayo derivada del portador `src/main.rs`: la siguiente
     /// minor. Las pruebas leen portadores reales, así que no pueden fijar la
     /// versión: en CI el árbol está en el tag recién cortado y un valor fijo

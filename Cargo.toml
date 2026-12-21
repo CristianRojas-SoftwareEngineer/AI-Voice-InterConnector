@@ -81,7 +81,9 @@ windows-sys = { version = "0.52", features = ["Win32_System_Console", "Win32_Fou
 
 [dev-dependencies]
 hound = "3"
-sha2 = "0.11"
+# Solo para los tests: el servidor de pruebas de `cli_golden` se monta con
+# `#[path]` desde `avi-lifecycle/tests/support/release_server.rs` y construye
+# los bundles `.zip` y `.tar.gz` del servidor falso con estas crates.
 tar = "0.4"
 flate2 = "1.0"
 zip = { version = "2.4", default-features = false, features = ["deflate-flate2", "flate2"] }

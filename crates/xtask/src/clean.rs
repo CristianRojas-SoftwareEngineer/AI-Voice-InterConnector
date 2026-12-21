@@ -48,10 +48,9 @@
 //! del repositorio: este módulo no replica ni una (fuente única en `avi-shared`).
 
 use anyhow::{bail, Result};
+use avi_shared::paths::APP_NAME;
 use std::io::{IsTerminal, Write};
 use std::path::{Path, PathBuf};
-
-const APP_NAME: &str = "ai-voice-interconnector";
 
 /// Capa a limpiar: `--repo` (por defecto), `--app` o `--all` (aplicación y
 /// después repositorio). `None` es el caso de `--global` solo: ni repo ni app.
@@ -123,13 +122,8 @@ pub(crate) const PRUNE_SANDBOX_MAX_AGE_DAYS: u64 = 1;
 /// Triple del host deducido de la compilación en curso: la poda fina
 /// conserva el perfil nativo y retira los cruces ajenos a este equipo.
 pub(crate) fn host_triple() -> &'static str {
-    match (std::env::consts::ARCH, std::env::consts::OS) {
-        ("x86_64", "windows") => "x86_64-pc-windows-msvc",
-        ("x86_64", "linux") => "x86_64-unknown-linux-gnu",
-        ("aarch64", "linux") => "aarch64-unknown-linux-gnu",
-        ("aarch64", "macos") => "aarch64-apple-darwin",
-        _ => "unknown",
-    }
+    avi_shared::target::triple_for_platform(std::env::consts::ARCH, std::env::consts::OS)
+        .unwrap_or("unknown")
 }
 
 /// Añade el directorio si existe, sin fallar cuando falta.

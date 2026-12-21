@@ -11,6 +11,7 @@ use avi_core::exit_codes::{CliError, ExitCode};
 use avi_core::json_emitter::emit_raw_json;
 use avi_daemon as daemon;
 use avi_lifecycle as lifecycle;
+use avi_shared::paths::APP_NAME;
 use avi_store as store;
 use avi_store::{Label, ModelStore, SpeechStore, VoiceName, VoiceStore};
 #[cfg(feature = "native-stt")]
@@ -32,7 +33,6 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 const VERSION: &str = "0.52.0";
-const APP_NAME: &str = "ai-voice-interconnector";
 
 /// Resuelve la dirección de escucha del daemon. Delega en la fuente única del
 /// protocolo —`AVI_DAEMON_PORT` con reserva en `DEFAULT_ADDR`—, y solo convierte

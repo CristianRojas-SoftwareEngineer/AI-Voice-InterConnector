@@ -6,12 +6,14 @@
 
 //! Target del binario en ejecución y nombre convencional del archivo de release.
 //!
-//! La tabla de targets soportados vive aquí, en código, como una sola definición: la
-//! consumen
-//! la validación del bundle (`manifest`), el nombre del archivo que descarga
-//! `self update` y el nombre que produce `cargo xtask package`.
-//! Que las tres cosas coincidan es lo que impide que un bundle se
-//! valide con una lista y se publique con otra.
+//! La tabla de targets soportados y la convención del nombre del archivo de
+//! release viven en `avi_shared::target`, como una sola definición: las
+//! consumen la validación del bundle (`manifest`), el nombre del archivo que
+//! descarga `self update` y el nombre que produce `cargo xtask package`.
+//! Este módulo solo aporta lo propio del lifecycle: el triple estampado en
+//! compilación y el error `unsupported_platform` con el que se rechaza un
+//! triple ajeno a la tabla. Que las tres cosas coincidan es lo que impide
+//! que un bundle se valide con una lista y se publique con otra.
 //!
 //! **La detección del target del sistema operativo no se replica aquí.**
 //! La tabla de `uname -m`, `AMD64` y `sysctl hw.optional.arm64` describe el
@@ -27,24 +29,15 @@
 
 use crate::{LifecycleError, APP_NAME};
 
-/// Triples soportados. Es la tabla en código, y `manifest` la usa para exigir
-/// que el manifiesto tenga una sección por cada uno.
-pub const SUPPORTED_TARGETS: [&str; 4] = [
-    "x86_64-pc-windows-msvc",
-    "x86_64-unknown-linux-gnu",
-    "aarch64-unknown-linux-gnu",
-    "aarch64-apple-darwin",
-];
+/// Triples soportados y su consulta: la tabla única vive en
+/// `avi_shared::target` y este módulo la re-exporta para sus consumidores
+/// internos (`manifest` la usa para exigir una sección por triple).
+pub use avi_shared::target::{is_supported, SUPPORTED_TARGETS};
 
 /// Triple con el que se compiló este binario, estampado por `build.rs` desde la
 /// variable `TARGET` de Cargo.
 pub fn host_triple() -> &'static str {
     env!("AVI_TARGET_TRIPLE")
-}
-
-/// `true` si el triple está en la tabla de targets soportados.
-pub fn is_supported(triple: &str) -> bool {
-    SUPPORTED_TARGETS.contains(&triple)
 }
 
 /// Exige que el triple esté soportado, y si no emite `unsupported_platform` con
@@ -61,23 +54,7 @@ pub fn ensure_supported(triple: &str) -> Result<(), LifecycleError> {
 /// (`aarch64-*` → `arm64`). La usan el nombre del archivo de release y quien
 /// tenga que comparar contra un bundle ya publicado.
 pub fn release_arch(triple: &str) -> Result<&'static str, LifecycleError> {
-    match triple {
-        "x86_64-pc-windows-msvc" | "x86_64-unknown-linux-gnu" => Ok("x86_64"),
-        "aarch64-unknown-linux-gnu" | "aarch64-apple-darwin" => Ok("arm64"),
-        other => Err(unsupported(other)),
-    }
-}
-
-/// Etiqueta de sistema operativo y extensión del archivo de release de un
-/// triple: la segunda mitad de la convención `ai-voice-interconnector-<ver>-
-/// <arch>-<os>.<ext>` de la tabla de targets.
-fn release_os(triple: &str) -> Result<(&'static str, &'static str), LifecycleError> {
-    match triple {
-        "x86_64-pc-windows-msvc" => Ok(("windows", "zip")),
-        "x86_64-unknown-linux-gnu" | "aarch64-unknown-linux-gnu" => Ok(("linux", "tar.gz")),
-        "aarch64-apple-darwin" => Ok(("macos", "tar.gz")),
-        other => Err(unsupported(other)),
-    }
+    avi_shared::target::release_arch(triple).ok_or_else(|| unsupported(triple))
 }
 
 /// Mensaje de `unsupported_platform`: nombra el triple y remite a compilar
@@ -98,9 +75,7 @@ fn unsupported(triple: &str) -> LifecycleError {
 /// `cargo xtask package`; el bootstrap la busca con
 /// el mismo criterio.
 pub fn release_asset_name(triple: &str, version: &str) -> Result<String, LifecycleError> {
-    let arch = release_arch(triple)?;
-    let (os, ext) = release_os(triple)?;
-    Ok(format!("{APP_NAME}-{version}-{arch}-{os}.{ext}"))
+    avi_shared::target::release_asset_name(triple, version).ok_or_else(|| unsupported(triple))
 }
 
 #[cfg(test)]

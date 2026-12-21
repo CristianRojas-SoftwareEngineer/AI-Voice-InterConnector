@@ -288,6 +288,7 @@ fn print_allowlist() {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::first_party::repo_root;
 
     /// El símbolo de sección y un localizador de línea, **construidos y no escritos**.
     ///
@@ -309,13 +310,6 @@ mod tests {
     }
 
     /// Raíz del repositorio, para comprobar el control contra el árbol real.
-    fn repo_root() -> PathBuf {
-        Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("..")
-            .join("..")
-            .to_path_buf()
-    }
-
     /// Escribe un árbol de fixtures en el temporal y lo escanea, para probar el rechazo
     /// sin tocar el repositorio.
     ///
