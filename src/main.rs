@@ -598,6 +598,9 @@ fn open_delivery(
 /// `translation_failed`. Ambas comprobaciones se fijan al construirlo.
 struct LocalDubTranslator {
     source: String,
+    // Solo lo lee `translate` compilado con soporte de traducción; sin la
+    // feature el aviso de campo muerto es el esperado y se silencia aquí.
+    #[cfg_attr(not(feature = "native-translation"), allow(dead_code))]
     model_dir: std::path::PathBuf,
     model_missing: bool,
     supported: bool,
