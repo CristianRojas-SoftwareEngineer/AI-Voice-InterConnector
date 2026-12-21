@@ -43,7 +43,12 @@ La tabla única de requisitos vive en el código y la comprueba
 `cargo xtask doctor` (solo lectura): ejecuta ese comando en tu host en lugar
 de contrastar esta guía.
 
-El toolchain de Rust basta para compilar y empaquetar; no se requiere ningún otro.
+El toolchain de Rust basta para compilar sin features y para probar. El
+build completo (`--features full`) y el empaquetado exigen además Node en el
+`PATH` con la versión mayor fijada en `packaging/pins.json`: `full` incrusta
+la interfaz gráfica compilada, que produce `cargo xtask ui` (el empaquetado
+lo ejecuta él mismo antes de compilar). Ese comando contrasta la versión
+mayor del `node` del `PATH` con la fijada y falla si no coincide.
 
 ---
 
@@ -251,7 +256,10 @@ cargo test --all --verbose   # pruebas de contrato (incluye el harness dorado `c
 # Binario featureless (sin STT/traducción, rápido, sin C++)
 cargo build --release
 
-# Binario completo (distribución, con STT + traducción)
+# Binario completo (distribución, con STT + traducción): `full` incrusta
+# también la interfaz gráfica, así que antes hay que compilarla
+# (`cargo xtask ui` exige el Node fijado en packaging/pins.json)
+cargo xtask ui
 cargo build --release --features full
 
 # Ejecutar el binario recién compilado
@@ -262,8 +270,9 @@ cargo build --release --features full
 ```
 
 Para empaquetar o instalar el build local no hace falta compilar antes:
-`cargo xtask package` y `cargo xtask install` compilan el binario completo desde
-el árbol actual, y Cargo no rehace nada si ya estaba al día.
+`cargo xtask package` compila él mismo la interfaz (`cargo xtask ui`) y el
+binario completo desde el árbol actual —`cargo xtask install` pasa por ese
+mismo empaquetado—, y Cargo no rehace nada si ya estaba al día.
 
 En Windows, el producto y `cargo xtask` activan las secuencias de color de la
 consola al arrancar (helper compartido `avi_term::line::init_console`). No
