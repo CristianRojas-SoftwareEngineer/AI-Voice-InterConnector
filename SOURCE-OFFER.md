@@ -14,7 +14,7 @@ Las atribuciones de las dependencias redistribuidas están en
 `THIRD-PARTY-LICENSES.md`, junto a este archivo. Los pesos de los modelos no se
 empaquetan en el binario: se descargan con `setup` y conservan sus licencias:
 Qwen3-TTS (Base) y DPDFNet, Apache-2.0; Parakeet TDT 0.6B v3
-(ONNX) y los derivados int8 de opus-mt, CC-BY-4.0.
+(ONNX) y los derivados int8 de OPUS-MT tc-big, CC-BY-4.0.
 
 ## Crates de terceros bajo MPL-2.0
 

@@ -498,11 +498,14 @@ la cifra que anuncia `setup`). Actualizar una revisión es una acción deliberad
 y obliga a revisar también su tamaño. El comportamiento de `setup` ante cada modelo está en
 [SETUP.md](CLI/commands/SETUP.md).
 
-Los dos modelos de traducción son derivados int8 de Helsinki-NLP/opus-mt (CC-BY-4.0),
-convertidos una sola vez a CTranslate2 y publicados en los repos `CristianRojaas/*-ct2-int8`.
+Los dos modelos de traducción son derivados int8 de OPUS-MT tc-big de Tatoeba-MT
+(CC-BY-4.0; equivalentes a `Helsinki-NLP/opus-mt-tc-big-cat_oci_spa-en` y a
+`Helsinki-NLP/opus-mt-tc-big-en-es`), convertidos desde el checkpoint Marian original
+con `ct2-marian-converter --quantization int8` y publicados en
+`CristianRojaas/opus-mt-tc-big-es-en-ct2-int8` y
+`CristianRojaas/opus-mt-tc-big-en-es-ct2-int8`.
 Si una versión de `ct2rs`/CTranslate2 rompe la compatibilidad con ese formato, hay que
-reconvertir con `ctranslate2` (con `--quantization int8 --copy_files source.spm target.spm`)
-y publicar una revisión nueva.
+reconvertir desde el checkpoint Marian con ese mismo comando y publicar una revisión nueva.
 
 ### Parche de `hf-hub`
 

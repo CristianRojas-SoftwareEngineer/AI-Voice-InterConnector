@@ -700,7 +700,7 @@ Las esperas de la síntesis no son etapas propias, sino detalles de la fila de s
 | `no_input_device` | 3 | `--mic` de transcribe y dub sin dispositivo de entrada predeterminado en el sistema |
 | `no_output_device` | 3 | La reproducción (`say`, `play`, `dub` y `synthesize --play`) sin dispositivo de salida predeterminado en el sistema |
 | `audio_backend_unavailable` | 3 | Captura o reproducción en un sistema sin backend de audio (en Linux, falta ALSA, `libasound.so.2`, o no define alguna función que se usa) |
-| `model_missing` | 4 | Falta `parakeet-tdt-v3`, `qwen3-tts-0.6b-base` o el modelo de traducción del par (`opus-mt-<par>`) |
+| `model_missing` | 4 | Falta `parakeet-tdt-v3`, `qwen3-tts-0.6b-base` o el modelo de traducción del par (`opus-mt-tc-big-<par>`) |
 | `daemon_unreachable` | 5 | `--daemon` forzado sin daemon activo |
 | `label_exists` | 6 | `synthesize` sin `--force` ni `--skip-existing` sobre una etiqueta ya usada |
 | `voice_changed` | 6 | `synthesize`: la voz se re-clonó o se eliminó mientras se sintetizaba; el audio sintetizado no se guarda |

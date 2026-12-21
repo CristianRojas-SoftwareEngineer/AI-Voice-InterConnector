@@ -468,7 +468,7 @@ Ejemplos: `curl -fsSL <url> | sh -s -- --no-setup` y `$env:AVI_NO_SETUP = "1"; i
      Programa:  ~/.local/opt/ai-voice-interconnector   (reemplaza 0.23.1)
      Comando:   ~/.local/bin/ai-voice-interconnector
      PATH:      se añadirá ~/.local/bin en ~/.bash_profile y ~/.bashrc
-     Modelos:   se descargarán unos 5,9 GB en ~/.cache/ai-voice-interconnector/models
+     Modelos:   se descargarán unos 3,7 GB en ~/.cache/ai-voice-interconnector/models
    ¿Instalar el programa? [S/n]
    ```
 

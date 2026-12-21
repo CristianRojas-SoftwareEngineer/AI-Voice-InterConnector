@@ -28,7 +28,7 @@ completitud.
 | `Qwen/Qwen3-TTS-12Hz-0.6B-Base` (síntesis de voz) | **Apache-2.0** | <https://huggingface.co/Qwen/Qwen3-TTS-12Hz-0.6B-Base> |
 | `istupakov/parakeet-tdt-0.6b-v3-onnx` (reconocimiento de voz: Parakeet TDT 0.6B v3 int8, ONNX; origen `nvidia/parakeet-tdt-0.6b-v3`) | **CC-BY-4.0** | <https://huggingface.co/istupakov/parakeet-tdt-0.6b-v3-onnx> |
 | `Ceva-IP/DPDFNet` (preprocesamiento de audio) | **Apache-2.0** | <https://huggingface.co/Ceva-IP/DPDFNet> |
-| `CristianRojaas/opus-mt-es-en-ct2-int8` / `CristianRojaas/opus-mt-en-es-ct2-int8` (traducción; derivados int8 de Helsinki-NLP/opus-mt) | **CC-BY-4.0** | <https://huggingface.co/CristianRojaas/opus-mt-es-en-ct2-int8>, <https://huggingface.co/CristianRojaas/opus-mt-en-es-ct2-int8>; origen: <https://huggingface.co/Helsinki-NLP/opus-mt-es-en> |
+| `CristianRojaas/opus-mt-tc-big-es-en-ct2-int8` / `CristianRojaas/opus-mt-tc-big-en-es-ct2-int8` (traducción; derivados int8 de OPUS-MT tc-big de Tatoeba-MT) | **CC-BY-4.0** | <https://huggingface.co/CristianRojaas/opus-mt-tc-big-es-en-ct2-int8>, <https://huggingface.co/CristianRojaas/opus-mt-tc-big-en-es-ct2-int8>; origen: <https://huggingface.co/Helsinki-NLP/opus-mt-tc-big-cat_oci_spa-en>, <https://huggingface.co/Helsinki-NLP/opus-mt-tc-big-en-es> |
 
 ---
 

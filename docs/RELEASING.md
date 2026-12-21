@@ -62,8 +62,8 @@ la integridad se verifica cotejando los checksums SHA-256.
   sube el pin de ONNX Runtime, hay que actualizar también la copia de sus avisos
   en `packaging/notices/onnxruntime-<versión>/`: `cargo xtask package` falla si
   difiere de la del paquete NuGet.
-- **Revisiones de los modelos auditadas.** Los cinco modelos fijados (el Base de
-  Qwen3-TTS, dos pares opus-mt, Parakeet y DPDFNet) se descargan con
+- **Revisiones de los modelos auditadas.** Los seis modelos fijados (el Base de
+  Qwen3-TTS, los dos OPUS-MT tc-big, Parakeet, DPDFNet y Silero VAD) se descargan con
   `ai-voice-interconnector setup` y no se empaquetan. Para incorporar una
   revisión nueva de alguno:
   1. consultar el `sha` vigente en `https://huggingface.co/api/models/<repo>`;
@@ -104,8 +104,8 @@ la integridad se verifica cotejando los checksums SHA-256.
 ### Aprovisionamiento de los recursos antes de cortar
 
 La puerta de pruebas con recursos asegura por sí misma FFmpeg y ONNX Runtime
-de los pines; exige el motor TTS en `engine-bundle/` y los cinco modelos completos. Los
-cuatro modelos obligatorios bloquean el arranque del daemon; `dpdfnet8` es el quinto pin y es
+de los pines; exige el motor TTS en `engine-bundle/` y los seis modelos completos. Los
+cinco modelos obligatorios bloquean el arranque del daemon; `dpdfnet8` es el sexto pin y es
 opcional para el arranque, pero requerido por las superficies `--denoise` y
 `speech denoise`.
 
@@ -121,7 +121,7 @@ cargo xtask clean --app --dry-run              # revisar el plan de desinstalaci
 cargo xtask clean --app --yes                  # exigir resultado `uninstalled`, no aceptar `not_installed` como prueba
 cargo xtask clean --repo --dry-run             # retirar también la semilla compilada
 cargo xtask clean --repo --yes                 # deja target/ y bundles fuera para el cold start
-cargo xtask bootstrap --models --yes           # ORT, FFmpeg, motor y cinco modelos
+cargo xtask bootstrap --models --yes           # ORT, FFmpeg, motor y seis modelos
 cargo xtask verify-resources --json            # debe dar exit 0 y `ok: true` sin otro paso
 ```
 
@@ -167,7 +167,7 @@ error lo indica. Un fallo al mostrar un diagnóstico no detiene la lectura de lo
 latidos.
 
 **Nunca esperes a un `setup` que «parece lento».** La selección completa son
-3,4 GB y a 30-60 MB/s se completa en minutos. Si el progreso queda mudo durante
+3,7 GB y a 30-60 MB/s se completa en minutos. Si el progreso queda mudo durante
 el límite, el proceso falla explícitamente en vez de seguir esperando.
 
 **Cómo se mide el avance, si hay que mirarlo.** El tamaño del directorio de la
@@ -187,7 +187,7 @@ de un bootstrap local. Ejecuta la comprobación específica de recursos:
 cargo xtask verify-resources --json
 ```
 
-Exige exit code 0 y un único objeto JSON con `ok: true`, los cinco modelos
+Exige exit code 0 y un único objeto JSON con `ok: true`, los seis modelos
 íntegros, bundles FFmpeg/ONNX Runtime y motor verificados y sin artefactos incompletos.
 En Windows, desde Git Bash, comprueba además que no queden cuerpos `.incomplete`:
 

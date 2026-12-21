@@ -1,6 +1,6 @@
 # AI Voice-InterConnector
 
-Sistema de voz con IA **100% local** en español e inglés: transcripción, texto a voz con clonación de voz y traducción de voz a voz. Corre en CPU, sin GPU ni APIs externas, y funciona sin conexión una vez descargados los modelos. La síntesis usa el motor Qwen3-TTS 0.6B ([QwenLM/Qwen3-TTS](https://github.com/QwenLM/Qwen3-TTS)), la transcripción Parakeet TDT 0.6B v3 y la traducción opus-mt. Se distribuye como un único archivo por plataforma, para Windows x64, Linux x64/ARM64 y macOS con Apple Silicon.
+Sistema de voz con IA **100% local** en español e inglés: transcripción, texto a voz con clonación de voz y traducción de voz a voz. Corre en CPU, sin GPU ni APIs externas, y funciona sin conexión una vez descargados los modelos. La síntesis usa el motor Qwen3-TTS 0.6B ([QwenLM/Qwen3-TTS](https://github.com/QwenLM/Qwen3-TTS)), la transcripción Parakeet TDT 0.6B v3 y la traducción OPUS-MT tc-big. Se distribuye como un único archivo por plataforma, para Windows x64, Linux x64/ARM64 y macOS con Apple Silicon.
 
 ## Tabla de contenidos
 
@@ -55,7 +55,7 @@ Toda la inferencia corre en CPU:
 
 - **CPU**: x86-64 o ARM64 moderna; en procesadores antiguos la síntesis es más lenta.
 - **RAM**: 8 GB recomendados, 4 GB mínimo. Con menos memoria funciona, pero los textos largos se ralentizan. `doctor` no comprueba la CPU ni la RAM.
-- **Disco**: unos 5,9 GB para los modelos (los dos de Qwen3-TTS suman 5 GB; Parakeet, opus-mt y DPDFNet, el resto) y entre 150 y 320 MB para el programa, según la plataforma. En sistemas de archivos sin enlaces duros (FAT32, exFAT y algunos recursos de red), el espacio de los modelos se duplica.
+- **Disco**: unos 3,7 GB para los modelos que descarga `setup` (el Base de Qwen3-TTS, Parakeet, el par OPUS-MT tc-big, DPDFNet y Silero VAD) y entre 150 y 320 MB para el programa, según la plataforma. En sistemas de archivos sin enlaces duros (FAT32, exFAT y algunos recursos de red), el espacio de los modelos se duplica.
 
 Detalle por plataforma en [docs/BUILD.md](docs/BUILD.md#dependencias-de-runtime-por-plataforma).
 
@@ -284,7 +284,7 @@ Un único binario Rust expone la CLI. La síntesis la hace el motor Qwen3-TTS, u
 
 ## Licencia
 
-Copyright © 2026 Cristián Rojas Arredondo — **MPL-2.0** ([LICENSE](LICENSE), avisos en [NOTICE](NOTICE)). Modelos descargados con `setup` bajo sus propias licencias: Qwen3-TTS y DPDFNet Apache-2.0; Parakeet TDT 0.6B v3 y el par de traducción `opus-mt` (Helsinki-NLP) CC-BY-4.0. Los avisos de licencia de las dependencias y de los componentes del paquete están en [THIRD-PARTY-LICENSES.md](THIRD-PARTY-LICENSES.md), y la disponibilidad de la fuente (MPL-2.0 §3.2), incluida la de FFmpeg, en [SOURCE-OFFER.md](SOURCE-OFFER.md).
+Copyright © 2026 Cristián Rojas Arredondo — **MPL-2.0** ([LICENSE](LICENSE), avisos en [NOTICE](NOTICE)). Modelos descargados con `setup` bajo sus propias licencias: Qwen3-TTS y DPDFNet Apache-2.0; Parakeet TDT 0.6B v3 y el par de traducción OPUS-MT tc-big (Tatoeba-MT) CC-BY-4.0. Los avisos de licencia de las dependencias y de los componentes del paquete están en [THIRD-PARTY-LICENSES.md](THIRD-PARTY-LICENSES.md), y la disponibilidad de la fuente (MPL-2.0 §3.2), incluida la de FFmpeg, en [SOURCE-OFFER.md](SOURCE-OFFER.md).
 
 ## Comunidad y soporte
 

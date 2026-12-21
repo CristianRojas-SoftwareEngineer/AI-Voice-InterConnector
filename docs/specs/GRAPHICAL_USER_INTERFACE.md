@@ -138,5 +138,5 @@ La atribución de segmentos que cruzan una selección y la detección de frases 
 
 ## Decisiones pendientes
 
-- Validación de la unión de ventanas por alineación de texto con más voces y bordes de consonante oclusiva. El detector, Silero VAD v6.3, y los parámetros iniciales del segmentador están fijados en el diseño.
+- Validación de la unión de ventanas por alineación de texto con más voces y bordes de consonante oclusiva. El detector, Silero VAD v6.3, y los parámetros iniciales del segmentador por piezas (pausa de 128 ms, una transcripción por pieza con 600 ms posteriores y 1 s previo, cierres por puntuación con mínimos de 2 s en oración y 2,5/3 s en cláusula según el idioma) están fijados en el diseño.
 - Criterios de evaluación de latencia, continuidad y calidad derivados de pruebas reales.

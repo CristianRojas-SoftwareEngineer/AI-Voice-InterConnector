@@ -7,7 +7,7 @@
 - [Estructura del proyecto](#estructura-del-proyecto)
 - [Entry point `src/main.rs`](#entry-point-srcmainrs)
 - [Motor Qwen3-TTS 0.6B (Rust)](#motor-qwen3-tts-06b-rust)
-- [Traducción cross-lingual (opus-mt / CTranslate2)](#traducción-cross-lingual-opus-mt--ctranslate2)
+- [Traducción cross-lingual (OPUS-MT tc-big / CTranslate2)](#traducción-cross-lingual-opus-mt-tc-big--ctranslate2)
 - [Transcripción STT (Parakeet TDT v3 int8 / ort)](#transcripción-stt-parakeet-tdt-v3-int8--ort)
 - [Limpieza de audio y vídeo por CLI](#limpieza-de-audio-y-vídeo-por-cli)
 - [Flujo de síntesis](#flujo-de-síntesis)
@@ -21,11 +21,11 @@
 
 ## Resumen ejecutivo
 
-AI Voice-InterConnector es un sistema de voz con IA **100% local** en español e inglés: transcripción con Parakeet TDT 0.6B v3, síntesis con clonación de voz sobre **Qwen3-TTS 0.6B** (las voces clonadas se sintetizan con el modelo Base), traducción con opus-mt y traducción de voz a voz con `speech dub`. El usuario puede clonar su propia voz a partir de ~10 segundos de audio y generar narración de alta calidad.
+AI Voice-InterConnector es un sistema de voz con IA **100% local** en español e inglés: transcripción con Parakeet TDT 0.6B v3, síntesis con clonación de voz sobre **Qwen3-TTS 0.6B** (las voces clonadas se sintetizan con el modelo Base), traducción con OPUS-MT tc-big y traducción de voz a voz con `speech dub`. El usuario puede clonar su propia voz a partir de ~10 segundos de audio y generar narración de alta calidad.
 
 El [diseño en investigación de la interfaz gráfica y el doblaje continuo](specs/GRAPHICAL_USER_INTERFACE_DESIGN.md) describe una propuesta aún no implementada; la arquitectura de este documento corresponde al sistema actual.
 
-- **Licencia**: MPL-2.0 (código del proyecto, copyleft a nivel de archivo); modelo y dependencias conservan sus licencias (MIT/BSD/Apache), salvo traducción `opus-mt` (CC-BY-4.0)
+- **Licencia**: MPL-2.0 (código del proyecto, copyleft a nivel de archivo); modelo y dependencias conservan sus licencias (MIT/BSD/Apache), salvo traducción OPUS-MT tc-big (CC-BY-4.0)
 - **Idiomas**: español (`es`) e inglés (`en`)
 - **Clonación**: referencia de voz vía archivo (`--speech-reference`) o micrófono en vivo (`--mic`; ~10 s recomendados, máximo 30 s)
 - **Parámetros del modelo**: 0.6B (Qwen3-TTS)
@@ -59,7 +59,7 @@ El [diseño en investigación de la interfaz gráfica y el doblaje continuo](spe
 │  │    (--load-voice <qvoice>)                             │  │
 │  └────────────────────────────────────────────────────────┘  │
 │  ┌──────────────────────────┐  ┌──────────────────────────┐  │
-│  │ STT: Parakeet TDT v3     │  │ Traducción: opus-mt es↔en│  │
+│  │ STT: Parakeet TDT v3     │  │ Traducción: tc-big es↔en │  │
 │  │ (ort load-dynamic,       │  │ (CTranslate2 vía ct2rs,  │  │
 │  │  en proceso)             │  │  en proceso)             │  │
 │  └──────────────────────────┘  └──────────────────────────┘  │
@@ -149,9 +149,9 @@ El hijo residente y el de clonado reciben `TMP`, `TEMP` y `TMPDIR` apuntando al 
 
 **Resolución del binario y de los modelos.** `avi-tts` busca el binario del motor por capas y se queda con la primera que lo halla: la variable `QWEN3_TTS_BIN` (si está definida debe apuntar a un archivo existente), la raíz del bundle junto al ejecutable instalado (`qwen_tts[.exe]`) y, en desarrollo, `engine-bundle/` bajo el directorio de trabajo. El directorio de pesos sigue un orden análogo: la variable `QWEN3_TTS_BASE_MODEL_DIR` (modelo `qwen3-tts-0.6b-base`) y el snapshot no vacío de la raíz de modelos de AVI. Ningún modelo vive junto al binario, ni en el bundle ni en `engine-bundle/`. Así `daemon start` calienta desde cualquier directorio de trabajo, sin `QWEN3_TTS_BIN`, cuando se usa el binario instalado. El orden vive en `resolve_binary` y `resolve_named_model_dir` (`crates/avi-tts/src/lib.rs`).
 
-## Traducción cross-lingual (opus-mt / CTranslate2)
+## Traducción cross-lingual (OPUS-MT tc-big / CTranslate2)
 
-Subsistema `crates/avi-translation` que traduce `es<->en` antes de la síntesis (`--source-language`/`--target-language` en `speech say`/`synthesize`) o de forma aislada (`translate`). Usa los derivados int8 de `Helsinki-NLP/opus-mt-es-en` / `opus-mt-en-es` (CC-BY-4.0), convertidos una sola vez a CT2 y publicados en `CristianRojaas/opus-mt-es-en-ct2-int8` y `CristianRojaas/opus-mt-en-es-ct2-int8`; `setup` solo los descarga.
+Subsistema `crates/avi-translation` que traduce `es<->en` antes de la síntesis (`--source-language`/`--target-language` en `speech say`/`synthesize`) o de forma aislada (`translate`). Usa los derivados int8 de OPUS-MT tc-big de Tatoeba-MT (CC-BY-4.0; equivalentes a `Helsinki-NLP/opus-mt-tc-big-cat_oci_spa-en` y a `Helsinki-NLP/opus-mt-tc-big-en-es`), convertidos a CT2 desde el checkpoint Marian y publicados en `CristianRojaas/opus-mt-tc-big-es-en-ct2-int8` y `CristianRojaas/opus-mt-tc-big-en-es-ct2-int8`; `setup` solo los descarga. Traduce con el haz fijado explícitamente a 1 y la marca de fin de frase la añade el tokenizador SentencePiece al codificar (sin texto añadido a la fuente): por oraciones en lotes para un texto completo y, en la sesión en vivo, por continuación con las dos unidades anteriores como contexto.
 
 ## Transcripción STT (Parakeet TDT v3 int8 / ort)
 
@@ -264,8 +264,8 @@ Convenciones del texto para personas. No alcanzan al envelope `--json`, que es c
 - **Duraciones, tamaños y plurales.** Una sola función de duraciones: `0,7 s` y `12,4 s` por debajo de 60 s, `2 min 35 s` desde 60 s y `1 h 02 min` desde 1 h (`m:ss` solo para el contador de grabación). Los tamaños (escala decimal, un decimal con coma: `5,9 GB`) salen de `avi_term::fmt::bytes`, también en las barras. Los plurales concuerdan (`avi_term::fmt::count`: `1 ruta`, `2 rutas`) y nunca llevan paréntesis. En el vocabulario, «audio sintetizado» sustituye a cualquier otra denominación del audio que el producto genera.
 - **Confirmación.** La pregunta termina con un espacio, para que la respuesta no quede pegada, y nombra lo que se borra o hace: `¿Borrar lo indicado? [s/N] ` (destructivas) y `¿Instalar el programa? [S/n] ` (no destructivas). La formula solo `confirm::ask`; el estado de la cancelación se dice una vez, en el cierre especial.
 - **Simulación.** Toda simulación (`--dry-run`) escribe la cabecera, el plan por stdout (o, con `--json`, dentro del envelope `planned`) y cierra con `✓ Simulación completada · no se ha borrado nada`.
-- **Planes.** El plan de `cleanup` y el de `self uninstall` salen de una única función de composición por operación (`plan_lines`), la misma para la simulación y para la confirmación. Cada ruta aparece una vez, con su categoría en español y su tamaño: `  modelos: C:\…\cache\models (3,4 GB)`.
-- **Progreso de la provisión.** `avi-store` calcula los bytes completados y el total de cada modelo a partir de los eventos de `hf-hub` y los entrega a un observador, sin dibujar. La vista (`avi-lifecycle/src/progress.rs`) hace de cada modelo una etapa `downloading` con su nombre desde que se abre: con terminal, su fila viva muestra en el detalle el porcentaje de lo recibido por la red, el tamaño y la velocidad de los últimos 3 s (`  [3/5] ● parakeet-tdt-v3      10,1 s · descargando · 67 % · 453,7 MB/670,6 MB · 61,1 MB/s`), y al terminar queda `  [1/5] ✓ opus-mt-es-en        5,6 s · 82,5 MB · 14,8 MB/s`; sin terminal, la etapa se anuncia una vez (`  [1/5] ● opus-mt-es-en · descargando`) y deja un latido cada 10 s. El cierre con el total lo escribe el comando que provisiona. `avi-store` distingue el avance por archivo y por grupo xet y filtra las muestras sin bytes nuevos; la vista transmite ese avance al watchdog de `bootstrap` como máximo una vez cada 5 s por modelo. El watchdog no usa el tamaño de los blobs, porque pueden estar preextendidos.
+- **Planes.** El plan de `cleanup` y el de `self uninstall` salen de una única función de composición por operación (`plan_lines`), la misma para la simulación y para la confirmación. Cada ruta aparece una vez, con su categoría en español y su tamaño: `  modelos: C:\…\cache\models (3,7 GB)`.
+- **Progreso de la provisión.** `avi-store` calcula los bytes completados y el total de cada modelo a partir de los eventos de `hf-hub` y los entrega a un observador, sin dibujar. La vista (`avi-lifecycle/src/progress.rs`) hace de cada modelo una etapa `downloading` con su nombre desde que se abre: con terminal, su fila viva muestra en el detalle el porcentaje de lo recibido por la red, el tamaño y la velocidad de los últimos 3 s (`  [3/5] ● parakeet-tdt-v3      10,1 s · descargando · 67 % · 453,7 MB/670,6 MB · 61,1 MB/s`), y al terminar queda `  [1/5] ✓ opus-mt-tc-big-es-en 5,6 s · 245,0 MB · 14,8 MB/s`; sin terminal, la etapa se anuncia una vez (`  [1/5] ● opus-mt-tc-big-es-en · descargando`) y deja un latido cada 10 s. El cierre con el total lo escribe el comando que provisiona. `avi-store` distingue el avance por archivo y por grupo xet y filtra las muestras sin bytes nuevos; la vista transmite ese avance al watchdog de `bootstrap` como máximo una vez cada 5 s por modelo. El watchdog no usa el tamaño de los blobs, porque pueden estar preextendidos.
 - **Sin literales de contrato.** El texto nunca imprime un literal del contrato `--json` (`status`, `reason`, categorías): cada estado y cada categoría tiene su descripción en español (`describe`).
 
 ## Modelo de voces

@@ -111,21 +111,22 @@ entrada, y el envelope lleva `status: "translated"`, sin `context`, `total_ms`,
 Sin daemon activo (o con `--no-daemon`), la traducción corre en el propio
 proceso CLI:
 
-- `ModelStore::is_provisioned("opus-mt-<par>")` (`crates/avi-store`) exige
+- `ModelStore::is_provisioned("opus-mt-tc-big-<par>")` (`crates/avi-store`) exige
   que cada fichero del pin del snapshot esté presente y pese
   más de 0 bytes (`config.json`, `model.bin`, `shared_vocabulary.json`,
   `source.spm`, `target.spm`). El motor lee el modelo directo del snapshot
-  (`ModelStore::new().model_dir("opus-mt-<par>")`).
+  (`ModelStore::new().model_dir("opus-mt-tc-big-<par>")`).
 - `avi_translation::translate` (`crates/avi-translation/src/lib.rs`)
   segmenta el texto jerárquicamente con `HierarchicalSegmenter`
   (`avi-core::engine`), agrupa las oraciones de cada párrafo en lotes de a lo
   sumo `MAX_SENTENCES_PER_BATCH = 10` (`crates/avi-translation/src/lib.rs`)
   y traduce cada lote con una única llamada a `translate_batch`.
 - `Ct2TranslationEngine` (`crates/avi-translation/src/lib.rs`) envuelve
-  `ct2rs::Translator` sobre el modelo opus-mt publicado ya convertido a CT2 int8
-  (`ComputeType::INT8`); anexa manualmente el token `</s>` al origen de cada
-  oración (el encoder Marian lo exige y el modelo publicado no lo añade) y sanea
-  la hipótesis del decoder quitando el `</s>` final.
+  `ct2rs::Translator` sobre el modelo OPUS-MT tc-big publicado ya convertido a CT2 int8
+  (`ComputeType::INT8`), con el haz de búsqueda fijado explícitamente a 1: el
+  tokenizador SentencePiece añade la marca de fin de frase al codificar el
+  origen (sin texto añadido a la fuente) y la hipótesis del decoder se sanea
+  quitando la marca final.
 - El reensamblado une las oraciones de cada párrafo con espacio y los párrafos
   entre sí con `"\n\n"`, preservando la separación de la entrada
   (`crates/avi-translation/src/lib.rs`).

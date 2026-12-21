@@ -111,7 +111,7 @@ El veredicto sale por **stderr** en los dos modos, y `--json` solo cambia stdout
   "models": {
     "root": "<raíz-de-modelos>",
     "shared_root": false,
-    "provisioned": ["opus-mt-es-en", "opus-mt-en-es", "parakeet-tdt-v3", "dpdfnet8", "qwen3-tts-0.6b-base"],
+    "provisioned": ["opus-mt-tc-big-es-en", "opus-mt-tc-big-en-es", "parakeet-tdt-v3", "dpdfnet8", "qwen3-tts-0.6b-base"],
     "missing": [],
     "corrupt": [],
     "size_bytes": 0
@@ -164,7 +164,7 @@ Diagnóstico:
   ✗ Comando en el PATH: el comando no resuelve a la instalación registrada
   ✓ PATH sin duplicados: sin entradas duplicadas en el PATH
   ✓ Restos pendientes: sin residuos de operaciones anteriores
-  ✗ Modelos: faltan: opus-mt-es-en, opus-mt-en-es, parakeet-tdt-v3, dpdfnet8, qwen3-tts-0.6b-base → ejecuta `ai-voice-interconnector setup`
+  ✗ Modelos: faltan: opus-mt-tc-big-es-en, opus-mt-tc-big-en-es, parakeet-tdt-v3, dpdfnet8, qwen3-tts-0.6b-base → ejecuta `ai-voice-interconnector setup`
   ✓ Modelos íntegros: los modelos provisionados coinciden con sus blobs
   ✓ ONNX Runtime: ONNX Runtime cargada desde %LOCALAPPDATA%\Programs\ai-voice-interconnector\onnxruntime.dll
   ✓ FFmpeg: ffmpeg version 9.0.2-essentials_build-www.gyan.dev Copyright (c) 2000-2026 the FFmpeg developers en %LOCALAPPDATA%\Programs\ai-voice-interconnector\ffmpeg.exe
@@ -199,7 +199,7 @@ Solución: Ejecuta `ai-voice-interconnector setup`.
       "ok": true
     },
     {
-      "detail": "faltan: opus-mt-es-en, opus-mt-en-es, parakeet-tdt-v3, dpdfnet8, qwen3-tts-0.6b-base",
+      "detail": "faltan: opus-mt-tc-big-es-en, opus-mt-tc-big-en-es, parakeet-tdt-v3, dpdfnet8, qwen3-tts-0.6b-base",
       "name": "models_provisioned",
       "ok": false
     },
@@ -233,8 +233,8 @@ Solución: Ejecuta `ai-voice-interconnector setup`.
   "models": {
     "corrupt": [],
     "missing": [
-      "opus-mt-es-en",
-      "opus-mt-en-es",
+      "opus-mt-tc-big-es-en",
+      "opus-mt-tc-big-en-es",
       "parakeet-tdt-v3",
       "dpdfnet8",
       "qwen3-tts-0.6b-base"
@@ -296,7 +296,7 @@ Diagnóstico:
   ✗ Comando en el PATH: el comando no resuelve a la instalación registrada
   ✓ PATH sin duplicados: sin entradas duplicadas en el PATH
   ✓ Restos pendientes: sin residuos de operaciones anteriores
-  ✗ Modelos: faltan: opus-mt-es-en, opus-mt-en-es, parakeet-tdt-v3, dpdfnet8, qwen3-tts-0.6b-base → ejecuta `ai-voice-interconnector setup`
+  ✗ Modelos: faltan: opus-mt-tc-big-es-en, opus-mt-tc-big-en-es, parakeet-tdt-v3, dpdfnet8, qwen3-tts-0.6b-base → ejecuta `ai-voice-interconnector setup`
   ✓ Modelos íntegros: los modelos provisionados coinciden con sus blobs
   ✓ ONNX Runtime: ONNX Runtime cargada desde %LOCALAPPDATA%\Programs\ai-voice-interconnector\onnxruntime.dll
   ✓ FFmpeg: ffmpeg version 9.0.2-essentials_build-www.gyan.dev Copyright (c) 2000-2026 the FFmpeg developers en %LOCALAPPDATA%\Programs\ai-voice-interconnector\ffmpeg.exe
@@ -332,7 +332,7 @@ Solución: Ejecuta `ai-voice-interconnector setup`.
       "ok": true
     },
     {
-      "detail": "faltan: opus-mt-es-en, opus-mt-en-es, parakeet-tdt-v3, dpdfnet8, qwen3-tts-0.6b-base",
+      "detail": "faltan: opus-mt-tc-big-es-en, opus-mt-tc-big-en-es, parakeet-tdt-v3, dpdfnet8, qwen3-tts-0.6b-base",
       "name": "models_provisioned",
       "ok": false
     },
@@ -367,8 +367,8 @@ Solución: Ejecuta `ai-voice-interconnector setup`.
   "models": {
     "corrupt": [],
     "missing": [
-      "opus-mt-es-en",
-      "opus-mt-en-es",
+      "opus-mt-tc-big-es-en",
+      "opus-mt-tc-big-en-es",
       "parakeet-tdt-v3",
       "dpdfnet8",
       "qwen3-tts-0.6b-base"

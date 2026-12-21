@@ -119,14 +119,14 @@ atribuirlo a la falta de modelos.
 comprobar la idempotencia.
 
 ```bash
-# Descarga los 5 modelos pinneados a la caché exclusiva de la aplicación (idempotente)
+# Descarga los 6 modelos pinneados a la caché exclusiva de la aplicación (idempotente)
 ai-voice-interconnector setup
 
 # Confirmar que el entorno quedó sano antes de continuar
 ai-voice-interconnector doctor --json
 ```
 
-**Esperado**: `setup` descarga (o confirma en caché) los cinco modelos y termina
+**Esperado**: `setup` descarga (o confirma en caché) los seis modelos y termina
 con **exit 0**; una segunda ejecución no vuelve a descargar. El quinto,
 `dpdfnet8`, es opcional para el arranque del daemon, pero se provisiona con el
 resto y lo requieren las rutas de limpieza de ruido (`--denoise` y
@@ -411,7 +411,7 @@ ai-voice-interconnector speech synthesize --text "Otra toma." --label demo_loop 
 
 ### 9.3 Progreso de la instalación interactiva
 
-🖥️ · conexión para descargar los cinco modelos · Windows PowerShell en una ventana nueva y sin redirigir la salida. Antes de empezar, la instalación anterior debe desinstalarse con su propio binario y la caché de modelos debe estar vacía.
+🖥️ · conexión para descargar los seis modelos · Windows PowerShell en una ventana nueva y sin redirigir la salida. Antes de empezar, la instalación anterior debe desinstalarse con su propio binario y la caché de modelos debe estar vacía.
 
 Para validar el procedimiento de release desde cero en la máquina de desarrollo
 (sin instalar el artefacto publicado), sigue el apartado
@@ -430,7 +430,7 @@ ai-voice-interconnector self uninstall --dry-run
 ai-voice-interconnector cleanup --all --dry-run
 ```
 
-**Criterio de aceptación:** el bootstrap muestra `Descargando <archivo>...`, tamaño y segundos con `checksum verificado.`, y separa su bloque con una línea en blanco. El plan muestra `3,4 GB` y el prompt `¿Instalar el programa? [S/n] ` deja un espacio antes de la respuesta. La provisión hace de cada modelo una etapa `downloading` numerada `[i/N]`, con el nombre del modelo desde que se abre: su fila viva muestra en el detalle el porcentaje, el total real del modelo (no el de un archivo pequeño), el tamaño y la velocidad de los últimos 3 s, avanza con los bytes recibidos por la red (sin saltos del 69 % al 100 %) y se repinta de forma continua aunque no lleguen bytes. Al completarse cada modelo queda una fila permanente `[i/N] ✓ nombre` con duración, tamaño y velocidad media. Sin TTY cada etapa se anuncia una vez (`● nombre · descargando`) y deja un latido cada 10 s. No existe una línea «Total:» propia de la provisión: el cierre es `✓ ai-voice-interconnector <versión> instalado en <total>`, con los detalles `PATH: …` y `Modelos: …` debajo. No debe haber líneas pegadas ni rellenadas con espacios al copiar la salida. `El comando ya está disponible en esta ventana.` aparece después del éxito. La instalación termina con **exit 0**. Las dos simulaciones abren con su cabecera, escriben su plan por stdout —cada ruta una vez, con su categoría en español y tamaños con coma— y cierran con un único `✓ Simulación completada · no se ha borrado nada`; no abren ninguna etapa de borrado y no modifican el disco.
+**Criterio de aceptación:** el bootstrap muestra `Descargando <archivo>...`, tamaño y segundos con `checksum verificado.`, y separa su bloque con una línea en blanco. El plan muestra `3,7 GB` y el prompt `¿Instalar el programa? [S/n] ` deja un espacio antes de la respuesta. La provisión hace de cada modelo una etapa `downloading` numerada `[i/N]`, con el nombre del modelo desde que se abre: su fila viva muestra en el detalle el porcentaje, el total real del modelo (no el de un archivo pequeño), el tamaño y la velocidad de los últimos 3 s, avanza con los bytes recibidos por la red (sin saltos del 69 % al 100 %) y se repinta de forma continua aunque no lleguen bytes. Al completarse cada modelo queda una fila permanente `[i/N] ✓ nombre` con duración, tamaño y velocidad media. Sin TTY cada etapa se anuncia una vez (`● nombre · descargando`) y deja un latido cada 10 s. No existe una línea «Total:» propia de la provisión: el cierre es `✓ ai-voice-interconnector <versión> instalado en <total>`, con los detalles `PATH: …` y `Modelos: …` debajo. No debe haber líneas pegadas ni rellenadas con espacios al copiar la salida. `El comando ya está disponible en esta ventana.` aparece después del éxito. La instalación termina con **exit 0**. Las dos simulaciones abren con su cabecera, escriben su plan por stdout —cada ruta una vez, con su categoría en español y tamaños con coma— y cierran con un único `✓ Simulación completada · no se ha borrado nada`; no abren ninguna etapa de borrado y no modifican el disco.
 
 ## 10. Daemon
 

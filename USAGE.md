@@ -61,53 +61,56 @@ Para instalar, ver [Instalación en el README](README.md#instalación). Si traba
 
 ## Modelos (`setup`)
 
-`setup` descarga **los 5 modelos** desde HuggingFace Hub de forma nativa
+`setup` descarga **los 6 modelos** desde HuggingFace Hub de forma nativa
 (crate `hf-hub`, TLS rustls) a la **caché exclusiva de la aplicación**
 (rutas por SO y efecto de `HF_HUB_CACHE`/`HF_HOME` en
 [Ubicaciones en disco por SO](docs/BUILD.md#ubicaciones-en-disco-por-so)):
 
 | Modelo | Repo HF | Uso |
 |---|---|---|
-| `opus-mt-es-en` | `CristianRojaas/opus-mt-es-en-ct2-int8` | Traducción español → inglés (derivado int8 de Helsinki-NLP/opus-mt, CC-BY-4.0, ya convertido a CTranslate2) |
-| `opus-mt-en-es` | `CristianRojaas/opus-mt-en-es-ct2-int8` | Traducción inglés → español (derivado int8 de Helsinki-NLP/opus-mt, CC-BY-4.0, ya convertido a CTranslate2) |
+| `opus-mt-tc-big-es-en` | `CristianRojaas/opus-mt-tc-big-es-en-ct2-int8` | Traducción español → inglés (derivado int8 de OPUS-MT tc-big de Tatoeba-MT, CC-BY-4.0, ya convertido a CTranslate2) |
+| `opus-mt-tc-big-en-es` | `CristianRojaas/opus-mt-tc-big-en-es-ct2-int8` | Traducción inglés → español (derivado int8 de OPUS-MT tc-big de Tatoeba-MT, CC-BY-4.0, ya convertido a CTranslate2) |
 | `parakeet-tdt-v3` | `istupakov/parakeet-tdt-0.6b-v3-onnx` | STT (ONNX int8) |
 | `dpdfnet8` | `Ceva-IP/DPDFNet` | Limpieza de ruido (`--denoise` y `speech denoise`); no bloquea el arranque del daemon |
 | `qwen3-tts-0.6b-base` | `Qwen/Qwen3-TTS-12Hz-0.6B-Base` | Clonado de voz y síntesis de todas las voces (Base) |
+| `silero-vad-v6.3` | `snakers4/silero-vad` (fichero por URL fijada) | Detector de actividad vocal (VAD) de la sesión en vivo |
 
 Las revisiones están pineadas por commit hash en `MODEL_REVISIONS`
 (`crates/avi-shared/src/paths.rs`): mismo binario → mismos pesos. Tamaño de la descarga y detalle de cada modelo en [`setup`](docs/CLI/commands/SETUP.md); el espacio en disco, en [Requisitos del README](README.md#requisitos). Una descarga interrumpida no se reanuda: `setup` repite el archivo completo.
 
 ```bash
-ai-voice-interconnector setup                        # descarga los 5 modelos (idempotente)
-ai-voice-interconnector setup --force-update         # re-descarga los 5 modelos sobre la copia existente
+ai-voice-interconnector setup                        # descarga los 6 modelos (idempotente)
+ai-voice-interconnector setup --force-update         # re-descarga los 6 modelos sobre la copia existente
 ai-voice-interconnector setup --force-update --yes   # ídem, sin confirmación interactiva
 ```
 
-**Qué esperar:** todo sale por stderr con la estructura de [Salida en la terminal](#salida-en-la-terminal): la cabecera (`Setup · descarga de modelos`, `Setup · descarga forzada` con `--force-update` y `Setup` cuando no falta nada), un párrafo que dice cuántos modelos necesita la aplicación y cuánto espacio en disco suman (con una línea de lo que falta cuando algunos ya están descargados), la pregunta `¿Deseas continuar con la descarga? [S/n]` y, con `--force-update` y el daemon en marcha, la etapa `Deteniendo el daemon…` antes de las descargas. `--force-update` no borra nada antes: si la descarga falla por la red o el disco, los modelos que ya tenías siguen sirviendo. Detiene el daemon y no lo reinicia, y si hay otra orden en curso termina con `lifecycle_locked` (17) sin tocar nada. En una terminal de al menos 99 columnas, las descargas se pintan como una tabla que se repinta en el sitio, con una fila por modelo y las columnas `N°`, `MODELO`, `ESTADO`, `PROGRESO`, `VELOCIDAD`, `TIEMPO` y `DESCARGA`; entre 66 y 98 columnas se muestra una forma compacta de una línea por modelo. En una terminal más estrecha, sin terminal o con `AVI_NO_PROGRESS`, cada modelo que falta es una fila con su nombre desde que empieza: con terminal, la fila viva muestra el porcentaje, el tamaño descargado y la velocidad de los últimos 3 s, y al terminar deja la nota `<tamaño> · <velocidad>/s`; sin terminal, la fila se anuncia una vez y deja un latido cada 10 s con lo descargado hasta ese momento. No hay barras ni tiempo restante. El cierre suma el espacio en disco de los modelos descargados. Ejemplo con stderr redirigido a un archivo (`setup --yes 2> log`), con los cinco modelos por descargar:
+**Qué esperar:** todo sale por stderr con la estructura de [Salida en la terminal](#salida-en-la-terminal): la cabecera (`Setup · descarga de modelos`, `Setup · descarga forzada` con `--force-update` y `Setup` cuando no falta nada), un párrafo que dice cuántos modelos necesita la aplicación y cuánto espacio en disco suman (con una línea de lo que falta cuando algunos ya están descargados), la pregunta `¿Deseas continuar con la descarga? [S/n]` y, con `--force-update` y el daemon en marcha, la etapa `Deteniendo el daemon…` antes de las descargas. `--force-update` no borra nada antes: si la descarga falla por la red o el disco, los modelos que ya tenías siguen sirviendo. Detiene el daemon y no lo reinicia, y si hay otra orden en curso termina con `lifecycle_locked` (17) sin tocar nada. En una terminal de al menos 100 columnas, las descargas se pintan como una tabla que se repinta en el sitio, con una fila por modelo y las columnas `N°`, `MODELO`, `ESTADO`, `PROGRESO`, `VELOCIDAD`, `TIEMPO` y `DESCARGA`; entre 66 y 99 columnas se muestra una forma compacta de una línea por modelo. En una terminal más estrecha, sin terminal o con `AVI_NO_PROGRESS`, cada modelo que falta es una fila con su nombre desde que empieza: con terminal, la fila viva muestra el porcentaje, el tamaño descargado y la velocidad de los últimos 3 s, y al terminar deja la nota `<tamaño> · <velocidad>/s`; sin terminal, la fila se anuncia una vez y deja un latido cada 10 s con lo descargado hasta ese momento. No hay barras ni tiempo restante. El cierre suma el espacio en disco de los modelos descargados. Ejemplo con stderr redirigido a un archivo (`setup --yes 2> log`), con los seis modelos por descargar:
 
 ```
 Setup · descarga de modelos
 
-Esta aplicación necesita 5 modelos de IA que colaboran en distintas funciones;
-en total suman unos 3,4 GB de espacio en disco.
-  [1/5] ● opus-mt-es-en · descargando
-  [1/5] ✓ opus-mt-es-en        5,6 s · 82,5 MB · 14,8 MB/s
-  [2/5] ● opus-mt-en-es · descargando
-  [2/5] ✓ opus-mt-en-es        4,5 s · 82,5 MB · 18,2 MB/s
-  [3/5] ● parakeet-tdt-v3 · descargando
-  [3/5] ● parakeet-tdt-v3      10,1 s · descargando · 67 % · 453,7 MB/670,6 MB · 61,1 MB/s
-  [3/5] ● parakeet-tdt-v3      20,2 s · descargando · 94 % · 631,7 MB/670,6 MB · 2,5 MB/s
-  [3/5] ✓ parakeet-tdt-v3      30,1 s · 670,6 MB · 22,3 MB/s
-  [4/5] ● dpdfnet8 · descargando
-  [4/5] ✓ dpdfnet8             4,9 s · 14,9 MB · 3,0 MB/s
-  [5/5] ● qwen3-tts-0.6b-base · descargando
-  [5/5] ● qwen3-tts-0.6b-base  10,2 s · descargando · 16 % · 418,3 MB/2,5 GB · 72,9 MB/s
-  [5/5] ● qwen3-tts-0.6b-base  20,3 s · descargando · 42 % · 1,1 GB/2,5 GB · 65,5 MB/s
-  [5/5] ● qwen3-tts-0.6b-base  30,4 s · descargando · 65 % · 1,7 GB/2,5 GB · 30,6 MB/s
-  [5/5] ● qwen3-tts-0.6b-base  40,4 s · descargando · 83 % · 2,1 GB/2,5 GB · 47,1 MB/s
-  [5/5] ✓ qwen3-tts-0.6b-base  44,3 s · 2,5 GB · 56,8 MB/s
+Esta aplicación necesita 6 modelos de IA que colaboran en distintas funciones;
+en total suman unos 3,7 GB de espacio en disco.
+  [1/6] ● opus-mt-tc-big-es-en · descargando
+  [1/6] ✓ opus-mt-tc-big-es-en 5,6 s · 245,0 MB · 14,8 MB/s
+  [2/6] ● opus-mt-tc-big-en-es · descargando
+  [2/6] ✓ opus-mt-tc-big-en-es 4,5 s · 245,4 MB · 18,2 MB/s
+  [3/6] ● parakeet-tdt-v3 · descargando
+  [3/6] ● parakeet-tdt-v3      10,1 s · descargando · 67 % · 453,7 MB/670,6 MB · 61,1 MB/s
+  [3/6] ● parakeet-tdt-v3      20,2 s · descargando · 94 % · 631,7 MB/670,6 MB · 2,5 MB/s
+  [3/6] ✓ parakeet-tdt-v3      30,1 s · 670,6 MB · 22,3 MB/s
+  [4/6] ● dpdfnet8 · descargando
+  [4/6] ✓ dpdfnet8             4,9 s · 14,9 MB · 3,0 MB/s
+  [5/6] ● qwen3-tts-0.6b-base · descargando
+  [5/6] ● qwen3-tts-0.6b-base  10,2 s · descargando · 16 % · 418,3 MB/2,5 GB · 72,9 MB/s
+  [5/6] ● qwen3-tts-0.6b-base  20,3 s · descargando · 42 % · 1,1 GB/2,5 GB · 65,5 MB/s
+  [5/6] ● qwen3-tts-0.6b-base  30,4 s · descargando · 65 % · 1,7 GB/2,5 GB · 30,6 MB/s
+  [5/6] ● qwen3-tts-0.6b-base  40,4 s · descargando · 83 % · 2,1 GB/2,5 GB · 47,1 MB/s
+  [5/6] ✓ qwen3-tts-0.6b-base  44,3 s · 2,5 GB · 56,8 MB/s
+  [6/6] ● silero-vad-v6.3 · descargando
+  [6/6] ✓ silero-vad-v6.3      0,5 s · 2,2 MB · 4,4 MB/s
 ──────────────────────────────────────────────────
-✓ Setup completado en 1 min 29 s · 5 modelos, 3,4 GB de espacio en disco
+✓ Setup completado en 1 min 29 s · 6 modelos, 3,7 GB de espacio en disco
 ```
 
 Con los modelos ya provisionados no descarga nada y cierra enseguida (`already_provisioned` con `--json`):
@@ -115,10 +118,10 @@ Con los modelos ya provisionados no descarga nada y cierra enseguida (`already_p
 ```
 Setup
 
-Esta aplicación necesita 5 modelos de IA que colaboran en distintas funciones;
-en total suman unos 3,4 GB de espacio en disco.
+Esta aplicación necesita 6 modelos de IA que colaboran en distintas funciones;
+en total suman unos 3,7 GB de espacio en disco.
 
-✓ Los 5 modelos ya estaban descargados.
+✓ Los 6 modelos ya estaban descargados.
 ```
 
 Las duraciones y los tamaños son orientativos. Una descarga
@@ -354,7 +357,7 @@ Con comprobaciones fallidas, el `Error:` y su `Solución:` salen por stderr tamb
 | Clave | Tipo | Significado |
 |-------|------|-------------|
 | `status` | string | `"completed"`, `"already_provisioned"` (los modelos ya estaban descargados: sin etapas) o `"cancelled"` si cancelas la confirmación (exit 0, `models_provisioned` vacío, nada descargado; `stages: []`) |
-| `models_provisioned` | array de strings | Los 5 modelos (`opus-mt-*`, `parakeet-tdt-v3`, `qwen3-tts-0.6b-base`, `dpdfnet8`) |
+| `models_provisioned` | array de strings | Los 6 modelos (`opus-mt-tc-big-*`, `parakeet-tdt-v3`, `qwen3-tts-0.6b-base`, `dpdfnet8`, `silero-vad-v6.3`) |
 
 `context` lleva `models` (cuántos modelos tiene la selección) y `force_update`.
 
@@ -481,7 +484,7 @@ Diagnóstico:
   ✗ Comando en el PATH: el comando no resuelve a la instalación registrada
   ✓ PATH sin duplicados: sin entradas duplicadas en el PATH
   ✓ Restos pendientes: sin residuos de operaciones anteriores
-  ✗ Modelos: faltan: opus-mt-es-en, opus-mt-en-es, parakeet-tdt-v3, dpdfnet8, qwen3-tts-0.6b-base → ejecuta `ai-voice-interconnector setup`
+  ✗ Modelos: faltan: opus-mt-tc-big-es-en, opus-mt-tc-big-en-es, parakeet-tdt-v3, dpdfnet8, qwen3-tts-0.6b-base, silero-vad-v6.3 → ejecuta `ai-voice-interconnector setup`
   ✓ Modelos íntegros: los modelos provisionados coinciden con sus blobs
   ✓ ONNX Runtime: ONNX Runtime cargada desde %LOCALAPPDATA%\Programs\ai-voice-interconnector\onnxruntime.dll
   ✓ FFmpeg: ffmpeg version 9.0.2-essentials_build-www.gyan.dev Copyright (c) 2000-2026 the FFmpeg developers en %LOCALAPPDATA%\Programs\ai-voice-interconnector\ffmpeg.exe
@@ -1080,12 +1083,12 @@ Entrada
 Texto
   [2/5] ✓ Audio transcrito   2,8 s
         │ los roles que requieren de liderazgo técnico, enfocado en el desarrollo, mantenimiento y evolución de sistemas backend junto a sus respectivas bases de datos.
-  [3/5] ✓ Texto traducido    0,4 s
+  [3/6] ✓ Texto traducido    0,4 s
         │ the roles that require technical leadership, focused on the development, maintenance and evolution of backend systems together with their respective databases.
 
 Voz
-  [4/5] ✓ Audio sintetizado  8,3 s · primer audio 2,4 s
-  [5/5] ✓ Audio reproducido  9,7 s · en paralelo con la síntesis
+  [4/6] ✓ Audio sintetizado  8,3 s · primer audio 2,4 s
+  [5/6] ✓ Audio reproducido  9,7 s · en paralelo con la síntesis
 ──────────────────────────────────────────────────
 ✓ Doblaje completado en 15,7 s · latencia 5,6 s
   Entrada 0,2 s · Texto 3,2 s · Voz 12,3 s
@@ -1348,7 +1351,7 @@ Si origen y destino coinciden, no hay cabecera ni etapas: solo el resultado (`�
 - `--json`: Emite `{"status", "translated", "source_language", "target_language"}` y las claves comunes
 
 **Passthrough:** si origen y destino coinciden, devuelve el texto intacto sin
-cargar ningún modelo. El modelo de traducción exigido es `opus-mt-<par>`, con sus
+cargar ningún modelo. El modelo de traducción exigido es `opus-mt-tc-big-<par>`, con sus
 cinco ficheros presentes y de más de 0 bytes. Si no está provisionado, falla
 con exit **4** y una línea `Solución:` que indica `ai-voice-interconnector setup`; si la traducción falla con el
 modelo ya cargado, sale con exit **9**.
@@ -1369,7 +1372,7 @@ ai-voice-interconnector cleanup --all --dry-run       # lista sin borrar (exit 0
 ai-voice-interconnector cleanup --voices --yes        # omite confirmación ( -y alias)
 ```
 
-**Qué esperar:** según el flag, borra selectivamente `data_dir()/voices` (preservando `FACTORY_VOICES`), `data_dir()/speech`, o la raíz de modelos. En la raíz de modelos **exclusiva** el borrado es de directorio entero (snapshots, locks y `xet` cuelgan de ella); si el usuario eligió una caché HF compartida con `HF_HUB_CACHE`/`HF_HOME`, solo se borran los repos de `MODEL_REVISIONS` (`Qwen/Qwen3-TTS…`, `CristianRojaas/opus-mt-*-ct2-int8`, `istupakov/parakeet-tdt-0.6b-v3-onnx`) y sus locks, y **`xet` y el `.locks` completo se conservan y se anuncian** (`doctor` dice si la raíz es compartida con `models.shared_root`). `--all` es la unión de las tres categorías **sin programa ni PATH** — solo `self uninstall` borra el programa y el `PATH`. El borrado es quirúrgico: nunca toca modelos de otros proyectos en una caché compartida. `--dry-run` lista el plan sin borrar **y sin tomar el bloqueo**, y cierra con `✓ Simulación completada · no se ha borrado nada`; `--yes/-y` omite la confirmación interactiva (`¿Borrar lo indicado? [s/N]`), y **sin terminal es obligatorio**: sin él sale con `confirmation_required` (2) y no borra nada.
+**Qué esperar:** según el flag, borra selectivamente `data_dir()/voices` (preservando `FACTORY_VOICES`), `data_dir()/speech`, o la raíz de modelos. En la raíz de modelos **exclusiva** el borrado es de directorio entero (snapshots, locks y `xet` cuelgan de ella); si el usuario eligió una caché HF compartida con `HF_HUB_CACHE`/`HF_HOME`, solo se borran los repos de `MODEL_REVISIONS` (`Qwen/Qwen3-TTS…`, `CristianRojaas/opus-mt-tc-big-*-ct2-int8`, `istupakov/parakeet-tdt-0.6b-v3-onnx`) y sus locks, y **`xet` y el `.locks` completo se conservan y se anuncian** (`doctor` dice si la raíz es compartida con `models.shared_root`). `--all` es la unión de las tres categorías **sin programa ni PATH** — solo `self uninstall` borra el programa y el `PATH`. El borrado es quirúrgico: nunca toca modelos de otros proyectos en una caché compartida. `--dry-run` lista el plan sin borrar **y sin tomar el bloqueo**, y cierra con `✓ Simulación completada · no se ha borrado nada`; `--yes/-y` omite la confirmación interactiva (`¿Borrar lo indicado? [s/N]`), y **sin terminal es obligatorio**: sin él sale con `confirmation_required` (2) y no borra nada.
 
 **Salida.** Abre con la cabecera `Limpieza · <categorías>` (con `--dry-run`, `· simulación`), el plan de borrado y la pregunta. Si el daemon estaba en marcha, la primera etapa es `Deteniendo el daemon…` (`Daemon detenido` al terminar), con un `⚠` debajo que avisa de que se detuvo; la etapa `Borrando los datos…` (`Datos borrados`) borra. Con una sola etapa de trabajo no deja su línea numerada. Cierra con `✓ Limpieza completada en <total> · N rutas borradas`, o con `✓ No había nada que limpiar.` sin pedir confirmación. Con el daemon en marcha:
 
@@ -1420,7 +1423,7 @@ ai-voice-interconnector self uninstall --keep-data   # conserva modelos, voces y
 
 **Qué esperar:** el plan lista, con tamaños, lo que se va a borrar y lo que **no** se tocará
 —la integración de `PATH` se *retira* (`PATH: se quitará la entrada <ruta> del PATH de tu usuario.`), no se borra el archivo, y una caché HF compartida se
-conserva—, con cada ruta etiquetada por su categoría (`modelos: <ruta> (5,9 GB)`). Pregunta
+conserva—, con cada ruta etiquetada por su categoría (`modelos: <ruta> (3,7 GB)`). Pregunta
 `¿Desinstalar el programa y borrar lo indicado? [s/N]`. Las etapas son `Deteniendo el daemon…` (si estaba en marcha), `Borrando los datos…`, `Quitando del PATH…`, `Borrando el programa…` y `Borrando los bloqueos…`, cada una con su participio al terminar, y cierra con `✓ Desinstalación completada en <total>` (o `✓ No había nada que desinstalar.`). Con `--dry-run`, la cabecera lleva `· simulación`, no hay etapas y cierra con `✓ Simulación completada · no se ha borrado nada`. Esta es la desinstalación real con `--yes` (en Windows, desde el ejecutable instalado):
 
 ```
