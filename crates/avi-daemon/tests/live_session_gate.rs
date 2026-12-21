@@ -1566,6 +1566,12 @@ fn print_repetition(label: &str, index: usize, m: &Metrics) {
             .map(|lag| format!("{lag:.2}"))
             .collect();
         println!("  atraso por minuto (s): [{}]", by_minute.join(", "));
+        let by_segment: Vec<String> = stability
+            .lags_secs
+            .iter()
+            .map(|lag| format!("{lag:.2}"))
+            .collect();
+        println!("  atraso por segmento (s): [{}]", by_segment.join(", "));
     }
     // Lo que vive quien escucha, sin criterio: cuánto tarda en oírse doblada
     // la primera y la última palabra de cada segmento.
