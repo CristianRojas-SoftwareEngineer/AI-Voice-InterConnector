@@ -106,6 +106,41 @@ pub fn transcribe_speech(
     map_stt_result(engine.transcribe(pcm))
 }
 
+/// Probabilidad mínima, inclusive, con que una ventana se tiene por voz al
+/// buscar la primera voz de un audio. Es el mismo umbral que clasifica las
+/// ventanas del segmentador de la sesión en vivo.
+pub const SPEECH_THRESHOLD: f32 = 0.5;
+
+/// Desplazamiento en muestras hasta la primera ventana de voz de `pcm`:
+/// recorre ventanas del tamaño que declara el detector y se detiene en la
+/// primera con probabilidad de voz de al menos [`SPEECH_THRESHOLD`], sin
+/// mirar el resto del audio. Resetea el detector al empezar, para que un
+/// detector reutilizado entre trabajos no arrastre estado. Si ninguna
+/// ventana completa tiene voz, devuelve `pcm.len()` (el audio recortado
+/// queda vacío y el llamador lo trata como transcripción vacía). Si el
+/// detector falla a mitad del escaneo, deja de recortar en la ventana en
+/// curso y devuelve su inicio, para transcribir el resto tal cual.
+pub fn leading_voice_offset(pcm: &[i16], detector: &mut dyn VoiceActivityDetector) -> usize {
+    detector.reset();
+    let window_len = detector.window_len();
+    if window_len == 0 {
+        return 0;
+    }
+    let mut start = 0usize;
+    while start + window_len <= pcm.len() {
+        let window: Vec<f32> = pcm[start..start + window_len]
+            .iter()
+            .map(|s| *s as f32 / 32768.0)
+            .collect();
+        match detector.speech_probability(&window) {
+            Ok(probability) if probability >= SPEECH_THRESHOLD => return start,
+            Ok(_) => start += window_len,
+            Err(_) => return start,
+        }
+    }
+    pcm.len()
+}
+
 pub trait TranslationEngine: Send + Sync {
     fn translate(&self, text: &str) -> anyhow::Result<String>;
 
@@ -485,6 +520,80 @@ mod tests {
             err.message,
             "Este binario se compiló sin soporte de transcripción."
         );
+    }
+
+    /// Detector falso con guion de probabilidades y ventanas de 4 muestras:
+    /// cuenta los resets y cuántas ventanas se leyeron.
+    struct ScriptedVad {
+        probs: Vec<f32>,
+        index: usize,
+        resets: usize,
+    }
+
+    impl ScriptedVad {
+        fn new(probs: &[f32]) -> Self {
+            Self {
+                probs: probs.to_vec(),
+                index: 0,
+                resets: 0,
+            }
+        }
+    }
+
+    impl VoiceActivityDetector for ScriptedVad {
+        fn window_len(&self) -> usize {
+            4
+        }
+
+        fn speech_probability(&mut self, _window: &[f32]) -> anyhow::Result<f32> {
+            let prob = self.probs[self.index];
+            self.index += 1;
+            Ok(prob)
+        }
+
+        fn reset(&mut self) {
+            self.index = 0;
+            self.resets += 1;
+        }
+    }
+
+    #[test]
+    fn leading_voice_offset_skips_leading_silence_and_stops_at_first_voice() {
+        // Dos ventanas de silencio y la tercera ya es voz: el desplazamiento
+        // salta las dos primeras y el escaneo no lee ninguna más.
+        let mut vad = ScriptedVad::new(&[0.1, 0.2, 0.9, 0.0]);
+        let pcm = vec![0i16; 16];
+        assert_eq!(leading_voice_offset(&pcm, &mut vad), 8);
+        assert_eq!(vad.resets, 1);
+        assert_eq!(vad.index, 3);
+    }
+
+    #[test]
+    fn leading_voice_offset_is_zero_when_audio_starts_with_voice() {
+        let mut vad = ScriptedVad::new(&[0.9, 0.0]);
+        let pcm = vec![0i16; 8];
+        assert_eq!(leading_voice_offset(&pcm, &mut vad), 0);
+        assert_eq!(vad.index, 1);
+    }
+
+    #[test]
+    fn leading_voice_offset_returns_full_length_without_voice() {
+        // Sin voz en ninguna ventana completa: desplazamiento completo, con
+        // la ventana final incompleta ignorada (no se lee).
+        let mut vad = ScriptedVad::new(&[0.1, 0.1, 0.1, 0.1]);
+        let pcm = vec![0i16; 18];
+        assert_eq!(leading_voice_offset(&pcm, &mut vad), 18);
+        assert_eq!(vad.index, 4);
+    }
+
+    #[test]
+    fn leading_voice_offset_ignores_the_final_incomplete_window() {
+        // Una ventana completa de silencio y dos muestras sueltas: el
+        // desplazamiento completo pasa solo por la ventana leída.
+        let mut vad = ScriptedVad::new(&[0.1]);
+        let pcm = vec![0i16; 6];
+        assert_eq!(leading_voice_offset(&pcm, &mut vad), 6);
+        assert_eq!(vad.index, 1);
     }
 
     #[test]
