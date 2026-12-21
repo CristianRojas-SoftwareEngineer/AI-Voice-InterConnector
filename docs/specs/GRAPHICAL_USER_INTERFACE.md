@@ -142,7 +142,7 @@ Cada pendiente se cierra midiendo en el scratchpad antes de implementar su parte
 
 | Pendiente | Qué falta medir o decidir | Cierra con |
 |---|---|---|
-| Criterios de latencia y capacidad con navegador real (RNF-04) | El coste de capturar y registrar vídeo en Chrome/Edge mientras el pipeline dobla en continuo, y la demora resultante en el recorrido real; la puerta sintética ya verificó el motor sin navegador. | Medición del recorrido completo en navegador contra la línea base y los criterios de estabilidad vigentes del diseño. |
+| Criterios de latencia y capacidad con navegador real (RNF-04) | Los umbrales numéricos del recorrido completo en navegador; el coste de capturar y registrar vídeo y su contención con el pipeline ya están medidos y decididos en el diseño. | Medición del recorrido completo en navegador contra la línea base y los criterios de estabilidad vigentes del diseño, incluida la puerta sintética con la captura real activa. |
 | Captura de audio y reloj de sesión en navegador | Si el audio capturado por la página y el `output.played` entregan las posiciones de muestra que el protocolo supone. | Medición con señal conocida en navegador real. |
 | Alineación vídeo–audio al exportar | El desfase residual tras calibrar, sin tolerancia fijada todavía. | Medición en la validación de Windows, con el resultado informado al usuario. |
 | Ritmo de síntesis de las versiones artificiales exportadas | Si la generación fuera de vivo usa el control de tempo o ritmo natural al colocar cada frase. | Comparación de inteligibilidad y duración en una sesión guardada. |
