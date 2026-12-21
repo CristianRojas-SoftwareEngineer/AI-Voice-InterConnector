@@ -199,8 +199,8 @@ This repository is indexed by the `codebase-memory-mcp` MCP server: a knowledge 
 
 **Keeping the graph fresh:**
 
-- The project is `ai-voice-interconnector`. `auto_index=false` only stops a repository from being indexed on first contact; with `auto_watch=true` a watcher refreshes the active project, but it can lag. After a merge, refactor, or adding/removing files/functions, resync with the `/cbm-resync` user command (incremental, cheap, idempotent); it always passes `--name` so no duplicate index is created.
-- If graph results look stale or missing recently-added symbols, suggest running `/cbm-resync` instead of silently falling back to Grep.
+- The project is `ai-voice-interconnector`. `auto_index=false` only stops a repository from being indexed on first contact; with `auto_watch=true` a watcher refreshes the active project, but it can lag. After a merge, refactor, or adding/removing files/functions, resync with the `cbm-incremental-reindexing` skill (incremental, cheap, idempotent); it always passes `--name` so no duplicate index is created.
+- If graph results look stale or missing recently-added symbols, suggest running the `cbm-incremental-reindexing` skill instead of silently falling back to Grep.
 <!-- </structural_code_intelligence> -->
 
 ---
