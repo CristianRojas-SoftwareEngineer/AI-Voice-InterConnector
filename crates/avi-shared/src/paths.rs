@@ -327,7 +327,7 @@ pub struct ModelPin {
 
 /// Ficheros de los modelos de traducción: los cinco del modelo CTranslate2,
 /// sin el README ni `.gitattributes` del repo.
-const OPUS_MT_FILES: &[&str] = &[
+const TRANSLATION_FILES: &[&str] = &[
     "config.json",
     "model.bin",
     "shared_vocabulary.json",
@@ -341,27 +341,29 @@ const OPUS_MT_FILES: &[&str] = &[
 /// pin, para el E2E de Windows; el test `model_pins_match_fixture` falla si la
 /// copia difiere de estas constantes.
 pub const MODEL_REVISIONS: &[ModelPin] = &[
-    // Traducción es→en / en→es: Helsinki-NLP/opus-mt (CC-BY 4.0) convertido una
-    // sola vez a CTranslate2 int8 y publicado en repos propios; el motor lo lee
-    // directamente del snapshot, sin conversión local.
+    // Traducción es→en / en→es: OPUS-MT tc-big de Tatoeba-MT (CC-BY 4.0),
+    // equivalente a Helsinki-NLP/opus-mt-tc-big-cat_oci_spa-en y a
+    // Helsinki-NLP/opus-mt-tc-big-en-es, convertido a CTranslate2 int8 con
+    // `ct2-marian-converter --quantization int8` y publicado en repos propios;
+    // el motor lo lee directamente del snapshot, sin conversión local.
     ModelPin {
-        name: "opus-mt-es-en",
+        name: "opus-mt-tc-big-es-en",
         source: ModelSource::HuggingFace {
-            repo: "CristianRojaas/opus-mt-es-en-ct2-int8",
-            revision: "6eabf2f7d9f92dd52e38fe95c9da29f219613c19",
+            repo: "CristianRojaas/opus-mt-tc-big-es-en-ct2-int8",
+            revision: "ef46e61af1021c16b0d6808935b8fe76ef477a03",
         },
-        approx_bytes: 82_536_565,
-        files: OPUS_MT_FILES,
+        approx_bytes: 245_042_624,
+        files: TRANSLATION_FILES,
         startup_optional: false,
     },
     ModelPin {
-        name: "opus-mt-en-es",
+        name: "opus-mt-tc-big-en-es",
         source: ModelSource::HuggingFace {
-            repo: "CristianRojaas/opus-mt-en-es-ct2-int8",
-            revision: "452971fec59e5a4093f8630e55022909dc5beceb",
+            repo: "CristianRojaas/opus-mt-tc-big-en-es-ct2-int8",
+            revision: "e0286eb9e04e953265a7c1f45562f7ee8d77a18c",
         },
-        approx_bytes: 82_536_565,
-        files: OPUS_MT_FILES,
+        approx_bytes: 245_366_199,
+        files: TRANSLATION_FILES,
         startup_optional: false,
     },
     // STT Parakeet TDT 0.6B v3 int8 (export istupakov/onnx-asr; 4 artefactos
@@ -422,6 +424,14 @@ pub const MODEL_REVISIONS: &[ModelPin] = &[
         startup_optional: true,
     },
 ];
+
+/// Nombre del modelo de traducción para un par (`"es-en"` →
+/// `"opus-mt-tc-big-es-en"`). Es la única construcción del nombre: los
+/// recorridos que cargan un modelo por par la usan en vez de repetir el
+/// formato.
+pub fn translation_model_name(pair: &str) -> String {
+    format!("opus-mt-tc-big-{pair}")
+}
 
 /// Nombre del bloqueo de ciclo de vida, hermano del directorio de programa:
 /// `~/.local/opt/.ai-voice-interconnector.lock`,
@@ -1002,17 +1012,19 @@ mod tests {
     fn translation_pins_point_to_converted_repos() {
         let expected = [
             (
-                "opus-mt-es-en",
-                "CristianRojaas/opus-mt-es-en-ct2-int8",
-                "6eabf2f7d9f92dd52e38fe95c9da29f219613c19",
+                "opus-mt-tc-big-es-en",
+                "CristianRojaas/opus-mt-tc-big-es-en-ct2-int8",
+                "ef46e61af1021c16b0d6808935b8fe76ef477a03",
+                245_042_624,
             ),
             (
-                "opus-mt-en-es",
-                "CristianRojaas/opus-mt-en-es-ct2-int8",
-                "452971fec59e5a4093f8630e55022909dc5beceb",
+                "opus-mt-tc-big-en-es",
+                "CristianRojaas/opus-mt-tc-big-en-es-ct2-int8",
+                "e0286eb9e04e953265a7c1f45562f7ee8d77a18c",
+                245_366_199,
             ),
         ];
-        for (name, repo, revision) in expected {
+        for (name, repo, revision, approx_bytes) in expected {
             let pin = MODEL_REVISIONS
                 .iter()
                 .find(|p| p.name == name)
@@ -1026,7 +1038,7 @@ mod tests {
             };
             assert_eq!(pin_repo, repo);
             assert_eq!(pin_revision, revision);
-            assert_eq!(pin.approx_bytes, 82_536_565);
+            assert_eq!(pin.approx_bytes, approx_bytes);
             assert_eq!(
                 pin.files,
                 [

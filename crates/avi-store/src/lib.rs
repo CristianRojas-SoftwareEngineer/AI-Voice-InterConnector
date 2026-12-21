@@ -5230,9 +5230,9 @@ mod tests {
     #[test]
     fn verify_integrity_accepts_a_seeded_model() {
         let dir = temp_dir("verify_ok");
-        seed_whole_model(&dir, "opus-mt-es-en");
+        seed_whole_model(&dir, "opus-mt-tc-big-es-en");
         ModelStore::at(dir.to_path_buf())
-            .verify_integrity("opus-mt-es-en")
+            .verify_integrity("opus-mt-tc-big-es-en")
             .unwrap();
     }
 
@@ -5240,14 +5240,14 @@ mod tests {
     #[test]
     fn verify_integrity_detects_a_truncated_lfs_file() {
         let dir = temp_dir("verify_truncated");
-        seed_whole_model(&dir, "opus-mt-es-en");
+        seed_whole_model(&dir, "opus-mt-tc-big-es-en");
         let store = ModelStore::at(dir.to_path_buf());
         let model = store
-            .model_snapshot_path("opus-mt-es-en")
+            .model_snapshot_path("opus-mt-tc-big-es-en")
             .unwrap()
             .join("model.bin");
         std::fs::write(&model, b"datos de").unwrap();
-        let err = store.verify_integrity("opus-mt-es-en").unwrap_err();
+        let err = store.verify_integrity("opus-mt-tc-big-es-en").unwrap_err();
         assert_eq!(classify_download_failure(&err), DownloadFailure::Integrity);
     }
 
@@ -5255,16 +5255,16 @@ mod tests {
     #[test]
     fn verify_integrity_detects_an_altered_small_file() {
         let dir = temp_dir("verify_altered");
-        seed_whole_model(&dir, "opus-mt-es-en");
+        seed_whole_model(&dir, "opus-mt-tc-big-es-en");
         let store = ModelStore::at(dir.to_path_buf());
         let config = store
-            .model_snapshot_path("opus-mt-es-en")
+            .model_snapshot_path("opus-mt-tc-big-es-en")
             .unwrap()
             .join("config.json");
         let mut bytes = std::fs::read(&config).unwrap();
         bytes[0] ^= 0xff;
         std::fs::write(&config, bytes).unwrap();
-        let err = store.verify_integrity("opus-mt-es-en").unwrap_err();
+        let err = store.verify_integrity("opus-mt-tc-big-es-en").unwrap_err();
         assert_eq!(classify_download_failure(&err), DownloadFailure::Integrity);
     }
 
@@ -5273,9 +5273,9 @@ mod tests {
     #[test]
     fn verify_integrity_accepts_a_git_sha1_blob() {
         let dir = temp_dir("verify_sha1");
-        seed_whole_model(&dir, "opus-mt-es-en");
+        seed_whole_model(&dir, "opus-mt-tc-big-es-en");
         let contents = b"datos de config.json";
-        let repo_dir = dir.join("models--CristianRojaas--opus-mt-es-en-ct2-int8");
+        let repo_dir = dir.join("models--CristianRojaas--opus-mt-tc-big-es-en-ct2-int8");
         let sha256_name = format!("{:x}", Sha256::digest(contents));
         let mut git = Sha1::new();
         git.update(format!("blob {}\0", contents.len()).as_bytes());
@@ -5286,7 +5286,7 @@ mod tests {
         )
         .unwrap();
         ModelStore::at(dir.to_path_buf())
-            .verify_integrity("opus-mt-es-en")
+            .verify_integrity("opus-mt-tc-big-es-en")
             .unwrap();
     }
 }

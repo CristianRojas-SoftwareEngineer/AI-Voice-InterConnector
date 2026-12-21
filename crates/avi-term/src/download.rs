@@ -481,8 +481,8 @@ mod tests {
     use super::*;
 
     const REAL_NAMES: [&str; 6] = [
-        "opus-mt-es-en",
-        "opus-mt-en-es",
+        "opus-mt-tc-big-es-en",
+        "opus-mt-tc-big-en-es",
         "parakeet-tdt-v3",
         "dpdfnet8",
         "qwen3-tts-0.6b-base",
@@ -505,8 +505,8 @@ mod tests {
         block_of(
             &REAL_NAMES,
             &[
-                Some(82_500_000),
-                Some(82_500_000),
+                Some(245_042_624),
+                Some(245_366_199),
                 Some(670_600_000),
                 Some(14_900_000),
                 Some(2_500_000_000),
@@ -523,7 +523,7 @@ mod tests {
         let block = pending_real_block().numbered(&[2, 3, 4, 5, 6, 7], 7);
         let table = frame(&block, 120).expect("tabla");
         assert!(
-            table[3].starts_with("│ 2/7 │ opus-mt-es-en"),
+            table[3].starts_with("│ 2/7 │ opus-mt-tc-big-es-en"),
             "{}",
             table[3]
         );
@@ -534,7 +534,7 @@ mod tests {
         );
         let compact = frame(&block, 90).expect("compacto");
         assert!(
-            compact[0].starts_with("2/7 opus-mt-es-en"),
+            compact[0].starts_with("2/7 opus-mt-tc-big-es-en"),
             "{}",
             compact[0]
         );
@@ -547,7 +547,7 @@ mod tests {
         let own = pending_real_block().numbered(&[2, 3], 7);
         let table = frame(&own, 120).expect("tabla");
         assert!(
-            table[3].starts_with("│ 1/6 │ opus-mt-es-en"),
+            table[3].starts_with("│ 1/6 │ opus-mt-tc-big-es-en"),
             "{}",
             table[3]
         );
@@ -578,12 +578,12 @@ mod tests {
     fn reference_block() -> DownloadBlock {
         let mut block = pending_real_block();
         block.settle(
-            "opus-mt-es-en",
-            sample(82_500_000, 82_500_000, 16_900_000, 4_900),
+            "opus-mt-tc-big-es-en",
+            sample(245_042_624, 245_042_624, 16_900_000, 4_900),
         );
         block.settle(
-            "opus-mt-en-es",
-            sample(82_500_000, 82_500_000, 18_200_000, 4_500),
+            "opus-mt-tc-big-en-es",
+            sample(245_366_199, 245_366_199, 18_200_000, 4_500),
         );
         block.set_sample(
             "parakeet-tdt-v3",
@@ -599,9 +599,9 @@ mod tests {
     #[test]
     fn widths_match_the_real_models() {
         let block = pending_real_block();
-        assert_eq!(block.widths(), [3, 19, 6, 8, 10, 11, 19]);
-        assert_eq!(block.table_width(), 98);
-        assert_eq!(block.compact_width(), 74);
+        assert_eq!(block.widths(), [3, 20, 6, 8, 10, 11, 19]);
+        assert_eq!(block.table_width(), 99);
+        assert_eq!(block.compact_width(), 75);
         assert_eq!(block.compact_min_width(), 66);
     }
 
@@ -609,7 +609,7 @@ mod tests {
     fn the_frame_has_fixed_height_and_uniform_table_width() {
         let lines = frame(&pending_real_block(), 120).expect("la tabla cabe en 120 columnas");
         assert_eq!(lines.len(), 10);
-        assert!(lines.iter().all(|line| line.chars().count() == 98));
+        assert!(lines.iter().all(|line| line.chars().count() == 99));
         assert!(lines[0].starts_with('╭'));
         assert!(lines[9].starts_with('╰'));
     }
@@ -619,7 +619,7 @@ mod tests {
         let lines = frame(&pending_real_block(), 120).expect("tabla");
         assert_eq!(
             lines[1],
-            "│ N°  │ MODELO              │ ESTADO │ PROGRESO │ VELOCIDAD  │   TIEMPO    │      DESCARGA       │"
+            "│ N°  │ MODELO               │ ESTADO │ PROGRESO │ VELOCIDAD  │   TIEMPO    │      DESCARGA       │"
         );
     }
 
@@ -627,16 +627,16 @@ mod tests {
     fn the_reference_frame_matches_line_by_line() {
         let lines = frame(&reference_block(), 120).expect("tabla");
         let expected = [
-            "╭─────┬─────────────────────┬────────┬──────────┬────────────┬─────────────┬─────────────────────╮",
-            "│ N°  │ MODELO              │ ESTADO │ PROGRESO │ VELOCIDAD  │   TIEMPO    │      DESCARGA       │",
-            "├─────┼─────────────────────┼────────┼──────────┼────────────┼─────────────┼─────────────────────┤",
-            "│ 1/6 │ opus-mt-es-en       │   ✓    │  100 %   │ 16,9 MB/s  │    4,9 s    │       82,5 MB       │",
-            "│ 2/6 │ opus-mt-en-es       │   ✓    │  100 %   │ 18,2 MB/s  │    4,5 s    │       82,5 MB       │",
-            "│ 3/6 │ parakeet-tdt-v3     │   …    │   67 %   │ 61,1 MB/s  │   10,1 s    │ 453,7 MB / 670,6 MB │",
-            "│ 4/6 │ dpdfnet8            │   -    │    —     │     —      │      —      │     — / 14,9 MB     │",
-            "│ 5/6 │ qwen3-tts-0.6b-base │   -    │    —     │     —      │      —      │     — / 2,5 GB      │",
-            "│ 6/6 │ silero-vad-v6.3     │   -    │    —     │     —      │      —      │     — / 2,2 MB      │",
-            "╰─────┴─────────────────────┴────────┴──────────┴────────────┴─────────────┴─────────────────────╯",
+            "╭─────┬──────────────────────┬────────┬──────────┬────────────┬─────────────┬─────────────────────╮",
+            "│ N°  │ MODELO               │ ESTADO │ PROGRESO │ VELOCIDAD  │   TIEMPO    │      DESCARGA       │",
+            "├─────┼──────────────────────┼────────┼──────────┼────────────┼─────────────┼─────────────────────┤",
+            "│ 1/6 │ opus-mt-tc-big-es-en │   ✓    │  100 %   │ 16,9 MB/s  │    4,9 s    │      245,0 MB       │",
+            "│ 2/6 │ opus-mt-tc-big-en-es │   ✓    │  100 %   │ 18,2 MB/s  │    4,5 s    │      245,4 MB       │",
+            "│ 3/6 │ parakeet-tdt-v3      │   …    │   67 %   │ 61,1 MB/s  │   10,1 s    │ 453,7 MB / 670,6 MB │",
+            "│ 4/6 │ dpdfnet8             │   -    │    —     │     —      │      —      │     — / 14,9 MB     │",
+            "│ 5/6 │ qwen3-tts-0.6b-base  │   -    │    —     │     —      │      —      │     — / 2,5 GB      │",
+            "│ 6/6 │ silero-vad-v6.3      │   -    │    —     │     —      │      —      │     — / 2,2 MB      │",
+            "╰─────┴──────────────────────┴────────┴──────────┴────────────┴─────────────┴─────────────────────╯",
         ];
         assert_eq!(lines, expected);
     }
@@ -689,27 +689,27 @@ mod tests {
 
     #[test]
     fn done_row_shows_final_size_and_average_speed() {
-        let mut block = block_of(&["opus-mt-es-en"], &[Some(82_500_000)]);
+        let mut block = block_of(&["opus-mt-tc-big-es-en"], &[Some(245_042_624)]);
         block.settle(
-            "opus-mt-es-en",
-            sample(82_500_000, 82_500_000, 16_900_000, 4_900),
+            "opus-mt-tc-big-es-en",
+            sample(245_042_624, 245_042_624, 16_900_000, 4_900),
         );
         let row = first_row(&block);
         assert_eq!(state_cell(row), "✓");
         assert_eq!(progress_cell(row), "100 %");
         assert_eq!(speed_cell(row), "16,9 MB/s");
         assert_eq!(time_cell(row), "4,9 s");
-        assert_eq!(download_cell(row), "82,5 MB");
+        assert_eq!(download_cell(row), "245,0 MB");
     }
 
     #[test]
     fn failed_row_keeps_transferred_bytes_without_denominator() {
-        let mut block = block_of(&["opus-mt-es-en"], &[Some(82_500_000)]);
+        let mut block = block_of(&["opus-mt-tc-big-es-en"], &[Some(245_042_624)]);
         block.set_sample(
-            "opus-mt-es-en",
-            sample(30_000_000, 82_500_000, 5_000_000, 6_000),
+            "opus-mt-tc-big-es-en",
+            sample(30_000_000, 245_042_624, 5_000_000, 6_000),
         );
-        block.fail("opus-mt-es-en");
+        block.fail("opus-mt-tc-big-es-en");
         let row = first_row(&block);
         assert_eq!(state_cell(row), "✗");
         assert_eq!(progress_cell(row), "—");
@@ -722,11 +722,11 @@ mod tests {
     fn compact_clips_the_name_then_gives_up() {
         let block = pending_real_block();
 
-        let worst = frame(&block, 74).expect("compacto");
+        let worst = frame(&block, 75).expect("compacto");
         assert_eq!(worst.len(), 6);
-        assert_eq!(worst[0], "1/6 opus-mt-es-en - — — — — / 82,5 MB");
-        assert_eq!(worst[4], "5/6 qwen3-tts-0.6b-ba… - — — — — / 2,5 GB");
-        assert!(worst.iter().all(|line| line.chars().count() <= 74));
+        assert_eq!(worst[0], "1/6 opus-mt-tc-big-es-… - — — — — / 245,0 MB");
+        assert_eq!(worst[4], "5/6 qwen3-tts-0.6b-base - — — — — / 2,5 GB");
+        assert!(worst.iter().all(|line| line.chars().count() <= 75));
 
         let minimum = frame(&block, 66).expect("compacto con hueco mínimo");
         assert_eq!(minimum[4], "5/6 qwen3-tts… - — — — — / 2,5 GB");
@@ -744,8 +744,8 @@ mod tests {
     #[test]
     fn table_needs_one_free_column() {
         let block = pending_real_block();
-        assert_eq!(select_mode(&block, 99), BlockMode::Table);
-        assert_eq!(select_mode(&block, 98), BlockMode::Compact);
+        assert_eq!(select_mode(&block, 100), BlockMode::Table);
+        assert_eq!(select_mode(&block, 99), BlockMode::Compact);
     }
 
     #[test]

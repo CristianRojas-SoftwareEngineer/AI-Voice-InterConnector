@@ -2247,7 +2247,7 @@ async fn synthesize_announces_translation_and_matches_the_direct_route() {
         text,
         avi_store::ModelStore::new()
             .expect("la raíz de modelos debe resolverse")
-            .model_dir("opus-mt-es-en"),
+            .model_dir("opus-mt-tc-big-es-en"),
     )
     .expect("traducción por la ruta directa");
     let result = events.last().expect("evento final");

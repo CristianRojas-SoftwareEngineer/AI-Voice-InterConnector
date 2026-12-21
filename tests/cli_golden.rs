@@ -1430,7 +1430,7 @@ fn require_parakeet() {
     );
 }
 
-/// Exige los modelos opus-mt es-en y en-es: falla con un mensaje accionable si
+/// Exige los modelos OPUS-MT tc-big es-en y en-es: falla con un mensaje accionable si
 /// falta el `model.bin` de alguno de los dos pares. Solo se compila con
 /// `native-translation`: sin el feature el binario no traduce.
 #[cfg(feature = "native-translation")]
@@ -1438,7 +1438,7 @@ fn require_ct2() {
     for pair in ["es-en", "en-es"] {
         let file = avi_store::ModelStore::new()
             .expect("la raíz de modelos debe resolverse")
-            .model_dir(&format!("opus-mt-{pair}"))
+            .model_dir(&avi_shared::paths::translation_model_name(pair))
             .join("model.bin");
         assert!(
             file.is_file(),
@@ -3483,7 +3483,7 @@ fn cleanup_model_real_run_reports_paths() {
     assert!(
         removed.contains(
             &shared
-                .join("models--CristianRojaas--opus-mt-es-en-ct2-int8")
+                .join("models--CristianRojaas--opus-mt-tc-big-es-en-ct2-int8")
                 .display()
                 .to_string()
         ),
@@ -3517,7 +3517,7 @@ fn cleanup_model_real_run_reports_paths() {
     assert!(shared.exists(), "y la raíz compartida no se borra entera");
     assert!(
         !shared
-            .join("models--CristianRojaas--opus-mt-es-en-ct2-int8")
+            .join("models--CristianRojaas--opus-mt-tc-big-es-en-ct2-int8")
             .exists(),
         "mientras el repo propio sí desaparece"
     );
@@ -3526,7 +3526,7 @@ fn cleanup_model_real_run_reports_paths() {
 /// Crea el layout de modelos vigente: un repo fijado, los locks y `xet` colgando
 /// de la raíz, más un repo de otra herramienta.
 fn seed_models(root: &std::path::Path) {
-    let repo = root.join("models--CristianRojaas--opus-mt-es-en-ct2-int8");
+    let repo = root.join("models--CristianRojaas--opus-mt-tc-big-es-en-ct2-int8");
     std::fs::create_dir_all(repo.join("snapshots").join("abc")).unwrap();
     std::fs::write(
         repo.join("snapshots").join("abc").join("config.json"),

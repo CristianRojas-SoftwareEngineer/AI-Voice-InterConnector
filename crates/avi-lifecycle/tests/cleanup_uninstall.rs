@@ -422,7 +422,7 @@ fn shared_hf_cache_keeps_foreign_entries() {
     let hub = sandbox.models_dir.clone();
     let foreign = hub.join("models--other--tool");
     write(
-        &hub.join("models--CristianRojaas--opus-mt-es-en-ct2-int8")
+        &hub.join("models--CristianRojaas--opus-mt-tc-big-es-en-ct2-int8")
             .join("snapshots")
             .join("abc")
             .join("config.json"),
@@ -452,7 +452,7 @@ fn shared_hf_cache_keeps_foreign_entries() {
     }
     assert!(
         planned_removed.contains(
-            &hub.join("models--CristianRojaas--opus-mt-es-en-ct2-int8")
+            &hub.join("models--CristianRojaas--opus-mt-tc-big-es-en-ct2-int8")
                 .display()
                 .to_string()
         ),
@@ -492,7 +492,7 @@ fn shared_hf_cache_keeps_foreign_entries() {
     );
 
     assert!(!exists(
-        &hub.join("models--CristianRojaas--opus-mt-es-en-ct2-int8")
+        &hub.join("models--CristianRojaas--opus-mt-tc-big-es-en-ct2-int8")
     ));
     assert!(exists(&hub.join("xet")), "`xet` sobrevive");
     assert!(
@@ -1551,7 +1551,7 @@ fn shared_hf_root_is_never_pruned() {
         assert!(exists(&hub.join("xet")), "`xet` sobrevive");
         assert!(exists(&foreign), "lo de otra herramienta sobrevive");
         assert!(
-            !exists(&hub.join("models--CristianRojaas--opus-mt-es-en-ct2-int8")),
+            !exists(&hub.join("models--CristianRojaas--opus-mt-tc-big-es-en-ct2-int8")),
             "el repo propio sí se borra"
         );
     }

@@ -52,7 +52,7 @@ impl Ct2TranslationEngine {
     /// vez y sanea cada hipótesis (token EOS final + espacios).
     fn translate_sentence_batch(&self, sentences: &[String]) -> anyhow::Result<Vec<String>> {
         // La dirección de traducción la fija el modelo con el que se construyó
-        // el motor (`opus-mt-es-en` u `opus-mt-en-es`). Se anexa `</s>`
+        // el motor (`opus-mt-tc-big-es-en` u `opus-mt-tc-big-en-es`). Se anexa `</s>`
         // manualmente al origen: el encoder Marian/opus-mt lo exige y el
         // modelo convertido no lo añade automáticamente.
         let sources: Vec<String> = sentences
@@ -178,14 +178,14 @@ mod tests {
     use avi_core::engine::TranslationEngine;
     use avi_core::engine::{HierarchicalSegmenter, Segmenter};
 
-    /// Directorio del snapshot del modelo `opus-mt-<par>`, exigiendo `model.bin`. La
-    /// caché de modelos vive fuera del repo y la provisiona
+    /// Directorio del snapshot del modelo de traducción del par, exigiendo
+    /// `model.bin`. La caché de modelos vive fuera del repo y la provisiona
     /// `ai-voice-interconnector setup`.
     #[cfg(feature = "native-translation")]
     fn require_ct2(pair: &str) -> std::path::PathBuf {
         let model_dir = avi_store::ModelStore::new()
             .expect("la raíz de modelos debe resolverse")
-            .model_dir(&format!("opus-mt-{pair}"));
+            .model_dir(&avi_shared::paths::translation_model_name(pair));
         let weights = model_dir.join("model.bin");
         std::fs::metadata(&weights).unwrap_or_else(|e| {
             panic!(
@@ -208,7 +208,7 @@ mod tests {
         let model_dir = require_ct2("es-en");
 
         let engine = Ct2TranslationEngine::new(&model_dir)
-            .expect("el modelo opus-mt-es-en debe cargar pesos CT2 reales desde disco");
+            .expect("el modelo opus-mt-tc-big-es-en debe cargar pesos CT2 reales desde disco");
         let translated = engine
             .translate("Hola, ¿cómo estás?")
             .expect("la traducción debe completarse");
@@ -244,7 +244,7 @@ mod tests {
         let model_dir = require_ct2("es-en");
 
         let translator = Translator::new(&model_dir, &Config::default())
-            .expect("el modelo opus-mt-es-en debe cargar pesos CT2 reales desde disco");
+            .expect("el modelo opus-mt-tc-big-es-en debe cargar pesos CT2 reales desde disco");
 
         // Se anexa `</s>` manualmente al origen: ver nota técnica arriba. El
         // tokenizador SentencePiece embebido (feature `sentencepiece`, activada
@@ -270,7 +270,7 @@ mod tests {
     fn ct2translationengine_new_with_nonexistent_path_returns_err() {
         use crate::Ct2TranslationEngine;
 
-        let result = Ct2TranslationEngine::new("path/that/does/not/exist/opus-mt-es-en");
+        let result = Ct2TranslationEngine::new("path/that/does/not/exist/opus-mt-tc-big-es-en");
         assert!(
             result.is_err(),
             "una ruta de modelo inexistente debe fallar"
@@ -325,11 +325,17 @@ mod tests {
         require_ct2("es-en");
         require_ct2("en-es");
 
-        // Pares (subdirectorio de modelo, fixture del corpus de referencia),
+        // Pares (nombre de modelo, fixture del corpus de referencia),
         // ambos dentro de la raíz del crate.
-        let corpus: [(&str, &str); 2] = [
-            ("opus-mt-es-en", "translate_es_en.reference.json"),
-            ("opus-mt-en-es", "translate_en_es.reference.json"),
+        let corpus: [(String, &str); 2] = [
+            (
+                avi_shared::paths::translation_model_name("es-en"),
+                "translate_es_en.reference.json",
+            ),
+            (
+                avi_shared::paths::translation_model_name("en-es"),
+                "translate_en_es.reference.json",
+            ),
         ];
 
         let mut word_error_rate_total = 0.0;
@@ -338,7 +344,7 @@ mod tests {
         for (model, fixture) in corpus {
             let model_dir = avi_store::ModelStore::new()
                 .expect("la raíz de modelos debe resolverse")
-                .model_dir(model);
+                .model_dir(&model);
             let fixture_path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
                 .join("tests/assets")
                 .join(fixture);
@@ -478,7 +484,7 @@ mod tests {
     fn translate_with_nonexistent_model_dir_returns_err() {
         let result = crate::translate(
             "Hola, ¿cómo estás?",
-            "path/that/does/not/exist/opus-mt-es-en",
+            "path/that/does/not/exist/opus-mt-tc-big-es-en",
         );
         assert!(result.is_err(), "un model_dir inexistente debe fallar");
     }

@@ -1484,7 +1484,7 @@ mod tests {
         let (_guard, root) = setup::tests::cache_relocated("install-provision-empty");
         std::env::set_var("AVI_DATA_DIR", root.join("data"));
         let plan = setup::pending(&avi_store::ModelStore::new().unwrap());
-        for pair in ["opus-mt-es-en", "opus-mt-en-es"] {
+        for pair in ["opus-mt-tc-big-es-en", "opus-mt-tc-big-en-es"] {
             assert!(plan.models.contains(&pair.to_string()));
         }
         let models = setup::tests::test_runtime().block_on(provision(
@@ -1495,7 +1495,7 @@ mod tests {
             matches!(models, ModelsState::Provisioned { .. }),
             "{models:?}"
         );
-        for pair in ["opus-mt-es-en", "opus-mt-en-es"] {
+        for pair in ["opus-mt-tc-big-es-en", "opus-mt-tc-big-en-es"] {
             assert!(
                 avi_store::ModelStore::new().unwrap().is_provisioned(pair),
                 "{pair}"
@@ -1595,10 +1595,10 @@ mod tests {
             (
                 ModelsState::Provisioned {
                     count: 6,
-                    bytes: 5_852_391_382,
+                    bytes: 3_694_195_790,
                     elapsed: std::time::Duration::from_secs(119),
                 },
-                "se descargaron 6 modelos, 5,9 GB en 1 min 59 s",
+                "se descargaron 6 modelos, 3,7 GB en 1 min 59 s",
             ),
             (
                 ModelsState::Provisioned {
@@ -1709,8 +1709,8 @@ mod tests {
     }
 
     /// El resumen previo anuncia la descarga con el tamaño de la tabla de pines en
-    /// escala decimal: la selección (Qwen3-TTS, los dos opus-mt, Parakeet y el
-    /// Base de clonado) suma 5 850 187 279 bytes, que son 5,9 GB. La línea del comando
+    /// escala decimal: la selección (Qwen3-TTS, los dos OPUS-MT tc-big, Parakeet y el
+    /// Base de clonado) suma 3 694 195 790 bytes, que son 3,7 GB. La línea del comando
     /// lleva la extensión del sistema, que es la ruta que existe en disco.
     #[test]
     fn summary_announces_the_pinned_download_size() {
@@ -1728,7 +1728,7 @@ mod tests {
         );
         assert!(
             summary.contains(&format!(
-                "  Modelos:   se descargarán unos 3,4 GB en {}",
+                "  Modelos:   se descargarán unos 3,7 GB en {}",
                 env.models_dir.display()
             )),
             "{summary:?}"

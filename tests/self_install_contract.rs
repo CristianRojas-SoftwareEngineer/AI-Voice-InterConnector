@@ -35,7 +35,7 @@
 //! ### Cómo se evita la red y el estado de la máquina
 //!
 //! - **Sin red real**: se escriben en la raíz de modelos del sandbox los repos de la selección
-//!   con los archivos que `is_provisioned` exige, salvo `opus-mt-es-en`, y `HF_ENDPOINT`
+//!   con los archivos que `is_provisioned` exige, salvo `opus-mt-tc-big-es-en`, y `HF_ENDPOINT`
 //!   apunta a un endpoint local que cierra la conexión. Lo único que queda por hacer es
 //!   descargar ese pin, y falla con `network_error` de forma independiente de la máquina.
 //! - **Sin `PATH`**: `--no-modify-path` en las dos, porque en Windows la integración escribe
@@ -186,7 +186,7 @@ fn seed_decoy_daemon_pidfile(data_dir: &Path) -> ReservedPort {
 /// Sandbox del contrato: un directorio con las raíces del hijo, un `tmp` aislado y un
 /// staging con el bundle completo alrededor de una copia del binario.
 /// Pin de modelo que `Sandbox::new` deja sin sembrar para provocar el fallo de descarga.
-const UNSEEDED_PIN: &str = "opus-mt-es-en";
+const UNSEEDED_PIN: &str = "opus-mt-tc-big-es-en";
 
 struct Sandbox {
     /// Ejecutable a invocar: la **copia** del staging, que es la que tiene el bundle alrededor.

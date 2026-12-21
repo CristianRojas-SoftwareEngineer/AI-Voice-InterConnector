@@ -153,12 +153,15 @@ impl std::fmt::Display for MissingModel {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         // Se nombra el modelo por su función, sin el identificador interno.
         let name = self.0;
-        if let Some(pair) = name.strip_prefix("opus-mt-") {
-            write!(
-                f,
-                "Falta el modelo de traducción {}.",
-                pair.replace('-', " → ")
-            )
+        let pair = if name.ends_with("-es-en") {
+            Some("es → en")
+        } else if name.ends_with("-en-es") {
+            Some("en → es")
+        } else {
+            None
+        };
+        if let Some(pair) = pair {
+            write!(f, "Falta el modelo de traducción {pair}.")
         } else if name.starts_with("parakeet") {
             write!(f, "Falta el modelo de transcripción.")
         } else if name.starts_with("qwen3-tts") {
@@ -234,7 +237,7 @@ impl DaemonState {
         };
         #[cfg(feature = "native-translation")]
         let load_ct2 = |pair| {
-            let dir = model_store.model_dir(&format!("opus-mt-{pair}"));
+            let dir = model_store.model_dir(&avi_shared::paths::translation_model_name(pair));
             Ct2TranslationEngine::new(&dir).map_err(|e| {
                 anyhow::anyhow!(
                     "fallo al cargar el modelo de traducción {}: {e}",
@@ -1558,7 +1561,7 @@ pub fn validate_transcribe_input(body: &Value) -> Result<Vec<i16>, InputError> {
 /// arranque), `daemon_error` (estado sin motores) y `translation_failed`.
 #[cfg(feature = "native-translation")]
 fn translate_resident(state: &DaemonState, pair: &str, text: &str) -> Result<String, InputError> {
-    let model_name = format!("opus-mt-{pair}");
+    let model_name = avi_shared::paths::translation_model_name(pair);
     // El snapshot puede borrarse tras cargar el residente; se informa la
     // pérdida del recurso sin reconstruir el motor bajo demanda.
     if !state.model_store.is_provisioned(&model_name) {
@@ -2272,7 +2275,7 @@ async fn dub_handler(State(state): State<SharedState>, Json(payload): Json<Value
         .then(|| avi_session::pipeline::translation_pair_for(input_language(&source_iso)));
     #[cfg(feature = "native-stt")]
     if let Some(pair) = translation_pair {
-        let model_name = format!("opus-mt-{pair}");
+        let model_name = avi_shared::paths::translation_model_name(pair);
         // El snapshot puede borrarse después del arranque; la comprobación
         // informa `model_missing` sin intentar cargar motores bajo demanda.
         if !state.model_store.is_provisioned(&model_name) {
@@ -2281,7 +2284,7 @@ async fn dub_handler(State(state): State<SharedState>, Json(payload): Json<Value
                 Json(with_sv(json!({
                     "status": "error",
                     "reason": "model_missing",
-                    "message": format!("Falta el modelo de traducción {}.", model_name.trim_start_matches("opus-mt-").replace('-', " → ")),
+                    "message": format!("Falta el modelo de traducción {}.", pair.replace('-', " → ")),
                 }))),
             )
                 .into_response();
@@ -3666,7 +3669,7 @@ mod tests {
 
         let store = ModelStore::at(models);
         let snapshot = store
-            .model_snapshot_path("opus-mt-es-en")
+            .model_snapshot_path(&avi_shared::paths::translation_model_name("es-en"))
             .expect("el modelo tiene pin");
         std::fs::create_dir_all(&snapshot).expect("snapshot de prueba");
         for file in [

@@ -981,7 +981,7 @@ mod tests {
 
     /// Los modelos de traducción se leen directamente de su snapshot publicado ya
     /// convertido: el informe no tiene un chequeo del derivado y `provisioned`
-    /// lista los pines `opus-mt-*`.
+    /// lista los pines `opus-mt-tc-big-*`.
     #[test]
     fn translation_models_have_no_derived_check() {
         let (_scratch, env) = env("translation-without-derived");
@@ -991,7 +991,7 @@ mod tests {
             report.checks.iter().all(|c| c.name != "models_ct2"),
             "no hay chequeo del derivado CT2"
         );
-        for name in ["opus-mt-es-en", "opus-mt-en-es"] {
+        for name in ["opus-mt-tc-big-es-en", "opus-mt-tc-big-en-es"] {
             assert!(
                 report.models.provisioned.iter().any(|m| m == name),
                 "{name} figura como provisionado: {:?}",

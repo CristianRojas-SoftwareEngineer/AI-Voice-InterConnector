@@ -1243,7 +1243,7 @@ pub(crate) mod tests {
         let store = avi_store::ModelStore::new().unwrap();
         let seeded = MODEL_REVISIONS
             .iter()
-            .find(|pin| pin.name == "opus-mt-es-en")
+            .find(|pin| pin.name == "opus-mt-tc-big-es-en")
             .unwrap();
         fake_snapshot(seeded.name);
         let pending = selection();
@@ -1291,19 +1291,19 @@ pub(crate) mod tests {
 
     /// El párrafo de apertura anuncia el número de modelos de la selección y la
     /// suma de los tamaños fijados en la tabla de pines, en escala decimal:
-    /// 3 368 860 097 bytes los 6 modelos, el Base de clonado, DPDFNet y Silero VAD
+    /// 3 694 195 790 bytes los 6 modelos, el Base de clonado, DPDFNet y Silero VAD
     /// incluidos.
     #[test]
     fn opening_paragraph_announces_the_total_of_the_selection() {
         assert_eq!(
             full_selection().estimated_bytes(),
-            3_366_655_994 + 2_204_103
+            3_691_991_687 + 2_204_103
         );
         assert_eq!(
             opening_paragraph(),
             [
                 "Esta aplicación necesita 6 modelos de IA que colaboran en distintas funciones;",
-                "en total suman unos 3,4 GB de espacio en disco.",
+                "en total suman unos 3,7 GB de espacio en disco.",
             ]
         );
     }
@@ -1341,10 +1341,13 @@ pub(crate) mod tests {
         assert_eq!(summary[2], "Falta 1 de ellos, unos 2,5 GB.");
 
         let two = Pending {
-            models: vec!["opus-mt-es-en".to_string(), "opus-mt-en-es".to_string()],
+            models: vec![
+                "opus-mt-tc-big-es-en".to_string(),
+                "opus-mt-tc-big-en-es".to_string(),
+            ],
         };
         let (_, summary) = confirmation_summary(&two, false).expect("hay descarga");
-        assert_eq!(summary[2], "Faltan 2 de ellos, unos 165,1 MB.");
+        assert_eq!(summary[2], "Faltan 2 de ellos, unos 490,4 MB.");
     }
 
     /// Sin nada pendiente no se pregunta.
@@ -1366,7 +1369,7 @@ pub(crate) mod tests {
             summary,
             [
                 "Se volverán a descargar los 6 modelos y se detendrá el daemon si está en marcha;",
-                "en total suman unos 3,4 GB de espacio en disco.",
+                "en total suman unos 3,7 GB de espacio en disco.",
             ]
         );
         assert_eq!(summary[1], opening_paragraph()[1]);
@@ -1376,7 +1379,10 @@ pub(crate) mod tests {
     /// los bytes recibidos por red.
     #[test]
     fn closing_detail_sums_the_pins_of_the_downloaded_models() {
-        let names = vec!["opus-mt-es-en".to_string(), "opus-mt-en-es".to_string()];
+        let names = vec![
+            "opus-mt-tc-big-es-en".to_string(),
+            "opus-mt-tc-big-en-es".to_string(),
+        ];
         let expected: u64 = MODEL_REVISIONS
             .iter()
             .filter(|pin| names.iter().any(|name| name == pin.name))
@@ -1391,11 +1397,11 @@ pub(crate) mod tests {
         );
         assert_eq!(
             closing_detail(&names),
-            "2 modelos, 165,1 MB de espacio en disco"
+            "2 modelos, 490,4 MB de espacio en disco"
         );
         assert_eq!(
             closing_detail(&names[..1]),
-            "1 modelo, 82,5 MB de espacio en disco"
+            "1 modelo, 245,0 MB de espacio en disco"
         );
     }
 
@@ -1758,7 +1764,8 @@ pub(crate) mod tests {
 
         // Pin por `refs/`: el hash vivo se conserva y el resto se poda.
         let (translation_repo, translation_rev) =
-            avi_store::ModelStore::revision_of("opus-mt-es-en").expect("opus-mt-es-en tiene pin");
+            avi_store::ModelStore::revision_of("opus-mt-tc-big-es-en")
+                .expect("opus-mt-tc-big-es-en tiene pin");
         let translation_snaps = root
             .join(format!("models--{}", translation_repo.replace('/', "--")))
             .join("snapshots");
@@ -1781,7 +1788,7 @@ pub(crate) mod tests {
         assert_eq!(
             outcome.removed,
             vec![
-                format!("opus-mt-es-en/snapshots/{stale_hash}"),
+                format!("opus-mt-tc-big-es-en/snapshots/{stale_hash}"),
                 format!("qwen3-tts-0.6b-base/snapshots/{old}"),
             ],
             "poda exacta: solo lo obsoleto, en orden"

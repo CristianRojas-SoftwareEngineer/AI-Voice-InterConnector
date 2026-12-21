@@ -2412,8 +2412,8 @@ mod tests {
     }
 
     const SIX: [&str; 6] = [
-        "opus-mt-es-en",
-        "opus-mt-en-es",
+        "opus-mt-tc-big-es-en",
+        "opus-mt-tc-big-en-es",
         "parakeet-tdt-v3",
         "dpdfnet8",
         "qwen3-tts-0.6b-base",
@@ -2478,7 +2478,10 @@ mod tests {
         progress.phase_item(&stage::DOWNLOADING, SIX[0], "descargando");
         let text = progress.captured();
         let lines: Vec<&str> = text.split("\r\n").collect();
-        assert!(lines[3].starts_with("│ 2/7 │ opus-mt-es-en"), "{lines:?}");
+        assert!(
+            lines[3].starts_with("│ 2/7 │ opus-mt-tc-big-es-en"),
+            "{lines:?}"
+        );
         assert!(lines[8].starts_with("│ 7/7 │ silero-vad-v6.3"), "{lines:?}");
     }
 
@@ -2570,13 +2573,13 @@ mod tests {
         let progress = table_progress();
         progress.download_block(&six_models());
         progress.phase_item(&stage::DOWNLOADING, SIX[0], "descargando");
-        progress.download_settled(SIX[0], sample(82_500_000, 82_500_000, 16_900_000));
+        progress.download_settled(SIX[0], sample(245_042_624, 245_042_624, 16_900_000));
         progress.end_stage();
         progress.download_sample(SIX[1], sample(0, 0, 0));
         progress.phase_item(&stage::DOWNLOADING, SIX[1], "descargando");
         let text = progress.captured();
         assert!(!text.contains(CLEAR_LINE), "{text:?}");
-        assert!(!text.contains("✓ opus-mt-es-en"), "{text:?}");
+        assert!(!text.contains("✓ opus-mt-tc-big-es-en"), "{text:?}");
         let last = last_frame(&text);
         let lines: Vec<&str> = last.split("\r\n").collect();
         assert!(
@@ -2720,7 +2723,7 @@ mod tests {
             progress.end_stage();
         }
         assert!(
-            progress.captured().starts_with("1/6 opus-mt-es-en"),
+            progress.captured().starts_with("1/6 opus-mt-tc-big-es-en"),
             "{:?}",
             progress.captured()
         );
@@ -2745,12 +2748,12 @@ mod tests {
         let text = progress.captured();
         assert!(!text.contains('╭'), "{text:?}");
         assert!(text.contains(CLEAR_LINE), "{text:?}");
-        assert!(text.contains("[1/6] ● opus-mt-es-en"), "{text:?}");
-        progress.download_settled(SIX[0], sample(82_500_000, 82_500_000, 16_900_000));
+        assert!(text.contains("[1/6] ● opus-mt-tc-big-es-en"), "{text:?}");
+        progress.download_settled(SIX[0], sample(245_042_624, 245_042_624, 16_900_000));
         progress.end_stage();
         let text = normalize(&progress.captured());
         assert!(
-            text.contains("[1/6] ✓ opus-mt-es-en") && text.contains("82,5 MB · 16,9 MB/s"),
+            text.contains("[1/6] ✓ opus-mt-tc-big-es-en") && text.contains("245,0 MB · 16,9 MB/s"),
             "{text:?}"
         );
         assert!(!text.contains('╭'), "{text:?}");

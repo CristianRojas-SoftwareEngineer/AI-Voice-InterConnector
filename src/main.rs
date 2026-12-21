@@ -605,7 +605,7 @@ struct LocalDubTranslator {
 
 impl LocalDubTranslator {
     fn new(source: &str) -> Result<Self, CliError> {
-        let model_name = format!("opus-mt-{}", translation_pair(source));
+        let model_name = avi_shared::paths::translation_model_name(translation_pair(source));
         let model_store = open_model_store()?;
         let model_dir = model_store.model_dir(&model_name);
         Ok(Self {
@@ -2611,7 +2611,7 @@ async fn handle_translate(
         return Ok(());
     }
     // Rama local: verifica modelo y traduce
-    let model_name = format!("opus-mt-{}", translation_pair(source));
+    let model_name = avi_shared::paths::translation_model_name(translation_pair(source));
     let model_store = open_model_store()?;
     #[cfg(feature = "native-translation")]
     let ct2_dir = model_store.model_dir(&model_name);
@@ -2692,7 +2692,7 @@ fn translate_if_different(
     if source == target {
         return Ok(text.to_string());
     }
-    let model_name = format!("opus-mt-{}", translation_pair(source));
+    let model_name = avi_shared::paths::translation_model_name(translation_pair(source));
     let model_store = open_model_store()?;
     #[cfg(feature = "native-translation")]
     let ct2_dir = model_store.model_dir(&model_name);
@@ -9783,7 +9783,7 @@ mod tests {
         assert!(voice.message.contains("nadie"), "{}", voice.message);
 
         let model = startup_error_to_cli(&daemon::StartupError::ModelMissing {
-            message: "falta opus-mt-es-en: ejecuta setup".to_string(),
+            message: "falta opus-mt-tc-big-es-en: ejecuta setup".to_string(),
         });
         assert_eq!(model.code, ExitCode::ModelMissing);
         assert_eq!(model.reason, "model_missing");

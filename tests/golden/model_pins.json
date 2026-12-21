@@ -1,13 +1,13 @@
 {
   "models": [
     {
-      "name": "opus-mt-es-en",
+      "name": "opus-mt-tc-big-es-en",
       "source": {
         "type": "huggingface",
-        "repo": "CristianRojaas/opus-mt-es-en-ct2-int8",
-        "revision": "6eabf2f7d9f92dd52e38fe95c9da29f219613c19"
+        "repo": "CristianRojaas/opus-mt-tc-big-es-en-ct2-int8",
+        "revision": "ef46e61af1021c16b0d6808935b8fe76ef477a03"
       },
-      "approx_bytes": 82536565,
+      "approx_bytes": 245042624,
       "files": [
         "config.json",
         "model.bin",
@@ -17,13 +17,13 @@
       ]
     },
     {
-      "name": "opus-mt-en-es",
+      "name": "opus-mt-tc-big-en-es",
       "source": {
         "type": "huggingface",
-        "repo": "CristianRojaas/opus-mt-en-es-ct2-int8",
-        "revision": "452971fec59e5a4093f8630e55022909dc5beceb"
+        "repo": "CristianRojaas/opus-mt-tc-big-en-es-ct2-int8",
+        "revision": "e0286eb9e04e953265a7c1f45562f7ee8d77a18c"
       },
-      "approx_bytes": 82536565,
+      "approx_bytes": 245366199,
       "files": [
         "config.json",
         "model.bin",

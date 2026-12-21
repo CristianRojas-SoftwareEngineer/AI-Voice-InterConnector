@@ -69,7 +69,7 @@ use std::path::{Path, PathBuf};
 use support::Sandbox;
 
 /// Pin que la prueba de fallo de `setup` deja sin sembrar para que la descarga falle.
-const UNSEEDED_PIN: &str = "opus-mt-es-en";
+const UNSEEDED_PIN: &str = "opus-mt-tc-big-es-en";
 
 /// Recibo con el instante de instalación neutralizado, para comparar dos pasadas por
 /// todo lo demás. `installed_at` es lo único que el esquema declara que cambia entre dos
@@ -559,7 +559,9 @@ fn no_setup_provisions_nothing() {
         "la raíz de modelos sigue vacía: no hay repo ni `xet`"
     );
     assert!(
-        !ModelStore::new().unwrap().is_provisioned("opus-mt-es-en"),
+        !ModelStore::new()
+            .unwrap()
+            .is_provisioned("opus-mt-tc-big-es-en"),
         "y nada quedó provisionado en el almacén"
     );
     assert!(
@@ -1024,7 +1026,7 @@ fn keep_data_preserves_state() {
         inspect::exists(&sandbox.models_dir.join("xet"))
             && inspect::exists(
                 &sandbox.models_dir.join(repo::repo_dir(
-                    ModelStore::revision_of("opus-mt-es-en")
+                    ModelStore::revision_of("opus-mt-tc-big-es-en")
                         .expect("el modelo de traducción está fijado")
                         .0
                 ))
@@ -1695,7 +1697,7 @@ fn shared_resources_survive() {
     let own_temp = seed_orphan_scratch(&sandbox);
 
     // Lo que es atribuible a la aplicación, y lo que nunca lo es.
-    let (repo, rev) = ModelStore::revision_of("opus-mt-es-en")
+    let (repo, rev) = ModelStore::revision_of("opus-mt-tc-big-es-en")
         .map(|(repo, rev)| (repo.to_string(), rev.to_string()))
         .expect("el repo de traducción está fijado");
     let our_repo = sandbox.models_dir.join(repo::repo_dir(&repo));
@@ -2516,7 +2518,7 @@ fn hf_cache_set_after_install_keeps_exclusive_leaf_removable() {
         // El usuario fija su caché HF después de instalar: sin `AVI_CACHE_DIR` en el
         // entorno, que es lo que hace vigente la variable.
         let hub = s.root.join("late-hub");
-        let (repo, rev) = ModelStore::revision_of("opus-mt-es-en")
+        let (repo, rev) = ModelStore::revision_of("opus-mt-tc-big-es-en")
             .map(|(repo, rev)| (repo.to_string(), rev.to_string()))
             .expect("el repo de traducción está fijado");
         let our_repo = hub.join(repo::repo_dir(&repo));
