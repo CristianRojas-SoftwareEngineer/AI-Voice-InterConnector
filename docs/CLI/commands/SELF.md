@@ -142,7 +142,7 @@ Por eso la composición del plan vive en `uninstall::compose_plan` y tiene dos r
 | Sin `--keep-data` | Los del plan de modelos (raíz de modelos según las reglas de propiedad: solo dentro de raíces exclusivas y, en una caché compartida, solo los repos fijados y sus bloqueos) **más la raíz de datos entera** |
 | Con `--keep-data` | El plan de `cleanup --all` **filtrado**: fuera modelos, voces, sesiones y audios sintetizados; dentro configuración, logs y estado del daemon |
 
-Con `--keep-data` el directorio de programa **se borra igual**: la bandera conserva el estado, no el programa.
+Con `--keep-data` el directorio de programa **se borra igual**: la bandera conserva el estado, no el programa. En ambos casos la carpeta Vídeos del usuario (`AI Voice-InterConnector/`, desviable con `AVI_VIDEOS_DIR`), donde la interfaz guarda los MP4 exportados, **no se toca**: está fuera de la raíz de datos y es dato del usuario, así que sobrevive también a la desinstalación sin `--keep-data`.
 
 **La regla del directorio de programa gobierna el borrado del directorio y por eso tiene su propia función pública** (`program_dir_is_removable`). Exige las dos mitades de la regla: la positiva —el directorio contiene el recibo o el ejecutable, que es lo que lo convierte *en* el directorio de programa— y la negativa —nunca es la raíz de una unidad, `$HOME`, un ancestro de `$HOME` ni coincide con otra raíz del producto—. Ni una variable de reubicación ni un recibo manipulado pueden ampliar el alcance.
 

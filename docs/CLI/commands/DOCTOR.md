@@ -57,6 +57,8 @@ ai-voice-interconnector doctor [--repair] [--json]
 
 **El modelo Base de clonado no tiene un chequeo propio.** `qwen3-tts-0.6b-base` es un modelo obligatorio como los demás: su ausencia aparece en `models.missing` y hace fallar `models_provisioned`, y un fichero alterado aparece en `models.corrupt` y hace fallar `models_intact`.
 
+**Silero VAD tampoco tiene un chequeo propio.** `silero-vad-v6.3` es el detector de actividad vocal de la sesión en vivo: su pin es un fichero único por URL fijada (`https://raw.githubusercontent.com/snakers4/silero-vad/63d4a2a7bfce8cd9bb39ed8fa0afcb5236d73e01/src/silero_vad/data/silero_vad.onnx`, 2.204.103 bytes) con su SHA-256, y la integridad se verifica contra ese hash directamente —no contra el nombre de un blob de HuggingFace, porque ese es su origen—. Es `startup_optional` (el daemon arranca sin él y la sesión en vivo falla con `model_missing`), pero forma parte de la selección de `setup`, así que su ausencia o alteración aparece igual en `models.missing`/`models.corrupt`.
+
 **Nada de esto escribe en disco, salvo `--repair`.** La recuperación de las [reglas transversales](../../specs/LIFECYCLE.md#81-reglas-transversales) se ejecuta aquí en **modo informe**: `doctor` **calcula** lo que la recuperación haría —con la misma decisión que usa el barrido real— y lo publica en `pending`, sin tomar el bloqueo y sin modificar nada. Barrer de verdad desde un diagnóstico convertiría el comando más inocuo del producto en uno que borra temporales de la máquina que lo invoca. La excepción es `--repair`, que toma el bloqueo, ejecuta ese mismo barrido y reevalúa: su alcance es exactamente lo que el barrido recoge, ni más ni menos.
 
 ---
@@ -111,7 +113,7 @@ El veredicto sale por **stderr** en los dos modos, y `--json` solo cambia stdout
   "models": {
     "root": "<raíz-de-modelos>",
     "shared_root": false,
-    "provisioned": ["opus-mt-tc-big-es-en", "opus-mt-tc-big-en-es", "parakeet-tdt-v3", "dpdfnet8", "qwen3-tts-0.6b-base"],
+    "provisioned": ["opus-mt-tc-big-es-en", "opus-mt-tc-big-en-es", "parakeet-tdt-v3", "dpdfnet8", "qwen3-tts-0.6b-base", "silero-vad-v6.3"],
     "missing": [],
     "corrupt": [],
     "size_bytes": 0

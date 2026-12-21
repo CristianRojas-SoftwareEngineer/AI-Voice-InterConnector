@@ -23,7 +23,7 @@
 
 AI Voice-InterConnector es un sistema de voz con IA **100% local** en español e inglés: transcripción con Parakeet TDT 0.6B v3, síntesis con clonación de voz sobre **Qwen3-TTS 0.6B** (las voces clonadas se sintetizan con el modelo Base), traducción con OPUS-MT tc-big y traducción de voz a voz con `speech dub`. El usuario puede clonar su propia voz a partir de ~10 segundos de audio y generar narración de alta calidad.
 
-El [diseño de la interfaz gráfica y el doblaje continuo](specs/GRAPHICAL_USER_INTERFACE_DESIGN.md) describe el estado vigente de esa funcionalidad: el backend de sesión (canales WebSocket, almacén de sesiones y comando `app`) ya está implementado en el daemon, y las pantallas y el exportador de versiones están pendientes según su registro de decisiones abiertas. La arquitectura de este documento corresponde al sistema CLI/daemon actual, que la interfaz comparte.
+El [diseño de la interfaz gráfica y el doblaje continuo](specs/GRAPHICAL_USER_INTERFACE_DESIGN.md) describe el estado vigente de esa funcionalidad: la interfaz ya está implementada (pantallas de preparación, captura y revisión, canales WebSocket de sesión y vídeo, almacén de sesiones, comando `app` y exportador de versiones en cola). La arquitectura de este documento corresponde al sistema CLI/daemon, que la interfaz comparte.
 
 - **Licencia**: MPL-2.0 (código del proyecto, copyleft a nivel de archivo); modelo y dependencias conservan sus licencias (MIT/BSD/Apache), salvo traducción OPUS-MT tc-big (CC-BY-4.0)
 - **Idiomas**: español (`es`) e inglés (`en`)
@@ -87,12 +87,15 @@ AI-Voice-InterConnector/
 │   ├── avi-process/                    # Flags de creación de procesos y borrado diferido (Windows); sondas de loopback
 │   ├── avi-store/                      # VoiceStore, SpeechStore, ModelStore (hf-hub; progreso por observador, sin dibujo; cache_dir propio; los pines `MODEL_REVISIONS` viven en avi-shared)
 │   │   └── assets/default/             # reference.qvoice de la voz de fábrica `default` (huella de timbre), embebido
-│   ├── avi-daemon/                     # Servidor HTTP del daemon (axum)
+│   ├── avi-daemon/                     # Servidor HTTP del daemon (axum), rutas gráficas /app y generación de versiones
+│   ├── avi-session/                    # Sesión en vivo: segmentación, recorrido voz→voz (SegmentPipeline), reloj de reproducción, exportador y cola de generación
 │   ├── avi-stt/                        # ParakeetEngine (ort, load-dynamic)
 │   ├── avi-translation/                # Ct2TranslationEngine (CTranslate2/ct2rs)
 │   ├── avi-lifecycle/                  # Motor del ciclo de vida: install, uninstall, cleanup, doctor, recibo, bloqueo, PATH; medición de la transferencia de cada modelo en la provisión
 │   ├── denoise/                        # Limpieza de ruido DPDFNet para archivos de audio y vídeo (native-denoise)
 │   └── xtask/                          # tooling Rust: release, cask, licenses, gates de deriva, bootstrap, package, clean
+├── web/                                # Interfaz gráfica (Preact + TypeScript + Vite): pantallas de preparación, captura y revisión; se compila con `cargo xtask ui` y se incrusta tras la feature `app`
+│   └── src/                            # protocol/ (cliente del protocolo v1), audio/ (captura y reproducción), screens/, review/
 ├── packaging/
 │   ├── bundle-manifest.json            # Lista canónica de archivos del bundle (la validan self install y cargo xtask package)
 │   ├── pins.json                       # Versiones fijadas del toolchain y de las dependencias nativas (lo consume cargo xtask doctor)
@@ -120,9 +123,11 @@ AI-Voice-InterConnector/
 
 > Las voces de **fábrica** `default` están embebidas en el binario (`crates/avi-store/assets/default/`) y se materializan en `data_dir()/voices/default/` en `VoiceStore::ensure_initialized()`, que también las reinstala, con sus audios sintetizados borrados, cuando el binario trae otra versión. Las voces de **usuario** viven en `data_dir()/voices/<nombre>/` (user-data-dir por SO).
 
+> Las **sesiones en vivo** viven en `data/sessions/<id>/` (`session.json`, `original.pcm`, `video.<ext>`, `live-output.pcm` y `events.jsonl`), y los MP4 exportados en la carpeta Vídeos del usuario (`AI Voice-InterConnector/<id de sesión>/`), fuera de la propiedad del programa: ni `cleanup` ni la desinstalación los tocan.
+
 ## Entry point `src/main.rs`
 
-`src/main.rs` es el **punto de entrada único** del binario. Usa `clap` para parsear los subcomandos (`version`, `devices`, `translate`, `voice`, `speech`, `daemon`, `setup`, `cleanup`, `self`, `doctor`) y hace dispatch a los crates (`avi-tts`, `avi-store`, etc.) o al daemon vía HTTP. Es también la **fuente de verdad de la versión** (`const VERSION = "X.Y.Z"`, espejo de `Cargo.toml` y `tests/golden/cli_version.json`).
+`src/main.rs` es el **punto de entrada único** del binario. Usa `clap` para parsear los subcomandos (`version`, `devices`, `translate`, `voice`, `speech`, `daemon`, `app`, `setup`, `cleanup`, `self`, `doctor`) y hace dispatch a los crates (`avi-tts`, `avi-store`, etc.) o al daemon vía HTTP. Es también la **fuente de verdad de la versión** (`const VERSION = "X.Y.Z"`, espejo de `Cargo.toml` y `tests/golden/cli_version.json`).
 
 En desarrollo se invoca como `cargo run -- <args>` o `./target/release/ai-voice-interconnector <args>`.
 

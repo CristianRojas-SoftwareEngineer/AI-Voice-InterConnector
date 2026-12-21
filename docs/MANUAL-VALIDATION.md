@@ -74,6 +74,7 @@ validación.
   - [9.2 Bucle interactivo de `speech synthesize --play`](#92-bucle-interactivo-de-speech-synthesize---play)
   - [9.3 Progreso de la instalación interactiva](#93-progreso-de-la-instalación-interactiva)
 - [10. Daemon](#10-daemon)
+  - [10.1 Interfaz gráfica (`app`)](#101-interfaz-gráfica-app)
 - [11. Casos de error por exit code canónico](#11-casos-de-error-por-exit-code-canónico)
 - [12. Protocolo del indicador de progreso](#12-protocolo-del-indicador-de-progreso)
 
@@ -522,6 +523,22 @@ vez (riesgo teórico, sin verificar).
 > puerto del motor residente tras la cosecha de la instancia de prueba)
 > solo se alcanzan de forma fiable en Linux/CI o en entornos rápidos, no en la
 > validación local de Windows; no las esperes en este recorrido.
+
+### 10.1 Interfaz gráfica (`app`)
+
+Con Chrome o Edge 159 o superior y los permisos de cámara y micrófono reales (la automatización usa dispositivos falsos y no cubre esta parte):
+
+```bash
+# Abrir la interfaz: arranca el daemon si hace falta y abre el navegador
+ai-voice-interconnector app
+```
+
+1. **Sin navegador compatible**: en un navegador no Chromium la preparación muestra el mensaje de bloqueo y no inicia la sesión. **Permisos denegados**: al denegar cámara o micrófono, la captura muestra su mensaje en español y no inicia.
+2. **Sesión real con escucha**: con audífonos, prepara voz e idioma, habla en español e inglés, cambia de modo en una pausa, marca una toma, silencia y reactiva la escucha y detén la sesión con salida pendiente. Confirma sin retroalimentación audible de tu voz por los audífonos y con la salida artificial íntegra; escucha palabra a palabra la comprensión en ambos idiomas y anota cualquier corte.
+3. **Revisión y exportación**: elige la sesión completa, una toma y un fragmento libre, atiende los avisos de límite y genera las cuatro versiones; comprueba que los MP4 quedan en `AI Voice-InterConnector/<id de sesión>/` dentro de la carpeta Vídeos y que se reproducen (H.264 y AAC). Conserva una sesión para después y reábrela desde «Sesiones guardadas»; descarta otra sin guardar vídeos y confirma que deja de ofrecerse.
+4. **Parada ordenada**: con una sesión en vivo activa, ejecuta `daemon stop` desde otra terminal: la sesión se vacía y se finaliza antes de que el daemon se apague. Repite cerrando la pestaña a mitad de sesión: el daemon vacía y finaliza igual, y la sesión puede revisarse.
+5. **Recuperación tras matar el proceso**: mata el daemon a mitad de una captura y, en otra ocasión, a mitad de una generación; al reabrir con `app`, la captura ofrecida como recuperable se puede recuperar o descartar (el último instante puede faltar) y la versión interrumpida queda marcada como fallida por interrupción, reintentable, sin entregar un MP4 parcial.
+6. **Limpieza**: `ai-voice-interconnector cleanup --sessions` borra el material temporal de las sesiones, pero los MP4 ya exportados a la carpeta Vídeos permanecen.
 
 ## 11. Casos de error por exit code canónico
 

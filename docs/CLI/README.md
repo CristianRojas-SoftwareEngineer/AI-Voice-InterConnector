@@ -17,6 +17,7 @@ docs/CLI/
     ├── CLEANUP.md
     ├── SELF.md
     ├── DAEMON.md
+    ├── APP.md
     ├── VERSION.md
     └── TRANSLATE.md
 ```
@@ -34,6 +35,7 @@ docs/CLI/
 | [commands/CLEANUP.md](commands/CLEANUP.md) | Comportamiento e implementación de `cleanup`: borrado por categorías, reglas de propiedad y confirmación |
 | [commands/SELF.md](commands/SELF.md) | Comportamiento e implementación del grupo `self`: `self install` (con reparación), `self update` y `self uninstall`, sobre el motor `avi-lifecycle` |
 | [commands/DAEMON.md](commands/DAEMON.md) | Comportamiento e implementación de `daemon`: ciclo de vida, endpoints Axum, protocolo IPC |
+| [commands/APP.md](commands/APP.md) | Comportamiento e implementación de `app`: arranque o reutilización del daemon y apertura de la interfaz en el navegador |
 | [commands/VERSION.md](commands/VERSION.md) | Comportamiento e implementación de `version`: fuente de versión y payload |
 | [commands/TRANSLATE.md](commands/TRANSLATE.md) | Comportamiento e implementación de `translate`: validación en dos carriles (parser y handler), passthrough, motor CT2 local y despacho al daemon |
 

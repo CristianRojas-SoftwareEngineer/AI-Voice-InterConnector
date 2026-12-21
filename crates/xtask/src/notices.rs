@@ -518,6 +518,28 @@ const COMPONENTS: &[Component] = &[
         note: "Enlazadas estáticamente en el ejecutable a través de `ct2rs` y `onednn-src`.",
     },
     Component {
+        name: "Preact (interfaz gráfica)",
+        platforms: ALL_TARGETS,
+        spdx: "MIT",
+        texts: &[ComponentText {
+            license: "MIT",
+            source: TextSource::File("packaging/notices/preact/LICENSE"),
+        }],
+        covers: MAIN_BINARIES,
+        note: "Framework de la interfaz web: su código compilado viaja dentro del ejecutable principal con la feature `app` y el daemon lo sirve desde `/app/`.",
+    },
+    Component {
+        name: "wavesurfer.js (línea temporal de la revisión)",
+        platforms: ALL_TARGETS,
+        spdx: "BSD-3-Clause",
+        texts: &[ComponentText {
+            license: "BSD-3-Clause",
+            source: TextSource::File("packaging/notices/wavesurfer.js/LICENSE"),
+        }],
+        covers: MAIN_BINARIES,
+        note: "Widget de forma de onda de la pantalla de revisión: su código compilado viaja dentro del ejecutable principal con la feature `app`.",
+    },
+    Component {
         name: "Código de terceros incluido en CTranslate2",
         platforms: ALL_TARGETS,
         spdx: "MIT",

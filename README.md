@@ -49,7 +49,7 @@ El proyecto no impone barreras técnicas, que serían fáciles de sortear en sof
 
 **Validación de extremo a extremo.** La validación E2E (instalar, `setup`, síntesis y transcripción reales, desinstalar) está hecha en Windows 11 x64; en Linux y macOS depende de feedback de usuarios reales, y el mínimo declarado de Windows 10 1903 no se ha ejercitado en esa máquina concreta. El detalle y el alcance están en [docs/GOAL.md](docs/GOAL.md#validación-e2e).
 
-No están soportados los Mac Intel ni Windows ARM64. En Linux, la reproducción y la captura de audio usan ALSA, que traen las distribuciones de escritorio; sin ALSA (servidores o contenedores mínimos), el programa funciona, pero los comandos que reproducen o graban audio fallan con un error que lo explica.
+No están soportados los Mac Intel ni Windows ARM64. En Linux, la reproducción y la captura de audio usan ALSA, que traen las distribuciones de escritorio; sin ALSA (servidores o contenedores mínimos), el programa funciona, pero los comandos que reproducen o graban audio fallan con un error que lo explica. La interfaz gráfica (`app`) requiere además Chrome o Edge 159 o superior ya instalado; ese requisito es solo de la interfaz, y la CLI no necesita ningún navegador.
 
 Toda la inferencia corre en CPU:
 
@@ -181,6 +181,14 @@ ai-voice-interconnector speech synthesize --text "Hola mundo" --label saludo
 ai-voice-interconnector voice clone --name mi_voz --speech-reference referencia.wav
 ai-voice-interconnector voice clone --name mi_voz --mic --duration 10
 ai-voice-interconnector speech say --text "Hola mundo" -v mi_voz
+```
+
+### Interfaz gráfica
+
+[`app`](docs/CLI/commands/APP.md) abre la interfaz en el navegador: preparas la voz y el idioma, hablas frente a la cámara escuchando la voz original o artificial en español o inglés mientras la sesión se guarda en el equipo, y al terminar revisas la sesión, las tomas y los fragmentos para guardarlos como vídeos MP4 en la carpeta Vídeos.
+
+```bash
+ai-voice-interconnector app
 ```
 
 ### Transcripción y traducción

@@ -1222,7 +1222,7 @@ Resumen por familia (paquetes resueltos): Apache-2.0 21, BSD 3, CDLA-Permissive-
 ## Avisos de licencia
 
 <!-- avisos:inicio -->
-Generado desde los archivos de licencia de los crates distribuidos y de los componentes de la tabla siguiente: 52 textos distintos para 428 crates y 11 componentes.
+Generado desde los archivos de licencia de los crates distribuidos y de los componentes de la tabla siguiente: 53 textos distintos para 428 crates y 13 componentes.
 
 ### Componentes que no vienen de Cargo
 
@@ -1235,6 +1235,8 @@ Generado desde los archivos de licencia de los crates distribuidos y de los comp
 | FFmpeg | todas | GPL-3.0-or-later | `ffmpeg.exe`, `ffmpeg` | Ejecutable independiente que la aplicación invoca como proceso; sus fuentes se ofrecen en SOURCE-OFFER.md. |
 | qwen-tts-engine | todas | MPL-2.0 | `qwen_tts.exe`, `qwen_tts` | Motor TTS, ejecutable independiente que la aplicación invoca como proceso. Se reproducen literales los tres documentos del paquete de la release fijada en `packaging/pins.json`: su `LICENSE`, su `NOTICE`, con el aviso MIT del motor C del que se portó, y su `THIRD-PARTY-LICENSES.md`, con las licencias de todo lo que el binario de cada target enlaza. Sus fuentes se ofrecen en SOURCE-OFFER.md. |
 | CTranslate2 y oneDNN (fuentes incluidas en crates vendorizados) | todas | MIT AND Apache-2.0 | `ai-voice-interconnector.exe`, `ai-voice-interconnector` | Enlazadas estáticamente en el ejecutable a través de `ct2rs` y `onednn-src`. |
+| Preact (interfaz gráfica) | todas | MIT | `ai-voice-interconnector.exe`, `ai-voice-interconnector` | Framework de la interfaz web: su código compilado viaja dentro del ejecutable principal con la feature `app` y el daemon lo sirve desde `/app/`. |
+| wavesurfer.js (línea temporal de la revisión) | todas | BSD-3-Clause | `ai-voice-interconnector.exe`, `ai-voice-interconnector` | Widget de forma de onda de la pantalla de revisión: su código compilado viaja dentro del ejecutable principal con la feature `app`. |
 | Código de terceros incluido en CTranslate2 | todas | MIT | `ai-voice-interconnector.exe`, `ai-voice-interconnector` | spdlog (registro) y BS::thread_pool (hilos de CPU), compilados dentro de CTranslate2. |
 | Código de terceros de CTranslate2 para x86_64 | Windows x64, Linux x64 | Apache-2.0 AND MIT AND Zlib AND BSD-2-Clause | `ai-voice-interconnector.exe`, `ai-voice-interconnector` | cpu_features (detección de CPU) y las funciones matemáticas AVX y AVX-512 (`avx_mathfun.h`, `avx512_mathfun.h` de SIMD_Utils). |
 | Código de terceros de CTranslate2 para ARM64 | Linux ARM64, macOS ARM64 | Zlib | `ai-voice-interconnector` | Funciones matemáticas NEON (`neon_mathfun.h`). |
@@ -3538,7 +3540,46 @@ OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
 OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 ```
 
-### Texto 16: CDLA-Permissive-2.0
+### Texto 16: BSD-3-Clause
+
+Titulares:
+
+- Copyright (c) 2012-2023, katspaugh and contributors
+
+Aplica a: wavesurfer.js (línea temporal de la revisión).
+
+```text
+BSD 3-Clause License
+
+All rights reserved.
+
+Redistribution and use in source and binary forms, with or without
+modification, are permitted provided that the following conditions are met:
+
+* Redistributions of source code must retain the above copyright notice, this
+  list of conditions and the following disclaimer.
+
+* Redistributions in binary form must reproduce the above copyright notice,
+  this list of conditions and the following disclaimer in the documentation
+  and/or other materials provided with the distribution.
+
+* Neither the name of the copyright holder nor the names of its
+  contributors may be used to endorse or promote products derived from
+  this software without specific prior written permission.
+
+THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS"
+AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
+DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE LIABLE
+FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL
+DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR
+SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER
+CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY,
+OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
+OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+```
+
+### Texto 17: CDLA-Permissive-2.0
 
 Aplica a: `webpki-roots` 1.0.11.
 
@@ -3606,7 +3647,7 @@ of Data, including for example machine learning models and models'
 insights.
 ```
 
-### Texto 17: GCC-exception-3.1
+### Texto 18: GCC-exception-3.1
 
 Titulares:
 
@@ -3687,7 +3728,7 @@ presumption that third-party software is unaffected by the copyleft
 requirements of the license of GCC.
 ```
 
-### Texto 18: ISC
+### Texto 19: ISC
 
 Titulares:
 
@@ -3708,7 +3749,7 @@ NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF OR IN CONNECTION WITH THE US
 THIS SOFTWARE.
 ```
 
-### Texto 19: ISC
+### Texto 20: ISC
 
 Titulares:
 
@@ -3730,7 +3771,7 @@ OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF OR IN
 CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
 ```
 
-### Texto 20: ISC
+### Texto 21: ISC
 
 Titulares:
 
@@ -3758,7 +3799,7 @@ The files under third-party/chromium are licensed as described in
 third-party/chromium/LICENSE.
 ```
 
-### Texto 21: ISC
+### Texto 22: ISC
 
 Aplica a: `untrusted` 0.9.0.
 
@@ -3778,7 +3819,7 @@ Aplica a: `untrusted` 0.9.0.
 // OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
 ```
 
-### Texto 22: MIT
+### Texto 23: MIT
 
 Titulares:
 
@@ -3841,7 +3882,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
-### Texto 23: MIT
+### Texto 24: MIT
 
 Titulares:
 
@@ -3875,7 +3916,7 @@ This software depends on the fmt lib (MIT License),
 and users must comply to its license: https://github.com/fmtlib/fmt/blob/master/LICENSE.rst
 ```
 
-### Texto 24: MIT
+### Texto 25: MIT
 
 Titulares:
 
@@ -3908,7 +3949,64 @@ FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR
 OTHER DEALINGS IN THE SOFTWARE.
 ```
 
-### Texto 25: MIT
+### Texto 26: MIT
+
+Titulares:
+
+- Copyright (c) 2014 Benjamin Sago
+- Copyright (c) 2014 Paho Lurie-Gregg
+- Copyright (c) 2015 Alice Maz
+- Copyright (c) 2015 Andrew Gallant
+- Copyright (c) 2015 Austin Bonander
+- Copyright (c) 2015 Bartłomiej Kamiński
+- Copyright (c) 2015 Carl Lerche + nix-rust Authors
+- Copyright (c) 2015 Danny Guo
+- Copyright (c) 2015 Guillaume Gomez
+- Copyright (c) 2015 Jake Goulding
+- Copyright (c) 2015-2020 Julien Cretin
+- Copyright (c) 2015-present Jason Miller
+- Copyright (c) 2016 RustAudio Developers
+- Copyright (c) 2016 Titus Wormer <tituswormer@gmail.com>
+- Copyright (c) 2016 Vladimir Matveev
+- Copyright (c) 2016 nabijaczleweli
+- Copyright (c) 2016 rust-derive-builder contributors
+- Copyright (c) 2017 Andrew Gallant
+- Copyright (c) 2017 Armin Ronacher <armin.ronacher@active-4.com>
+- Copyright (c) 2017-2020 Google Inc.
+- Copyright (c) 2018 Akash Kurdekar
+- Copyright (c) 2018 pyros2097
+- Copyright (c) 2018-2019 Andrew Gallant
+- Copyright (c) 2019 The Crossbeam Project Developers
+- Copyright (c) 2021-2022 The Nushell Project Developers
+- Copyright (c) 2023-2024 Junpei Kawamoto
+- Copyright (c) 2024 Elastio Software Inc
+- Copyright (c) 2025 Junpei Kawamoto
+
+Aplica a: Preact (interfaz gráfica), `aho-corasick` 1.1.5, `base64` 0.13.1, `base64` 0.22.1, `bon-macros` 3.10.0, `bon` 3.10.0, `bstr` 1.13.1, `byteorder` 1.5.0, `console` 0.16.4, `crossbeam-channel` 0.5.16, `crossbeam-deque` 0.8.7, `crossbeam-epoch` 0.9.20, `crossbeam-utils` 0.8.22, `ct2rs` 0.10.0, `dasp_sample` 0.11.0, `data-encoding` 2.11.1, `derive_builder_core` 0.20.2, `derive_builder_macro` 0.20.2, `derive_builder` 0.20.2, `generic-array` 0.14.7, `globset` 0.4.20, `indicatif` 0.18.6, `memchr` 2.8.3, `mime_guess` 2.0.5, `nix` 0.31.3, `nu-ansi-term` 0.50.3, `onednn-src` 0.1.15, `rust-embed-impl` 8.14.0, `rust-embed-utils` 8.14.0, `rust-embed` 8.14.0, `safe-transmute` 0.11.3, `same-file` 1.0.6, `shellexpand` 3.1.2, `strsim` 0.11.1, `sysinfo` 0.38.4, `twox-hash` 2.1.3, `typenum` 1.20.1, `walkdir` 2.5.0, `winapi-util` 0.1.11.
+
+```text
+The MIT License (MIT)
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in
+all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
+THE SOFTWARE.
+```
+
+### Texto 27: MIT
 
 Titulares:
 
@@ -4053,63 +4151,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 ```
 
-### Texto 26: MIT
-
-Titulares:
-
-- Copyright (c) 2014 Benjamin Sago
-- Copyright (c) 2014 Paho Lurie-Gregg
-- Copyright (c) 2015 Alice Maz
-- Copyright (c) 2015 Andrew Gallant
-- Copyright (c) 2015 Austin Bonander
-- Copyright (c) 2015 Bartłomiej Kamiński
-- Copyright (c) 2015 Carl Lerche + nix-rust Authors
-- Copyright (c) 2015 Danny Guo
-- Copyright (c) 2015 Guillaume Gomez
-- Copyright (c) 2015 Jake Goulding
-- Copyright (c) 2015-2020 Julien Cretin
-- Copyright (c) 2016 RustAudio Developers
-- Copyright (c) 2016 Titus Wormer <tituswormer@gmail.com>
-- Copyright (c) 2016 Vladimir Matveev
-- Copyright (c) 2016 nabijaczleweli
-- Copyright (c) 2016 rust-derive-builder contributors
-- Copyright (c) 2017 Andrew Gallant
-- Copyright (c) 2017 Armin Ronacher <armin.ronacher@active-4.com>
-- Copyright (c) 2017-2020 Google Inc.
-- Copyright (c) 2018 Akash Kurdekar
-- Copyright (c) 2018 pyros2097
-- Copyright (c) 2018-2019 Andrew Gallant
-- Copyright (c) 2019 The Crossbeam Project Developers
-- Copyright (c) 2021-2022 The Nushell Project Developers
-- Copyright (c) 2023-2024 Junpei Kawamoto
-- Copyright (c) 2024 Elastio Software Inc
-- Copyright (c) 2025 Junpei Kawamoto
-
-Aplica a: `aho-corasick` 1.1.5, `base64` 0.13.1, `base64` 0.22.1, `bon-macros` 3.10.0, `bon` 3.10.0, `bstr` 1.13.1, `byteorder` 1.5.0, `console` 0.16.4, `crossbeam-channel` 0.5.16, `crossbeam-deque` 0.8.7, `crossbeam-epoch` 0.9.20, `crossbeam-utils` 0.8.22, `ct2rs` 0.10.0, `dasp_sample` 0.11.0, `data-encoding` 2.11.1, `derive_builder_core` 0.20.2, `derive_builder_macro` 0.20.2, `derive_builder` 0.20.2, `generic-array` 0.14.7, `globset` 0.4.20, `indicatif` 0.18.6, `memchr` 2.8.3, `mime_guess` 2.0.5, `nix` 0.31.3, `nu-ansi-term` 0.50.3, `onednn-src` 0.1.15, `rust-embed-impl` 8.14.0, `rust-embed-utils` 8.14.0, `rust-embed` 8.14.0, `safe-transmute` 0.11.3, `same-file` 1.0.6, `shellexpand` 3.1.2, `strsim` 0.11.1, `sysinfo` 0.38.4, `twox-hash` 2.1.3, `typenum` 1.20.1, `walkdir` 2.5.0, `winapi-util` 0.1.11.
-
-```text
-The MIT License (MIT)
-
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the "Software"), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
-
-The above copyright notice and this permission notice shall be included in
-all copies or substantial portions of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
-THE SOFTWARE.
-```
-
-### Texto 27: MIT
+### Texto 28: MIT
 
 Titulares:
 
@@ -4160,7 +4202,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 ```
 
-### Texto 28: MIT
+### Texto 29: MIT
 
 Titulares:
 
@@ -4178,7 +4220,7 @@ The above copyright notice and this permission notice (including the next paragr
 THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 ```
 
-### Texto 29: MIT
+### Texto 30: MIT
 
 Titulares:
 
@@ -4424,7 +4466,7 @@ limitations under the License.
 ~~~~
 ```
 
-### Texto 30: MIT
+### Texto 31: MIT
 
 Titulares:
 
@@ -5025,7 +5067,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 ```
 
-### Texto 31: MIT
+### Texto 32: MIT
 
 Aplica a: `encode_unicode` 1.0.0.
 
@@ -5049,7 +5091,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE
 ```
 
-### Texto 32: MIT
+### Texto 33: MIT
 
 Titulares:
 
@@ -5083,7 +5125,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
-### Texto 33: MIT
+### Texto 34: MIT
 
 Titulares:
 
@@ -5113,7 +5155,7 @@ IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN
 CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 ```
 
-### Texto 34: MIT
+### Texto 35: MIT
 
 Titulares:
 
@@ -5150,7 +5192,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 ```
 
-### Texto 35: MIT
+### Texto 36: MIT
 
 Titulares:
 
@@ -5187,7 +5229,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 ```
 
-### Texto 36: MIT
+### Texto 37: MIT
 
 Aplica a: `ntapi` 0.4.3.
 
@@ -5211,7 +5253,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
-### Texto 37: MIT
+### Texto 38: MIT
 
 Aplica a: `onig_sys` 69.9.3.
 
@@ -5248,7 +5290,7 @@ information.
 > SOFTWARE.
 ```
 
-### Texto 38: MIT
+### Texto 39: MIT
 
 Aplica a: `onig` 6.5.3.
 
@@ -5284,7 +5326,7 @@ under the original license.
 > SOFTWARE.
 ```
 
-### Texto 39: MIT
+### Texto 40: MIT
 
 Titulares:
 
@@ -5314,7 +5356,7 @@ Aplica a: `windows-collections` 0.3.2, `windows-core` 0.62.2, `windows-future` 0
     SOFTWARE
 ```
 
-### Texto 40: MIT
+### Texto 41: MIT
 
 Titulares:
 
@@ -5347,7 +5389,7 @@ Some files in the "tests/data" subdirectory of this repository are under other
 licences; see files named LICENSE.*.txt for details.
 ```
 
-### Texto 41: MIT, Unicode-3.0
+### Texto 42: MIT, Unicode-3.0
 
 Titulares:
 
@@ -5394,7 +5436,7 @@ dealings in these Data Files or Software without prior written
 authorization of the copyright holder.
 ```
 
-### Texto 42: MIT y Zlib
+### Texto 43: MIT y Zlib
 
 Titulares:
 
@@ -5457,7 +5499,7 @@ freely, subject to the following restrictions:
 3. This notice may not be removed or altered from any source distribution.
 ```
 
-### Texto 43: MPL-2.0
+### Texto 44: MPL-2.0
 
 Titulares:
 
@@ -5840,7 +5882,7 @@ Exhibit B - "Incompatible With Secondary Licenses" Notice
   defined by the Mozilla Public License, v. 2.0.
 ```
 
-### Texto 44: MPL-2.0
+### Texto 45: MPL-2.0
 
 Titulares:
 
@@ -6223,7 +6265,7 @@ Exhibit B - "Incompatible With Secondary Licenses" Notice
   defined by the Mozilla Public License, v. 2.0.
 ```
 
-### Texto 45: MPL-2.0
+### Texto 46: MPL-2.0
 
 Aplica a: qwen-tts-engine.
 
@@ -6603,7 +6645,7 @@ Exhibit B - "Incompatible With Secondary Licenses" Notice
   defined by the Mozilla Public License, v. 2.0.
 ```
 
-### Texto 46: NOTICE de qwen-tts-engine
+### Texto 47: NOTICE de qwen-tts-engine
 
 Aplica a: qwen-tts-engine.
 
@@ -6680,7 +6722,7 @@ Los avisos de copyright y las licencias de los componentes que entran en el
 binario están en `THIRD-PARTY-LICENSES.md`.
 ```
 
-### Texto 47: THIRD-PARTY-LICENSES.md de qwen-tts-engine
+### Texto 48: THIRD-PARTY-LICENSES.md de qwen-tts-engine
 
 Aplica a: qwen-tts-engine.
 
@@ -8172,7 +8214,7 @@ That's all there is to it!
 ```
 ````
 
-### Texto 48: THIRD-PARTY-PROGRAMS de oneDNN
+### Texto 49: THIRD-PARTY-PROGRAMS de oneDNN
 
 Titulares:
 
@@ -9019,7 +9061,7 @@ limitations under the License.
 --------------------------------------------------------------------------------
 ```
 
-### Texto 49: ThirdPartyNotices de ONNX Runtime
+### Texto 50: ThirdPartyNotices de ONNX Runtime
 
 Titulares:
 
@@ -15006,7 +15048,7 @@ Redistribution and use in source and binary forms, with or without modification,
 THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS" AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 ```
 
-### Texto 50: Unicode-3.0
+### Texto 51: Unicode-3.0
 
 Titulares:
 
@@ -15060,7 +15102,7 @@ Portions of ICU4X may have been adapted from ICU4C and/or ICU4J.
 ICU 1.8.1 to ICU 57.1 © 1995-2016 International Business Machines Corporation and others.
 ```
 
-### Texto 51: Zlib
+### Texto 52: Zlib
 
 Titulares:
 
@@ -15088,7 +15130,7 @@ Aplica a: Código de terceros de CTranslate2 para ARM64.
  (this is the zlib license)
 ```
 
-### Texto 52: Zlib
+### Texto 53: Zlib
 
 Titulares:
 

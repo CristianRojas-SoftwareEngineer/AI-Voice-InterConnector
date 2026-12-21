@@ -178,6 +178,7 @@ AI-Voice-InterConnector/
 | `self uninstall` | Elimina el programa, la integración de PATH y (por defecto) el estado | `--keep-data`, `--dry-run`, `--yes`, `--json` |
 | `setup` | Provisiona los modelos fijados por la versión | `--force-update`, `--yes`, `--json` |
 | `cleanup` | Borra el estado por categorías, sin tocar el programa | `--model`, `--voices`, `--sessions`, `--synthetic-speech`, `--all`, `--dry-run`, `--yes`, `--json` |
+| `app` | Arranca o reutiliza el daemon y abre la interfaz gráfica en el navegador | `--json` |
 | `doctor` | Diagnóstico, incluido el estado del ciclo de vida | `--json` |
 
 Uso típico:
@@ -610,6 +611,7 @@ ai-voice-interconnector cleanup (--model | --voices | --sessions | --synthetic-s
 - Cualquier invocación barre además los residuos de dueño `Dead` (scratch, temporales con token, stagings de instalación, aparcados y registros de borrado resueltos) y conserva e informa los de dueño `Unknown`.
 - Tras borrar, el ejecutor del árbol de propiedad poda de abajo arriba los contenedores que quedaron vacíos (por ejemplo, el contenedor de caché tras `--all`). Un contenedor con entradas ajenas se conserva y se informa. Con recibo, `cleanup --all` no retira el contenedor raíz de la aplicación en Windows, porque conserva los datos de fábrica (las voces embebidas); `self uninstall` sí, y también `cleanup --all` sin recibo.
 - Tras `--model`, la aplicación queda reintentable: `setup` descarga de nuevo lo necesario.
+- La carpeta Vídeos del usuario (`AI Voice-InterConnector/<id de sesión>/`, desviable con `AVI_VIDEOS_DIR`), donde la interfaz guarda los MP4 exportados, está **fuera de la propiedad del programa**: ninguna categoría la borra, ni siquiera `--all` sin recibo, y `self uninstall` tampoco la toca en ningún caso.
 
 ### 8.7 `setup` en el ciclo de vida
 

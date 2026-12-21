@@ -28,7 +28,7 @@ binario Rust con el motor TTS, ONNX Runtime y los documentos de licencia MPL-2.0
 | **Publicación en CI** | `publish-release` → GitHub Release; `publish-metadata` → Cask del tap |
 | **Reversibilidad de la publicación** | El Release es público al publicarse: revertir implica borrar un Release ya público |
 
-La propuesta de interfaz gráfica local requiere un navegador compatible ya instalado, pero el canal nativo no instalará ni distribuirá un navegador. Ese requisito corresponde únicamente a la GUI; la CLI conserva su dependencia de sistema actual. La compatibilidad de navegadores y versiones para esa interfaz debe definirse y validarse antes de declarar disponible el canal gráfico. La interfaz sigue en diseño y no forma parte del artefacto publicado actualmente.
+La interfaz gráfica local (`app`) requiere un navegador compatible ya instalado (Chrome o Edge 159 o superior), pero el canal nativo no instalará ni distribuirá un navegador. Ese requisito corresponde únicamente a la GUI; la CLI conserva su dependencia de sistema actual. El binario de distribución con la feature `app` lleva la interfaz compilada incrustada y la sirve el propio daemon en `/app/`; sin esa feature, el comando `app` sale con `app_unsupported`. Los vídeos que la interfaz exporta se guardan en la carpeta Vídeos del usuario (`AI Voice-InterConnector/<id de sesión>/`, desviable con `AVI_VIDEOS_DIR`) y no forman parte del artefacto: sobreviven a `cleanup` y a la desinstalación.
 
 `setup` provisiona los modelos en la raíz de modelos **exclusiva de la
 aplicación** (`models_cache_dir()`: `%LOCALAPPDATA%\ai-voice-interconnector\cache\models`

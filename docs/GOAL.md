@@ -6,7 +6,7 @@ Este documento es la **especificación ideal** de `ai-voice-interconnector`: des
 
 El producto cubre síntesis con clonación, transcripción, traducción `es↔en` y doblaje voz→voz. Este documento describe el ideal **vigente**.
 
-La funcionalidad de interfaz gráfica local y doblaje continuo se encuentra en [su especificación](specs/GRAPHICAL_USER_INTERFACE.md), con el alcance v1 congelado el 2026-12-21 y confirmaciones pendientes para su validación E2E. Mientras esas confirmaciones no se cierren ni se valide la distribución, esta funcionalidad no modifica el alcance ni las restricciones vigentes de este goal, incluida la equivalencia entre plataformas. La especificación establece como requisito de la GUI un navegador compatible previamente instalado; el canal nativo no lo instalaría y la CLI conservaría su contrato actual. Esa distinción deberá incorporarse al goal y a la matriz de distribución al cerrarse las confirmaciones.
+La funcionalidad de interfaz gráfica local y doblaje continuo se encuentra en [su especificación](specs/GRAPHICAL_USER_INTERFACE.md), con el alcance v1 congelado el 2026-12-21 e implementada (pantallas, canales en vivo, exportador y comando `app`); quedan pendientes solo las confirmaciones numéricas de su validación E2E. Forma parte del goal inmediato en igualdad con las demás superficies, sin modificar las restricciones vigentes, incluida la equivalencia entre plataformas como exigencia del producto: la demostración se afirma en Windows y la compatibilidad gráfica en Linux y macOS queda pendiente hasta validarse allí, sin que eso rebaje la equivalencia exigida. La interfaz requiere un navegador compatible previamente instalado (Chrome o Edge 159 o superior); el canal nativo no lo instala ni lo distribuye y la CLI conserva su contrato actual sin dependencia de navegador.
 
 Es la fuente de verdad contra la que se evalúa cualquier cambio: si una propuesta acerca el proyecto a lo aquí especificado, avanza el goal; si no, queda fuera de alcance. Para mantener esa función sin frenar el desarrollo, el documento se declara en **dos partes**:
 
@@ -57,7 +57,7 @@ Si la spec **no cumple ninguno** de los tres, va al **goal inmediato** y se trab
 
 ### Objetivo
 
-Obtener un sistema de voz **100% local** con audio nativo por sistema operativo, que cubra las cuatro superficies del producto —síntesis TTS con clonación, transcripción STT, traducción `es↔en` y doblaje voz→voz— en **español latino** de la mejor calidad disponible, distribuido bajo **licencia MPL-2.0** (con dependencias y modelos bajo licencias compatibles).
+Obtener un sistema de voz **100% local** con audio nativo por sistema operativo, que cubra las superficies del producto —síntesis TTS con clonación, transcripción STT, traducción `es↔en`, doblaje voz→voz y la interfaz gráfica local con doblaje continuo (`app`)— en **español latino** de la mejor calidad disponible, distribuido bajo **licencia MPL-2.0** (con dependencias y modelos bajo licencias compatibles).
 
 Motor TTS: **Qwen3-TTS 0.6B Base** —multilingüe, clonación de voz; licencia Apache-2.0— para la síntesis de todas las voces. STT: **Parakeet TDT v3 int8** sobre ONNX Runtime. Traducción: **OPUS-MT tc-big** `es↔en` sobre CTranslate2 int8.
 
@@ -69,7 +69,7 @@ Un subsistema de **traducción cross-lingual local `es↔en`** (`OPUS-MT tc-big`
 
 ### Alcance
 
-Implementar y validar la **superficie de voz completa** —síntesis en español latinoamericano con voz propia del usuario sobre Qwen3-TTS 0.6B, transcripción STT, traducción `es↔en` y doblaje voz→voz—, distribuida con **equivalencia funcional completa** entre Windows, Linux y macOS: el cierre de las brechas de **código** del [registro de brechas](specs/LIFECYCLE.md#brechas-conocidas) es parte del alcance del goal inmediato; las brechas de **experiencia** que dependen de un tercero o del canal de instalación quedan en el [goal a largo plazo](#goal-a-largo-plazo) con su condición de entrada.
+Implementar y validar la **superficie de voz completa** —síntesis en español latinoamericano con voz propia del usuario sobre Qwen3-TTS 0.6B, transcripción STT, traducción `es↔en`, doblaje voz→voz y la interfaz gráfica local con doblaje continuo—, distribuida con **equivalencia funcional completa** entre Windows, Linux y macOS: el cierre de las brechas de **código** del [registro de brechas](specs/LIFECYCLE.md#brechas-conocidas) es parte del alcance del goal inmediato; las brechas de **experiencia** que dependen de un tercero o del canal de instalación quedan en el [goal a largo plazo](#goal-a-largo-plazo) con su condición de entrada. La interfaz comparte esa equivalencia como exigencia: el navegador compatible es requisito solo de la GUI (la CLI no depende de él) y la demo se afirma hoy solo en Windows hasta validar Linux y macOS.
 
 ### Restricciones
 

@@ -62,7 +62,7 @@ const CASK_TEMPLATE: &str = r#"cask "{cask_name}" do
   ]
 
   caveats <<~EOS
-    Los modelos de voz (traduccion, sintesis, clonado de voz y transcripcion; unos 3,37 GB)
+    Los modelos de voz (traduccion, sintesis, clonado de voz, transcripcion y deteccion de voz; unos 3,7 GB)
     no vienen incluidos:
     descargalos una sola vez con:
       ai-voice-interconnector setup
@@ -92,7 +92,7 @@ Las atribuciones de las dependencias redistribuidas están en
 `THIRD-PARTY-LICENSES.md`, junto a este archivo. Los pesos de los modelos no se
 empaquetan en el binario: se descargan con `setup` y conservan sus licencias:
 Qwen3-TTS (Base) y DPDFNet, Apache-2.0; Parakeet TDT 0.6B v3
-(ONNX) y los derivados int8 de OPUS-MT tc-big, CC-BY-4.0.
+(ONNX) y los derivados int8 de OPUS-MT tc-big, CC-BY-4.0; Silero VAD v6.3, MIT.
 {mpl_crates}
 ## FFmpeg {ffmpeg_version}
 

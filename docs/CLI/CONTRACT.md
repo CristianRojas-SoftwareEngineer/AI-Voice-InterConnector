@@ -930,6 +930,24 @@ Cambiar cualquiera de estos nombres, flags, campos o exit codes rompe la narraci
 
 **Riesgo conocido y declarado**: `data_dir()` / `models_cache_dir()` (`crates/avi-store/src/lib.rs`) dependen de `LOCALAPPDATA` / `XDG_DATA_HOME`, así que un daemon y un cliente arrancados con entornos distintos responden «voz no encontrada» para una voz que el cliente sí lista. El daemon no expone ningún endpoint para inspeccionar su vista del almacén. Con `AVI_DATA_DIR`, esa dependencia es además el mecanismo de aislamiento por instancia en tests (sandbox propio por test; en producción la resolución por defecto no cambia).
 
+### Las rutas gráficas `/app` y la parada ordenada
+
+Bajo `/app` el daemon sirve la interfaz y su API solo a peticiones con el `Host` y el `Origin` exactos del puerto publicado y el token impredecible del proceso en la cabecera `x-avi-token` (en los WebSocket, donde el navegador no puede enviar cabeceras propias, el token viaja en el primer mensaje del canal y todo mensaje anterior se rechaza). Sin esa autorización la respuesta es `403` `unauthorized` sin distinguir qué comprobación falló, y no se habilita CORS. Las rutas de la CLI conservan el rechazo de cualquier `Origin` (§12).
+
+| Ruta | Método | Uso |
+|---|---|---|
+| `/app/` y sus assets | GET | La interfaz gráfica incrustada (solo con la feature `app`) |
+| `/app/api/voices` | GET / POST | Listar voces y clonar una desde audio binario (NDJSON) |
+| `/app/ws/session` | WS | Sesión en vivo: audio, modos, tomas e incidencias |
+| `/app/ws/video` | WS | Trozo de vídeo de la sesión, con confirmación por trozo |
+| `/app/api/sessions` y `/app/api/sessions/{id}` | GET | Listar sesiones y su detalle (segmentos, tomas y versiones) |
+| `/app/api/sessions/{id}/original` · `/video` | GET | El WAV del original y el vídeo (este último con `Range`) |
+| `/app/api/sessions/{id}/check-selection` | POST | Comprobar una selección: incluidos, cruces y avisos de frase cortada |
+| `/app/api/sessions/{id}/keep` · `/discard` · `/recover` | POST | Conservar tras terminar, descartar el material temporal y recuperar lo interrumpido |
+| `/app/api/generations` · `/app/api/generations/{gid}/abandon` · `/retry` | GET / POST | Cola secuencial de versiones MP4, con abandono y reintento |
+
+La reserva de motores es exclusiva: mientras hay una sesión en vivo o una generación en curso, las demás operaciones que usan los motores se rechazan con `engines_reserved` (HTTP 503, salida 6 en la CLI) sin esperar, y las de solo lectura siguen disponibles. `daemon stop` con una sesión activa es una **parada ordenada**: trata el fin como una solicitud de detener, vacía la salida pendiente y finaliza la sesión antes de apagarse, con un tope de 30 s sin progreso tras el cual se apaga conservando lo guardado y la sesión queda recuperable en el siguiente arranque. Los vídeos exportados se guardan en la carpeta Vídeos del usuario (`AI Voice-InterConnector/<id de sesión>/`, desviable con `AVI_VIDEOS_DIR`) y son dato del usuario: ni `cleanup` ni la desinstalación los tocan.
+
 ## 13. `translate`, `speech transcribe`, `speech dub` y la síntesis cross-lingual
 
 ### `translate`: texto→texto, aislado de la síntesis

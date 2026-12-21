@@ -28,7 +28,9 @@ flujo de desarrollo, los estándares del proyecto y cómo proponer cambios.
 La tabla única de requisitos vive en el código: comprueba tu host con
 `cargo xtask doctor` (solo lectura; informa la deriva del entorno).
 
-- Git. El proyecto es 100% Rust.
+- Git. El proyecto es Rust, más la interfaz web en TypeScript.
+- Node con la versión mayor fijada en `packaging/pins.json` (solo para compilar
+  y probar la interfaz: `cargo xtask ui` lo contrasta y falla si no coincide).
 
 ## Configuración del entorno de desarrollo
 
@@ -86,13 +88,17 @@ Las cachés globales de Cargo (`registry` y `git` bajo `CARGO_HOME`) y la caché
 
 ## Tests
 
-La suite es **100% Rust** (`cargo test --all`, incluye los tests del tooling en
-`crates/xtask`). Antes de abrir un PR, verifica:
+La suite principal es Rust (`cargo test --all`, incluye los tests del tooling en
+`crates/xtask`), más las pruebas web: Vitest para los módulos puros de la interfaz
+y Playwright para el recorrido completo en Chrome y Edge (solo en Windows, como
+paso final de la puerta de recursos). Antes de abrir un PR, verifica:
 
 ```bash
 cargo test --all --verbose          # tests (avi-core/audio/tts/stt/translation/store/daemon/shared/process/lifecycle/xtask/cli_golden)
 cargo fmt --all --check
 cargo clippy --all-targets
+cargo xtask ui --test               # Vitest (módulos puros de web/)
+cargo xtask resource-gate           # incluye la E2E web en Windows (Playwright, canales del sistema)
 
 # Puertas de política y de licencias MPL-2.0 (las mismas de pre-commit; la CI
 # ejecuta todas salvo `language --check`)

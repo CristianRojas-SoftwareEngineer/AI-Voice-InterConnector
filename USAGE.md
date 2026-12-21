@@ -1625,13 +1625,23 @@ Trazas y logs: `RUST_LOG` (sintaxis de `tracing`) fija el nivel de traza de la C
 
 Warmup: tras enlazar la dirección resuelta (default `127.0.0.1:8765`), el daemon precalienta la voz elegida por `--warm-voice` (default `default`) vía `spawn_blocking(warm_voice_engine)` — best-effort, no aborta el arranque si falla (degrada a `warm_failed` pero sigue sirviendo; la primera petición paga el cold-start). Una `--warm-voice` inexistente sí aborta el arranque con exit 3 (`voice_not_found`), antes de enlazar el puerto y de cargar los modelos. El residente TTS es de una sola voz y se reutiliza solo con una voz del mismo contenido: clonar por daemon recalienta la voz nueva (warm-on-clone), evicciónando la anterior, y re-clonar una voz con el mismo nombre la recarga.
 
-`daemon stop` cierra con `✓ Daemon detenido en <total>` —o `✓ No había ningún daemon en marcha.` (`not_running`, sin etapas) si no había ninguno, porque decir que se detuvo algo que no corría sería mentir— (parada unificada de daemon y residente con verificación y borrado de `daemon.pid` y `daemon.ready`; si el residente registrado sigue vivo, la parada no se da por completa: la etapa queda `✗`, siguen el separador y el `Error:`, y sale por veredicto con `still_running` y exit 5, sin borrar la pista):
+`daemon stop` cierra con `✓ Daemon detenido en <total>` —o `✓ No había ningún daemon en marcha.` (`not_running`, sin etapas) si no había ninguno, porque decir que se detuvo algo que no corría sería mentir— (parada unificada de daemon y residente con verificación y borrado de `daemon.pid` y `daemon.ready`; si el residente registrado sigue vivo, la parada no se da por completa: la etapa queda `✗`, siguen el separador y el `Error:`, y sale por veredicto con `still_running` y exit 5, sin borrar la pista). Si hay una **sesión en vivo activa**, la parada es ordenada: la sesión se vacía y se finaliza antes de que el daemon se apague, con un tope de 30 s sin progreso tras el cual el daemon se apaga conservando lo guardado y la sesión queda recuperable al próximo arranque:
 
 ```
 Daemon · 127.0.0.1:8765
 
 ✓ Daemon detenido en 0,5 s
 ```
+
+### Interfaz gráfica (`app`)
+
+```bash
+ai-voice-interconnector app
+```
+
+`app` arranca el daemon si hace falta (o lo reutiliza si ya responde) y abre la interfaz en el navegador predeterminado, en `http://<dirección del daemon>/app/`. Requiere **Chrome o Edge 159 o superior** ya instalado: ese requisito es solo de la interfaz gráfica; la CLI no necesita ningún navegador. Si no se puede abrir el navegador, el comando sale con `browser_unavailable` (exit 1) y nombra la dirección para abrirla a mano; el daemon queda en marcha. Cerrar la pestaña no detiene el daemon.
+
+En la interfaz preparas la voz y el idioma, hablas frente a la cámara escuchando la voz original o artificial mientras la sesión se guarda localmente, y al detenerla revisas la sesión completa, las tomas y los fragmentos para guardarlos como MP4 (original, en vivo, español artificial e inglés artificial) en la carpeta Vídeos del usuario, bajo `AI Voice-InterConnector/<id de sesión>/` (desviable con `AVI_VIDEOS_DIR`). Esos vídeos son tuyos: ni `cleanup` ni `self uninstall` los borran. Mientras una sesión está en vivo o se genera una versión, los motores están reservados y las demás operaciones que los usan se rechazan con `engines_reserved` (exit 6): espera a que termine la operación en curso. El material temporal de las sesiones se borra con `cleanup --sessions` (incluido en `--all`).
 
 `daemon restart` comprueba antes que el modelo está provisionado, hace la misma parada unificada seguida del mismo lanzamiento que `daemon start`, con los mismos códigos de fallo, y cierra con el pid nuevo. Sin daemon en marcha, la parada queda omitida:
 
@@ -1862,6 +1872,14 @@ Verifica que la voz existe:
 ```bash
 ai-voice-interconnector voice list
 ```
+
+### "Los motores están ocupados" (`engines_reserved`, exit 6)
+
+Una sesión en vivo de la interfaz o una generación de vídeos tiene los motores reservados en exclusiva. Mientras dura, la CLI rechaza con `engines_reserved` las operaciones que usan los motores (síntesis, traducción, doblaje, clonación) y la interfaz rechaza iniciar otra sesión o una nueva generación. Espera a que la operación en curso termine —en la interfaz, la cola de versiones se sigue viendo— y reintenta; las operaciones de solo lectura, como `daemon status` o `voice list`, siguen disponibles.
+
+### `app` no pudo abrir el navegador (`browser_unavailable`, exit 1)
+
+El daemon arrancó y sirve la interfaz, pero no se pudo lanzar el navegador predeterminado. El error nombra la dirección (`http://127.0.0.1:8765/app/`): ábrela a mano en Chrome o Edge 159 o superior. Sin la feature `app`, el comando sale con `app_unsupported` (exit 1): ese binario no lleva la interfaz incrustada.
 
 ### "La voz 'x' ya existe"
 
