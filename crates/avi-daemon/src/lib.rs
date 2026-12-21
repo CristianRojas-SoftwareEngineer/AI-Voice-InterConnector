@@ -1270,6 +1270,7 @@ async fn transcribe_handler(
 
         let stt_state = state.clone();
         let stt_work = tokio::task::spawn_blocking(move || {
+            let mut pcm = pcm;
             let engines = stt_state.inference_engines.as_ref()?;
             #[cfg(feature = "native-stt")]
             let trim = match &engines.vad_model {
@@ -1290,8 +1291,9 @@ async fn transcribe_handler(
                     "No se reconoció voz en el audio.",
                 )));
             }
-            let mut outcome =
-                avi_core::engine::transcribe_speech(&engines.stt_engine, &pcm[trim..]);
+            pcm.drain(..trim);
+            avi_core::engine::ensure_trailing_silence(&mut pcm);
+            let mut outcome = avi_core::engine::transcribe_speech(&engines.stt_engine, &pcm);
             if let Ok(outcome) = &mut outcome {
                 let trim_secs = trim as f64 / 16_000.0;
                 for word in &mut outcome.words {

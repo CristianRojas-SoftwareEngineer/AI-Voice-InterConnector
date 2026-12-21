@@ -141,6 +141,19 @@ pub fn leading_voice_offset(pcm: &[i16], detector: &mut dyn VoiceActivityDetecto
     pcm.len()
 }
 
+/// Silencio que se garantiza tras la última voz de un audio completo antes
+/// de entregarlo al reconocedor, en muestras a 16 kHz (600 ms). Un archivo
+/// que termina justo al final de una palabra, o a mitad de ella porque ahí
+/// se acaba la fuente, se transcribe en el idioma equivocado o deja la
+/// última palabra a medias sin este silencio.
+pub const TRAILING_SILENCE_SAMPLES: usize = 9_600;
+
+/// Añade el silencio final garantizado a un audio completo que ya se va a
+/// entregar al reconocedor.
+pub fn ensure_trailing_silence(pcm: &mut Vec<i16>) {
+    pcm.resize(pcm.len() + TRAILING_SILENCE_SAMPLES, 0);
+}
+
 pub trait TranslationEngine: Send + Sync {
     fn translate(&self, text: &str) -> anyhow::Result<String>;
 
@@ -594,6 +607,15 @@ mod tests {
         let pcm = vec![0i16; 6];
         assert_eq!(leading_voice_offset(&pcm, &mut vad), 6);
         assert_eq!(vad.index, 1);
+    }
+
+    #[test]
+    fn trailing_silence_appends_the_guaranteed_silence() {
+        let mut pcm = vec![7i16; 100];
+        ensure_trailing_silence(&mut pcm);
+        assert_eq!(pcm.len(), 100 + TRAILING_SILENCE_SAMPLES);
+        assert!(pcm[..100].iter().all(|s| *s == 7));
+        assert!(pcm[100..].iter().all(|s| *s == 0));
     }
 
     #[test]
