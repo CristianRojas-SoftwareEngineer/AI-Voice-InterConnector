@@ -16,6 +16,7 @@ class AviCaptureProcessor extends AudioWorkletProcessor {
     this.bufferChunks = [];
     this.buffered = 0;
     this.totalFrames = 0;
+    this.emittedFrames = 0;
     this.originDeclared = false;
     this.port.onmessage = (event) => {
       if (event.data && event.data.type === 'flush') {
@@ -26,13 +27,15 @@ class AviCaptureProcessor extends AudioWorkletProcessor {
 
   emitRest() {
     if (this.buffered === 0) return;
-    const pcm = this.drain(this.buffered);
+    const count = this.buffered;
+    const firstSample = this.emittedFrames;
+    const pcm = this.drain(count);
+    this.emittedFrames += count;
     this.port.postMessage({
       type: 'block',
-      firstSample: this.totalFrames - this.bufferedBeforeDrain,
+      firstSample,
       samples: pcm,
     }, [pcm.buffer]);
-    this.bufferedBeforeDrain = 0;
   }
 
   drain(count) {
@@ -85,12 +88,12 @@ class AviCaptureProcessor extends AudioWorkletProcessor {
       const room = this.blockFrames - this.buffered;
       const take = Math.min(room, frames - offset);
       this.bufferChunks.push(mono.slice(offset, offset + take));
-      if (this.buffered === 0) this.bufferedBeforeDrain = this.totalFrames - frames + offset;
       this.buffered += take;
       offset += take;
       if (this.buffered === this.blockFrames) {
-        const firstSample = this.totalFrames - this.blockFrames;
+        const firstSample = this.emittedFrames;
         const pcm = this.drain(this.blockFrames);
+        this.emittedFrames += this.blockFrames;
         this.port.postMessage({ type: 'block', firstSample, samples: pcm }, [pcm.buffer]);
       }
     }
