@@ -112,6 +112,14 @@ impl TranslationEngine for PrefixTranslator {
     fn translate(&self, text: &str) -> anyhow::Result<String> {
         Ok(format!("{}{text}", self.0))
     }
+
+    fn translate_continuation(
+        &self,
+        _previous: &[(String, String)],
+        current: &str,
+    ) -> anyhow::Result<String> {
+        Ok(format!("{}{current}", self.0))
+    }
 }
 
 /// Sintetiza dos bloques de 10 ms con voz (el recorte de silencio de los

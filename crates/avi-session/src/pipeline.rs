@@ -681,16 +681,67 @@ pub(crate) mod test_doubles {
         }
     }
 
+    /// Llamadas de continuación recibidas por [`PrefixTranslator`]: por
+    /// cada llamada, los pares de contexto que recibió.
+    pub type ContinuationCalls = Arc<Mutex<Vec<Vec<(String, String)>>>>;
+
     /// Traduce anteponiendo un prefijo; falla si el texto contiene
-    /// `falla-traduccion`.
-    pub struct PrefixTranslator(pub &'static str);
+    /// `falla-traduccion`. En la continuación anota los pares recibidos en
+    /// `received` para que las pruebas verifiquen el contexto que pasó el
+    /// recorrido; si el texto actual contiene `|punto`, quita el marcador y
+    /// termina la salida en «.» para ejercitar las reglas de signo.
+    pub struct PrefixTranslator {
+        pub prefix: &'static str,
+        pub received: ContinuationCalls,
+    }
+
+    impl PrefixTranslator {
+        pub fn new(prefix: &'static str) -> Self {
+            Self {
+                prefix,
+                received: Arc::new(Mutex::new(Vec::new())),
+            }
+        }
+
+        /// Doble con el registro compartido: las pruebas conservan el
+        /// `Arc` devuelto y leen los contextos recibidos al terminar.
+        pub fn recording(prefix: &'static str) -> (Self, ContinuationCalls) {
+            let received = Arc::new(Mutex::new(Vec::new()));
+            (
+                Self {
+                    prefix,
+                    received: received.clone(),
+                },
+                received,
+            )
+        }
+    }
 
     impl TranslationEngine for PrefixTranslator {
         fn translate(&self, text: &str) -> anyhow::Result<String> {
             if text.contains("falla-traduccion") {
                 anyhow::bail!("fallo de traducción simulado");
             }
-            Ok(format!("{}{text}", self.0))
+            Ok(format!("{}{text}", self.prefix))
+        }
+
+        fn translate_continuation(
+            &self,
+            previous: &[(String, String)],
+            current: &str,
+        ) -> anyhow::Result<String> {
+            self.received
+                .lock()
+                .expect("el registro del doble no debe envenenarse")
+                .push(previous.to_vec());
+            if current.contains("falla-traduccion") {
+                anyhow::bail!("fallo de traducción simulado");
+            }
+            if current.contains("|punto") {
+                let text = current.replace("|punto", "");
+                return Ok(format!("{}{text}.", self.prefix));
+            }
+            Ok(format!("{}{current}", self.prefix))
         }
     }
 
@@ -752,8 +803,8 @@ pub(crate) mod test_doubles {
     pub fn engines(stt: Arc<ScriptedStt>) -> SessionEngines {
         SessionEngines {
             stt,
-            es_to_en: Arc::new(PrefixTranslator("EN:")),
-            en_to_es: Arc::new(PrefixTranslator("ES:")),
+            es_to_en: Arc::new(PrefixTranslator::new("EN:")),
+            en_to_es: Arc::new(PrefixTranslator::new("ES:")),
             synthesizer: Arc::new(ChunkSynth::plain()),
         }
     }

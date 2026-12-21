@@ -108,6 +108,26 @@ pub fn transcribe_speech(
 
 pub trait TranslationEngine: Send + Sync {
     fn translate(&self, text: &str) -> anyhow::Result<String>;
+
+    /// Traduce `current` continuando la traducción ya emitida de las
+    /// unidades anteriores de la misma sesión.
+    ///
+    /// `previous` son hasta dos pares en orden (texto fuente de una unidad
+    /// anterior, traducción ya emitida de esa unidad). La fuente combina
+    /// esas fuentes con `current` y el destino parte de las traducciones
+    /// ya emitidas como prefijo, de modo que el motor continúa donde iba:
+    /// una unidad corta que empieza a mitad de una oración conserva el
+    /// sujeto y el modo de las anteriores en vez de traducirse aislada.
+    ///
+    /// Devuelve solo la continuación que corresponde a `current`, sin el
+    /// prefijo ya emitido, sin la marca final de fin de frase y recortada.
+    /// Con `previous` vacío traduce `current` en una sola llamada, sin
+    /// partirlo en oraciones.
+    fn translate_continuation(
+        &self,
+        previous: &[(String, String)],
+        current: &str,
+    ) -> anyhow::Result<String>;
 }
 
 /// Paso de la síntesis que el sintetizador avisa a quien lo llama.

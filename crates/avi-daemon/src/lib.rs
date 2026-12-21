@@ -1588,6 +1588,43 @@ fn translate_resident(state: &DaemonState, pair: &str, text: &str) -> Result<Str
         })
 }
 
+/// Continúa la traducción de `current` con el motor CT2 residente del par
+/// `pair`, con los pares anteriores ya emitidos como contexto. Clasifica
+/// los fallos igual que `translate_resident`.
+#[cfg(feature = "native-translation")]
+fn translate_resident_continuation(
+    state: &DaemonState,
+    pair: &str,
+    previous: &[(String, String)],
+    current: &str,
+) -> Result<String, InputError> {
+    let model_name = avi_shared::paths::translation_model_name(pair);
+    // El snapshot puede borrarse tras cargar el residente; se informa la
+    // pérdida del recurso sin reconstruir el motor bajo demanda.
+    if !state.model_store.is_provisioned(&model_name) {
+        return Err(InputError {
+            reason: "model_missing",
+            message: format!(
+                "Falta el modelo de traducción {}.",
+                pair.replace('-', " → ")
+            ),
+        });
+    }
+    let Some(engines) = state.inference_engines.as_ref() else {
+        return Err(InputError {
+            reason: "daemon_error",
+            message: "El estado de contrato no puede traducir.".to_string(),
+        });
+    };
+    use avi_core::engine::TranslationEngine;
+    engines.ct2_engines[usize::from(pair == "en-es")]
+        .translate_continuation(previous, current)
+        .map_err(|e| InputError {
+            reason: "translation_failed",
+            message: e.to_string(),
+        })
+}
+
 /// Valida el cuerpo de `/translate`: texto no vacío e idiomas de origen y
 /// destino (`source_language`/`target_language`, obligatorios, `es` o `en`).
 pub fn validate_translate_input(body: &Value) -> Result<TranslateInput, InputError> {

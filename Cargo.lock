@@ -387,6 +387,7 @@ dependencies = [
  "avi-shared",
  "avi-store",
  "ct2rs",
+ "sentencepiece",
  "serde",
  "serde_json",
  "tempfile",

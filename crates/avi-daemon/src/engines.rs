@@ -86,8 +86,32 @@ impl TranslationEngine for DaemonTranslator {
             .map_err(|e| CliError::new(ExitCode::from_reason(e.reason), e.reason, e.message).into())
     }
 
+    #[cfg(feature = "native-translation")]
+    fn translate_continuation(
+        &self,
+        previous: &[(String, String)],
+        current: &str,
+    ) -> anyhow::Result<String> {
+        crate::translate_resident_continuation(&self.state, self.pair, previous, current)
+            .map_err(|e| CliError::new(ExitCode::from_reason(e.reason), e.reason, e.message).into())
+    }
+
     #[cfg(not(feature = "native-translation"))]
     fn translate(&self, _text: &str) -> anyhow::Result<String> {
+        Err(CliError::new(
+            ExitCode::from_reason("translation_unsupported"),
+            "translation_unsupported",
+            "Este binario se compiló sin soporte de traducción (feature 'native-translation').",
+        )
+        .into())
+    }
+
+    #[cfg(not(feature = "native-translation"))]
+    fn translate_continuation(
+        &self,
+        _previous: &[(String, String)],
+        _current: &str,
+    ) -> anyhow::Result<String> {
         Err(CliError::new(
             ExitCode::from_reason("translation_unsupported"),
             "translation_unsupported",
@@ -227,6 +251,30 @@ impl TranslationEngine for PhasedTranslator {
             .phases
             .runtime
             .spawn_blocking(move || inner.translate(&text));
+        let joined = self.phases.runtime.block_on(crate::with_heartbeats(
+            &self.phases.tx,
+            "translate",
+            work,
+        ));
+        match joined {
+            None => anyhow::bail!("El cliente se desconectó; se cancela la traducción."),
+            Some(Ok(result)) => result,
+            Some(Err(join_err)) => anyhow::bail!("El hilo de traducción falló: {join_err}"),
+        }
+    }
+
+    fn translate_continuation(
+        &self,
+        previous: &[(String, String)],
+        current: &str,
+    ) -> anyhow::Result<String> {
+        let inner = self.inner.clone();
+        let previous = previous.to_vec();
+        let current = current.to_string();
+        let work = self
+            .phases
+            .runtime
+            .spawn_blocking(move || inner.translate_continuation(&previous, &current));
         let joined = self.phases.runtime.block_on(crate::with_heartbeats(
             &self.phases.tx,
             "translate",

@@ -4,13 +4,16 @@
 // Copyright (c) 2026 Cristián Rojas Arredondo.
 // SPDX-License-Identifier: MPL-2.0
 
-//! Motor de traducción (Marian/opus-mt vía `ct2rs`).
+//! Motor de traducción (OPUS-MT tc-big vía `ct2rs`).
 //!
 //! Expone `Ct2TranslationEngine`, implementación de
-//! `avi_core::engine::TranslationEngine` que carga un modelo opus-mt convertido
-//! a CT2 y traduce texto con la tokenización del contrato del motor:
-//! SentencePiece embebido + token `</s>` manual, sin `sacremoses` ni
-//! `MarianTokenizer`.
+//! `avi_core::engine::TranslationEngine` que carga un modelo OPUS-MT
+//! tc-big convertido a CT2 y traduce texto con la tokenización del
+//! contrato del motor: SentencePiece embebido, cuya codificación añade la
+//! marca de fin de frase (no se añade texto a la fuente), sin
+//! `sacremoses` ni `MarianTokenizer`. Además de traducir por oraciones,
+//! sabe continuar una traducción a partir de las unidades anteriores ya
+//! emitidas de la misma sesión.
 
 #![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]
 
@@ -23,18 +26,23 @@ use avi_core::engine::{available_threads, TranslationEngine};
 #[cfg(feature = "native-translation")]
 use ct2rs::{ComputeType, Config, Translator};
 
-/// Motor de traducción real sobre un modelo Marian/opus-mt en formato CT2.
+/// Motor de traducción real sobre un modelo OPUS-MT tc-big en formato CT2.
 #[cfg(feature = "native-translation")]
 pub struct Ct2TranslationEngine {
-    translator: Translator<ct2rs::tokenizers::auto::Tokenizer>,
+    translator: Translator<ct2rs::tokenizers::sentencepiece::Tokenizer>,
+    // Procesador de destino aparte: el tokenizador del traductor no lo
+    // expone y el prefijo de una continuación se tokeniza con target.spm.
+    target: sentencepiece::SentencePieceProcessor,
 }
 
 #[cfg(feature = "native-translation")]
 impl Ct2TranslationEngine {
     /// Carga el modelo CT2 ubicado en `model_dir`.
     pub fn new(model_dir: impl AsRef<std::path::Path>) -> anyhow::Result<Self> {
-        let translator = Translator::new(
+        let model_dir = model_dir.as_ref();
+        let translator = Translator::with_tokenizer(
             model_dir,
+            ct2rs::tokenizers::sentencepiece::Tokenizer::new(model_dir)?,
             &Config {
                 compute_type: ComputeType::INT8,
                 // Núcleos físicos del equipo del usuario: más hilos que núcleos
@@ -43,30 +51,29 @@ impl Ct2TranslationEngine {
                 ..Default::default()
             },
         )?;
-        Ok(Self { translator })
+        let target = sentencepiece::SentencePieceProcessor::open(model_dir.join("target.spm"))?;
+        Ok(Self { translator, target })
     }
 
     /// Traduce un lote de oraciones en una única llamada a `translate_batch`,
-    /// replicando el pre/post procesamiento por ítem de `translate`: anexa
-    /// `" </s>"` al origen de cada oración, construye las opciones una sola
-    /// vez y sanea cada hipótesis (token EOS final + espacios).
+    /// replicando el pre/post procesamiento por ítem de `translate`:
+    /// construye las opciones una sola vez y sanea cada hipótesis (marca
+    /// final de fin de frase + espacios).
     fn translate_sentence_batch(&self, sentences: &[String]) -> anyhow::Result<Vec<String>> {
         // La dirección de traducción la fija el modelo con el que se construyó
-        // el motor (`opus-mt-tc-big-es-en` u `opus-mt-tc-big-en-es`). Se anexa `</s>`
-        // manualmente al origen: el encoder Marian/opus-mt lo exige y el
-        // modelo convertido no lo añade automáticamente.
-        let sources: Vec<String> = sentences
-            .iter()
-            .map(|sentence| format!("{} </s>", sentence))
-            .collect();
-        // `disable_unk` suprime la generación del token `<unk>` en la
-        // hipótesis, para que no aparezca `<unk>` crudo en la salida ante
-        // vocabulario fuera de cobertura.
+        // el motor (`opus-mt-tc-big-es-en` u `opus-mt-tc-big-en-es`). No se
+        // añade texto a la fuente: el tokenizador SentencePiece añade la
+        // marca de fin de frase al codificar cada oración.
+        // `beam_size: 1` fija la búsqueda voraz de forma explícita en toda
+        // llamada, y `disable_unk` suprime la generación del token `<unk>`
+        // en la hipótesis, para que no aparezca `<unk>` crudo en la salida
+        // ante vocabulario fuera de cobertura.
         let options = ct2rs::TranslationOptions {
+            beam_size: 1,
             disable_unk: true,
             ..Default::default()
         };
-        let results = self.translator.translate_batch(&sources, &options, None)?;
+        let results = self.translator.translate_batch(sentences, &options, None)?;
         if results.len() != sentences.len() {
             anyhow::bail!(
                 "translate_batch devolvió {} resultados para {} oraciones",
@@ -93,12 +100,73 @@ impl TranslationEngine for Ct2TranslationEngine {
     fn translate(&self, text: &str) -> anyhow::Result<String> {
         // Esta ruta y la función libre `translate` comparten la segmentación:
         // el texto se parte en párrafos y oraciones, se traduce por lotes con
-        // `translate_sentence_batch` (que anexa `</s>`, aplica las opciones del
-        // motor y sanea la hipótesis) y se reensambla igual en ambas.
+        // `translate_sentence_batch` (haz 1 y marca del tokenizador, hipótesis
+        // saneada) y se reensambla igual en ambas.
         translate_segmented(text, &|sentences: &[String]| {
             self.translate_sentence_batch(sentences)
         })
     }
+
+    fn translate_continuation(
+        &self,
+        previous: &[(String, String)],
+        current: &str,
+    ) -> anyhow::Result<String> {
+        let source = continuation_source(previous, current);
+        let prefix_text = continuation_prefix(previous);
+        // Prefijo duro: las traducciones ya emitidas tokenizadas con el
+        // SentencePiece de destino. El motor continúa desde ahí y solo
+        // devuelve lo que sigue al prefijo.
+        let pieces: Vec<String> = if prefix_text.is_empty() {
+            Vec::new()
+        } else {
+            self.target
+                .encode(&prefix_text)
+                .map_err(|e| anyhow::anyhow!("tokenizar el prefijo de destino: {e}"))?
+                .into_iter()
+                .map(|piece| piece.piece)
+                .collect()
+        };
+        let options = ct2rs::TranslationOptions {
+            beam_size: 1,
+            disable_unk: true,
+            ..Default::default()
+        };
+        let results = self.translator.translate_batch_with_target_prefix(
+            &[source.as_str()],
+            &vec![pieces],
+            &options,
+            None,
+        )?;
+        let (translated, _) = results.into_iter().next().ok_or_else(|| {
+            anyhow::anyhow!("translate_batch_with_target_prefix no devolvió ninguna hipótesis")
+        })?;
+        Ok(translated.trim_end_matches("</s>").trim().to_string())
+    }
+}
+
+/// Fuente de una continuación: las fuentes anteriores y la actual unidas
+/// por un espacio. Lógica pura: se mantiene compilable/testeable sin el
+/// feature `native-translation`.
+#[cfg_attr(not(feature = "native-translation"), allow(dead_code))]
+fn continuation_source(previous: &[(String, String)], current: &str) -> String {
+    previous
+        .iter()
+        .map(|(source, _)| source.as_str())
+        .chain([current])
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// Prefijo de destino en texto de una continuación: las traducciones ya
+/// emitidas de las unidades anteriores, unidas por un espacio.
+#[cfg_attr(not(feature = "native-translation"), allow(dead_code))]
+fn continuation_prefix(previous: &[(String, String)]) -> String {
+    previous
+        .iter()
+        .map(|(_, emitted)| emitted.as_str())
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 /// Tope de oraciones por lote de traducción: un párrafo con más oraciones se
@@ -196,9 +264,9 @@ mod tests {
         model_dir
     }
 
-    /// Carga el modelo opus-mt es→en real (ya convertido a CT2 y provisionado)
-    /// vía `Ct2TranslationEngine` y traduce un texto corto, verificando que el
-    /// resultado no esté vacío.
+    /// Carga el modelo OPUS-MT tc-big es→en real (ya convertido a CT2 y
+    /// provisionado) vía `Ct2TranslationEngine` y traduce un texto corto,
+    /// verificando que el resultado no esté vacío.
     #[cfg(feature = "native-translation")]
     #[test]
     #[ignore = "requiere el modelo CT2 es-en"]
@@ -223,36 +291,39 @@ mod tests {
         );
     }
 
-    /// Carga un modelo CT2 real (opus-mt es→en, ya convertido y validado en
-    /// disco) vía `Translator::new` y ejecuta una traducción corta, verificando
-    /// que la salida no esté vacía. Reside en este crate porque usa
-    /// `ct2rs::Translator`, el runtime CT2 de la traducción.
+    /// Carga un modelo CT2 real (OPUS-MT tc-big es→en, ya convertido y
+    /// validado en disco) construido como el motor —`with_tokenizer` con el
+    /// tokenizador SentencePiece— y ejecuta una traducción corta sin añadir
+    /// texto a la fuente, verificando que la salida no esté vacía. Reside
+    /// en este crate porque usa `ct2rs::Translator`, el runtime CT2 de la
+    /// traducción.
     ///
-    /// NOTA TÉCNICA: el encoder Marian/opus-mt exige el token `</s>` al final de
-    /// la secuencia de origen. El modelo convertido NO lo añade
-    /// automáticamente (`config.json` del modelo trae `"add_source_eos": false`);
-    /// sin ese token el decoder nunca converge a una traducción coherente. El
-    /// motor real debe anexar `</s>` explícitamente al texto/tokens de origen
-    /// antes de invocar `translate_batch` (o el tokenizador SentencePiece
-    /// equivalente debe insertarlo).
+    /// La marca de fin de frase la añade el tokenizador SentencePiece de
+    /// ct2rs al codificar el origen: la fuente va sin ningún agregado y el
+    /// modelo recibe la marca real como token, no como texto escrito a mano.
     #[cfg(feature = "native-translation")]
     #[test]
     #[ignore = "requiere el modelo CT2 es-en"]
-    fn ct2rs_loads_opus_mt_model_and_translates() {
+    fn ct2rs_loads_tc_big_model_and_translates() {
         use ct2rs::{Config, Translator};
 
         let model_dir = require_ct2("es-en");
 
-        let translator = Translator::new(&model_dir, &Config::default())
-            .expect("el modelo opus-mt-tc-big-es-en debe cargar pesos CT2 reales desde disco");
+        let translator = Translator::with_tokenizer(
+            &model_dir,
+            ct2rs::tokenizers::sentencepiece::Tokenizer::new(&model_dir)
+                .expect("el tokenizador SentencePiece del modelo debe cargar"),
+            &Config::default(),
+        )
+        .expect("el modelo opus-mt-tc-big-es-en debe cargar pesos CT2 reales desde disco");
 
-        // Se anexa `</s>` manualmente al origen: ver nota técnica arriba. El
-        // tokenizador SentencePiece embebido (feature `sentencepiece`, activada
-        // por defecto en ct2rs) reconoce `</s>` como símbolo de vocabulario
-        // (confirmado en `shared_vocabulary.json`), no como texto literal.
-        let sources = vec!["Hola, ¿cómo estás? </s>"];
+        let sources = vec!["Hola, ¿cómo estás?"];
+        let options = ct2rs::TranslationOptions {
+            beam_size: 1,
+            ..Default::default()
+        };
         let results = translator
-            .translate_batch(&sources, &Default::default(), None)
+            .translate_batch(&sources, &options, None)
             .expect("translate_batch debe ejecutar sobre el modelo cargado");
 
         assert!(!results.is_empty(), "debe producirse al menos un resultado");
@@ -260,6 +331,70 @@ mod tests {
         assert!(
             !translated.trim().is_empty(),
             "la traducción no debe estar vacía"
+        );
+    }
+
+    /// Con el primer fragmento ya traducido como contexto, la continuación
+    /// del segundo devuelve solo lo que sigue: no repite la primera salida
+    /// ni lleva la marca de fin de frase. El contexto que se guarda es la
+    /// traducción emitida tras la regla de signo de la sesión (la fuente
+    /// termina en coma y la salida en punto se guarda con coma): un
+    /// prefijo terminado en punto hace que el modelo emita el fin de
+    /// secuencia y la continuación salga vacía.
+    #[cfg(feature = "native-translation")]
+    #[test]
+    #[ignore = "requiere el modelo tc-big es-en"]
+    fn ct2_translation_continuation_returns_only_the_continuation() {
+        use crate::Ct2TranslationEngine;
+        use avi_core::engine::TranslationEngine;
+
+        let engine = Ct2TranslationEngine::new(require_ct2("es-en"))
+            .expect("el modelo opus-mt-tc-big-es-en debe cargar pesos CT2 reales desde disco");
+
+        let first_source = "Cuando apago la luz, la casa queda en completo silencio,";
+        let first = engine
+            .translate_continuation(&[], first_source)
+            .expect("la primera traducción debe completarse");
+        assert!(
+            !first.trim().is_empty(),
+            "la primera salida no debe estar vacía"
+        );
+        assert!(
+            !first.contains("</s>"),
+            "la marca no debe filtrarse: {first}"
+        );
+
+        // Traducción guardada tras la regla de signo: si la fuente termina
+        // en coma y la salida en punto, se sustituye el signo final.
+        let mut stored_first = first.clone();
+        if first_source.ends_with(',') && stored_first.ends_with('.') {
+            stored_first.pop();
+            stored_first.push(',');
+        }
+
+        let second = engine
+            .translate_continuation(
+                &[(first_source.to_string(), stored_first)],
+                "y solo se escucha el tráfico lejano de la calle.",
+            )
+            .expect("la continuación debe completarse");
+
+        assert!(
+            !second.trim().is_empty(),
+            "la continuación no debe estar vacía"
+        );
+        assert!(
+            !second.contains("</s>"),
+            "la marca no debe filtrarse: {second}"
+        );
+        assert_ne!(
+            second.trim(),
+            first.trim(),
+            "la continuación repite la primera salida"
+        );
+        assert!(
+            !second.contains(first.trim()),
+            "la continuación no debe repetir la primera salida: {second}"
         );
     }
 
@@ -300,9 +435,9 @@ mod tests {
 
     /// Test de conformidad funcional contra el corpus de referencia.
     ///
-    /// El corpus de referencia son pares `{input, expected}` (SentencePiece
-    /// crudo + `</s>` manual) sobre textos reales del repositorio, en ambas
-    /// direcciones es↔en.
+    /// El corpus de referencia son pares `{input, expected}` sobre textos
+    /// reales del repositorio, en ambas direcciones es↔en: la entrada es el
+    /// texto tal cual y la salida esperada es la del modelo tc-big con haz 1.
     ///
     /// La conformidad es FUNCIONAL, no byte a byte: el motor busca calidad y
     /// eficiencia, no reproducir literalmente cada hipótesis. El corpus se usa
@@ -350,7 +485,7 @@ mod tests {
                 .join(fixture);
 
             let engine =
-                Ct2TranslationEngine::new(model_dir).expect("el modelo opus-mt debe cargar");
+                Ct2TranslationEngine::new(model_dir).expect("el modelo OPUS-MT tc-big debe cargar");
             let reference_pairs: Vec<ReferencePair> = serde_json::from_str(
                 &std::fs::read_to_string(fixture_path)
                     .expect("el corpus de referencia debe existir"),
@@ -487,6 +622,40 @@ mod tests {
             "path/that/does/not/exist/opus-mt-tc-big-es-en",
         );
         assert!(result.is_err(), "un model_dir inexistente debe fallar");
+    }
+
+    /// La fuente de una continuación une las fuentes anteriores y la actual
+    /// con un espacio, y el prefijo de destino une las traducciones ya
+    /// emitidas con un espacio.
+    #[test]
+    fn continuation_joins_previous_sources_and_emitted_translations() {
+        let previous = vec![
+            (
+                "Cuando apago la luz,".to_string(),
+                "When I turn off the light,".to_string(),
+            ),
+            (
+                "la casa queda en silencio,".to_string(),
+                "the house goes quiet,".to_string(),
+            ),
+        ];
+
+        assert_eq!(
+            super::continuation_source(&previous, "y se oye la calle."),
+            "Cuando apago la luz, la casa queda en silencio, y se oye la calle."
+        );
+        assert_eq!(
+            super::continuation_prefix(&previous),
+            "When I turn off the light, the house goes quiet,"
+        );
+    }
+
+    /// Sin anteriores, la fuente es solo el texto actual y el prefijo queda
+    /// vacío: la continuación se traduce en una sola llamada sin prefijo.
+    #[test]
+    fn continuation_without_previous_is_the_current_text() {
+        assert_eq!(super::continuation_source(&[], "Hola."), "Hola.");
+        assert_eq!(super::continuation_prefix(&[]), "");
     }
 
     /// Doble de traducción por lotes: `calls` cuenta las invocaciones y

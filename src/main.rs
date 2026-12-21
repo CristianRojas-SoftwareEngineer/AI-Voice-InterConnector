@@ -652,6 +652,58 @@ impl avi_core::engine::TranslationEngine for LocalDubTranslator {
             .into())
         }
     }
+
+    fn translate_continuation(
+        &self,
+        previous: &[(String, String)],
+        current: &str,
+    ) -> anyhow::Result<String> {
+        if !self.supported {
+            return Err(CliError::new(
+                ExitCode::Error,
+                "translation_unsupported",
+                "Este binario se compiló sin soporte de traducción (feature 'native-translation').",
+            )
+            .into());
+        }
+        if self.model_missing {
+            return Err(translation_model_missing(&self.source).into());
+        }
+        #[cfg(feature = "native-translation")]
+        {
+            let engine = translation::Ct2TranslationEngine::new(&self.model_dir).map_err(
+                |e| -> anyhow::Error {
+                    CliError::new(
+                        ExitCode::TranslationFailed,
+                        "translation_failed",
+                        e.to_string(),
+                    )
+                    .into()
+                },
+            )?;
+            engine
+                .translate_continuation(previous, current)
+                .map_err(|e| -> anyhow::Error {
+                    CliError::new(
+                        ExitCode::TranslationFailed,
+                        "translation_failed",
+                        e.to_string(),
+                    )
+                    .into()
+                })
+        }
+        #[cfg(not(feature = "native-translation"))]
+        {
+            let _ = previous;
+            let _ = current;
+            Err(CliError::new(
+                ExitCode::Error,
+                "translation_unsupported",
+                "Este binario se compiló sin soporte de traducción (feature 'native-translation').",
+            )
+            .into())
+        }
+    }
 }
 
 /// Sintetizador local del doblaje: inyecta la temperatura pedida y la
@@ -9547,6 +9599,14 @@ mod tests {
     impl avi_core::engine::TranslationEngine for PrefixDubTranslator {
         fn translate(&self, text: &str) -> anyhow::Result<String> {
             Ok(format!("{}{text}", self.0))
+        }
+
+        fn translate_continuation(
+            &self,
+            _previous: &[(String, String)],
+            current: &str,
+        ) -> anyhow::Result<String> {
+            Ok(format!("{}{current}", self.0))
         }
     }
 

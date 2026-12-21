@@ -9,11 +9,11 @@
   },
   {
     "input": "Recuerda que el audio no contiene marca de agua que lo identifique.",
-    "expected": "Remember that the audio does not contain any watermark that identifies it."
+    "expected": "Remember that the audio does not contain a watermark that identifies you."
   },
   {
     "input": "Las respuestas dirigidas al usuario deben estar en español.",
-    "expected": "The responses addressed to the user should be in Spanish."
+    "expected": "The answers addressed to the user must be in Spanish."
   },
   {
     "input": "Los comentarios generados o modificados en el código fuente deben estar también en español.",

@@ -1,11 +1,11 @@
 [
   {
     "input": "Optimize for clarity externally, efficiency internally.",
-    "expected": "Optimiza la claridad externa, la eficiencia interna."
+    "expected": "Optimizar para la claridad externa, la eficiencia interna."
   },
   {
     "input": "State your assumptions explicitly.",
-    "expected": "Declare sus suposiciones explícitamente."
+    "expected": "Explique sus suposiciones explícitamente."
   },
   {
     "input": "If something is unclear, stop and ask.",
@@ -13,14 +13,14 @@
   },
   {
     "input": "Touch only what you must.",
-    "expected": "Toca sólo lo que debas."
+    "expected": "Toca solo lo que debes."
   },
   {
     "input": "Write tests for invalid inputs, then make them pass.",
-    "expected": "Escribe pruebas para entradas inválidas y luego haz que pasen."
+    "expected": "Escribe pruebas para entradas no válidas, luego hazlas pasar."
   },
   {
     "input": "Preserve the existing layout on disk to allow mixed Go and Rust runs.",
-    "expected": "Preservar el diseño existente en el disco para permitir que se mezclen Go y Rust."
+    "expected": "Preservar el diseño existente en el disco para permitir la mezcla de Go y Rust corre."
   }
 ]
