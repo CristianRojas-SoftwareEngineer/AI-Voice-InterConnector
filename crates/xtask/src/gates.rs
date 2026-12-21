@@ -176,7 +176,53 @@ pub(crate) fn check_resource_tests_gate() -> Result<()> {
             "las pruebas con recursos fallaron y no se ha modificado nada: corrígelas antes de cortar (reprodúcelo con `cargo xtask resource-gate`)"
         );
     }
+    check_web_e2e_gate(&root, &ort_dylib, &engine_bin, &bundles.ffmpeg)
+}
+
+/// Paso final de la puerta de recursos: la suite E2E web sobre el binario
+/// compilado con la feature completa. Solo se afirma en Windows; fuera de
+/// esa plataforma se omite siempre con aviso, sin detectar canales.
+fn check_web_e2e_gate(
+    root: &std::path::Path,
+    ort_dylib: &std::path::Path,
+    engine_bin: &std::path::Path,
+    ffmpeg_dir: &std::path::Path,
+) -> Result<()> {
+    if !cfg!(windows) {
+        eprintln!(
+            "aviso: la suite E2E web solo se afirma en Windows; se omite en esta plataforma"
+        );
+        return Ok(());
+    }
+    let status = web_e2e_command(root, ort_dylib, engine_bin, ffmpeg_dir)?.status()?;
+    if !status.success() {
+        anyhow::bail!(
+            "la suite E2E web falló y no se ha modificado nada: corrígela antes de cortar (reprodúcelo con `npm run test:e2e` en web/)"
+        );
+    }
     Ok(())
+}
+
+/// Construye el proceso de la suite E2E web con el mismo entorno de bundles
+/// que la fase de recursos.
+pub(crate) fn web_e2e_command(
+    root: &std::path::Path,
+    ort_dylib: &std::path::Path,
+    engine_bin: &std::path::Path,
+    ffmpeg_dir: &std::path::Path,
+) -> Result<std::process::Command> {
+    let npm = if cfg!(windows) { "npm.cmd" } else { "npm" };
+    let mut command = std::process::Command::new(npm);
+    command
+        .args(["run", "test:e2e"])
+        .current_dir(root.join("web"))
+        .env("ORT_DYLIB_PATH", ort_dylib)
+        .env("QWEN3_TTS_BIN", engine_bin)
+        .env(
+            "PATH",
+            package::path_with_prepended(ffmpeg_dir, std::env::var_os("PATH").as_deref())?,
+        );
+    Ok(command)
 }
 
 /// Programa y argumentos de la primera fase: las pruebas ordinarias, que no
@@ -444,6 +490,46 @@ mod tests {
                 .expect("debe tener nombre"),
             std::ffi::OsStr::new("debug")
         );
+    }
+
+    /// La suite web corre con `npm run test:e2e` en `web/`, con el mismo
+    /// entorno de bundles que la fase de recursos.
+    #[test]
+    fn web_e2e_command_runs_npm_script_with_the_resource_env() {
+        let root = std::path::Path::new("/repo");
+        let command = web_e2e_command(
+            root,
+            std::path::Path::new("/ort/libonnxruntime.so"),
+            std::path::Path::new("/engine/qwen_tts"),
+            std::path::Path::new("/bundles/ffmpeg"),
+        )
+        .expect("el comando debe construirse");
+        let args: Vec<String> = command
+            .get_args()
+            .map(|arg| arg.to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(args, vec!["run", "test:e2e"]);
+        assert_eq!(
+            command.get_current_dir(),
+            Some(std::path::Path::new("/repo/web"))
+        );
+        let envs: Vec<(String, String)> = command
+            .get_envs()
+            .map(|(key, value)| {
+                (
+                    key.to_string_lossy().into_owned(),
+                    value.unwrap_or_default().to_string_lossy().into_owned(),
+                )
+            })
+            .collect();
+        let get = |name: &str| {
+            envs.iter()
+                .find(|(key, _)| key == name)
+                .map(|(_, v)| v.clone())
+        };
+        assert_eq!(get("ORT_DYLIB_PATH").as_deref(), Some("/ort/libonnxruntime.so"));
+        assert_eq!(get("QWEN3_TTS_BIN").as_deref(), Some("/engine/qwen_tts"));
+        assert!(get("PATH").is_some_and(|path| path.starts_with("/bundles/ffmpeg")));
     }
 
     /// Todo `cargo` de `xtask` que resuelve dependencias lleva `--locked`: ante un
