@@ -1,7 +1,7 @@
 // Reducción a mono, conteo de fotogramas y agrupación en bloques de 20 ms.
 
 import { describe, expect, it } from "vitest";
-import { BlockAssembler, downmixMono, floatToPcm16 } from "./pcm";
+import { applyFadeIn, BlockAssembler, downmixMono, floatToPcm16 } from "./pcm";
 
 describe("downmixMono", () => {
   it("promedia dos canales muestra a muestra", () => {
@@ -20,6 +20,20 @@ describe("floatToPcm16", () => {
   it("redondea y satura al rango de 16 bits", () => {
     const pcm = floatToPcm16(new Float32Array([0, 0.5, -0.5, 2, -2]));
     expect(Array.from(pcm)).toEqual([0, 16384, -16383, 32767, -32767]);
+  });
+});
+
+describe("applyFadeIn", () => {
+  it("atenúa el arranque con una rampa lineal hasta el fundido completo", () => {
+    const samples = new Float32Array([1, 1, 1, 1, 1]);
+    applyFadeIn(samples, 4);
+    expect(Array.from(samples)).toEqual([0, 0.25, 0.5, 0.75, 1]);
+  });
+
+  it("con un fundido mayor que el bloque solo alcanza a atenuar lo que hay", () => {
+    const samples = new Float32Array([1, 1]);
+    applyFadeIn(samples, 8);
+    expect(Array.from(samples)).toEqual([0, 0.125]);
   });
 });
 

@@ -7,6 +7,7 @@
 // modo original no llegan como `audio.out` y no se monitorizan.
 
 import type { AudioOutFrame } from "../protocol/frames";
+import { applyFadeIn } from "./pcm";
 
 export interface ProgrammedBlock {
   when: number;
@@ -14,6 +15,15 @@ export interface ProgrammedBlock {
 }
 
 const SYNTHESIS_RATE = 24000;
+
+/// Colchón al arrancar en frío (cola vacía o ya vencida): programar el
+/// primer bloque unos milisegundos por delante absorbe el jitter de llegada
+/// del segundo bloque, que si no deja un microhueco audible al inicio. En
+/// una sesión con segundos de atraso, 30 ms no se perciben.
+const COLD_START_LEAD_SECS = 0.03;
+/// Fundido de entrada de los bloques que arrancan en frío: sin él, el
+/// primer valor no nulo tras el silencio suena como un clic.
+const COLD_START_FADE_SECS = 0.003;
 
 export class PlaybackQueue {
   private readonly monitorGain: GainNode;
@@ -40,12 +50,22 @@ export class PlaybackQueue {
     for (let i = 0; i < frame.pcm.length; i++) {
       data[i] = frame.pcm[i] / 32768;
     }
+    // Arranque en frío: la cola está vacía o su fin programado ya pasó. El
+    // bloque se programa con un pequeño colchón y con fundido de entrada
+    // para que el comienzo no suene como un corte; los bloques encadenados
+    // sin hueco conservan la continuidad exacta muestra a muestra.
+    const coldStart = this.nextStartCtx <= this.ctx.currentTime;
+    if (coldStart) {
+      applyFadeIn(data, Math.round(COLD_START_FADE_SECS * SYNTHESIS_RATE));
+    }
     const source = this.ctx.createBufferSource();
     source.buffer = buffer;
     source.connect(this.monitorGain);
 
     const firstOfSegment = !this.segmentStarts.has(frame.segmentId);
-    const when = Math.max(this.ctx.currentTime, this.nextStartCtx);
+    const when = coldStart
+      ? this.ctx.currentTime + COLD_START_LEAD_SECS
+      : this.nextStartCtx;
     source.start(when);
     if (firstOfSegment) {
       this.segmentStarts.set(frame.segmentId, when);

@@ -108,6 +108,19 @@ export class BlockAssembler {
   }
 }
 
+/**
+ * Fundido de entrada lineal sobre las primeras muestras: sin él, un bloque
+ * que arranca tras silencio con el primer valor no nulo produce un clic
+ * audible. Muta in situ; con `fadeSamples` mayor que la longitud solo
+ * alcanza a atenuar lo que hay.
+ */
+export function applyFadeIn(samples: Float32Array, fadeSamples: number): void {
+  const count = Math.min(fadeSamples, samples.length);
+  for (let i = 0; i < count; i++) {
+    samples[i] *= i / fadeSamples;
+  }
+}
+
 /** Muestras en un bloque de 20 ms a la frecuencia dada. */
 export function blockSamplesFor(sampleRate: number): number {
   return Math.max(1, Math.round(sampleRate * 0.02));
