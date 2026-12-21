@@ -33,7 +33,9 @@ use std::time::Instant;
 
 use anyhow::{bail, ensure, Context};
 use avi_audio::AntialiasStreamResampler;
-use avi_core::engine::{transcribe_speech, SttEngine, TranscriptWithWords, WordTimestamp};
+use avi_core::engine::{
+    leading_voice_offset, transcribe_speech, SttEngine, TranscriptWithWords, WordTimestamp,
+};
 use avi_core::{VadModel, VoiceActivityDetector, VoiceSelection, ENGINE_SAMPLE_RATE};
 use avi_store::{SessionStatus, SessionWriter};
 use serde_json::{json, Value};
@@ -379,6 +381,9 @@ impl LiveSession {
         let history_keep = segmenter.max_span_samples() as usize;
         let worker = SegmentationWorker {
             segmenter,
+            detector: vad_model
+                .detector()
+                .context("no se pudo crear el detector del hilo de segmentación")?,
             stt,
             pipeline,
             shared: shared.clone(),
@@ -611,6 +616,10 @@ enum WorkerInput {
 /// el hilo que recibe el audio nunca espera al reconocedor.
 struct SegmentationWorker {
     segmenter: AudioSegmenter,
+    /// Detector propio para recortar el silencio inicial de cada fragmento
+    /// antes de transcribirlo: se crea una vez al arrancar y la función de
+    /// recorte lo resetea por fragmento.
+    detector: Box<dyn VoiceActivityDetector>,
     stt: Arc<dyn SttEngine>,
     pipeline: SegmentPipeline,
     shared: Arc<Mutex<Shared>>,
@@ -705,13 +714,13 @@ impl SegmentationWorker {
         let started = Instant::now();
         let outcome = self.decision_words(from, to);
         let elapsed_ms = started.elapsed().as_millis() as u64;
-        let (words, result) = match &outcome {
-            Ok(words) => (words.clone(), "ok"),
-            Err(reason) if reason == "empty_transcript" => (Vec::new(), "empty"),
-            Err(_) => (Vec::new(), "failed"),
+        let (words, result, effective_from) = match &outcome {
+            Ok((words, effective_from)) => (words.clone(), "ok", *effective_from),
+            Err(reason) if reason == "empty_transcript" => (Vec::new(), "empty", from),
+            Err(_) => (Vec::new(), "failed", from),
         };
         let step = match outcome {
-            Ok(words) => self.segmenter.decide(words),
+            Ok((words, _)) => self.segmenter.decide(words),
             Err(reason) if reason == "empty_transcript" => self.segmenter.decide(Vec::new()),
             Err(reason) => {
                 lock(&self.shared).send(ServerMessage::Incident {
@@ -730,7 +739,7 @@ impl SegmentationWorker {
         lock(&self.shared).log(json!({
             "type": "segment.decision",
             "segment_id": segment_id,
-            "from_sample": to_native(self.native_rate, from),
+            "from_sample": to_native(self.native_rate, effective_from),
             "to_sample": to_native(self.native_rate, to),
             "words": words.iter().map(|w| w.to_json()).collect::<Vec<_>>(),
             "outcome": decision_outcome,
@@ -739,31 +748,39 @@ impl SegmentationWorker {
         step
     }
 
-    /// Audio a 16 kHz de `[from, to)`, recortado al historial.
-    fn audio(&self, from: u64, to: u64) -> (&[i16], u64) {
-        let from = from.max(self.history_base);
-        let slice =
-            &self.history[(from - self.history_base) as usize..(to - self.history_base) as usize];
-        (slice, from)
-    }
-
     /// Palabras del tramo que pide el segmentador, con tiempos en segundos
-    /// desde el inicio de la sesión. El error conserva su `reason`:
-    /// `empty_transcript` significa «sin palabras» y cualquier otro es un
-    /// fallo visible que el bucle resuelve sin palabras para esa pieza.
-    fn decision_words(&self, from: u64, to: u64) -> Result<Vec<WordTimestamp>, String> {
-        let (audio, from) = self.audio(from, to);
-        let offset = from as f64 / SAMPLE_RATE as f64;
-        transcribe_speech(self.stt.as_ref(), audio)
+    /// desde el inicio de la sesión, y el inicio efectivo transcrito tras
+    /// recortar el silencio inicial del fragmento. El error conserva su
+    /// `reason`: `empty_transcript` significa «sin palabras» y cualquier
+    /// otro es un fallo visible que el bucle resuelve sin palabras para
+    /// esa pieza.
+    fn decision_words(
+        &mut self,
+        from: u64,
+        to: u64,
+    ) -> Result<(Vec<WordTimestamp>, u64), String> {
+        let from = from.max(self.history_base);
+        let begin = (from - self.history_base) as usize;
+        let end = (to - self.history_base) as usize;
+        let trim = leading_voice_offset(&self.history[begin..end], &mut *self.detector);
+        if trim >= end - begin {
+            return Err("empty_transcript".to_string());
+        }
+        let effective_from = from + trim as u64;
+        let offset = effective_from as f64 / SAMPLE_RATE as f64;
+        transcribe_speech(self.stt.as_ref(), &self.history[begin + trim..end])
             .map(|t| {
-                t.words
-                    .into_iter()
-                    .map(|w| WordTimestamp {
-                        word: w.word,
-                        start_sec: w.start_sec + offset,
-                        end_sec: w.end_sec + offset,
-                    })
-                    .collect()
+                (
+                    t.words
+                        .into_iter()
+                        .map(|w| WordTimestamp {
+                            word: w.word,
+                            start_sec: w.start_sec + offset,
+                            end_sec: w.end_sec + offset,
+                        })
+                        .collect(),
+                    effective_from,
+                )
             })
             .map_err(|e| e.reason)
     }
@@ -1013,7 +1030,9 @@ mod tests {
     #[test]
     fn dubs_two_segments_in_order_and_records_everything() {
         let vad = script(130, &[(10, 30), (70, 90)]);
-        let stt = ScriptedStt::new(&[Ok("hola uno"), Ok("hola dos")]);
+        // El segundo tramo empieza dentro de la primera ráfaga, así que el
+        // reconocedor devuelve también su texto; la alineación lo descarta.
+        let stt = ScriptedStt::new(&[Ok("hola uno"), Ok("hola uno hola dos")]);
         let mut fx = fixture(16_000, OutputMode::En, vad, stt);
         fx.push_windows(0, 130, 16_000);
         let end = fx.stop().unwrap();
