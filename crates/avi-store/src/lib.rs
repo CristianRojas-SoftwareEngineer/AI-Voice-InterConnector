@@ -14,8 +14,8 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use avi_shared::paths::{
-    data_dir, models_cache_dir, models_root_is_shared, xet_cache_dir, ModelSource,
-    MODELS_XET_SUBDIR, MODEL_REVISIONS,
+    data_dir, models_cache_dir, models_root_is_shared, ModelSource, MODELS_XET_SUBDIR,
+    MODEL_REVISIONS,
 };
 
 /// Magia con la que abre todo perfil de voz (`.qvoice`): los cuatro primeros
@@ -40,6 +40,14 @@ pub fn is_supported_profile(path: &Path) -> bool {
         return false;
     }
     &header[..4] == QVOICE_MAGIC && header[4..8] == QVOICE_VERSION.to_le_bytes()
+}
+
+/// SHA-256 de unos bytes en hexadecimal minúscula: el formato de los nombres
+/// de blob de la caché y de las sumas de los archivos de release. Es la única
+/// codificación del resumen: quien verifica una descarga y quien la publica
+/// comparan contra la misma cadena en todos los crates.
+pub fn sha256_hex(bytes: &[u8]) -> String {
+    format!("{:x}", Sha256::digest(bytes))
 }
 
 /// Voces de fábrica: `default` es una voz clonada de fábrica (`.qvoice` con
@@ -1433,55 +1441,6 @@ impl ModelStore {
             .unwrap_or_else(|| self.base_dir.join(model_name))
     }
 
-    /// Borra el snapshot pinneado de un modelo: el directorio
-    /// `models--<org>--<nombre>` bajo la raíz de modelos vigente. El repo es
-    /// atribuible a la aplicación, así que el borrado procede tanto en la raíz
-    /// exclusiva como en la compartida.
-    pub fn remove_hf_snapshot(&self, model_name: &str) -> Result<bool> {
-        if let Some((repo, _)) = ModelStore::revision_of(model_name) {
-            let dir = self
-                .base_dir
-                .join(format!("models--{}", repo.replace('/', "--")));
-            if dir.is_dir() {
-                std::fs::remove_dir_all(&dir)?;
-                return Ok(true);
-            }
-        }
-        Ok(false)
-    }
-
-    /// Borra la caché `xet` **solo** en la raíz de modelos exclusiva, donde
-    /// cuelga de ella. En una raíz compartida devuelve `Ok(false)` sin tocar
-    /// nada: `xet` es un subdirectorio global de la caché HF y no se borra,
-    /// porque aloja los shards de todos los proyectos que la usan.
-    pub fn remove_xet_cache() -> Result<bool> {
-        if models_root_is_shared() {
-            return Ok(false);
-        }
-        let xet = xet_cache_dir()?;
-        if xet.is_dir() {
-            std::fs::remove_dir_all(&xet)?;
-            return Ok(true);
-        }
-        Ok(false)
-    }
-
-    /// Borra los locks de descarga (`.locks`) **solo** en la raíz de modelos
-    /// exclusiva. En una raíz compartida devuelve `Ok(false)`: el `.locks`
-    /// completo no se borra, y los locks de los repos propios se van con
-    /// `remove_hf_snapshot`, que sí los alcanza.
-    pub fn remove_hf_locks() -> Result<bool> {
-        if models_root_is_shared() {
-            return Ok(false);
-        }
-        let locks = models_cache_dir()?.join(".locks");
-        if locks.is_dir() {
-            std::fs::remove_dir_all(&locks)?;
-            return Ok(true);
-        }
-        Ok(false)
-    }
-
     /// Verifica que cada fichero del modelo coincida con un blob de su repo.
     ///
     /// La caché de HuggingFace nombra cada blob con el hash que el Hub asignó
@@ -2628,7 +2587,7 @@ pub mod test_support {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use avi_shared::paths::{bin_dir, install_dir, shared_hf_root, APP_NAME};
+    use avi_shared::paths::{bin_dir, install_dir, shared_hf_root, xet_cache_dir, APP_NAME};
     use std::sync::Mutex;
 
     /// Serializa los tests que manipulan variables de entorno (estado global
@@ -5093,10 +5052,6 @@ mod tests {
         fn update(&self, completed: u64, total: u64) {
             self.samples.lock().unwrap().push((completed, total));
         }
-    }
-
-    fn sha256_hex(bytes: &[u8]) -> String {
-        format!("{:x}", Sha256::digest(bytes))
     }
 
     fn test_http_client() -> reqwest::Client {
