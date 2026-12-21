@@ -507,7 +507,7 @@ async fn run_repetition(
             let mut played = std::collections::HashSet::new();
             let mut delivered_by_segment: BTreeMap<u32, usize> = BTreeMap::new();
             let mut previous_start: f64 = 0.0;
-            let mut previous_delivered_secs: f64 = 0.0;
+            let mut previous_delivered_secs: f64;
             while let Some(message) = stream.next().await {
                 let at = Instant::now();
                 match message {
@@ -885,12 +885,10 @@ fn stability_magnitudes(
         .filter(|(_, end)| **end > audio_seconds - 60.0)
         .map(|(lag, _)| *lag)
         .collect();
-    assert!(
-        second_window.len() >= 3 && last_window.len() >= 3,
-        "segmentos por ventana del Δ: segundos {} y últimos {}, se exigen al menos 3",
-        second_window.len(),
-        last_window.len()
-    );
+    // Sin segmentos en alguna ventana (una lectura breve de ~60 s no tiene
+    // segundo minuto) el Δ es NaN: la media de una ventana vacía lo
+    // propaga y `stability_ok` lo juzga incumplido, nunca aprobado. La
+    // puerta de voz real descarta estas magnitudes y juzga solo la unión.
     let minute_count = (audio_seconds / 60.0).ceil() as usize;
     let lag_by_minute_secs: Vec<f64> = (0..minute_count)
         .map(|minute| {
@@ -1982,6 +1980,28 @@ fn stable_series_has_no_lag_rise_and_full_occupancy_margin() {
         (stability.lag_p95_secs - 3.02).abs() < 1e-6,
         "p95 {}",
         stability.lag_p95_secs
+    );
+}
+
+/// Una lectura breve (50 s) no tiene segundo minuto: el Δ es NaN en vez de
+/// un pánico, y NaN no cumple ninguna cota al compararse.
+#[test]
+fn short_audio_has_no_lag_rise() {
+    let arrivals: Vec<f64> = (0..5).map(|i| 2.0 + (i as f64 + 1.0) * 10.0).collect();
+    let delivered = vec![5.0; 5];
+    let fixture = magnitude_fixture(5, 10.0, &arrivals, &delivered);
+    let stability = stability_magnitudes(
+        &fixture.segments,
+        &fixture.first_audio,
+        &fixture.delivered_samples,
+        &fixture.block_sent,
+        fixture.t0,
+        fixture.audio_seconds,
+    );
+    assert!(
+        stability.lag_rise_secs.is_nan(),
+        "Δ {}",
+        stability.lag_rise_secs
     );
 }
 
