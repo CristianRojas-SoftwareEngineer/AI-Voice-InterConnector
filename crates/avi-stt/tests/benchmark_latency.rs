@@ -38,7 +38,7 @@ fn benchmark_latency_quality() {
     let files = [
         (
             "parakeet_sample_16k.wav",
-            "¡Hola! ¿Cómo estás?",
+            "Hello, how are you?",
             "parakeet_sample_16k.reference.txt",
         ),
         (

@@ -158,14 +158,12 @@ mod tests {
     /// lados a minúsculas sin diacríticos ni puntuación (insensible a acentos y
     /// signos), y acepta una tasa de error de palabras ≤ 0.25 sobre el texto normalizado.
     ///
-    /// `parakeet_sample_16k` es un saludo corto
-    /// (2.96 s) que Parakeet emite en **inglés** ("Hello, how are you?"): el
-    /// TDT 0.6B v3 auto-detecta idioma y un saludo breve es fonéticamente
-    /// ambiguo. Por eso los corpus en español (`corpus_watermark`,
-    /// `corpus_synthesis`, `corpus_responses`) validan una tasa de error de palabras
-    /// ≤ 0.25 (el modelo
-    /// real alcanza 0.08–0.21) y `parakeet_sample` solo exige una
-    /// transcripción no vacía.
+    /// `parakeet_sample_16k` es un saludo corto (2.96 s) **en inglés**
+    /// ("Hello, how are you?"), así que transcribirlo en inglés es correcto;
+    /// su referencia anterior en español era errónea. Por eso esta muestra
+    /// solo exige una transcripción no vacía, mientras los corpus en español
+    /// (`corpus_watermark`, `corpus_synthesis`, `corpus_responses`) validan una
+    /// tasa de error de palabras ≤ 0.25 (el modelo real alcanza 0.08–0.21).
     #[cfg(feature = "native-stt")]
     #[test]
     #[ignore = "requiere Parakeet"]
@@ -174,9 +172,9 @@ mod tests {
         let engine = ParakeetEngine::new(model_dir).expect("el modelo Parakeet debe cargar");
 
         // El directorio `tests/assets/` de este crate. `parakeet_sample_16k`
-        // es un saludo breve que el modelo emite en inglés y solo exige una
-        // transcripción no vacía; los corpus restantes son español estable y
-        // validan paridad por la tasa de error de palabras.
+        // es un saludo breve en inglés, transcrito en inglés correctamente, y
+        // solo exige una transcripción no vacía; los corpus restantes son
+        // español estable y validan paridad por la tasa de error de palabras.
         let sample = engine
             .transcribe(
                 &avi_audio::load_wav_16k_mono_pcm(

@@ -664,11 +664,11 @@ async fn transcribe_long_audio_transcribes_in_one_pass() {
     let norm = text.to_lowercase();
     // Frases de cada corpus que el modelo transcribe bien (el sintético
     // `sintesis` tiene pronunciación defectuosa → se usan palabras estables).
-    // "hola" se descuenta: el fixture `parakeet_sample` (saludo breve) se emite
-    // en inglés por el TDT, por lo que no aparece en el texto
-    // unido aunque el resto del audio (watermark/sintesis/respuestas) sí se
-    // transcribe en español. "voz" no se exige estricta: "esténtesis" puede
-    // dropearla.
+    // "hola" se descuenta: el fixture `parakeet_sample` es un saludo breve en
+    // inglés y se transcribe en inglés correctamente, por lo que el español
+    // "hola" no aparece en el texto unido aunque el resto del audio
+    // (watermark/sintesis/respuestas) sí se transcribe en español. "voz" no
+    // se exige estricta: "esténtesis" puede dropearla.
     for phrase in ["marca de agua", "usuario", "espajo"] {
         assert!(
             norm.contains(phrase),
