@@ -107,8 +107,8 @@ const MAX_PLAYBACK_OCCUPANCY: f64 = 0.95;
 /// Percentil 95 máximo del atraso de reproducción, en segundos.
 const MAX_LAG_P95_SECS: f64 = 11.0;
 /// Velocidad en el tope del control de tempo, para la proporción de frases que
-/// lo alcanzan en el diagnóstico.
-const TEMPO_CAP_RATE: f64 = 1.40;
+/// lo alcanzan en el diagnóstico: la misma cota que aplica el producto.
+const TEMPO_CAP_RATE: f64 = avi_session::tempo::MAX_RATE as f64;
 /// Distancia máxima, en palabras, a un borde de corte forzado.
 const BOUNDARY_REACH: usize = 3;
 /// Tiempo máximo que se espera el vaciado tras `session.stop`.
