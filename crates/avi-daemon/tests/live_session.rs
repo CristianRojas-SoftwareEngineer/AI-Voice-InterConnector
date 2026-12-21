@@ -14,6 +14,7 @@
 //! `DaemonState::with_session_doubles`, así que las pruebas no necesitan
 //! modelos ni las features nativas.
 
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
@@ -25,7 +26,9 @@ use avi_core::{
 use avi_daemon::DaemonState;
 use avi_session::events::AudioIn;
 use avi_session::pipeline::SessionEngines;
-use avi_store::{SessionId, SessionStatus, SpeechStore, VoiceStore};
+use avi_store::{SessionId, SessionMeta, SessionStatus, SessionVersion, SpeechStore, VoiceStore};
+use axum::body::Body;
+use axum::http::StatusCode;
 use futures_util::{SinkExt, StreamExt};
 use serde_json::{json, Value};
 use tokio::net::TcpStream;
@@ -1011,4 +1014,600 @@ async fn shutdown_gives_up_after_the_stall_cap_and_leaves_the_session_recoverabl
         SessionStatus::Recoverable
     );
     release.store(true, Ordering::SeqCst);
+}
+
+// ─── Revisión y generación ───────────────────────────────────────────────
+
+const REVIEW_PORT: u16 = 8765;
+
+struct ReviewHarness {
+    _dir: tempfile::TempDir,
+    state: Arc<DaemonState>,
+}
+
+fn review_state(
+    session_engines: SessionEngines,
+    vad_script: Vec<f32>,
+    ffmpeg: PathBuf,
+) -> ReviewHarness {
+    let dir = tempfile::tempdir().expect("directorio temporal");
+    let state = DaemonState::for_contract_tests(
+        VoiceStore::at(dir.path().join("voices")),
+        SpeechStore::at(dir.path().join("speech")),
+    )
+    .expect("estado de contrato")
+    .with_session_doubles(
+        session_engines.clone(),
+        Arc::new(ScriptedVad(vad_script.clone())),
+    )
+    .with_generation_doubles(session_engines, Arc::new(ScriptedVad(vad_script)), ffmpeg);
+    let state = Arc::new(state);
+    state.set_graphic_port(REVIEW_PORT);
+    ReviewHarness { _dir: dir, state }
+}
+
+fn missing_ffmpeg() -> PathBuf {
+    PathBuf::from("ffmpeg-inexistente-para-pruebas")
+}
+
+fn seed_review_session(harness: &ReviewHarness, id_text: &str, status: SessionStatus) -> SessionId {
+    let store = harness.state.session_store();
+    let id = SessionId::parse(id_text).unwrap();
+    let fingerprint = harness
+        .state
+        .voice_store
+        .voice_fingerprint("default")
+        .expect("huella default");
+    let mut writer = store
+        .create(SessionMeta {
+            id: id.clone(),
+            input_language: "es".to_string(),
+            voice: "default".to_string(),
+            voice_sha256: fingerprint,
+            status: SessionStatus::Recording,
+            sample_rate: 48_000,
+            video_mime: "video/webm".to_string(),
+            created_at: "2026-01-01T00:00:00Z".to_string(),
+            keep: false,
+            versions: Vec::new(),
+        })
+        .unwrap();
+    writer.append_original(&vec![1000i16; 48_000]).unwrap();
+    writer.finalize(status).unwrap();
+    let events = [
+        r#"{"type":"segment.closed","segment_id":0,"start_sample":0,"end_sample":24000,"mode":"es","session_ms":500,"input_sample":24000,"live_output_bytes":0}"#,
+        r#"{"type":"segment.transcribed","segment_id":0,"text":"hola","session_ms":510,"input_sample":24000,"live_output_bytes":0}"#,
+        r#"{"type":"output.started","segment_id":0,"mode":"es","session_ms":520,"input_sample":24000,"live_output_bytes":0}"#,
+        r#"{"type":"output.played","segment_id":0,"input_sample":24000,"reported_input_sample":0,"session_ms":530,"live_output_bytes":48000}"#,
+        r#"{"type":"output.ended","segment_id":0,"status":"complete","session_ms":1500,"input_sample":48000,"live_output_bytes":48000}"#,
+        r#"{"type":"segment.closed","segment_id":1,"start_sample":24000,"end_sample":48000,"mode":"es","session_ms":1000,"input_sample":48000,"live_output_bytes":48000}"#,
+        r#"{"type":"segment.transcribed","segment_id":1,"text":"mundo","session_ms":1010,"input_sample":48000,"live_output_bytes":48000}"#,
+        r#"{"type":"take.mark","action":"start","session_ms":260,"input_sample":12000,"live_output_bytes":0}"#,
+        r#"{"type":"take.mark","action":"end","session_ms":760,"input_sample":36000,"live_output_bytes":0}"#,
+        r#"{"type":"session.ended","final_input_sample":48000,"emitted":2,"omitted":0,"session_ms":2000,"input_sample":48000,"live_output_bytes":48000}"#,
+    ]
+    .join("\n")
+        + "\n";
+    std::fs::write(store.events_path(&id), events).unwrap();
+    std::fs::write(store.video_path(&id).unwrap(), b"video-de-prueba").unwrap();
+    std::fs::write(store.live_output_path(&id), vec![0u8; 96_000]).unwrap();
+    id
+}
+
+async fn review_request(
+    state: &Arc<DaemonState>,
+    method: axum::http::Method,
+    uri: &str,
+    body: Option<Value>,
+) -> (StatusCode, Value) {
+    use axum::http::Request;
+    use http_body_util::BodyExt as _;
+    use tower::ServiceExt as _;
+
+    let mut builder = Request::builder()
+        .method(method)
+        .uri(uri)
+        .header("host", format!("127.0.0.1:{REVIEW_PORT}"))
+        .header("origin", format!("http://127.0.0.1:{REVIEW_PORT}"))
+        .header("x-avi-token", state.graphic_token().as_str());
+    let text = body.map(|value| value.to_string()).unwrap_or_default();
+    if !text.is_empty() {
+        builder = builder.header("content-type", "application/json");
+    }
+    let response = avi_daemon::build_router_with_state(state.clone())
+        .oneshot(builder.body(Body::from(text)).unwrap())
+        .await
+        .unwrap();
+    let status = response.status();
+    let bytes = response.into_body().collect().await.unwrap().to_bytes();
+    let value = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
+    (status, value)
+}
+
+async fn wait_generation(state: &Arc<DaemonState>, gid: &str, wanted: &str) -> Value {
+    let mut last = Value::Null;
+    for _ in 0..250 {
+        let (_, body) =
+            review_request(state, axum::http::Method::GET, "/app/api/generations", None).await;
+        last = body.clone();
+        if let Some(version) = body["versions"]
+            .as_array()
+            .unwrap_or(&Vec::new())
+            .iter()
+            .find(|version| version["gid"] == gid)
+        {
+            if version["status"] == wanted {
+                return version.clone();
+            }
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    panic!("la versión {gid} no llegó a {wanted}: {last}");
+}
+
+#[tokio::test]
+async fn review_routes_list_detail_check_keep_and_discard() {
+    use axum::http::{Method, StatusCode};
+
+    let harness = review_state(engines(Duration::ZERO), script(128, &[]), missing_ffmpeg());
+    let id = seed_review_session(&harness, "sesion-revision", SessionStatus::Finalized);
+
+    let (status, body) =
+        review_request(&harness.state, Method::GET, "/app/api/sessions", None).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["sessions"][0]["id"], id.as_str());
+
+    let (status, body) = review_request(
+        &harness.state,
+        Method::GET,
+        &format!("/app/api/sessions/{id}"),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["final_sample"], 48_000);
+    assert_eq!(body["segments"].as_array().unwrap().len(), 2);
+    assert_eq!(body["takes"][0]["index"], 1);
+    assert_eq!(body["takes"][0]["start_sample"], 12_000);
+
+    let (status, body) = review_request(
+        &harness.state,
+        Method::POST,
+        &format!("/app/api/sessions/{id}/check-selection"),
+        Some(json!({"start_sample": 12_000, "end_sample": 36_000})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["included"].as_array().unwrap().len(), 0);
+    assert_eq!(body["crossing"].as_array().unwrap().len(), 2);
+    assert_eq!(body["model_missing"], false);
+
+    let (status, body) = review_request(
+        &harness.state,
+        Method::POST,
+        &format!("/app/api/sessions/{id}/keep"),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["keep"], true);
+
+    let (status, body) = review_request(
+        &harness.state,
+        Method::POST,
+        &format!("/app/api/sessions/{id}/discard"),
+        Some(json!({})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert_eq!(body["reason"], "usage_error");
+
+    let (status, body) = review_request(
+        &harness.state,
+        Method::POST,
+        &format!("/app/api/sessions/{id}/discard"),
+        Some(json!({"force": true})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["discarded"], true);
+
+    let (status, _) = review_request(
+        &harness.state,
+        Method::GET,
+        &format!("/app/api/sessions/{id}"),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn generation_validation_and_ffmpeg_failure_keep_the_session() {
+    use axum::http::{Method, StatusCode};
+
+    let harness = review_state(engines(Duration::ZERO), script(128, &[]), missing_ffmpeg());
+    let id = seed_review_session(&harness, "sesion-generacion", SessionStatus::Finalized);
+
+    let (status, body) = review_request(
+        &harness.state,
+        Method::POST,
+        "/app/api/generations",
+        Some(json!({
+            "session_id": id.as_str(),
+            "selection": "session",
+            "variants": ["original"],
+            "boundary_decisions": {"start": "keep_original", "end": "keep_original"}
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let gid = body["jobs"][0]["gid"].as_str().unwrap().to_string();
+    let failed = wait_generation(&harness.state, &gid, "failed").await;
+    assert_eq!(failed["reason"], "ffmpeg_failed");
+
+    let (status, body) = review_request(
+        &harness.state,
+        Method::GET,
+        &format!("/app/api/sessions/{id}"),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["versions"][0]["status"], "failed");
+
+    let (status, body) = review_request(
+        &harness.state,
+        Method::POST,
+        "/app/api/generations",
+        Some(json!({
+            "session_id": id.as_str(),
+            "selection": "session",
+            "variants": ["klingon"]
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+
+    let (status, _) = review_request(
+        &harness.state,
+        Method::POST,
+        "/app/api/generations",
+        Some(json!({
+            "session_id": id.as_str(),
+            "selection": "take-9",
+            "variants": ["original"]
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+
+    let recording = seed_review_session(&harness, "sesion-grabando", SessionStatus::Recording);
+    let (status, body) = review_request(
+        &harness.state,
+        Method::POST,
+        "/app/api/generations",
+        Some(json!({
+            "session_id": recording.as_str(),
+            "selection": "session",
+            "variants": ["original"]
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert_eq!(body["reason"], "usage_error");
+}
+
+#[tokio::test]
+async fn replaced_voice_fails_only_the_artificial_variant_first() {
+    use axum::http::{Method, StatusCode};
+
+    let harness = review_state(engines(Duration::ZERO), script(128, &[]), missing_ffmpeg());
+    let id = seed_review_session(&harness, "sesion-voz", SessionStatus::Finalized);
+    harness
+        .state
+        .session_store()
+        .update_meta(&id, |meta| {
+            meta.voice_sha256 = "huella-distinta".to_string()
+        })
+        .unwrap();
+
+    let (status, body) = review_request(
+        &harness.state,
+        Method::POST,
+        "/app/api/generations",
+        Some(json!({
+            "session_id": id.as_str(),
+            "selection": "session",
+            "variants": ["es", "original"]
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let artificial = body["jobs"][0]["gid"].as_str().unwrap().to_string();
+    let original = body["jobs"][1]["gid"].as_str().unwrap().to_string();
+    let artificial = wait_generation(&harness.state, &artificial, "failed").await;
+    assert_eq!(artificial["reason"], "voice_not_found");
+    let original = wait_generation(&harness.state, &original, "failed").await;
+    assert_eq!(original["reason"], "ffmpeg_failed");
+}
+
+#[tokio::test]
+async fn discard_is_rejected_while_a_generation_is_live() {
+    use axum::http::{Method, StatusCode};
+
+    let harness = review_state(engines(Duration::ZERO), script(128, &[]), missing_ffmpeg());
+    let id = seed_review_session(&harness, "sesion-descarte", SessionStatus::Finalized);
+    harness
+        .state
+        .session_store()
+        .update_meta(&id, |meta| {
+            meta.versions.push(SessionVersion {
+                gid: "gen-99".to_string(),
+                variant: "original".to_string(),
+                selection: "session".to_string(),
+                status: "queued".to_string(),
+                reason: String::new(),
+                path: PathBuf::new(),
+                start_sample: 0,
+                end_sample: 48_000,
+            });
+        })
+        .unwrap();
+
+    let (status, body) = review_request(
+        &harness.state,
+        Method::POST,
+        &format!("/app/api/sessions/{id}/discard"),
+        Some(json!({})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{body}");
+    assert_eq!(body["reason"], "engines_reserved");
+
+    let (status, _) = review_request(
+        &harness.state,
+        Method::POST,
+        "/app/api/generations/gen-99/abandon",
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+
+    let (status, body) = review_request(
+        &harness.state,
+        Method::POST,
+        &format!("/app/api/sessions/{id}/discard"),
+        Some(json!({})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+}
+
+fn packaged_ffmpeg() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../ffmpeg-bundle/ffmpeg.exe")
+}
+
+fn seed_real_media(harness: &ReviewHarness, id: &SessionId, ffmpeg: &PathBuf) {
+    let store = harness.state.session_store();
+    let sample = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../tests/assets/reference-formats/sample-video.mp4");
+    std::fs::copy(&sample, store.video_path(id).unwrap()).expect("copiar el vídeo de muestra");
+    let decoded = std::process::Command::new(ffmpeg)
+        .args([
+            "-v",
+            "error",
+            "-i",
+            &sample.to_string_lossy(),
+            "-f",
+            "s16le",
+            "-ac",
+            "1",
+            "-ar",
+            "48000",
+            "-acodec",
+            "pcm_s16le",
+            "-",
+        ])
+        .output()
+        .expect("decodificar la muestra");
+    assert!(decoded.status.success(), "ffmpeg no decodificó la muestra");
+    let mut original = decoded.stdout;
+    original.resize(96_000, 0);
+    std::fs::write(store.original_path(id), &original).expect("guardar el original");
+}
+
+#[tokio::test]
+#[ignore = "requiere el ffmpeg empaquetado"]
+async fn generation_with_packaged_ffmpeg_abandons_and_preserves_outputs() {
+    use axum::http::{Method, StatusCode};
+
+    let ffmpeg = packaged_ffmpeg();
+    assert!(ffmpeg.is_file(), "falta {}", ffmpeg.display());
+    let entered = Arc::new(AtomicBool::new(false));
+    let release = Arc::new(AtomicBool::new(false));
+    let blocked = BlockedSynth {
+        entered: entered.clone(),
+        release: release.clone(),
+    };
+    let harness = review_state(
+        engines_with(Duration::ZERO, Arc::new(blocked)),
+        script(256, &[(0, 200)]),
+        ffmpeg.clone(),
+    );
+    let id = seed_review_session(&harness, "sesion-real", SessionStatus::Finalized);
+    seed_real_media(&harness, &id, &ffmpeg);
+
+    let (status, body) = review_request(
+        &harness.state,
+        Method::POST,
+        "/app/api/generations",
+        Some(json!({
+            "session_id": id.as_str(),
+            "selection": "session",
+            "variants": ["es", "original"]
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let artificial = body["jobs"][0]["gid"].as_str().unwrap().to_string();
+    let original = body["jobs"][1]["gid"].as_str().unwrap().to_string();
+
+    for _ in 0..250 {
+        if entered.load(Ordering::SeqCst) {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert!(
+        entered.load(Ordering::SeqCst),
+        "la síntesis no recibió trabajo"
+    );
+
+    let (status, body) =
+        review_request(&harness.state, Method::GET, "/app/api/generations", None).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+
+    let (status, body) = review_request(
+        &harness.state,
+        Method::POST,
+        &format!("/app/api/sessions/{id}/discard"),
+        Some(json!({})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{body}");
+
+    let (status, _) = review_request(
+        &harness.state,
+        Method::POST,
+        &format!("/app/api/generations/{artificial}/abandon"),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    release.store(true, Ordering::SeqCst);
+
+    wait_generation(&harness.state, &artificial, "abandoned").await;
+    let done = wait_generation(&harness.state, &original, "done").await;
+    let path = done["path"].as_str().expect("ruta del MP4");
+    assert!(!path.is_empty());
+    assert!(std::fs::metadata(path).map(|m| m.len()).unwrap_or(0) > 0);
+}
+
+#[test]
+#[ignore = "requiere el ffmpeg empaquetado"]
+fn render_with_positive_offset_keeps_the_corrected_frame() {
+    use avi_session::export::{render_mp4, TrackPlan};
+    use std::sync::atomic::AtomicBool;
+
+    let ffmpeg = packaged_ffmpeg();
+    assert!(ffmpeg.is_file(), "falta {}", ffmpeg.display());
+    let dir = tempfile::tempdir().expect("directorio temporal");
+    let video = dir.path().join("colores.mp4");
+    let created = std::process::Command::new(&ffmpeg)
+        .args([
+            "-y",
+            "-hide_banner",
+            "-loglevel",
+            "error",
+            "-f",
+            "lavfi",
+            "-i",
+            "color=red:size=64x64:rate=10:duration=1",
+            "-f",
+            "lavfi",
+            "-i",
+            "color=green:size=64x64:rate=10:duration=1",
+            "-f",
+            "lavfi",
+            "-i",
+            "color=blue:size=64x64:rate=10:duration=1",
+            "-filter_complex",
+            "[0][1][2]concat=n=3:v=1:a=0[v]",
+            "-f",
+            "lavfi",
+            "-i",
+            "sine=frequency=440:duration=3",
+            "-map",
+            "[v]",
+            "-map",
+            "3:a",
+            "-c:v",
+            "libx264",
+            "-pix_fmt",
+            "yuv420p",
+            "-c:a",
+            "aac",
+            "-shortest",
+            &video.to_string_lossy(),
+        ])
+        .output()
+        .expect("crear el vídeo de colores");
+    assert!(
+        created.status.success(),
+        "{}",
+        String::from_utf8_lossy(&created.stderr)
+    );
+
+    let track = TrackPlan {
+        samples: vec![1000; 144_000],
+        duration_secs: 3.0,
+    };
+    let cancel = AtomicBool::new(false);
+    let rendered = render_mp4(
+        &ffmpeg,
+        &video,
+        &track,
+        dir.path(),
+        "fragment-0-144000",
+        "original",
+        "gen-1",
+        (0.3, 0.0),
+        0.0,
+        &cancel,
+    )
+    .expect("renderizar con desfase positivo");
+    assert!(rendered.is_file());
+
+    let info = std::process::Command::new(&ffmpeg)
+        .args(["-hide_banner", "-i", &rendered.to_string_lossy()])
+        .output()
+        .expect("inspeccionar el MP4");
+    let text = String::from_utf8_lossy(&info.stderr);
+    assert!(text.contains("Video: h264"), "{text}");
+    assert!(text.contains("Audio: aac"), "{text}");
+
+    let frame = std::process::Command::new(&ffmpeg)
+        .args([
+            "-hide_banner",
+            "-loglevel",
+            "error",
+            "-ss",
+            "1.15",
+            "-i",
+            &rendered.to_string_lossy(),
+            "-frames:v",
+            "1",
+            "-vf",
+            "scale=1x1",
+            "-f",
+            "rawvideo",
+            "-pix_fmt",
+            "rgb24",
+            "-",
+        ])
+        .output()
+        .expect("extraer el fotograma");
+    assert!(
+        frame.status.success(),
+        "{}",
+        String::from_utf8_lossy(&frame.stderr)
+    );
+    assert!(frame.stdout.len() >= 3);
+    assert!(frame.stdout[0] > 200, "rojo={:?}", frame.stdout);
+    assert!(
+        frame.stdout[1] < 80 && frame.stdout[2] < 80,
+        "rgb={:?}",
+        frame.stdout
+    );
 }

@@ -1069,7 +1069,7 @@ pub fn ffmpeg_args(
     let video_duration = duration_secs / factor;
     let graph = if v0 >= 0.0 {
         format!(
-            "[0:v]trim=start={}:end={},setpts='(PTS-{}/TB)*{}',tpad=stop_mode=clone:stop_duration={}:trim=end={},setpts=PTS-STARTPTS,format=yuv420p[v];[1:a]atrim=end={},asetpts=PTS-STARTPTS,aresample=48000[a]",
+            "[0:v]trim=start={}:end={},setpts='(PTS-{}/TB)*{}',tpad=stop_mode=clone:stop_duration={},trim=end={},setpts=PTS-STARTPTS,format=yuv420p[v];[1:a]atrim=end={},asetpts=PTS-STARTPTS,aresample=48000[a]",
             fmt_secs(v0),
             fmt_secs(v0 + video_duration),
             fmt_secs(v0),
@@ -1536,7 +1536,7 @@ mod tests {
             "{graph}"
         );
         assert!(
-            graph.contains("tpad=stop_mode=clone:stop_duration=10.000000"),
+            graph.contains("tpad=stop_mode=clone:stop_duration=10.000000,trim=end=10.000000"),
             "{graph}"
         );
         assert!(!args.iter().any(|arg| arg == "-shortest"));

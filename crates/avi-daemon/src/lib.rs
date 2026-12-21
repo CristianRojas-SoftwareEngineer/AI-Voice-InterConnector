@@ -16,6 +16,7 @@ use axum::{
 };
 use serde_json::{json, Value};
 use std::net::SocketAddr;
+use std::path::PathBuf;
 use std::sync::Arc;
 use tokio::net::TcpListener;
 use tokio::sync::Mutex;
@@ -133,6 +134,10 @@ pub struct DaemonState {
     /// Motores y detector inyectados por las pruebas de contrato; en
     /// producción es `None` y la sesión usa los motores residentes.
     session_doubles: Option<SessionDoubles>,
+    /// Motores, detector y ruta de FFmpeg de la exportación, solo en pruebas.
+    generation_doubles: Option<GenerationDoubles>,
+    /// Servicio de generación: posee la cola y la reserva de sus trabajos.
+    pub generation: Arc<app::review::GenerationService>,
     /// Admisión del preprocesamiento DPDFNet: una inferencia activa y a lo
     /// sumo una solicitud esperando 30 s. Solo existe con `native-denoise`.
     #[cfg(feature = "native-denoise")]
@@ -144,6 +149,14 @@ pub struct DaemonState {
 struct SessionDoubles {
     engines: avi_session::pipeline::SessionEngines,
     vad: Arc<dyn avi_core::VadModel>,
+}
+
+/// Motores, detector y `ffmpeg` que sustituyen a los nativos solo en las
+/// pruebas de generación.
+pub(crate) struct GenerationDoubles {
+    engines: avi_session::pipeline::SessionEngines,
+    vad: Arc<dyn avi_core::VadModel>,
+    ffmpeg: PathBuf,
 }
 
 #[derive(Debug)]
@@ -325,6 +338,23 @@ impl DaemonState {
         self
     }
 
+    /// Sustituye los motores, el detector y la ruta de `ffmpeg` de la
+    /// exportación por dobles deterministas. Solo para pruebas de contrato.
+    #[doc(hidden)]
+    pub fn with_generation_doubles(
+        mut self,
+        engines: avi_session::pipeline::SessionEngines,
+        vad: Arc<dyn avi_core::VadModel>,
+        ffmpeg: PathBuf,
+    ) -> Self {
+        self.generation_doubles = Some(GenerationDoubles {
+            engines,
+            vad,
+            ffmpeg,
+        });
+        self
+    }
+
     /// Cambia el plazo del primer mensaje del canal de audio y control. Solo
     /// para pruebas de contrato.
     #[doc(hidden)]
@@ -354,6 +384,10 @@ impl DaemonState {
         model_store: ModelStore,
         engines: DaemonEngines,
     ) -> anyhow::Result<Self> {
+        let generation = Arc::new(
+            app::review::GenerationService::new(session_store.clone())
+                .map_err(anyhow::Error::msg)?,
+        );
         Ok(Self {
             synthesis_lock: Mutex::new(()),
             voice_store,
@@ -373,6 +407,8 @@ impl DaemonState {
             session_handshake_timeout: app::SESSION_HANDSHAKE_TIMEOUT,
             session_drain_stall_cap: app::SESSION_DRAIN_STALL_CAP,
             session_doubles: None,
+            generation_doubles: None,
+            generation,
             #[cfg(feature = "native-denoise")]
             denoise_gate: DenoiseGate::new(),
         })

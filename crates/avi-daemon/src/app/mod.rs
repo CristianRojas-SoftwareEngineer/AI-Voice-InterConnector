@@ -14,6 +14,7 @@
 //! cabeceras `Access-Control-*`.
 
 mod api;
+pub mod review;
 mod session_channel;
 mod video_channel;
 
@@ -80,7 +81,9 @@ impl DaemonState {
 /// recursos estáticos y los WebSocket que se montan bajo `/app` la resuelven
 /// por su cuenta.
 pub fn graphic_router(state: Arc<DaemonState>) -> Router {
+    state.generation.link_state(&state);
     let api = api::router()
+        .merge(review::router())
         .fallback(api_not_found)
         .layer(axum::middleware::from_fn_with_state(
             state.clone(),
