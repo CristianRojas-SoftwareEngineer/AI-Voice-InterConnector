@@ -119,11 +119,12 @@ pub(crate) const PRUNE_PDB_MAX_AGE_DAYS: u64 = 7;
 /// semanas; bajarlo rozaría una corrida larga.
 pub(crate) const PRUNE_SANDBOX_MAX_AGE_DAYS: u64 = 1;
 
-/// Triple del host deducido de la compilación en curso: la poda fina
-/// conserva el perfil nativo y retira los cruces ajenos a este equipo.
+/// Triple del host según `package::host_triple`, con respaldo `unknown`: la poda
+/// fina conserva el perfil nativo y retira los cruces ajenos a este equipo, y
+/// ante un host fuera de la tabla no hay target nativo que conservar, así que
+/// no falla como el empaquetado.
 pub(crate) fn host_triple() -> &'static str {
-    avi_shared::target::triple_for_platform(std::env::consts::ARCH, std::env::consts::OS)
-        .unwrap_or("unknown")
+    crate::package::host_triple().unwrap_or("unknown")
 }
 
 /// Añade el directorio si existe, sin fallar cuando falta.

@@ -120,13 +120,10 @@ pub(crate) const VSWHERE_PATH: &str =
     r"C:\Program Files (x86)\Microsoft Visual Studio\Installer\vswhere.exe";
 
 /// Une un fragmento del manifiesto (siempre con `/`) con una raíz, con el
-/// separador de la plataforma.
+/// separador de la plataforma. La partición vive en
+/// `avi_shared::manifest::relative_path`, la única definición.
 fn relative_path(root: &Path, relative: &str) -> PathBuf {
-    let mut path = root.to_path_buf();
-    for part in relative.split('/') {
-        path.push(part);
-    }
-    path
+    root.join(avi_shared::manifest::relative_path(relative))
 }
 
 /// Triple del host según la tabla de targets soportados, derivado de la plataforma de

@@ -56,6 +56,12 @@ use serde_json::Value;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+/// Direcciones de red de las pruebas, compartidas con las de `avi-lifecycle`:
+/// la única definición del endpoint que cierra cada conexión.
+#[path = "../crates/avi-lifecycle/tests/support/net.rs"]
+#[allow(dead_code)]
+mod net;
+
 /// Ruta al binario bajo test, inyectada por Cargo en tests de integración.
 const BIN: &str = env!("CARGO_BIN_EXE_ai-voice-interconnector");
 
@@ -136,22 +142,6 @@ impl ReservedPort {
             _socket: socket,
         }
     }
-}
-
-/// URL `http://127.0.0.1:<puerto>` de un oyente que acepta cada conexión y la
-/// cierra sin responder, durante toda la prueba: el cliente HTTP falla al
-/// instante con un error de transporte. No se usa un puerto cerrado porque
-/// Windows tarda ~2 s en rechazar cada intento de conexión, ni uno retenido sin
-/// oyente porque en macOS la conexión cuelga hasta el timeout TCP.
-fn closing_endpoint() -> String {
-    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("se enlaza un puerto");
-    let addr = listener.local_addr().expect("dirección local");
-    std::thread::spawn(move || {
-        for stream in listener.incoming() {
-            drop(stream);
-        }
-    });
-    format!("http://{addr}")
 }
 
 /// Siembra en `data_dir` un `daemon.pid` señuelo: su dirección apunta a un
@@ -260,7 +250,7 @@ impl Sandbox {
         // colgaría en macOS hasta el timeout TCP (~76 s por intento; con los
         // reintentos de `hf-hub`, ~7,6 min en este test), y uno libre tardaría en
         // Windows ~2 s por intento en rechazarse.
-        let hf_endpoint = closing_endpoint();
+        let hf_endpoint = net::closing_endpoint();
 
         let exe = staging.join(section.executable_path());
         let value = |p: &Path| p.display().to_string();

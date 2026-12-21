@@ -42,9 +42,6 @@ tokio = { version = "1.35", features = ["full"] }
 # cargar el archivo entero en memoria. Sin `default-features` para no arrastrar
 # `native-tls`.
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "stream", "system-proxy"] }
-# SHA-256 para verificar el archivo descargado contra `SHA256SUMS.txt`, sin
-# firma digital.
-sha2 = "0.11"
 # Extracción del bundle descargado: `.zip` en Windows, `.tar.gz` en Unix.
 # `zip` va sin `default-features` y solo con `deflate` por `flate2` (Rust puro,
 # sin zopfli/bzip2/zstd/lzma): `deflate-flate2` abre los caminos de código y

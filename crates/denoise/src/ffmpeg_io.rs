@@ -296,11 +296,6 @@ pub fn extract_audio48k(
     Ok(())
 }
 
-/// Extrae la primera pista de audio a WAV mono 48kHz PCM16:
-pub fn extract_mono48k(ffmpeg: &Path, input: &Path, tmp_wav: &Path) -> Result<(), E> {
-    extract_audio48k(ffmpeg, input, tmp_wav, 1)
-}
-
 /// Remuxa el video original con el audio procesado a AAC (con normalización loudnorm opcional):
 /// `ffmpeg -y -v error -i IN -i TMP.out.wav -map 0:v:0 -map 1:a:0 -c:v copy -c:a aac -b:a <bitrate>k [-af loudnorm=I=<target_lufs>:TP=-1.5:LRA=11] -t <dur_video> OUT.part.mp4`
 pub fn remux_video(

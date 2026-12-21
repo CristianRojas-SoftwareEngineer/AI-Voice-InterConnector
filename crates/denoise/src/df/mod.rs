@@ -32,30 +32,20 @@ use std::sync::Arc;
 /// Procesa un archivo WAV mono 48kHz PCM16 eliminando ruido con DPDFNet.
 pub fn denoise_wav(in_wav: &Path, out_wav: &Path, progress_cb: impl Fn(f64, f64)) -> Result<(), E> {
     let provider = AviModelsProvider;
-    denoise_wav_with_provider(in_wav, out_wav, &provider, &progress_cb)
+    denoise_wav_with_params(
+        in_wav,
+        out_wav,
+        &provider,
+        0.0,
+        GATE_CRUSH_DB,
+        false,
+        &progress_cb,
+        None,
+    )
 }
 
 /// Constante canónica de atenuación de pausas en dB (-25 dB).
 pub const GATE_CRUSH_DB: f64 = -25.0;
-
-/// Procesa un archivo WAV con un proveedor de modelos inyectado (tests).
-pub fn denoise_wav_with_provider(
-    in_wav: &Path,
-    out_wav: &Path,
-    provider: &dyn ModelsProvider,
-    progress_cb: &dyn Fn(f64, f64),
-) -> Result<(), E> {
-    denoise_wav_with_params(
-        in_wav,
-        out_wav,
-        provider,
-        0.0,
-        GATE_CRUSH_DB,
-        false,
-        progress_cb,
-        None,
-    )
-}
 
 /// Procesa un archivo WAV con proveedor, dry-blend, atenuación de pause gate
 /// y filtro pasa-altos opcional configurables.

@@ -34,6 +34,11 @@ pub const SUPPORTED_TARGETS: [&str; 4] = [
     "aarch64-apple-darwin",
 ];
 
+/// Repositorio del producto en GitHub (`<propietario>/<proyecto>`): la única
+/// definición. La consumen la resolución de `self update` (vía `avi-lifecycle`)
+/// y el tooling de release de `xtask`.
+pub const GITHUB_REPO: &str = "CristianRojas-SoftwareEngineer/AI-Voice-InterConnector";
+
 /// `true` si el triple está en la tabla de targets soportados.
 pub fn is_supported(triple: &str) -> bool {
     SUPPORTED_TARGETS.contains(&triple)

@@ -10,7 +10,9 @@
 //!
 //! Ejecutar con `cargo test -- --ignored`.
 
-use denoise::ffmpeg_io::{find_ffmpeg, probe, remux_video, verify_output_lightweight, StreamKind};
+use denoise::ffmpeg_io::{
+    extract_audio48k, find_ffmpeg, probe, remux_video, verify_output_lightweight, StreamKind,
+};
 use denoise::preset::AudioBitrate;
 use hound::{WavSpec, WavWriter};
 use sha2::{Digest, Sha256};
@@ -195,7 +197,7 @@ fn test_remux_mov_mp4_editlist_sync() {
     assert!(probe_in.has_video);
     assert!(probe_in.has_audio);
 
-    denoise::ffmpeg_io::extract_mono48k(&ffmpeg, &fixture_path, &clean_wav_path)
+    extract_audio48k(&ffmpeg, &fixture_path, &clean_wav_path, 1)
         .expect("Extracción con ignore_editlist");
 
     remux_video(

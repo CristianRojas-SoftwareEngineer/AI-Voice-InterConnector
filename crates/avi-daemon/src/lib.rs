@@ -2712,8 +2712,8 @@ async fn shutdown_handler(State(state): State<SharedState>) -> impl IntoResponse
 const CLONE_REFERENCE_BYTES_PER_SEC: u64 = 96_000 * 2 * 4;
 
 /// Construye el `Router` de Axum a partir de un `Arc<DaemonState>` ya construido
-/// externamente. Extraído de `build_router()` para testeabilidad: permite
-/// ejercer las rutas en tests de integración inyectando un estado con rutas de
+/// externamente. Lo comparten el arranque (`prepare_server`, con el estado de
+/// producción) y las pruebas de integración, que inyectan un estado con rutas de
 /// modelo apuntando a `CARGO_MANIFEST_DIR`.
 pub fn build_router_with_state(state: Arc<DaemonState>) -> Router {
     let router = Router::new()
@@ -2845,13 +2845,6 @@ async fn stamp_schema_version(mut response: Response) -> Response {
         axum::http::HeaderValue::from_static(json_emitter::DAEMON_SCHEMA_VERSION),
     );
     response
-}
-
-/// Punto de entrada de producción. Construye el estado con las rutas de modelo de
-/// producción (relativas al cwd del workspace) y delega a `build_router_with_state`.
-pub fn build_router() -> Router {
-    let state = Arc::new(DaemonState::new().expect("fallo al inicializar los motores del daemon"));
-    build_router_with_state(state)
 }
 
 /// Pre-calentamiento (warmup) del motor TTS parametrizado por voz.

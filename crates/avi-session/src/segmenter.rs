@@ -34,15 +34,13 @@
 
 use std::collections::VecDeque;
 
-use avi_core::engine::{normalize_text, WordTimestamp};
+use avi_core::engine::{normalize_text, WordTimestamp, SPEECH_THRESHOLD};
 
 use crate::events::{InputLanguage, OutputMode};
 
 /// Frecuencia de muestreo del audio que recibe el segmentador.
 pub const SAMPLE_RATE: u64 = 16_000;
 
-/// Probabilidad mínima, inclusive, con que una ventana se clasifica como habla.
-const SPEECH_THRESHOLD: f32 = 0.5;
 /// Habla consecutiva que confirma el inicio de una unidad tras un silencio:
 /// 100 ms de voz seguida, empezando la unidad 200 ms antes de esa voz.
 const START_CONFIRM_MS: u64 = 100;

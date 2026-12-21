@@ -21,6 +21,8 @@
 
 use clap::ValueEnum;
 
+use crate::df::GATE_CRUSH_DB;
+
 /// Bitrate de audio solicitado en la frontera de salida.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AudioBitrate {
@@ -54,7 +56,7 @@ pub struct DefaultParams {
 /// Valores por defecto canónicos del CLI (`denoise` sin flags).
 pub const DEFAULT_PARAMS: DefaultParams = DefaultParams {
     audio_bitrate: AudioBitrate::Fixed192,
-    pause_gate_db: -25.0,
+    pause_gate_db: GATE_CRUSH_DB,
     dry_blend: 0.0,
     target_lufs: None,
     highpass: false,
@@ -135,7 +137,7 @@ impl Preset {
                 audio_bitrate: AudioBitrate::Auto,
                 highpass: true,
                 target_lufs: Some(-16.0),
-                pause_gate_db: -25.0,
+                pause_gate_db: GATE_CRUSH_DB,
                 dry_blend: 0.0,
                 stereo: false,
             },

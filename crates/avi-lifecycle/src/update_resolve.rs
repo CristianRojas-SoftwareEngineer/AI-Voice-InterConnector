@@ -17,11 +17,10 @@
 //! Nada de este módulo escribe en disco: `--check` devuelve estos mismos datos y
 //! es `self update` quien decide no crear el staging.
 
+use avi_shared::target::GITHUB_REPO;
+
 use crate::install::compare_versions;
 use crate::{update_fetch, LifecycleError};
-
-/// Repositorio del producto, el mismo que publica los releases.
-pub const GITHUB_REPO: &str = "CristianRojas-SoftwareEngineer/AI-Voice-InterConnector";
 
 /// Variable que sustituye la base de descarga (espejos, redes aisladas, pruebas).
 /// Es contrato de máquina y no se traduce.

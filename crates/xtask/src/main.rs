@@ -8,6 +8,7 @@
 
 use anyhow::{anyhow, Result};
 use avi_shared::pins::Pins;
+use avi_shared::target::GITHUB_REPO;
 use clap::{CommandFactory, FromArgMatches, Parser, Subcommand};
 use regex::Regex;
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -33,7 +34,6 @@ mod publish;
 mod test_registry;
 mod ui;
 
-const GITHUB_REPO: &str = "CristianRojas-SoftwareEngineer/AI-Voice-InterConnector";
 const CASK_NAME: &str = "ai-voice-interconnector";
 // Manifiesto raíz embebido: el directorio actual de los tests es el de xtask,
 // cuyo Cargo.toml declara otra descripción, y cargo recompila xtask si cambia.

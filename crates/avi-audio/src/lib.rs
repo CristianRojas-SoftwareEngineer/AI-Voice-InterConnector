@@ -1292,7 +1292,9 @@ fn read_normalized_samples<R: std::io::Read>(
 
 /// Carga un WAV arbitrario y lo normaliza a PCM `i16` mono a 48 kHz, la tasa
 /// que exige DPDFNet. Lo usan las pruebas de diagnóstico de la sesión en vivo,
-/// que parten de lecturas reales grabadas a esa tasa o a 16 kHz.
+/// que parten de lecturas reales grabadas a esa tasa o a 16 kHz; por eso vive
+/// tras `test-support`, como el resto de helpers de prueba.
+#[cfg(any(test, feature = "test-support"))]
 pub fn load_wav_48k_mono_pcm(path: impl AsRef<Path>) -> Result<Vec<i16>, WavLoadError> {
     load_wav_mono_pcm_at(path, 48_000)
 }

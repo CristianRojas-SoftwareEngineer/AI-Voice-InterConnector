@@ -62,7 +62,7 @@ pub const HOMEBREW_UNINSTALL: &str = "brew uninstall --cask --zap ai-voice-inter
 /// los argumentos.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Options {
-    /// `--keep-data`: conserva modelos, voces y habla sintetizada.
+    /// `--keep-data`: conserva modelos, voces, sesiones y habla sintetizada.
     pub keep_data: bool,
     /// `--dry-run`: imprime el plan y no modifica el disco.
     pub dry_run: bool,
@@ -926,7 +926,7 @@ fn plan_lines(plan: &Plan, options: &Options, preview: Option<&SweepPreview>) ->
             "  no se tocará: los datos que el sistema operativo guarda por su cuenta (permisos, \
              reglas del firewall, preferencias de audio); cómo borrarlos: \
              https://github.com/{}/blob/v{version}/docs/CLI/commands/SELF.md#datos-del-sistema-operativo",
-            crate::update_resolve::GITHUB_REPO
+            avi_shared::target::GITHUB_REPO
         ));
     }
     out
