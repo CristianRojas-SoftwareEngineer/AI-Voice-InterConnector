@@ -4568,10 +4568,49 @@ async fn handle_speech(json_mode: bool, action: SpeechCommands) -> Result<(), Cl
                             )
                             .with_detail(format!("{e:#}"))
                         })?;
-                    let outcome = progress.while_running(|| {
-                        avi_core::engine::transcribe_speech(&*engine, &pcm_for_stt)
-                    })?;
-                    Ok(outcome)
+                    // Recorte del silencio inicial con Silero, una sola vez
+                    // por invocación; sin el modelo provisionado se
+                    // transcribe el audio tal cual.
+                    let mut detector = avi_store::ModelStore::new()
+                        .ok()
+                        .and_then(|store| {
+                            store.model_snapshot_path(avi_shared::paths::SILERO_VAD_MODEL)
+                        })
+                        .and_then(|dir| {
+                            avi_stt::SileroVadModel::new(
+                                dir.join(avi_shared::paths::SILERO_VAD_MODEL_FILE),
+                            )
+                            .ok()
+                        })
+                        .and_then(|model| avi_core::VadModel::detector(&model).ok());
+                    let trim = match detector.as_mut() {
+                        Some(detector) => {
+                            avi_core::engine::leading_voice_offset(&pcm_for_stt, &mut **detector)
+                        }
+                        None => 0,
+                    };
+                    let outcome = if trim >= pcm_for_stt.len() {
+                        Err(CliError::new(
+                            ExitCode::InvalidInput,
+                            "empty_transcript",
+                            "No se reconoció voz en el audio.",
+                        ))
+                    } else {
+                        match progress.while_running(|| {
+                            avi_core::engine::transcribe_speech(&*engine, &pcm_for_stt[trim..])
+                        }) {
+                            Ok(mut outcome) => {
+                                let trim_secs = trim as f64 / 16_000.0;
+                                for word in &mut outcome.words {
+                                    word.start_sec += trim_secs;
+                                    word.end_sec += trim_secs;
+                                }
+                                Ok(outcome)
+                            }
+                            Err(e) => Err(e),
+                        }
+                    };
+                    outcome
                 }
                 .await;
                 finish_transcription(
