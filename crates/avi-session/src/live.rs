@@ -250,12 +250,23 @@ impl PipelineSink for LiveSink {
                 segment_id,
                 stage,
                 reason,
-                ..
-            } => shared.send(ServerMessage::Incident {
-                segment_id,
-                stage,
-                reason,
-            }),
+                message,
+            } => {
+                // El mensaje completo queda en el registro; el mensaje al
+                // cliente no lleva texto y se entrega sin volver a registrar.
+                shared.log(json!({
+                    "type": "incident",
+                    "segment_id": segment_id,
+                    "stage": stage,
+                    "reason": reason,
+                    "message": message,
+                }));
+                shared.sink.message(ServerMessage::Incident {
+                    segment_id,
+                    stage,
+                    reason,
+                });
+            }
             PipelineEvent::Completed { segment_id, status } => {
                 // El modo original no sintetiza: suena en cuanto su turno llega.
                 if shared.started != Some(segment_id)
@@ -716,18 +727,31 @@ impl SegmentationWorker {
         let elapsed_ms = started.elapsed().as_millis() as u64;
         let (words, result, effective_from) = match &outcome {
             Ok((words, effective_from)) => (words.clone(), "ok", *effective_from),
-            Err(reason) if reason == "empty_transcript" => (Vec::new(), "empty", from),
+            Err(e) if e.reason == "empty_transcript" => (Vec::new(), "empty", from),
             Err(_) => (Vec::new(), "failed", from),
         };
         let step = match outcome {
             Ok((words, _)) => self.segmenter.decide(words),
-            Err(reason) if reason == "empty_transcript" => self.segmenter.decide(Vec::new()),
-            Err(reason) => {
-                lock(&self.shared).send(ServerMessage::Incident {
-                    segment_id,
-                    stage: IncidentStage::Segmentation,
-                    reason,
-                });
+            Err(e) if e.reason == "empty_transcript" => self.segmenter.decide(Vec::new()),
+            Err(e) => {
+                // La incidencia completa (mensaje y detalle) queda en el
+                // registro; al cliente solo llega el motivo, como siempre.
+                {
+                    let mut shared = lock(&self.shared);
+                    shared.log(json!({
+                        "type": "incident",
+                        "segment_id": segment_id,
+                        "stage": IncidentStage::Segmentation,
+                        "reason": e.reason,
+                        "message": e.message,
+                        "detail": e.detail,
+                    }));
+                    shared.sink.message(ServerMessage::Incident {
+                        segment_id,
+                        stage: IncidentStage::Segmentation,
+                        reason: e.reason,
+                    });
+                }
                 self.segmenter.decide_failed()
             }
         };
@@ -750,39 +774,41 @@ impl SegmentationWorker {
 
     /// Palabras del tramo que pide el segmentador, con tiempos en segundos
     /// desde el inicio de la sesión, y el inicio efectivo transcrito tras
-    /// recortar el silencio inicial del fragmento. El error conserva su
-    /// `reason`: `empty_transcript` significa «sin palabras» y cualquier
-    /// otro es un fallo visible que el bucle resuelve sin palabras para
-    /// esa pieza.
+    /// recortar el silencio inicial del fragmento. El error conserva todo
+    /// el `CliError`: `empty_transcript` significa «sin palabras» y
+    /// cualquier otro es un fallo visible que el bucle resuelve sin
+    /// palabras para esa pieza, registrando mensaje y detalle.
     fn decision_words(
         &mut self,
         from: u64,
         to: u64,
-    ) -> Result<(Vec<WordTimestamp>, u64), String> {
+    ) -> Result<(Vec<WordTimestamp>, u64), avi_core::exit_codes::CliError> {
         let from = from.max(self.history_base);
         let begin = (from - self.history_base) as usize;
         let end = (to - self.history_base) as usize;
         let trim = leading_voice_offset(&self.history[begin..end], &mut *self.detector);
         if trim >= end - begin {
-            return Err("empty_transcript".to_string());
+            return Err(avi_core::exit_codes::CliError::new(
+                avi_core::exit_codes::ExitCode::InvalidInput,
+                "empty_transcript",
+                "No se reconoció voz en el audio.",
+            ));
         }
         let effective_from = from + trim as u64;
         let offset = effective_from as f64 / SAMPLE_RATE as f64;
-        transcribe_speech(self.stt.as_ref(), &self.history[begin + trim..end])
-            .map(|t| {
-                (
-                    t.words
-                        .into_iter()
-                        .map(|w| WordTimestamp {
-                            word: w.word,
-                            start_sec: w.start_sec + offset,
-                            end_sec: w.end_sec + offset,
-                        })
-                        .collect(),
-                    effective_from,
-                )
-            })
-            .map_err(|e| e.reason)
+        transcribe_speech(self.stt.as_ref(), &self.history[begin + trim..end]).map(|t| {
+            (
+                t.words
+                    .into_iter()
+                    .map(|w| WordTimestamp {
+                        word: w.word,
+                        start_sec: w.start_sec + offset,
+                        end_sec: w.end_sec + offset,
+                    })
+                    .collect(),
+                effective_from,
+            )
+        })
     }
 
     /// Anuncia un segmento cerrado y lo suma a la cola.

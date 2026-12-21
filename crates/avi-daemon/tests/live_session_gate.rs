@@ -982,6 +982,10 @@ struct Metrics {
     incidents: usize,
     /// Incidencias por etapa y motivo.
     incident_reasons: BTreeMap<String, usize>,
+    /// Detalle de cada incidencia (segmento, etapa, motivo, mensaje y
+    /// detalle si lo hay): se imprime siempre, para poder diagnosticar un
+    /// fallo irreproducible sin perder su causa.
+    incident_details: Vec<String>,
     first_audio_s: f64,
     /// Magnitudes de estabilidad de la reproducción en serie; `None` solo en
     /// la puerta de voz real, que juzga únicamente la unión.
@@ -1194,6 +1198,24 @@ fn compute(
                 .or_default() += 1;
             acc
         }),
+        incident_details: incidents
+            .iter()
+            .map(|e| {
+                let detail = e["detail"]
+                    .as_str()
+                    .filter(|d| !d.is_empty())
+                    .map(|d| format!(" ({d})"))
+                    .unwrap_or_default();
+                format!(
+                    "segmento {} {}/{}: {}{}",
+                    e["segment_id"],
+                    e["stage"],
+                    e["reason"],
+                    e["message"].as_str().unwrap_or(""),
+                    detail
+                )
+            })
+            .collect(),
         first_audio_s,
         stability: Some(stability),
         stages,
@@ -1444,9 +1466,12 @@ fn spell_number(word: &str, language: &str) -> Vec<String> {
 /// esfuerzo y los criterios se cumplirían sin haber medido nada.
 fn assert_valid(m: &Metrics) {
     assert_eq!(
-        m.incidents, 0,
-        "medición no válida: {} incidencias ({:?})",
-        m.incidents, m.incident_reasons
+        m.incidents,
+        0,
+        "medición no válida: {} incidencias ({:?}): {}",
+        m.incidents,
+        m.incident_reasons,
+        m.incident_details.join(" | ")
     );
 }
 
@@ -1525,6 +1550,9 @@ fn print_repetition(label: &str, index: usize, m: &Metrics) {
     );
     if !m.incident_reasons.is_empty() {
         println!("  incidencias por etapa y motivo: {:?}", m.incident_reasons);
+        for detail in &m.incident_details {
+            println!("  incidencia: {detail}");
+        }
     }
     if !m.join.lost_plosives.is_empty() {
         println!(
