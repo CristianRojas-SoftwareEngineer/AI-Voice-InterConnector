@@ -1,6 +1,6 @@
 # Diseño técnico: sesión local de cámara y doblaje
 
-> Estado: diseño vigente de la [especificación del MVP](GRAPHICAL_USER_INTERFACE.md), aprobada en alcance con pendientes de medición. Este documento es la única fuente del *cómo vigente* y de la evidencia que respalda cada decisión; la especificación es la única fuente del *qué* y manda sobre el comportamiento ante cualquier conflicto. Las secciones fechadas son registro histórico: describen exploraciones ya cerradas, no el diseño en vigor, y se señalan como tales donde aparecen. Las cuestiones aún abiertas están consolidadas en el «Registro de decisiones abiertas» de este documento; ningún pendiente vive en otro sitio.
+> Estado: diseño vigente de la [especificación del MVP](GRAPHICAL_USER_INTERFACE.md), con el alcance v1 congelado el 2026-12-21 y solo confirmaciones pendientes para la validación E2E. Este documento es la única fuente del *cómo vigente* y de la evidencia que respalda cada decisión; la especificación es la única fuente del *qué* y manda sobre el comportamiento ante cualquier conflicto. Las secciones fechadas son registro histórico: describen exploraciones ya cerradas, no el diseño en vigor, y se señalan como tales donde aparecen. Las cuestiones aún abiertas están consolidadas en el «Registro de decisiones abiertas» de este documento; ningún pendiente vive en otro sitio.
 
 ## Contexto y propósito
 

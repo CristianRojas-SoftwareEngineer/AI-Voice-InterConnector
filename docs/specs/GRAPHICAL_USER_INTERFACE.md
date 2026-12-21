@@ -1,6 +1,6 @@
 # Especificación del MVP: sesión local de cámara y doblaje
 
-> Estado: aprobada en alcance, con pendientes de medición registrados en el anexo final y en el registro de decisiones abiertas del [diseño técnico](GRAPHICAL_USER_INTERFACE_DESIGN.md). Esta especificación es la única fuente del *qué* (alcance, requisitos y criterios de aceptación); el diseño técnico es la única fuente del *cómo vigente* y de la evidencia que lo respalda. Ante un conflicto, manda esta especificación sobre el comportamiento y se corrige el diseño; la transcripción de la conversación de origen que dio lugar a ambos documentos es solo historia y procedencia, sin autoridad normativa.
+> Estado: alcance v1 congelado el 2026-12-21, con confirmaciones pendientes en la validación E2E (umbrales de RNF-04 sobre el recorrido implementado y unión con voces reales) registradas en el anexo final y en el registro de decisiones abiertas del [diseño técnico](GRAPHICAL_USER_INTERFACE_DESIGN.md). Esta especificación es la única fuente del *qué* (alcance, requisitos y criterios de aceptación); el diseño técnico es la única fuente del *cómo vigente* y de la evidencia que lo respalda. Ante un conflicto, manda esta especificación sobre el comportamiento y se corrige el diseño; la transcripción de la conversación de origen que dio lugar a ambos documentos es solo historia y procedencia, sin autoridad normativa.
 
 ## Propósito
 
@@ -11,6 +11,15 @@ Permitir que una persona se grabe frente a una cámara y experimente con su voz 
 La aplicación utiliza tecnología web para su interfaz gráfica, se abre en un navegador compatible ya instalado y ejecuta el procesamiento y almacenamiento en el equipo local. La interfaz gráfica requiere ese navegador como dependencia previamente instalada; el canal nativo no lo instala y la CLI no depende de él. El motor y cualquier VAD incorporado al proyecto se implementan en Rust. El MVP admite un único hablante y español e inglés como idiomas de entrada y salida. Los navegadores y versiones compatibles deben determinarse y validarse como parte del diseño de distribución.
 
 Quedan fuera las videollamadas, la comunicación entre participantes, la identificación de varios hablantes, el SaaS y la cancelación de eco acústico. Para la demostración se utilizan audífonos. El diseño debe contemplar Windows, Linux y macOS, de acuerdo con el objetivo de equivalencia del proyecto. La demostración puede presentarse tras validarse en Windows; la compatibilidad gráfica en Linux y macOS permanecerá pendiente hasta que se valide allí. La disponibilidad de la demo en Windows no demuestra por sí sola la paridad multiplataforma.
+
+## Alcance v1 congelado (2026-12-21)
+
+- Plataforma de la demo: Windows, con Chrome 159.0.8154.108 y Edge 159.0.4402.72 como versiones mínimas validadas (RF-28). Linux y macOS quedan fuera de la afirmación de la demo hasta su propia validación.
+- Un único hablante; idioma de entrada español o inglés, fijado antes de la sesión (RF-04); voz artificial `default` o propia durante toda la sesión y sus versiones derivadas (RF-01–RF-03).
+- La voz propia se crea desde el micrófono en WAV o subiendo un archivo FLAC, MP3, Ogg Vorbis o M4A, formatos que el motor de clonación ya acepta; la subida es parte del v1.
+- En vivo se procesa un solo modo a la vez (RF-24), con los cambios aplicados al segmento siguiente (RF-07) y captura de vídeo a 1280×720@30 según el diseño técnico.
+- La revisión abarca la sesión completa, las tomas marcadas y los fragmentos libres (RF-15), con las cuatro versiones por elemento —original, en vivo, español artificial e inglés artificial— generadas tras la sesión a ritmo natural (RF-16, RF-19).
+- Orden de implementación: captura (preparación y sesión en vivo), después el exportador, después la revisión; la validación E2E (T23) confirma los umbrales de RNF-04 y la unión con voces reales (D-union).
 
 ## Conceptos
 
