@@ -72,6 +72,20 @@ pub fn synthesis_failure_reason(e: &anyhow::Error) -> String {
     }
 }
 
+/// Forma de traducir los segmentos de un recorrido. Cada construcción del
+/// recorrido elige la suya, sin valor por defecto: la sesión en vivo
+/// traduce unidades cortas con contexto y un segmento suelto con el
+/// audio entero se traduce por oraciones, sin contexto.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TranslationMode {
+    /// Cada unidad se traduce continuando las anteriores ya emitidas de
+    /// la misma sesión, y solo se emite la continuación.
+    WithContext,
+    /// Cada texto se traduce con `translate` (párrafos, oraciones y
+    /// lotes), sin contexto entre unidades.
+    BySentences,
+}
+
 /// Parámetros del recorrido.
 #[derive(Debug, Clone)]
 pub struct PipelineConfig {
@@ -79,6 +93,8 @@ pub struct PipelineConfig {
     pub input_language: InputLanguage,
     /// Voz con la que se sintetiza.
     pub voice: VoiceSelection,
+    /// Forma de traducir los segmentos.
+    pub translation_mode: TranslationMode,
 }
 
 /// Segmento que entra al recorrido.
@@ -212,6 +228,8 @@ impl SegmentPipeline {
             progress: progress.clone(),
             cancel: cancel.clone(),
             tempo: TempoController::new(),
+            translation_context: Vec::new(),
+            context_pair: None,
         };
         let confirmation = std::thread::Builder::new()
             .name("avi-session-confirmation".to_string())
@@ -403,6 +421,25 @@ impl EdgeSilenceTrimmer {
     }
 }
 
+/// Reglas de signo de una continuación emitida: si la unidad termina en
+/// «, ; :» y la continuación en «. ? !», el signo final se sustituye por
+/// el de la unidad; si no, y la unidad no termina en «. ? !» pero la
+/// continuación sí, ese signo final se quita. El modelo tiende a cerrar
+/// con punto lo que la fuente deja abierto, y un contexto guardado
+/// terminado en punto haría emitir el fin de secuencia a la continuación
+/// siguiente.
+fn apply_sign_rules(source: &str, mut continuation: String) -> String {
+    let source_last = source.trim_end().chars().last();
+    let ends_sentence = continuation.ends_with(['.', '?', '!']);
+    if matches!(source_last, Some(',' | ';' | ':')) && ends_sentence {
+        continuation.pop();
+        continuation.push(source_last.expect("signo final de la fuente"));
+    } else if !matches!(source_last, Some('.' | '?' | '!')) && ends_sentence {
+        continuation.pop();
+    }
+    continuation
+}
+
 /// Segunda etapa: traduce y sintetiza.
 struct Confirmer {
     config: PipelineConfig,
@@ -417,6 +454,14 @@ struct Confirmer {
     /// segmentos en orden, así su coeficiente ajustado sigue el orden de
     /// entrega.
     tempo: TempoController,
+    /// Contexto de traducción de esta sesión: hasta dos pares (texto de
+    /// la unidad, traducción ya emitida tras las reglas de signo) de las
+    /// unidades anteriores traducidas. El motor sigue sin estado y
+    /// compartido; el contexto pertenece a cada recorrido.
+    translation_context: Vec<(String, String)>,
+    /// Par al que pertenece el contexto guardado, para vaciarlo cuando
+    /// cambia el par de traducción.
+    context_pair: Option<&'static str>,
 }
 
 impl Confirmer {
@@ -428,9 +473,12 @@ impl Confirmer {
             let meta = item.meta;
             match item.outcome {
                 Transcription::Skipped => {
+                    // Una unidad que no se traduce vacía el contexto.
+                    self.clear_context();
                     self.complete(meta.segment_id, OutputStatus::Complete);
                 }
                 Transcription::Failed(error) => {
+                    self.clear_context();
                     self.fail(
                         meta.segment_id,
                         IncidentStage::Transcription,
@@ -467,10 +515,17 @@ impl Confirmer {
         self.complete(segment_id, OutputStatus::Omitted);
     }
 
+    /// Vacía el contexto de traducción de la sesión.
+    fn clear_context(&mut self) {
+        self.translation_context.clear();
+        self.context_pair = None;
+    }
+
     /// Traduce y sintetiza el texto de un segmento.
     fn confirm(&mut self, meta: SegmentMeta, text: String) {
         let id = meta.segment_id;
         if text.is_empty() {
+            self.clear_context();
             self.fail(
                 id,
                 IncidentStage::Transcription,
@@ -492,18 +547,49 @@ impl Confirmer {
             }
         };
         let final_text = if target == self.config.input_language {
+            // Unidad no traducida: el contexto se vacía.
+            self.clear_context();
             text
         } else {
             let pair = translation_pair_for(self.config.input_language);
-            match self.engines.translator(pair).translate(&text) {
+            if self.context_pair != Some(pair) {
+                self.translation_context.clear();
+            }
+            self.context_pair = Some(pair);
+            let translator = self.engines.translator(pair);
+            let result = match self.config.translation_mode {
+                TranslationMode::BySentences => translator.translate(&text),
+                TranslationMode::WithContext => translator
+                    .translate_continuation(&self.translation_context, &text)
+                    .map(|continuation| apply_sign_rules(&text, continuation)),
+            };
+            match result {
                 Ok(translated) => {
                     self.emit(PipelineEvent::Translated {
                         segment_id: id,
                         text: translated.clone(),
                     });
+                    if self.config.translation_mode == TranslationMode::WithContext {
+                        if translated.ends_with(['.', '?', '!']) {
+                            // La oración se cerró: reinicio del contexto.
+                            self.clear_context();
+                        } else {
+                            // Se guarda lo emitido tras las reglas de signo
+                            // (este mismo valor, antes de verbalizarlo).
+                            self.translation_context
+                                .push((text.clone(), translated.clone()));
+                            let excess = self.translation_context.len().saturating_sub(2);
+                            if excess > 0 {
+                                self.translation_context.drain(..excess);
+                            }
+                            self.context_pair = Some(pair);
+                        }
+                    }
                     translated
                 }
                 Err(e) => {
+                    // Un fallo de traducción vacía el contexto.
+                    self.clear_context();
                     // Un traductor que distingue causas, como la falta del
                     // modelo, devuelve un `CliError` con su motivo.
                     let (reason, message) = match e.downcast_ref::<CliError>() {
@@ -875,6 +961,7 @@ mod tests {
             PipelineConfig {
                 input_language: InputLanguage::Es,
                 voice: voice(),
+                translation_mode: TranslationMode::BySentences,
             },
             engines_recording_rates(stt, rates.clone()),
             Arc::new(crate::timeline::NoQueue),
@@ -908,6 +995,7 @@ mod tests {
             PipelineConfig {
                 input_language: InputLanguage::Es,
                 voice: voice(),
+                translation_mode: TranslationMode::BySentences,
             },
             engines_recording_rates(stt, rates.clone()),
             Arc::new(FixedLag(lag_secs)),
@@ -933,6 +1021,7 @@ mod tests {
             PipelineConfig {
                 input_language: input,
                 voice: voice(),
+                translation_mode: TranslationMode::BySentences,
             },
             engines(stt),
             Arc::new(crate::timeline::NoQueue),
@@ -1332,6 +1421,7 @@ mod tests {
             PipelineConfig {
                 input_language: InputLanguage::Es,
                 voice: voice(),
+                translation_mode: TranslationMode::BySentences,
             },
             engines(stt.clone()),
             Arc::new(crate::timeline::NoQueue),
@@ -1343,5 +1433,220 @@ mod tests {
         pipeline.finish().unwrap();
         assert!(collector.events().is_empty());
         assert_eq!(stt.calls_left(), 1);
+    }
+
+    /// Trabajo ya transcrito para las pruebas de traducción: el texto es la
+    /// unidad que conserva el segmentador.
+    fn job_transcribed(segment_id: u32, mode: OutputMode, text: &str) -> SegmentJob {
+        SegmentJob {
+            segment_id,
+            mode,
+            input: SegmentInput::Transcribed(avi_core::engine::TranscriptWithWords {
+                text: text.to_string(),
+                words: Vec::new(),
+            }),
+            own_secs: 10.0,
+            own_end_secs: 10.0 * f64::from(segment_id + 1),
+        }
+    }
+
+    /// Procesa trabajos con la forma de traducción indicada y dobles que
+    /// anotan los contextos recibidos en cada continuación.
+    fn run_with_translation_mode(
+        translation_mode: TranslationMode,
+        jobs: Vec<SegmentJob>,
+    ) -> (Vec<PipelineEvent>, Vec<Vec<(String, String)>>) {
+        let (es_to_en, received_en) = PrefixTranslator::recording("EN:");
+        let (en_to_es, received_es) = PrefixTranslator::recording("ES:");
+        let collector = Arc::new(Collector::default());
+        let mut pipeline = SegmentPipeline::start(
+            PipelineConfig {
+                input_language: InputLanguage::Es,
+                voice: voice(),
+                translation_mode,
+            },
+            SessionEngines {
+                stt: ScriptedStt::new(&[]),
+                es_to_en: Arc::new(es_to_en),
+                en_to_es: Arc::new(en_to_es),
+                synthesizer: Arc::new(ChunkSynth::plain()),
+            },
+            Arc::new(crate::timeline::NoQueue),
+            collector.clone(),
+        )
+        .unwrap();
+        for job in jobs {
+            pipeline.submit(job).unwrap();
+        }
+        pipeline.finish().unwrap();
+        let received = received_en
+            .lock()
+            .unwrap()
+            .iter()
+            .chain(received_es.lock().unwrap().iter())
+            .cloned()
+            .collect::<Vec<_>>();
+        (collector.events(), received)
+    }
+
+    fn translated_texts(events: &[PipelineEvent]) -> Vec<String> {
+        events
+            .iter()
+            .filter_map(|e| match e {
+                PipelineEvent::Translated { text, .. } => Some(text.clone()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn sign_rules_replace_or_remove_the_final_sentence_sign() {
+        // La fuente termina en coma y la salida en punto: se sustituye.
+        assert_eq!(
+            apply_sign_rules("la casa queda en silencio,", "the house goes quiet.".into()),
+            "the house goes quiet,"
+        );
+        assert_eq!(
+            apply_sign_rules("la casa queda en silencio,", "the house goes quiet?".into()),
+            "the house goes quiet,"
+        );
+        // La fuente no cierra oración y la salida sí: se quita el signo.
+        assert_eq!(
+            apply_sign_rules("la casa queda en silencio", "the house goes quiet.".into()),
+            "the house goes quiet"
+        );
+        // La fuente cierra oración: la salida manda tal cual.
+        assert_eq!(
+            apply_sign_rules("la casa queda en silencio.", "the house goes quiet.".into()),
+            "the house goes quiet."
+        );
+        // Sin punto final en la salida no hay nada que corregir.
+        assert_eq!(
+            apply_sign_rules("la casa queda en silencio,", "the house goes quiet,".into()),
+            "the house goes quiet,"
+        );
+    }
+
+    #[test]
+    fn context_keeps_two_previous_units_and_resets_after_a_sentence() {
+        let jobs = vec![
+            job_transcribed(0, OutputMode::En, "uno,"),
+            job_transcribed(1, OutputMode::En, "dos,"),
+            job_transcribed(2, OutputMode::En, "tres,"),
+            job_transcribed(3, OutputMode::En, "cuatro."),
+            job_transcribed(4, OutputMode::En, "cinco,"),
+        ];
+        let (events, received) = run_with_translation_mode(TranslationMode::WithContext, jobs);
+        assert_eq!(
+            received,
+            vec![
+                vec![],
+                vec![("uno,".to_string(), "EN:uno,".to_string())],
+                vec![
+                    ("uno,".to_string(), "EN:uno,".to_string()),
+                    ("dos,".to_string(), "EN:dos,".to_string()),
+                ],
+                vec![
+                    ("dos,".to_string(), "EN:dos,".to_string()),
+                    ("tres,".to_string(), "EN:tres,".to_string()),
+                ],
+                vec![],
+            ]
+        );
+        assert_eq!(
+            translated_texts(&events),
+            vec!["EN:uno,", "EN:dos,", "EN:tres,", "EN:cuatro.", "EN:cinco,"]
+        );
+    }
+
+    #[test]
+    fn sign_rules_apply_before_storing_the_context() {
+        // El doble termina en punto lo que la fuente deja abierto: la
+        // primera salida se guarda con coma (regla de sustitución) y la
+        // segunda sin punto (regla de quitar el signo), y eso es lo que
+        // recibe la tercera unidad como contexto.
+        let jobs = vec![
+            job_transcribed(0, OutputMode::En, "la casa|punto,"),
+            job_transcribed(1, OutputMode::En, "queda en silencio|punto"),
+            job_transcribed(2, OutputMode::En, "y se oye."),
+        ];
+        let (events, received) = run_with_translation_mode(TranslationMode::WithContext, jobs);
+        assert_eq!(
+            translated_texts(&events),
+            vec!["EN:la casa,,", "EN:queda en silencio", "EN:y se oye."]
+        );
+        assert_eq!(
+            received[2],
+            vec![
+                ("la casa|punto,".to_string(), "EN:la casa,,".to_string()),
+                (
+                    "queda en silencio|punto".to_string(),
+                    "EN:queda en silencio".to_string()
+                ),
+            ]
+        );
+    }
+
+    #[test]
+    fn untranslated_units_clear_the_context() {
+        let jobs = vec![
+            job_transcribed(0, OutputMode::En, "uno,"),
+            job_transcribed(1, OutputMode::Es, "dos."),
+            job_transcribed(2, OutputMode::En, "tres,"),
+            job_with_own_secs(3, OutputMode::Original, 10.0),
+            job_transcribed(4, OutputMode::En, "cuatro."),
+        ];
+        let (events, received) = run_with_translation_mode(TranslationMode::WithContext, jobs);
+        // Tres llamadas de continuación (las unidades en inglés) y todas
+        // sin contexto: el paso por el idioma de entrada y el modo
+        // original lo vaciaron.
+        assert_eq!(received, vec![vec![], vec![], vec![]]);
+        assert_eq!(
+            translated_texts(&events),
+            vec!["EN:uno,", "EN:tres,", "EN:cuatro."]
+        );
+        assert!(incidents(&events).is_empty(), "{events:?}");
+    }
+
+    #[test]
+    fn translation_failure_clears_the_context() {
+        let jobs = vec![
+            job_transcribed(0, OutputMode::En, "uno,"),
+            job_transcribed(1, OutputMode::En, "falla-traduccion"),
+            job_transcribed(2, OutputMode::En, "tres."),
+        ];
+        let (events, received) = run_with_translation_mode(TranslationMode::WithContext, jobs);
+        assert_eq!(
+            received,
+            vec![
+                vec![],
+                vec![("uno,".to_string(), "EN:uno,".to_string())],
+                vec![],
+            ]
+        );
+        assert_eq!(translated_texts(&events), vec!["EN:uno,", "EN:tres."]);
+        assert_eq!(
+            incidents(&events),
+            vec![(1, IncidentStage::Translation, "translation_failed".into())]
+        );
+    }
+
+    #[test]
+    fn by_sentences_uses_translate_without_continuation() {
+        let jobs = vec![
+            job_transcribed(0, OutputMode::En, "hola|punto"),
+            job_transcribed(1, OutputMode::En, "mundo."),
+        ];
+        let (events, received) = run_with_translation_mode(TranslationMode::BySentences, jobs);
+        assert!(
+            received.is_empty(),
+            "sin llamadas de continuación: {received:?}"
+        );
+        // El marcador solo lo interpreta la continuación: por oraciones el
+        // texto pasa tal cual por `translate`.
+        assert_eq!(
+            translated_texts(&events),
+            vec!["EN:hola|punto", "EN:mundo."]
+        );
     }
 }

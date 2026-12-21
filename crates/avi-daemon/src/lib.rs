@@ -2521,6 +2521,7 @@ async fn dub_handler(State(state): State<SharedState>, Json(payload): Json<Value
                     name: voice.to_string(),
                     reference: None,
                 },
+                translation_mode: avi_session::pipeline::TranslationMode::BySentences,
             };
             let mode = if target_iso == "es" {
                 avi_session::events::OutputMode::Es

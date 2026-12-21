@@ -987,6 +987,7 @@ fn run_local_dub_with_sink(
                 name: voice_name.to_string(),
                 reference: None,
             },
+            translation_mode: avi_session::pipeline::TranslationMode::BySentences,
         },
         engines,
         Arc::new(avi_session::timeline::NoQueue),

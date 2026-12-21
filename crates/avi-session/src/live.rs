@@ -45,6 +45,7 @@ use crate::events::{
 pub use crate::pipeline::SessionEngines;
 use crate::pipeline::{
     PipelineConfig, PipelineEvent, PipelineSink, SegmentInput, SegmentJob, SegmentPipeline,
+    TranslationMode,
 };
 use crate::segmenter::{AudioSegmenter, ClosedSegment, Step, SAMPLE_RATE};
 
@@ -362,6 +363,7 @@ impl LiveSession {
             PipelineConfig {
                 input_language: config.input_language,
                 voice: config.voice,
+                translation_mode: TranslationMode::WithContext,
             },
             engines,
             timeline,
