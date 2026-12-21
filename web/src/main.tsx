@@ -6,54 +6,59 @@
 
 import { render } from "preact";
 import { useState } from "preact/hooks";
+import { Prepare, type PrepareParams } from "./screens/Prepare";
+import type { ApiConfig } from "./protocol/api";
 
 /// Token y puerto que el daemon inyecta en los `meta` de `index.html` antes de
 /// servir la página. Sin ese reemplazo, la pantalla no puede autenticarse.
-interface AppConfig {
-  token: string;
-  port: string;
-}
+const configFromPage = (): ApiConfig => {
+  const content = (name: string): string =>
+    document.querySelector(`meta[name="${name}"]`)?.getAttribute("content") ?? "";
+  return { token: content("avi-token"), port: content("avi-port") };
+};
 
 type Screen = "prepare" | "capture" | "review" | "recover";
 
-const SCREEN_LABELS: Record<Screen, string> = {
+const SCREEN_TITLES: Record<Screen, string> = {
   prepare: "Preparación",
   capture: "Captura",
   review: "Revisión",
   recover: "Recuperación",
 };
 
-function readConfig(): AppConfig {
-  const content = (name: string): string =>
-    document.querySelector(`meta[name="${name}"]`)?.getAttribute("content") ?? "";
-  return { token: content("avi-token"), port: content("avi-port") };
+function Placeholder({ screen }: { screen: Screen }) {
+  return (
+    <section data-screen={screen}>
+      <h1>{SCREEN_TITLES[screen]}</h1>
+      <p>Esta pantalla llega con la siguiente tarea de la Fase 3.</p>
+    </section>
+  );
 }
 
-function App({ config }: { config: AppConfig }) {
+function App({ config }: { config: ApiConfig }) {
   const [screen, setScreen] = useState<Screen>("prepare");
+  const [, setPrepareParams] = useState<PrepareParams | null>(null);
+
+  const handleStart = (params: PrepareParams) => {
+    setPrepareParams(params);
+    setScreen("capture");
+  };
+
+  if (screen === "prepare") {
+    return (
+      <main data-screen="prepare">
+        <Prepare config={config} onStart={handleStart} />
+      </main>
+    );
+  }
   return (
-    <main>
-      <nav>
-        {(Object.keys(SCREEN_LABELS) as Screen[]).map((name) => (
-          <button
-            type="button"
-            key={name}
-            disabled={name === screen}
-            onClick={() => setScreen(name)}
-          >
-            {SCREEN_LABELS[name]}
-          </button>
-        ))}
-      </nav>
-      <section data-screen={screen}>
-        <h1>{SCREEN_LABELS[screen]}</h1>
-        <p>Puerto del servicio: {config.port}</p>
-      </section>
+    <main data-screen={screen}>
+      <Placeholder screen={screen} />
     </main>
   );
 }
 
 const root = document.getElementById("app");
 if (root) {
-  render(<App config={readConfig()} />, root);
+  render(<App config={configFromPage()} />, root);
 }
