@@ -1,12 +1,14 @@
 # Diseño técnico: sesión local de cámara y doblaje
 
-> Estado: investigación y diseño incompletos. Este documento identifica capacidades comprobadas, decisiones aceptadas y cuestiones que deben resolverse antes de aprobar la implementación de producción.
+> Estado: diseño vigente de la [especificación del MVP](GRAPHICAL_USER_INTERFACE.md), aprobada en alcance con pendientes de medición. Este documento es la única fuente del *cómo vigente* y de la evidencia que respalda cada decisión; la especificación es la única fuente del *qué* y manda sobre el comportamiento ante cualquier conflicto. Las secciones fechadas son registro histórico: describen exploraciones ya cerradas, no el diseño en vigor, y se señalan como tales donde aparecen. Las cuestiones aún abiertas están consolidadas en el «Registro de decisiones abiertas» de este documento; ningún pendiente vive en otro sitio.
 
 ## Contexto y propósito
 
 La aplicación permite a una persona capturar video y voz, escuchar una salida original o artificial en español o inglés y producir videos locales. El sistema debe conservar el material necesario para revisar la sesión, sin depender de un servicio remoto. La interfaz usa tecnología web y se abre en un navegador compatible ya instalado; el motor y cualquier detector de actividad vocal incorporado al proyecto se implementan en Rust.
 
-## Capacidades existentes verificadas
+## Capacidades existentes verificadas al abrir el diseño (2026-12-07)
+
+> Esta sección es una foto fechada, tomada antes de implementar el backend de la GUI. Describe el estado del que partió el diseño, no el actual: donde contradiga a las secciones posteriores o al código, mandan las posteriores y el código. El estado vigente del backend (canales WebSocket, almacén de sesiones y comando `app` implementados; pantallas y exportador pendientes) se deduce de las «Decisiones de construcción» y del registro de decisiones abiertas.
 
 - La clonación crea una voz desde una muestra en WAV de cualquier formato, FLAC, MP3, Ogg Vorbis o M4A, o desde el micrófono, y permite sintetizar en español e inglés; la voz `default` está disponible sin crear una voz propia. El almacén conserva la representación de voz. Véanse `README.md`, `docs/CLI/commands/VOICE.md` y `crates/avi-store/src/lib.rs`.
 - `ParakeetEngine` recibe PCM mono a 16 kHz y expone transcripción y marcas temporales por palabra para un bloque completo. La agrupación de marcas utiliza los tokens y frames emitidos; estas marcas no prueban límites acústicos exactos. Véanse `crates/avi-stt/src/parakeet.rs` y `crates/avi-core/src/engine.rs`.
@@ -113,6 +115,21 @@ Si un tramo de audio es continuo y tiene frecuencia de muestreo `f`, la distanci
 
 **Comprobaciones necesarias:** utilizar una captura con marcadores temporales conocidos, un cambio de modo y un segmento con retraso; comparar los intervalos capturados, la salida lógica y las versiones exportadas. Repetir con monitorización silenciada y con un fallo de síntesis para verificar independencia del original, orden y registro de omisiones. La recuperación exige interrumpir el proceso durante captura y durante generación en un entorno de prueba y comprobar qué datos quedaron realmente utilizables. Estas pruebas aún no se han ejecutado.
 
+## Registro de decisiones abiertas
+
+Único registro de lo que falta por medir o decidir. Cada fila se cierra con la evidencia indicada en el scratchpad —hipótesis y criterio fijados antes de medir, equipo limpio— y su resultado se traslada a la decisión correspondiente de este documento; al cerrarse, la fila desaparece.
+
+| ID | Decisión o medición pendiente | Evidencia que la cierra |
+|---|---|---|
+| D-video | Coste de capturar y registrar vídeo en el navegador (`MediaRecorder`, vp9/webm) mientras el pipeline dobla en continuo: resolución, fps, bitrate y `timeslice` sostenibles sin romper los criterios de estabilidad de la puerta. | Medición en navegador real, solo y con el pipeline, contra la línea base de la puerta sintética. Es la decisión previa a implementar la captura. |
+| D-captura | Precisión de la captura de audio de la página (frecuencia nativa, conteo de muestras, discontinuidades) y del `output.played` por `getOutputTimestamp` que alimenta el lazo de tempo. | Medición con señal conocida y salidas programadas en navegador real. |
+| D-reloj | Desfase residual entre vídeo y audio tras la calibración al exportar, y tamaño del material temporal por minuto de sesión. | Medición con señal de calibración en la validación de Windows. |
+| D-export-rate | Ritmo de síntesis de las versiones artificiales generadas tras la sesión: control de tempo o ritmo natural al colocar cada frase. | Comparación de inteligibilidad, duración y solapamientos sobre una sesión guardada. |
+| D-navegador | Versiones mínimas validadas de Chrome y Edge (RF-28) y comportamiento ante permisos denegados. | La validación E2E en navegador real. |
+| D-criterios | Umbrales numéricos de latencia, continuidad y calidad del recorrido completo en navegador real (RNF-04). | Las mediciones de D-video y D-captura, registradas con sus condiciones. |
+| D-union | Unión de ventanas por alineación de texto con más voces y bordes de consonante oclusiva, más allá del corpus ya medido. | Medición de unión con el corpus ampliado, con el criterio vigente de la puerta. |
+| D-frase-cortada | Rendimiento del detector de frase cortada para proponer ajustes de límite (Silero sobre el original guardado, punto medio del silencio ≥400 ms más cercano): falsos positivos y calidad de la propuesta. | Medición sobre sesiones guardadas con límites conocidos. |
+
 ## Decisiones que deben cerrarse con evidencia
 
 ### Actividad vocal y segmentación
@@ -138,54 +155,11 @@ Para preparar una comparación reproducible, pueden evaluarse la versión de [Ea
 
 La captura puede entregar audio con tasa y número de canales propios del dispositivo, mientras Parakeet espera PCM mono a 16 kHz. El diseño definitivo debe especificar cómo se convierten las muestras para VAD y STT, cómo se conserva la correspondencia temporal con el video y cómo se manejan el estado y los límites al iniciar o cerrar la captura. La conveniencia de reutilizar una conversión no demuestra que el procesamiento conjunto cumpla el rendimiento necesario.
 
-#### Algoritmo candidato: VAD por ventanas y segmentos acotados
+#### Algoritmo candidato inicial: VAD por ventanas y segmentos acotados (histórico)
 
-La siguiente es una alternativa concreta para investigar, **no una decisión aprobada ni una garantía de que funcione en tiempo real**. Su objetivo es convertir las estimaciones de actividad en límites reproducibles sin atribuir al VAD conocimiento de frases o palabras.
+Primera alternativa estudiada, ya sustituida por el segmentador por piezas fijado en «Decisiones de construcción»: una máquina de estados sobre ventanas del detector (espera, confirmación de inicio, segmento abierto) con parámetros de umbral, confirmación, cierre y duración máxima que nunca llegaron a fijarse. Su planteamiento dejó dos límites que el diseño vigente conserva: las marcas por palabra de Parakeet orientan la reconciliación pero no son límites acústicos exactos, y el reconocedor reinicia su estado por llamada, así que el solape por sí solo no decide qué texto conservar (véase la prueba histórica de corte forzado). Las condiciones de comparación que proponía —mismas grabaciones para cada alternativa, contraste contra el bloque completo y contra texto verificado, registro de pérdidas, duplicaciones, tiempos y consumo— son las que heredaron las pruebas posteriores. El benchmark de STT de `crates/avi-stt/tests/benchmark_latency.rs` sigue siendo la referencia de medición del reconocedor aislado. Nota de corpus: `parakeet_sample_16k.wav` contiene un saludo en inglés («Hello, how are you?»), verificado al escucharlo el 2026-12-21; su referencia anterior en español era incorrecta.
 
-**Entrada y parámetros:** el detector recibe ventanas consecutivas de muestras a la tasa exigida por su versión y entrega para cada ventana una puntuación o clasificación de actividad. Cada ventana conserva sus posiciones de inicio y fin respecto al audio capturado. El segmentador utiliza parámetros de umbral de actividad, duración mínima para confirmar inicio, duración de silencio para cierre, margen anterior al inicio y duración máxima del segmento. Los valores, y si conviene usar umbrales diferentes para entrar y salir del estado de habla, deben elegirse con la evaluación; no se fijan aquí.
-
-**Estados y transiciones del candidato:**
-
-| Estado | Entrada y condición | Acción | Estado siguiente |
-|---|---|---|---|
-| Espera | Ventana clasificada como habla probable. | Acumular la duración consecutiva candidata a inicio; conservar un margen de audio anterior. | Confirmación de inicio. |
-| Confirmación de inicio | El habla probable alcanza la duración mínima configurada. | Abrir un segmento desde el punto elegido con el margen disponible; asignarle el modo vigente. | Segmento abierto. |
-| Confirmación de inicio | La actividad no alcanza la duración mínima y vuelve a clasificarse como no habla. | Descartar la candidata como inicio; conservar la captura original independientemente. | Espera. |
-| Segmento abierto | Ventana clasificada como habla probable. | Acumularla y poner a cero el contador consecutivo de silencio. | Segmento abierto. |
-| Segmento abierto | Ventana clasificada como no habla. | Iniciar o aumentar el contador consecutivo de silencio sin cerrar aún el segmento. | Segmento abierto. |
-| Segmento abierto | El silencio consecutivo alcanza la duración configurada para cierre. | Cerrar el segmento en un punto de ese silencio y entregarlo al procesamiento. | Espera. |
-| Segmento abierto | Se alcanza la duración máxima antes de confirmar el cierre. | Elegir un silencio candidato reciente si existe; de lo contrario, cerrar en el límite máximo. Conservar el audio posterior al corte para la siguiente unidad. | Espera o nuevo segmento, según la actividad posterior. |
-| Cualquier estado | Se detiene la captura de micrófono. | Finalizar la unidad de habla abierta con las muestras disponibles y comunicar el fin de entrada. | Entrada terminada. |
-
-Los contadores deben avanzar según la duración de las muestras procesadas, no según la velocidad a la que se reciban callbacks. Un silencio más breve que el configurado puede permanecer dentro del segmento. Las muestras se conservan en la grabación original tanto si el VAD las clasifica como habla como si no; un falso negativo puede afectar el doblaje, pero no debe eliminar esa parte del original.
-
-**Límites y contexto:** el margen previo y un eventual solapamiento pueden volver a enviar muestras a Parakeet como contexto. Eso no significa que deban asignarse dos veces a la salida: el diseño definitivo debe distinguir el intervalo propio de cada unidad del audio adicional utilizado para reconocerla. Como `decode_tdt` reinicia el estado del predictor por llamada y devuelve resultados para un bloque completo, las ventanas solapadas pueden producir hipótesis distintas o repetidas; las marcas de palabra ayudan a compararlas, pero no determinan de forma infalible qué texto confirmar. Véase `crates/avi-stt/src/parakeet.rs`, `decode_tdt` y `group_word_timestamps`.
-
-El corte forzado puede partir una palabra. Conservar muestras posteriores no basta para garantizar que Parakeet la transcriba una sola vez: se requiere una regla de reconciliación y evidencia de sus errores. Al detener la captura, una candidata de inicio todavía no confirmada se descarta, como en la fila correspondiente de la tabla anterior: no genera un segmento y sus muestras permanecen en la grabación original.
-
-**Qué debe demostrar la evaluación:** que, para grabaciones y parámetros identificados, el algoritmo produce límites y asignaciones ordenadas; conserva el original; y permite medir errores de inicio, cortes forzados, omisiones, duplicaciones y retraso. Un resultado favorable en un conjunto de pruebas no garantiza detección perfecta en todas las condiciones.
-
-**Casos mínimos para contrastar el candidato:**
-
-| Secuencia controlada de clasificación | Resultado esperado del segmentador candidato | Límite de la comprobación |
-|---|---|---|
-| Habla probable durante menos tiempo que el mínimo de inicio, seguida de no habla. | No confirma un segmento por esa candidata; las muestras permanecen en el original. | Comprueba la transición ante la clasificación suministrada, no si el detector acertó. |
-| Habla confirmada, silencio menor que el umbral de cierre y nueva actividad. | Conserva una unidad abierta y no cierra durante esa pausa breve. | El contenido reconocido puede seguir siendo incorrecto o la pausa puede ser semánticamente importante. |
-| Habla confirmada seguida de silencio que alcanza el criterio de cierre. | Cierra una unidad y la entrega una vez al procesamiento, identificada por su intervalo y modo. | El VAD no demuestra que el corte coincida con una frase completa. |
-| Habla confirmada que alcanza el máximo sin silencio candidato. | Cierra en el máximo y conserva las muestras posteriores para la siguiente unidad. | Una palabra puede cruzar el corte; la prueba debe evaluar reconciliación aparte. |
-| Detención con una unidad abierta y salida de unidades anteriores pendiente. | Cierra la entrada con las muestras disponibles y mantiene el orden de las salidas anteriores y la final. | El caso de candidata de inicio sin confirmar sigue sin decisión; no se presupone qué texto reconocerá STT. |
-
-Para las pruebas de esta tabla se suministran clasificaciones controladas al segmentador; en una prueba separada se alimenta el detector con audio real y se contrastan sus clasificaciones contra anotaciones. Así se distingue un error de la máquina de estados de un error de detección de habla. El valor de cada umbral utilizado en la prueba debe quedar registrado y no se transforma en requisito del producto por aparecer en un caso de prueba.
-
-**Protocolo propuesto:** utilizar las mismas grabaciones de referencia y el mismo equipo para cada alternativa; incluir ambas lenguas, pausas cortas, habla prolongada, comienzos y finales de palabra y ruido representativo. Comparar la transcripción de cada grabación completa como referencia del motor con las transcripciones por ventanas, contrastando también contra texto verificado por una persona. Registrar para cada ensayo orden, palabras ausentes o duplicadas, tiempos de emisión y consumo de recursos. Hacer un calentamiento y repetir las condiciones, informando valores por ensayo y mediana. La prueba debe separar el efecto de elegir límites del efecto de reconciliar ventanas; el número de repeticiones y los umbrales de aceptación se definirán al establecer el experimento, no se infieren de la documentación. Un resultado favorable indica viabilidad solo en las condiciones medidas.
-
-**Punto de partida disponible:** `crates/avi-stt/tests/benchmark_latency.rs` contiene un benchmark opcional que carga el motor real, realiza calentamientos y mide transcripción de archivos completos, tiempo y tasa de error de palabras frente a referencias. Es útil como referencia de medición del STT aislado, pero no prueba VAD, ventanas consecutivas, traducción, TTS ni grabación de video. Las muestras y sus referencias deben revisarse antes de emplearlas para una evaluación de ambos idiomas.
-
-El repositorio contiene además pares de audio limpio y ruidoso en `crates/denoise/tests/data/`, que pueden servir para explorar el efecto del ruido. Su existencia no demuestra que sean representativos de la cámara, el micrófono o la voz de la demo, ni sustituye un corpus anotado en ambos idiomas. Los resultados del experimento deben identificar por separado las muestras sintéticas, las grabaciones reales y sus condiciones de captura.
-
-En particular, `parakeet_sample_16k.wav` contiene un saludo en inglés («Hello, how are you?»), verificado al escuchar el audio el 2026-12-21; su referencia anterior en español era incorrecta y quedó corregida a ese texto en inglés, y Parakeet lo transcribe en inglés correctamente. La fila histórica de la tabla siguiente para esta muestra se calculó contra la referencia errónea anterior. Para evaluar idiomas y errores de reconocimiento debe validarse por separado el contenido audible de las muestras y no tomarse el idioma de la salida del modelo como referencia humana sin esa comprobación.
-
-#### Referencia medida de STT por bloques completos
+#### Referencia medida de STT por bloques completos (histórico, 2026-12-06)
 
 El 6 de diciembre de 2026 se ejecutó el benchmark existente en un equipo AMD Ryzen 7 5825U, Windows NT 10.0.26300.0, con la revisión `39740dbe`, Rust 1.96.0 y ONNX Runtime 1.28.0. Se usó el modelo Parakeet ya provisionado, la compilación de pruebas sin optimización de release y las muestras WAV del repositorio. La ejecución fue offline y utilizó dos calentamientos y cinco transcripciones medidas por muestra, según el código del benchmark.
 
@@ -215,7 +189,7 @@ Estos resultados son una referencia de **transcripción de bloques completos con
 
 Las pruebas 1 a 3 reducen incertidumbre de componentes; la prueba 4 comprueba su interacción. No se debe presentar una comparación como medición realizada mientras no existan resultados y condiciones documentadas.
 
-#### Comparación preliminar de los dos detectores
+#### Comparación preliminar de los dos detectores (histórico)
 
 En Windows NT 10.0.26300.0, con un AMD Ryzen 7 5825U, se ejecutó un comparador **temporal** en Rust, compilado en perfil `release`, con Earshot 1.2.2 y Silero VAD v6.3 sobre ONNX Runtime 1.28.0. Cada combinación de muestra y detector se ejecutó en un proceso distinto; se hicieron dos pasadas de calentamiento y cinco pasadas medidas. El tiempo informado comprende la puntuación de las ventanas y la preparación de datos de cada llamada, pero excluye la lectura del WAV, la carga del modelo, Parakeet, traducción, síntesis y reproducción. Silero se ejecutó con un hilo de inferencia. No se controló la carga externa del equipo ni se comparó el costo de integración final de ambos métodos.
 
@@ -251,7 +225,7 @@ En esta muestra, el texto reconocido para ambos recortes fue idéntico al del ar
 
 Las marcas de la última palabra reconocida ilustran otro límite: su final se estimó en 7,842 s al transcribir el archivo completo; al transcribir el recorte de Earshot se estimó en 7,133 s desde el inicio del recorte, equivalente a 7,463 s de la entrada original, y en el de Silero en 7,149 s desde el recorte, equivalente a 7,479 s de la entrada. No se dispone de una anotación humana para establecer cuál marca corresponde mejor al audio. Estas diferencias muestran que no debe usarse una marca de Parakeet como corte acústico exacto sin validación adicional.
 
-#### Prueba exploratoria de corte forzado y contexto
+#### Prueba exploratoria de corte forzado y contexto (histórico)
 
 Sobre `corpus_synthesis_16k.wav`, de ocho segundos y 16 kHz mono, se eligió el instante 4,200 s para simular un corte forzado. Está dentro del intervalo 3,802–4,594 s que Parakeet atribuyó a la palabra reconocida como «clonacin» en la transcripción completa; esa ubicación es estimada, no una anotación acústica humana. La referencia de la muestra contiene la palabra «clonación».
 
@@ -272,7 +246,7 @@ Estos ensayos ilustran riesgos concretos, no miden una tasa de fallos: utilizan 
 
 **Conclusión y límite:** en estas condiciones Earshot puntuó las ventanas en menos tiempo y ambos detectores modificaron sus clasificaciones al introducir ruido. Una sola grabación real, dos muestras sintéticas y un umbral exploratorio no permiten establecer cuál detecta mejor el habla ni elegir el VAD. Para cerrar la decisión faltan intervalos anotados, evaluación representativa en español e inglés, cortes y reconciliación con Parakeet, y carga del pipeline completo. Los tiempos de puntuación de audio ya capturado no son la latencia del doblaje en vivo.
 
-#### Prueba exploratoria de unión de ventanas con habla continua
+#### Prueba exploratoria de unión de ventanas con habla continua (histórico; fundamento de la alineación por texto vigente)
 
 El 7 de diciembre de 2026 se ejecutó, en el mismo equipo y con el ejecutable 0.52.0 instalado (no se verificó que sea idéntico al compilado desde la rama), una prueba de corte y recomposición sobre habla continua. Se usaron tres audios sin pausas intencionales: un pasaje sintético en español con la voz `default` (30,08 s, 97 palabras), uno en inglés (31,12 s, 92 palabras) y una lectura de voz real de una persona en español (18,00 s, 40 palabras, en silencio). La referencia es el texto que se sintetizó o se leyó, no una transcripción.
 
@@ -306,7 +280,7 @@ En ninguna condición se perdieron palabras: todos los errores fueron palabras d
 
 Con esta evidencia no hay motivo para descartar el modo simultáneo, y la alineación por texto es la regla a implementar primero. La decisión del detector de actividad vocal y la medición del recorrido completo siguen abiertas.
 
-#### Comparación con referencia programada
+#### Comparación con referencia programada (histórico; la decisión Silero VAD v6.3 sigue vigente)
 
 El 7 de diciembre de 2026 se compararon, en el mismo equipo, Earshot 1.2.2 y Silero VAD v6.3 con un comparador temporal en Rust compilado en perfil `release`. El modelo de Silero es el mismo de la comparación preliminar (SHA-256 `f6f4407b41e05e277e7f5cfd9b9ae957b1dfe763c6076a934734c0b448e09b31`) y se ejecutó sobre ONNX Runtime 1.28.0 con un hilo. Cada detector tuvo un calentamiento y tres pasadas medidas.
 
@@ -473,34 +447,11 @@ CANAL DE VIDEO (WebSocket 2)
 
 **Errores:** el campo `reason` reutiliza el vocabulario del contrato de la CLI y añade los de sesión `unauthorized`, `unsupported_version`, `invalid_frame` y el rechazo de otras peticiones mientras hay una sesión activa, que lleva el nombre que fije el contrato de la CLI al documentarlo. La etapa `segmentation` se emite cuando la transcripción que decide un corte falla: la sesión continúa sin cortar ese segmento, que se cierra en su pausa natural o en el tope de 20 s.
 
-#### Evaluación del decisor de frase completa
+#### Evaluación del decisor de frase completa: Smart Turn no adoptado (histórico)
 
-Se evaluó si un decisor podía indicar que el texto pendiente termina una idea, para esperar antes de traducir cuando no fuera así. Cuando el segmentador cierra por una **pausa**, el decisor habría escogido entre traducir de inmediato o esperar hasta un tiempo máximo. Ante un **corte forzado**, sin pausa, no se habría consultado.
+Se evaluó si un decisor podía señalar que el texto pendiente termina una idea, para esperar antes de traducir cuando no fuera así. Candidato: Smart Turn v3.2 (BSD-2-Clause, 23 idiomas), que recibe las últimas 8 s de audio y declara completa una probabilidad superior a 0,5. Corpus: por idioma, 20 frases con cláusula subordinada y principal sintetizadas con la voz `default`; de cada una, el clip completo y el cortado en la cláusula (40 completos y 40 incompletos), con 400 ms de ruido de fondo a −55 dBFS, más un control de 5 cortes y 1 completo en voz real. Criterio fijado antes de medir: aprobar si declaraba completa al menos el 80 % de los finales de frase y como máximo el 10 % de los cortes a mitad de frase.
 
-**Candidato evaluado:** Smart Turn v3.2, con licencia BSD-2-Clause y 23 idiomas que incluyen español e inglés, en su archivo oficial `smart-turn-v3.2-cpu.onnx` del repositorio `pipecat-ai/smart-turn-v3` (8,68 MB, SHA-256 `2bb026316b14a660486a75b1733cd3fbab8c2fd0314dc9af7be49f8cca967e4f`). Recibe las últimas 8 s de audio PCM de 16 kHz mono, rellenadas con ceros al principio, convertidas con un extractor de características de tipo Whisper (`WhisperFeatureExtractor` con `chunk_length=8`), y devuelve una probabilidad; se declara completa cuando supera 0,5. Alternativas identificadas y no evaluadas: Namo Turn Detector (texto, Apache 2.0, unos 295 MB) y el detector de turno de LiveKit (texto, con una licencia cuyos términos no se revisaron). Fuentes: [Smart Turn](https://github.com/pipecat-ai/smart-turn), [Namo](https://huggingface.co/videosdk-live/Namo-Turn-Detector-v1-Multilingual) y [LiveKit](https://huggingface.co/livekit/turn-detector).
-
-**Corpus.** Por idioma, 20 frases con una cláusula subordinada y una principal, sintetizadas con la voz `default` como una sola frase con coma. De cada una se generaron dos clips, ambos con 400 ms finales de ruido de fondo a −55 dBFS: la frase completa, que debe declararse completa, y la frase cortada en el límite de la cláusula según las marcas de palabra de Parakeet, que debe declararse incompleta. Son 40 clips completos y 40 incompletos. Como control, 5 cortes en límites de palabra de la lectura en voz real de 18 s y un clip completo.
-
-**Criterio fijado antes de medir.** Se aprueba si declara completa al menos el 80 % de los finales de frase y como máximo el 10 % de los cortes a mitad de frase.
-
-**Resultados.**
-
-| Clips | Declarados completos | Probabilidad mínima / mediana / máxima |
-|---|---:|---:|
-| Completos, español | 20 de 20 (100 %) | 0,981 / 0,989 / 0,991 |
-| Completos, inglés | 19 de 20 (95 %) | 0,249 / 0,982 / 0,990 |
-| Completos, ambos | 39 de 40 (98 %) | 0,249 / 0,987 / 0,991 |
-| Incompletos, español | 17 de 20 (85 %) | 0,110 / 0,932 / 0,989 |
-| Incompletos, inglés | 9 de 20 (45 %) | 0,009 / 0,436 / 0,982 |
-| Incompletos, ambos | 26 de 40 (65 %) | 0,009 / 0,880 / 0,989 |
-
-Con voz real, 4 de los 5 cortes a mitad de frase se declararon completos, con probabilidades de 0,823, 0,873, 0,949 y 0,549; el quinto obtuvo 0,127. El clip completo obtuvo 0,986. Con n tan pequeño solo sirve de control.
-
-Barrido de umbrales sobre los clips sintéticos: con 0,5, el 97,5 % de los completos y el 65 % de los incompletos se declaran completos. Con 0,95, el 87,5 % y el 35 %. Con 0,98, el 80 % y el 17,5 %. Con 0,985, el 57,5 % y el 7,5 %. Ningún umbral cumple a la vez los dos criterios.
-
-**Decisión: no se adopta.** Detecta bien los finales de frase, pero declara completa la mayoría de las cláusulas cortadas, el 65 % frente al máximo del 10 % del criterio, sobre todo en español; ningún umbral lo corrige. Traducir tras su decisión no evitaría traducir fragmentos. La traducción sigue usando el segmento como unidad, según la decisión «Unidad de traducción». No se lleva al plan.
-
-**Límites:** el corpus es sintético y de frases subordinadas, con una sola voz; los cortes caen donde un hablante suele hacer una pausa natural; el modelo se diseñó para turnos de conversación y no para doblaje; no se evaluaron Namo ni LiveKit. Integrarlo habría exigido además portar a Rust el extractor de características de tipo Whisper.
+Resultado: con 0,5 declaró completos el 97,5 % de los finales, pero también el 65 % de los cortes a mitad de frase (85 % en español, 45 % en inglés; en voz real, 4 de 5 cortes). El barrido de umbrales dio, para completos/cortes declarados completos: con 0,95, el 87,5 % y el 35 %; con 0,98, el 80 % y el 17,5 %. Ningún umbral cumplió ambos criterios a la vez. **Decisión: no se adopta.** Traducir tras su decisión no evitaría traducir fragmentos; la unidad de traducción sigue siendo el segmento que cierra el segmentador por piezas. Límites: corpus sintético de una sola voz, cortes en pausas naturales y un modelo entrenado para turnos de conversación, no para doblaje; Namo y LiveKit no se evaluaron. Fuentes: [Smart Turn](https://github.com/pipecat-ai/smart-turn), [Namo](https://huggingface.co/videosdk-live/Namo-Turn-Detector-v1-Multilingual) y [LiveKit](https://github.com/livekit/agents).
 
 ### Línea temporal y exportación
 
@@ -522,7 +473,7 @@ Las versiones completas artificiales deben aproximar el contenido a su momento e
 
 La calidad de clonación y el rendimiento del TTS están aceptados para el equipo de la demo; este documento no incorpora mediciones independientes de esas características. Esa aceptación no mide el pipeline completo bajo captura continua. La evaluación debe registrar condiciones del equipo, audio de entrada, demora desde el habla hasta la salida, evolución de la cola y calidad de reconocimiento y traducción. No se fija un umbral numérico sin resultados.
 
-#### Medición del recorrido por segmento
+#### Medición del recorrido por segmento (histórica, 2026-12-07)
 
 El 7 de diciembre de 2026 se midió, con el daemon y el ejecutable 0.52.0 instalado, el tiempo de servicio de segmentos de voz real: la lectura de 18 s cortada en segmentos de 5, 5, 5 y 3 s, por todo el recorrido de transcripción, traducción al inglés cuando procede y síntesis completa. Se usaron las voces `default` y `mi_voz_mic` y dos modos: español artificial, que resintetiza el mismo texto, e inglés artificial. Cada voz se midió en un bloque con su propio calentamiento, en dos pasadas y alternando el orden de los idiomas. Una primera medición que alternaba las voces en cada llamada mezclaba la carga de la voz residente con la síntesis y se descartó: cambiar de voz añadió entre 2 y 2,5 s a esa llamada. El equipo no estaba limpio: RustDesk y Tailscale estaban en ejecución, con la CPU al 4 %, así que los tiempos son una cota superior. Las etapas se ejecutaron en secuencia, sin solape entre segmentos y sin contención entre motores.
 
@@ -537,7 +488,7 @@ El tiempo de servicio de un segmento fue menor que su duración en todos los cas
 
 **No se midió:** el tiempo hasta el primer audio, el solape entre etapas de segmentos distintos, la contención entre motores que trabajan a la vez ni el recorrido con el segmentador real. Esta medición no sustituye a la prueba de integración del tramo 2, pero acota lo que cabe esperar de ella.
 
-#### Prueba de integración del tramo 2
+#### Prueba de integración del tramo 2 (histórica)
 
 El 7 de diciembre de 2026 se midió el recorrido completo —captura, segmentación, transcripción, traducción y síntesis— con el canal de sesión real y el audio reproducido a ritmo de tiempo real. Se usó el corpus de habla continua del repositorio, sintetizado con la voz `default` y la semilla 4, y enviado en bloques de 20 ms a 48 kHz. Cada dirección se repitió tres veces. Equipo: AMD Ryzen 7 5825U, 31,4 GB de RAM, Windows 10.0.26300, Rust 1.96.0.
 
@@ -562,7 +513,7 @@ El 7 de diciembre de 2026 se midió el recorrido completo —captura, segmentaci
 
 **Límites.** El audio es voz sintetizada, sin respiraciones ni vacilaciones, y el corpus se escribió sin pausas intencionales para forzar el peor caso. La medición no incluye la confirmación con voz real leída por el mantenedor, que queda pendiente de que se grabe el audio. La atribución de errores a los bordes usa una vecindad de tres palabras, y el recuento se informa también sin deletrear los números para descartar ese artefacto de normalización.
 
-#### Diagnóstico de la segmentación
+#### Diagnóstico de la segmentación (histórico; segmentador anterior)
 
 Tras el veredicto se midió por qué dos de cada tres segmentos se cierran por corte forzado. Sobre el audio del corpus español, con 328,6 s y un 10,6 % de no habla, se contaron los tramos sin habla por duración: 90 tramos de al menos 100 ms, 75 de al menos 200 ms, 54 de al menos 300 ms y solo 34 de al menos 400 ms. La pausa mediana dura 336 ms, por debajo del silencio de cierre de 400 ms, de modo que 56 de las 90 pausas quedan por debajo del umbral y el segmentador las atraviesa.
 
@@ -591,7 +542,7 @@ De los 60 cortes forzados con los parámetros anteriores, 53 caían dentro de un
 
 El criterio de unión pasa en las dos direcciones, con cero palabras perdidas frente a las 48 anteriores. El criterio de cola pasa en español→inglés y sigue fallando en inglés→español, donde el sistema se atrasa unos dos segmentos en cinco minutos. Queda por determinar de dónde sale ese déficit antes de concluir nada sobre la viabilidad del modo simultáneo.
 
-#### Cuello de botella, motor 2.1.2 y control de tempo
+#### Cuello de botella, motor 2.1.2 y control de tempo (registro fechado; el mecanismo vigente es el control de tempo y la puerta de la subsección final)
 
 Para saber qué etapa sostiene el atraso se midió cada etapa por separado, alimentando el recorrido con el corpus completo tan rápido como lo acepta —no a ritmo de tiempo real— de modo que el tiempo de pared mida la capacidad y no la llegada. En inglés→español la confirmación ocupa el 100 % del tiempo de pared, y dentro de ella la síntesis aporta 284,3 s frente a 7,5 s de traducción; la transcripción ocupa el 15 % en su propio hilo. **El único cuello de botella es la síntesis.** Repartirla entre hilos empeora el conjunto un 18 %, porque el residente ya satura el recurso compartido con una sola petición y la CPU no pasa del 52 %.
 
@@ -705,8 +656,8 @@ El reconocedor expone un único contrato: un método que devuelve el texto y sus
 3. **El decodificador TDT (verificado).** Contrastado contra `onnx-asr` int8 con el mismo `nemo128.onnx` del pin sobre los 4 audios fijados del reconocedor: tokens, piezas y texto exactos en los 4; el bucle greedy es fiel. Las marcas llevaban un sesgo sistemático porque repartían la duración del audio entre los frames y forzaban un frame mínimo de fin de token: el periodo real del encoder es fijo (80 ms; hop 160 × submuestreo 8 a 16 kHz) y el fin de token es `t + step`, ambos ya corregidos en su único punto. Queda una diferencia residual de ±1 frame en tokens concretos entre versiones de ONNX Runtime (1.28 del producto frente a 1.32 de la referencia de contraste), que no cambia tokens ni texto; se tolera ±80 ms en la regresión permanente (`parakeet_reference_int8.txt`), que exige texto y palabras exactos sin acoplar el producto a Python.
 4. **El límite de capacidad de en→es.** A velocidad 1,40, la ocupación mínima alcanzable con este corpus es 0,81–0,85, y un hablante más rápido que el corpus la superaría: ni el tope de inteligibilidad alcanza. Es un límite del par de idiomas y del motor, no un defecto corregible en el control.
 
-## Condiciones para aprobar este diseño
+## Cómo se lee este documento
 
-El diseño debe concretar las decisiones anteriores, los contratos entre componentes, la asignación de modo a cada segmento y los escenarios de aceptación, con evidencia y restricciones conocidas. Debe resolver la distribución y el alcance de plataformas de manera coherente con el objetivo general del proyecto. Hasta entonces no constituye una especificación de implementación completa.
+El diseño vigente son las «Decisiones de construcción», el catálogo de mensajes, la línea temporal y exportación, y la subsección «Estabilidad de la reproducción y puerta vigente», leídos junto con la especificación del MVP, que manda sobre el comportamiento. El resto —la foto de capacidades del 2026-12-07 y las subsecciones marcadas como históricas— es el registro fechado de cómo se llegó a esas decisiones: se conserva porque sostiene su evidencia, pero no impone trabajo ni parámetros. Lo que aún falta por decidir o medir está únicamente en el «Registro de decisiones abiertas»; cuando una fila se cierre, su resultado se traslada a la decisión correspondiente y deja de ser un pendiente.
 
 Para el doblaje continuo, la evidencia vigente es la de la subsección «Estabilidad de la reproducción y puerta vigente»: la puerta juzga cada repetición por el Δ atraso (≤ 3 s), la ocupación de la reproducción (≤ 0,95) y el p95 del atraso (≤ 11 s), más la unión, con cero incidencias y compilación optimizada. Los criterios anteriores de cola por conteo y de sincronía por cociente no forman parte del veredicto.

@@ -1,6 +1,6 @@
 # Especificación del MVP: sesión local de cámara y doblaje
 
-> Estado: borrador. Los requisitos y decisiones pendientes de esta especificación deben revisarse antes de aprobar el diseño o iniciar la implementación de producción.
+> Estado: aprobada en alcance, con pendientes de medición registrados en el anexo final y en el registro de decisiones abiertas del [diseño técnico](GRAPHICAL_USER_INTERFACE_DESIGN.md). Esta especificación es la única fuente del *qué* (alcance, requisitos y criterios de aceptación); el diseño técnico es la única fuente del *cómo vigente* y de la evidencia que lo respalda. Ante un conflicto, manda esta especificación sobre el comportamiento y se corrige el diseño; la transcripción de la conversación de origen que dio lugar a ambos documentos es solo historia y procedencia, sin autoridad normativa.
 
 ## Propósito
 
@@ -136,7 +136,15 @@ Cada escenario debe comprobarse en la implementación integrada, en las platafor
 
 La atribución de segmentos que cruzan una selección y la detección de frases cortadas siguen las reglas fijadas en el diseño. Quedan por formular los criterios de latencia y calidad, que dependen de resultados medidos.
 
-## Decisiones pendientes
+## Pendientes de medición (anexo)
 
-- Validación de la unión de ventanas por alineación de texto con más voces y bordes de consonante oclusiva. El detector, Silero VAD v6.3, y los parámetros iniciales del segmentador por piezas (pausa de 128 ms, una transcripción por pieza con 600 ms posteriores y 1 s previo, cierres por puntuación con mínimos de 2 s en oración y 2,5/3 s en cláusula según el idioma) están fijados en el diseño.
-- Criterios de evaluación de latencia, continuidad y calidad derivados de pruebas reales.
+Cada pendiente se cierra midiendo en el scratchpad antes de implementar su parte, con hipótesis y criterio fijados antes de medir; al cerrarse, su resultado se traslada a los requisitos o al diseño técnico y la fila desaparece. El registro completo de decisiones abiertas —incluidas las técnicas, no solo las de esta especificación— vive en el diseño técnico, en su sección «Registro de decisiones abiertas».
+
+| Pendiente | Qué falta medir o decidir | Cierra con |
+|---|---|---|
+| Criterios de latencia y capacidad con navegador real (RNF-04) | El coste de capturar y registrar vídeo en Chrome/Edge mientras el pipeline dobla en continuo, y la demora resultante en el recorrido real; la puerta sintética ya verificó el motor sin navegador. | Medición del recorrido completo en navegador contra la línea base y los criterios de estabilidad vigentes del diseño. |
+| Captura de audio y reloj de sesión en navegador | Si el audio capturado por la página y el `output.played` entregan las posiciones de muestra que el protocolo supone. | Medición con señal conocida en navegador real. |
+| Alineación vídeo–audio al exportar | El desfase residual tras calibrar, sin tolerancia fijada todavía. | Medición en la validación de Windows, con el resultado informado al usuario. |
+| Ritmo de síntesis de las versiones artificiales exportadas | Si la generación fuera de vivo usa el control de tempo o ritmo natural al colocar cada frase. | Comparación de inteligibilidad y duración en una sesión guardada. |
+| Unión de ventanas con más voces | La alineación de texto en bordes de consonante oclusiva con voces distintas de las medidas. El detector, Silero VAD v6.3, y los parámetros del segmentador por piezas (pausa de 128 ms, una transcripción por pieza con 600 ms posteriores y 1 s previo, cierres por puntuación con mínimos de 2 s en oración y 2,5/3 s en cláusula según el idioma) ya están fijados en el diseño. | Medición de unión con el corpus ampliado. |
+| Versiones mínimas de navegador | Qué versiones de Chrome y Edge quedan validadas para RF-28. | La validación E2E en navegador real. |
