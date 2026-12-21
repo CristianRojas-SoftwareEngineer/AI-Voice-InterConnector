@@ -39,7 +39,10 @@
 //! Cada repetición informa además, solo como diagnóstico, la latencia
 //! dicha→oída de cada segmento con la misma reproducción en serie: la de su
 //! primera palabra (`inicio_i` menos el envío de su inicio propio) y la de la
-//! última (`inicio_i + entregado_i` menos el envío de su fin propio).
+//! última (`inicio_i + entregado_i` menos el envío de su fin propio), y la
+//! carga del reconocedor: el audio que recibió y el tiempo que ocupó, por
+//! segundo de entrada. Al cerrar cada configuración se imprime la media de
+//! las tres repeticiones de esas cifras y de la latencia dicha→oída.
 //!
 //! El texto confirmado de cada segmento se lee de `segment.transcribed` en el
 //! registro de la sesión, y el motivo de cada corte de `segment.cut`. Cualquier
@@ -113,14 +116,14 @@ const DRAIN_TIMEOUT: Duration = Duration::from_secs(20 * 60);
 /// Lo que los envoltorios anotan durante una repetición.
 #[derive(Default)]
 struct Recorder {
-    /// Muestras a 16 kHz que recibe el reconocedor, una entrada por llamada:
-    /// las que deciden un corte y las de los segmentos.
-    stt_inputs: Mutex<Vec<usize>>,
+    /// Una entrada por llamada al reconocedor: muestras a 16 kHz que
+    /// recibió y tiempo que ocupó la llamada.
+    stt_calls: Mutex<Vec<(usize, Duration)>>,
 }
 
 impl Recorder {
-    fn take(&self) -> Vec<usize> {
-        std::mem::take(&mut *self.stt_inputs.lock().unwrap())
+    fn take(&self) -> Vec<(usize, Duration)> {
+        std::mem::take(&mut *self.stt_calls.lock().unwrap())
     }
 }
 
@@ -134,12 +137,14 @@ impl SttEngine for RecordingStt {
         &self,
         audio_pcm: &[i16],
     ) -> anyhow::Result<avi_core::engine::TranscriptWithWords> {
+        let started = Instant::now();
+        let result = self.inner.transcribe(audio_pcm);
         self.recorder
-            .stt_inputs
+            .stt_calls
             .lock()
             .unwrap()
-            .push(audio_pcm.len());
-        self.inner.transcribe(audio_pcm)
+            .push((audio_pcm.len(), started.elapsed()));
+        result
     }
 }
 
@@ -424,7 +429,7 @@ struct RepetitionLog {
     block_sent: Vec<Instant>,
     received: Vec<(Instant, Received)>,
     events: Vec<Value>,
-    stt_inputs: Vec<usize>,
+    stt_calls: Vec<(usize, Duration)>,
     cpu: Vec<f64>,
     audio_seconds: f64,
 }
@@ -587,12 +592,12 @@ async fn run_repetition(
         .lines()
         .map(|line| serde_json::from_str(line).expect("línea JSON"))
         .collect();
-    let stt_inputs = rig.recorder.take();
+    let stt_calls = rig.recorder.take();
     RepetitionLog {
         block_sent,
         received,
         events,
-        stt_inputs,
+        stt_calls,
         cpu,
         audio_seconds: audio.len() as f64 / f64::from(NATIVE_RATE),
     }
@@ -872,7 +877,10 @@ fn stability_magnitudes(
 /// por resultado y la velocidad elegida.
 #[derive(Debug, Clone, PartialEq)]
 struct StageDiagnostics {
-    /// cierre → `segment.transcribed`.
+    /// Cierre → `segment.transcribed`: espera hasta que el hilo de
+    /// confirmación entrega el texto ya conservado por el segmentador.
+    /// No mide reconocimiento (ese ya ocurrió pieza a pieza antes del
+    /// cierre): es la espera en la cola del recorrido.
     close_to_transcribed_ms: Vec<f64>,
     /// → `segment.translated`.
     transcribed_to_translated_ms: Vec<f64>,
@@ -880,7 +888,8 @@ struct StageDiagnostics {
     translated_to_first_audio_ms: Vec<f64>,
     /// Espera de reproducción: `L_i` en milisegundos.
     playback_wait_ms: Vec<f64>,
-    /// Decisiones por resultado: (conteo, segundos de audio a 16 kHz).
+    /// Decisiones por resultado: (conteo, segundos de audio del tramo,
+    /// cuyas muestras viajan a la frecuencia nativa en el registro).
     decisions: BTreeMap<String, (usize, f64)>,
     /// Velocidad media elegida y proporción en el tope.
     tempo_mean_rate: f64,
@@ -963,6 +972,12 @@ struct Metrics {
     /// Llamadas al reconocedor y audio que recibió, en segundos a 16 kHz.
     stt_calls: usize,
     stt_audio_s: f64,
+    /// Tiempo total ocupado por las llamadas, en segundos, y ambas
+    /// magnitudes por segundo de entrada: el informe de carga de la
+    /// repetición, sin veredicto.
+    stt_time_s: f64,
+    stt_audio_per_s: f64,
+    stt_time_per_s: f64,
     incidents: usize,
     /// Incidencias por etapa y motivo.
     incident_reasons: BTreeMap<String, usize>,
@@ -1153,11 +1168,25 @@ fn compute(
         .collect();
     let stages = stage_diagnostics(&log.events, &stability.lags_secs, &segment_ids_with_audio);
 
+    let stt_audio_s = log
+        .stt_calls
+        .iter()
+        .map(|(samples, _)| *samples)
+        .sum::<usize>() as f64
+        / 16_000.0;
+    let stt_time_s: f64 = log
+        .stt_calls
+        .iter()
+        .map(|(_, elapsed)| elapsed.as_secs_f64())
+        .sum();
     Metrics {
         segments: segments.len(),
         forced_cuts: forced.iter().filter(|f| **f).count(),
-        stt_calls: log.stt_inputs.len(),
-        stt_audio_s: log.stt_inputs.iter().sum::<usize>() as f64 / 16_000.0,
+        stt_calls: log.stt_calls.len(),
+        stt_audio_s,
+        stt_time_s,
+        stt_audio_per_s: stt_audio_s / log.audio_seconds,
+        stt_time_per_s: stt_time_s / log.audio_seconds,
         incidents: incidents.len(),
         incident_reasons: incidents.iter().fold(BTreeMap::new(), |mut acc, e| {
             *acc.entry(format!("{}:{}", e["stage"], e["reason"]))
@@ -1463,8 +1492,8 @@ fn print_repetition(label: &str, index: usize, m: &Metrics) {
         verdict(m.join_ok()),
     );
     println!(
-        "  reconocedor: {} llamadas, {:.1} s de audio",
-        m.stt_calls, m.stt_audio_s
+        "  reconocedor: {} llamadas, {:.1} s de audio, {:.1} s de tiempo ({:.2} s de audio por s de entrada, {:.2} s de reconocedor por s de entrada)",
+        m.stt_calls, m.stt_audio_s, m.stt_time_s, m.stt_audio_per_s, m.stt_time_per_s
     );
     // Diagnóstico por etapa, sin criterio: dónde nace el atraso si lo hay.
     let (close_t, close_p) = median_p95(&m.stages.close_to_transcribed_ms);
@@ -1543,6 +1572,63 @@ fn print_join_references(results: &[Metrics]) {
             .iter()
             .map(|m| m.raw.lost_plosives.len())
             .sum::<usize>()
+    );
+}
+
+/// Media de las repeticiones de una configuración: la carga del reconocedor
+/// y la latencia dicha→oída (mediana y p95 de cada repetición, promediadas),
+/// las cifras que se comparan con los valores de referencia del producto.
+fn print_config_summary(label: &str, results: &[Metrics]) {
+    let first_median: Vec<f64> = results
+        .iter()
+        .map(|m| {
+            m.stability
+                .as_ref()
+                .map_or(f64::NAN, |s| median_p95(&s.first_word_latency_secs).0)
+        })
+        .collect();
+    let first_p95: Vec<f64> = results
+        .iter()
+        .map(|m| {
+            m.stability
+                .as_ref()
+                .map_or(f64::NAN, |s| median_p95(&s.first_word_latency_secs).1)
+        })
+        .collect();
+    let last_median: Vec<f64> = results
+        .iter()
+        .map(|m| {
+            m.stability
+                .as_ref()
+                .map_or(f64::NAN, |s| median_p95(&s.last_word_latency_secs).0)
+        })
+        .collect();
+    let last_p95: Vec<f64> = results
+        .iter()
+        .map(|m| {
+            m.stability
+                .as_ref()
+                .map_or(f64::NAN, |s| median_p95(&s.last_word_latency_secs).1)
+        })
+        .collect();
+    println!(
+        "{label} (media de las repeticiones): audio transcrito {:.2} s/s · reconocedor {:.2} s/s · primera palabra mediana/p95 {:.2}/{:.2} s · última palabra mediana/p95 {:.2}/{:.2} s",
+        mean(
+            &results
+                .iter()
+                .map(|m| m.stt_audio_per_s)
+                .collect::<Vec<_>>()
+        ),
+        mean(
+            &results
+                .iter()
+                .map(|m| m.stt_time_per_s)
+                .collect::<Vec<_>>()
+        ),
+        mean(&first_median),
+        mean(&first_p95),
+        mean(&last_median),
+        mean(&last_p95),
     );
 }
 
@@ -1631,6 +1717,7 @@ async fn live_session_gate_synthetic_corpus() {
             results.push(metrics);
         }
         print_join_references(&results);
+        print_config_summary(&label, &results);
         let stability_ok = results.iter().all(Metrics::stability_ok);
         let join_ok = results.iter().all(Metrics::join_ok);
         let first_audio: Vec<f64> = results.iter().map(|m| m.first_audio_s).collect();
@@ -1653,15 +1740,18 @@ async fn live_session_gate_synthetic_corpus() {
     assert!(passed, "la puerta no se cumple: {verdicts:?}");
 }
 
-/// Confirmación de la unión con 1 minuto de voz real leída por el mantenedor:
-/// WAV mono a 16 kHz en `AVI_GATE_REAL_AUDIO`, con el texto de
+/// Confirmación de la unión con la voz real del mantenedor: WAV de
+/// cualquier tasa de muestreo y cualquier número de canales en
+/// `AVI_GATE_REAL_AUDIO` (el cargador lo convierte), con el texto de
 /// `live_session_real_voice_es.txt`, `es` con modo `en`.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "requiere los modelos de setup, incluido Silero, y el equipo limpio"]
 async fn live_session_gate_real_voice() {
     assert_release_build();
-    let path = std::env::var_os("AVI_GATE_REAL_AUDIO")
-        .expect("AVI_GATE_REAL_AUDIO debe apuntar al WAV mono de 16 kHz de la lectura");
+    let path = std::env::var_os("AVI_GATE_REAL_AUDIO").expect(
+        "AVI_GATE_REAL_AUDIO debe apuntar al WAV de la lectura (cualquier tasa y canales; \
+         en la práctica, assets/audios/Voice Sampler.wav)",
+    );
     let audio = avi_audio::load_wav_48k_mono_pcm(&path).expect("WAV de la lectura");
     let source = std::fs::read_to_string(
         std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
