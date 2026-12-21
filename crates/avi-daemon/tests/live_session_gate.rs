@@ -23,8 +23,13 @@
 //! reproducción, `L_i = inicio_i − fin_propio_i`, y cada repetición debe
 //! cumplir todo:
 //!
-//! - **Δ atraso:** la media de `L_i` en el último minuto menos la del primero
-//!   (por el fin propio de cada segmento) es ≤ 3 s.
+//! - **Δ atraso:** la media de `L_i` en el último minuto menos la del
+//!   segundo (por el fin propio de cada segmento) es ≤ 3 s. El primer minuto
+//!   se excluye porque ahí la cola se está cebando desde vacía: con
+//!   segmentos de varios segundos, esa rampa inicial sola supera la cota
+//!   aunque la cola luego se mantenga constante, como se comprobó al medir
+//!   el atraso por minuto en sesiones con segmentos largos. Una cola que
+//!   deriva de verdad sigue creciendo medido desde el segundo minuto.
 //! - **Ocupación:** la suma de lo entregado entre la duración de la entrada es
 //!   ≤ 0,95. Cerca de 1 la línea de salida no tiene margen y el atraso crece
 //!   en sesiones largas.
@@ -88,10 +93,12 @@ const REPETITIONS: usize = 3;
 const CORPUS_SEED: u64 = 4;
 /// Máximo de palabras afectadas, en porcentaje de las palabras del texto fuente.
 const MAX_AFFECTED_PERCENT: f64 = 2.0;
-/// Δ atraso máximo entre el primer y el último minuto, en segundos. Con los
-/// casos medidos (HEAD en release, el corpus derivante y la simulación del
-/// lazo de tempo) 3 s separa lo que deriva de lo que es estable con margen
-/// frente al ruido entre corridas (±0,5–1 s en el p95).
+/// Δ atraso máximo entre el segundo y el último minuto, en segundos. Con
+/// los casos medidos (HEAD en release, el corpus derivante y la simulación
+/// del lazo de tempo) 3 s separa lo que deriva de lo que es estable con
+/// margen frente al ruido entre corridas (±0,5–1 s en el p95). El primer
+/// minuto no cuenta: ahí la cola se ceba desde vacía y su media baja mete
+/// la rampa inicial en la diferencia aunque luego no haya deriva.
 const MAX_LAG_RISE_SECS: f64 = 3.0;
 /// Ocupación de reproducción máxima: Σ entregado / duración de la entrada.
 /// 0,95 deja un mínimo de margen para absorber la variabilidad por frase sin
@@ -785,8 +792,11 @@ struct Stability {
     lags_secs: Vec<f64>,
     /// Fin propio de cada segmento, en segundos desde el primer bloque.
     own_end_secs: Vec<f64>,
-    /// Δ atraso: media del último minuto menos la del primero.
+    /// Δ atraso: media del último minuto menos la del segundo.
     lag_rise_secs: f64,
+    /// Media del atraso por minuto de fin propio, en orden: el diagnóstico
+    /// que separa una cola que deriva de una que se estabiliza alta.
+    lag_by_minute_secs: Vec<f64>,
     /// Ocupación de la reproducción: Σ entregado / duración de la entrada.
     occupancy: f64,
     /// Percentil 95 del atraso.
@@ -802,8 +812,9 @@ struct Stability {
 /// Calcula las magnitudes de estabilidad con la recursión de la reproducción
 /// en serie sobre los segmentos con audio, en orden de `segment_id`.
 /// `fin_propio` es el instante de envío del bloque que contiene el fin del
-/// segmento, relativo a `t0`. Las ventanas del Δ son los primeros y los
-/// últimos 60 s por ese fin, con al menos 3 segmentos por ventana.
+/// segmento, relativo a `t0`. Las ventanas del Δ son el segundo minuto y
+/// los últimos 60 s por ese fin (el primero se excluye: ahí la cola se ceba
+/// desde vacía), con al menos 3 segmentos por ventana.
 fn stability_magnitudes(
     segments: &[Segment],
     first_audio: &BTreeMap<u32, Instant>,
@@ -844,10 +855,10 @@ fn stability_magnitudes(
         previous_start = start_s;
         previous_delivered_secs = delivered_secs;
     }
-    let first_window: Vec<f64> = lags_secs
+    let second_window: Vec<f64> = lags_secs
         .iter()
         .zip(&own_end_secs)
-        .filter(|(_, end)| **end < 60.0)
+        .filter(|(_, end)| **end >= 60.0 && **end < 120.0)
         .map(|(lag, _)| *lag)
         .collect();
     let last_window: Vec<f64> = lags_secs
@@ -857,13 +868,31 @@ fn stability_magnitudes(
         .map(|(lag, _)| *lag)
         .collect();
     assert!(
-        first_window.len() >= 3 && last_window.len() >= 3,
-        "segmentos por ventana del Δ: primeros {} y últimos {}, se exigen al menos 3",
-        first_window.len(),
+        second_window.len() >= 3 && last_window.len() >= 3,
+        "segmentos por ventana del Δ: segundos {} y últimos {}, se exigen al menos 3",
+        second_window.len(),
         last_window.len()
     );
+    let minute_count = (audio_seconds / 60.0).ceil() as usize;
+    let lag_by_minute_secs: Vec<f64> = (0..minute_count)
+        .map(|minute| {
+            let from = minute as f64 * 60.0;
+            let in_minute: Vec<f64> = lags_secs
+                .iter()
+                .zip(&own_end_secs)
+                .filter(|(_, end)| **end >= from && **end < from + 60.0)
+                .map(|(lag, _)| *lag)
+                .collect();
+            if in_minute.is_empty() {
+                f64::NAN
+            } else {
+                mean(&in_minute)
+            }
+        })
+        .collect();
     Stability {
-        lag_rise_secs: mean(&last_window) - mean(&first_window),
+        lag_rise_secs: mean(&last_window) - mean(&second_window),
+        lag_by_minute_secs,
         occupancy: delivered_total_secs / audio_seconds,
         lag_p95_secs: percentile(&lags_secs, 0.95),
         lags_secs,
@@ -1530,6 +1559,14 @@ fn print_repetition(label: &str, index: usize, m: &Metrics) {
         "  etapas (ms, mediana/p95): cierre→transcrito {:.0}/{:.0} · transcrito→traducido {:.0}/{:.0} · traducido→primer audio {:.0}/{:.0} · espera de reproducción {:.0}/{:.0}",
         close_t, close_p, trans_t, trans_p, first_t, first_p, wait_t, wait_p
     );
+    if let Some(stability) = &m.stability {
+        let by_minute: Vec<String> = stability
+            .lag_by_minute_secs
+            .iter()
+            .map(|lag| format!("{lag:.2}"))
+            .collect();
+        println!("  atraso por minuto (s): [{}]", by_minute.join(", "));
+    }
     // Lo que vive quien escucha, sin criterio: cuánto tarda en oírse doblada
     // la primera y la última palabra de cada segmento.
     if let Some(stability) = &m.stability {
@@ -1927,14 +1964,16 @@ fn serial_playback_gives_known_spoken_to_heard_latency() {
 
 /// Caso que deriva: el entregado (15 s) supera al propio (12 s), así que con
 /// solape cada segmento empieza al fin del anterior y el atraso crece 3 s por
-/// segmento — el Δ entre ventanas lo delata.
+/// segmento — el Δ entre el segundo y el último minuto lo delata. La serie
+/// es larga (30 segmentos) para que la ventana del segundo minuto no
+/// coincida con la del último.
 #[test]
 fn overlapping_series_rises() {
     // Llegadas pegadas al inicio (0, 1, 2, …): la reproducción manda desde el
     // segundo segmento.
-    let arrivals: Vec<f64> = (0..10).map(|i| i as f64).collect();
-    let delivered = vec![15.0; 10];
-    let fixture = magnitude_fixture(10, 12.0, &arrivals, &delivered);
+    let arrivals: Vec<f64> = (0..30).map(|i| i as f64).collect();
+    let delivered = vec![15.0; 30];
+    let fixture = magnitude_fixture(30, 12.0, &arrivals, &delivered);
     let stability = stability_magnitudes(
         &fixture.segments,
         &fixture.first_audio,
