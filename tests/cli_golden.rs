@@ -2867,7 +2867,7 @@ fn cleanup_model_dry_run_reports_planned() {
     );
 }
 
-/// `--all` en simulación une las tres categorías más configuración, logs y el estado del daemon.
+/// `--all` en simulación une las cuatro categorías más configuración, logs y el estado del daemon.
 #[test]
 fn cleanup_all_dry_run_reports_planned() {
     let (code, actual) = run_json(&["--json", "cleanup", "--all", "--dry-run"]);

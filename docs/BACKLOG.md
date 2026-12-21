@@ -46,5 +46,5 @@ De la entrada «Selección de voz por petición en el servidor HTTP» del backlo
 
 - `crates/avi-store/src/lib.rs`: `VoiceStore` con el formato plano (`list`, `exists`, `find_reference`, `resolve`, `remove`, `ensure_initialized`, `stage_reference`), más los temporales y la recuperación.
 - `crates/avi-tts/src/lib.rs`: el residente único (`start_resident` y el camino de cambio de voz), `build_tts_body` con `voice` y `SynthesisStep::LoadingVoice` → `SynthesisStep::StartingEngine`.
-- El renombrado de `loading_voice` en el daemon (`StepSignal` en `crates/avi-daemon/src/lib.rs`), la CLI (`src/main.rs`) y `SYNTHESIS_LOADING_VOICE_TEXT` (`crates/avi-term/src/stage.rs`), con sus pruebas.
+- El renombrado de `loading_voice` en el daemon (`StepSignal` en `crates/avi-daemon/src/lib.rs`), la CLI (`src/main.rs`) y `SYNTHESIS_LOADING_VOICE_DETAIL` (`crates/avi-term/src/stage.rs`), con sus pruebas.
 - Documentación: `docs/CLI/CONTRACT.md`, `docs/CLI/commands/` (`DAEMON`, `SPEECH`, `VOICE`, `SETUP`), `docs/DESIGN.md`, `docs/specs/VOICE_CLONING.md`, `docs/MANUAL-VALIDATION.md` y `USAGE.md`, y el CHANGELOG.

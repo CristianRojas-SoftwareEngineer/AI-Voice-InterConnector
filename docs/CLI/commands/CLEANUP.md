@@ -13,9 +13,10 @@ Borrado del estado por categorías, sin tocar el programa. Es la operación que 
 | Argumento | Tipo | Categoría | Descripción |
 |---|---|---|---|
 | `--voices` | `bool` | datos | Voces no-fábrica y, con ellas, el arrastre `speech/<voz>` excepto `default` |
+| `--sessions` | `bool` | datos | El directorio de sesiones guardadas de la sesión en vivo (`<datos>/sessions`) |
 | `--synthetic-speech` | `bool` | datos | La raíz `speech/` entera, `default` incluida |
 | `--model` | `bool` | datos | La hoja de modelos exclusiva, entera; y, si rige una caché HF compartida, solo lo atribuible de ella |
-| `--all` | `bool` | datos | Las tres categorías **más** configuración, logs (`data/logs/`, con las familias `daemon_*` y `qwen3-tts_*`), estado del daemon y la hoja de temporales (categoría `scratch`, el directorio `tmp` del contenedor de caché entero). La retención de 10 logs por familia no es una opción de `cleanup`: se aplica sola al crear cada log. **Sin recibo de instalación** (descarga manual, binario de `target/` o Cask de Homebrew, que no deja recibo) deja el estado en cero, como `self uninstall`: la raíz de datos entera (la voz de fábrica incluida, que se regenera en el primer uso), los modelos, los temporales, los contenedores vacíos y los ficheros de bloqueo |
+| `--all` | `bool` | datos | Las cuatro categorías **más** configuración, logs (`data/logs/`, con las familias `daemon_*` y `qwen3-tts_*`), estado del daemon y la hoja de temporales (categoría `scratch`, el directorio `tmp` del contenedor de caché entero). La retención de 10 logs por familia no es una opción de `cleanup`: se aplica sola al crear cada log. **Sin recibo de instalación** (descarga manual, binario de `target/` o Cask de Homebrew, que no deja recibo) deja el estado en cero, como `self uninstall`: la raíz de datos entera (la voz de fábrica incluida, que se regenera en el primer uso), los modelos, los temporales, los contenedores vacíos y los ficheros de bloqueo |
 | `--dry-run` | `bool` | — | Lista el plan sin borrar nada y **sin tomar el bloqueo** |
 | `--yes`, `-y` | `bool` | — | Omite la confirmación interactiva |
 | `--json` | `bool` | — | Global (`Cli::json`); con `cleanup` emite `status`, `reason`, `removed`, `planned`, `preserved`, `unreadable`, `failed`, `kept` y las claves comunes del envelope (`context`, `total_ms`, `stages`, `warnings`) |
@@ -167,7 +168,7 @@ Sobre `schema_version`, ver [las dos versiones de esquema](../CONTRACT.md#las-do
 | Borrar las voces del usuario | `cleanup --voices` |
 | Liberar el espacio de los modelos y volver a descargarlos con `setup` | `cleanup --model` |
 | Desinstalar el programa y su `PATH` | `self uninstall` |
-| Desinstalar conservando modelos, voces y audios sintetizados | `self uninstall --keep-data` |
+| Desinstalar conservando modelos, voces, sesiones y audios sintetizados | `self uninstall --keep-data` |
 
 **`--voices` nunca borra la voz de fábrica** (`default`): va embebida en el binario y el programa sigue instalado, así que `setup` la vuelve a materializar. `voice remove` la protege con exit 2 por la misma razón. Y **`self uninstall` sí la borra**, porque al desinstalar desaparece el programa: es la diferencia de alcance entre `cleanup --all` con recibo de instalación y `self uninstall` sin `--keep-data`, y el motivo está en [`SELF.md`](SELF.md). Sin recibo de instalación, `cleanup --all` también la borra, porque ningún `self uninstall` retirará ese estado.
 

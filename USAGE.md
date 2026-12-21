@@ -1365,14 +1365,15 @@ el ciclo de vida instalación→desinstalación. **Sin flags → exit `2` `usage
 
 ```bash
 ai-voice-interconnector cleanup --voices              # voces no-fábrica + arrastre speech/<voz> (excepto default)
+ai-voice-interconnector cleanup --sessions            # las sesiones guardadas de la sesión en vivo (<datos>/sessions)
 ai-voice-interconnector cleanup --synthetic-speech    # raíz speech/ entera (incluye default)
 ai-voice-interconnector cleanup --model               # la raíz de modelos: entera si es exclusiva, o solo lo atribuible si es compartida
-ai-voice-interconnector cleanup --all                 # las tres categorías + configuración, logs y estado del daemon (sin programa ni PATH)
+ai-voice-interconnector cleanup --all                 # las cuatro categorías + configuración, logs y estado del daemon (sin programa ni PATH)
 ai-voice-interconnector cleanup --all --dry-run       # lista sin borrar (exit 0, --json con status planned, el plan en planned y removed vacío)
 ai-voice-interconnector cleanup --voices --yes        # omite confirmación ( -y alias)
 ```
 
-**Qué esperar:** según el flag, borra selectivamente `data_dir()/voices` (preservando `FACTORY_VOICES`), `data_dir()/speech`, o la raíz de modelos. En la raíz de modelos **exclusiva** el borrado es de directorio entero (snapshots, locks y `xet` cuelgan de ella); si el usuario eligió una caché HF compartida con `HF_HUB_CACHE`/`HF_HOME`, solo se borran los repos de `MODEL_REVISIONS` (`Qwen/Qwen3-TTS…`, `CristianRojaas/opus-mt-tc-big-*-ct2-int8`, `istupakov/parakeet-tdt-0.6b-v3-onnx`) y sus locks, y **`xet` y el `.locks` completo se conservan y se anuncian** (`doctor` dice si la raíz es compartida con `models.shared_root`). `--all` es la unión de las tres categorías **sin programa ni PATH** — solo `self uninstall` borra el programa y el `PATH`. El borrado es quirúrgico: nunca toca modelos de otros proyectos en una caché compartida. `--dry-run` lista el plan sin borrar **y sin tomar el bloqueo**, y cierra con `✓ Simulación completada · no se ha borrado nada`; `--yes/-y` omite la confirmación interactiva (`¿Borrar lo indicado? [s/N]`), y **sin terminal es obligatorio**: sin él sale con `confirmation_required` (2) y no borra nada.
+**Qué esperar:** según el flag, borra selectivamente `data_dir()/voices` (preservando `FACTORY_VOICES`), `data_dir()/sessions`, `data_dir()/speech`, o la raíz de modelos. En la raíz de modelos **exclusiva** el borrado es de directorio entero (snapshots, locks y `xet` cuelgan de ella); si el usuario eligió una caché HF compartida con `HF_HUB_CACHE`/`HF_HOME`, solo se borran los repos de `MODEL_REVISIONS` (`Qwen/Qwen3-TTS…`, `CristianRojaas/opus-mt-tc-big-*-ct2-int8`, `istupakov/parakeet-tdt-0.6b-v3-onnx`) y sus locks, y **`xet` y el `.locks` completo se conservan y se anuncian** (`doctor` dice si la raíz es compartida con `models.shared_root`). `--all` es la unión de las cuatro categorías **sin programa ni PATH** — solo `self uninstall` borra el programa y el `PATH`. El borrado es quirúrgico: nunca toca modelos de otros proyectos en una caché compartida. `--dry-run` lista el plan sin borrar **y sin tomar el bloqueo**, y cierra con `✓ Simulación completada · no se ha borrado nada`; `--yes/-y` omite la confirmación interactiva (`¿Borrar lo indicado? [s/N]`), y **sin terminal es obligatorio**: sin él sale con `confirmation_required` (2) y no borra nada.
 
 **Salida.** Abre con la cabecera `Limpieza · <categorías>` (con `--dry-run`, `· simulación`), el plan de borrado y la pregunta. Si el daemon estaba en marcha, la primera etapa es `Deteniendo el daemon…` (`Daemon detenido` al terminar), con un `⚠` debajo que avisa de que se detuvo; la etapa `Borrando los datos…` (`Datos borrados`) borra. Con una sola etapa de trabajo no deja su línea numerada. Cierra con `✓ Limpieza completada en <total> · N rutas borradas`, o con `✓ No había nada que limpiar.` sin pedir confirmación. Con el daemon en marcha:
 
@@ -1418,7 +1419,7 @@ borra el estado, revierte la integración de `PATH` y borra el programa, **en es
 ai-voice-interconnector self uninstall --dry-run      # muestra el plan con tamaños; no borra nada
 ai-voice-interconnector self uninstall               # pide confirmación [s/N]
 ai-voice-interconnector self uninstall --yes         # no interactivo (obligatorio sin terminal)
-ai-voice-interconnector self uninstall --keep-data   # conserva modelos, voces y audios sintetizados
+ai-voice-interconnector self uninstall --keep-data   # conserva modelos, voces, sesiones y audios sintetizados
 ```
 
 **Qué esperar:** el plan lista, con tamaños, lo que se va a borrar y lo que **no** se tocará
@@ -1453,7 +1454,7 @@ exit 0. Con `--json` emite `status`, `reason`, `removed`, `planned`, `preserved`
 diferencia es deliberada: `cleanup --all` protege las voces de fábrica porque van embebidas
 en el binario y el programa sigue instalado, pero **al desinstalar desaparece el programa**, y
 dejarlas sería residuo dentro de una raíz de propiedad exclusiva. Con `--keep-data` sí se
-aplica el plan de `cleanup --all` filtrado (modelos, voces y audios sintetizados fuera; dentro
+aplica el plan de `cleanup --all` filtrado (modelos, voces, sesiones y audios sintetizados fuera; dentro
 configuración, logs y estado del daemon), y el programa se borra igual.
 
 - **Linux/macOS**: retira el enlace `~/.local/bin/ai-voice-interconnector` (solo si apunta al

@@ -104,10 +104,10 @@ la integridad se verifica cotejando los checksums SHA-256.
 ### Aprovisionamiento de los recursos antes de cortar
 
 La puerta de pruebas con recursos asegura por sí misma FFmpeg y ONNX Runtime
-de los pines; exige el motor TTS en `engine-bundle/` y los seis modelos completos. Los
-cinco modelos obligatorios bloquean el arranque del daemon; `dpdfnet8` es el sexto pin y es
-opcional para el arranque, pero requerido por las superficies `--denoise` y
-`speech denoise`.
+de los pines; exige el motor TTS en `engine-bundle/` y los seis modelos completos. Cuatro
+modelos bloquean el arranque del daemon (los dos OPUS-MT, Parakeet y el Base de Qwen); los
+otros dos pines, `dpdfnet8` y Silero VAD, son `startup_optional`, aunque `dpdfnet8` sigue
+siendo requerido por las superficies `--denoise` y `speech denoise`.
 
 **Ensayo del bootstrap desde cero.** `clean --all` no arranca sin binario del
 producto: su capa app delega en `self uninstall`. Usa la siguiente secuencia para
@@ -258,8 +258,9 @@ diff, en especial el CHANGELOG, antes de publicar.
 antes de tocar el disco: la versión canónica `X.Y.Z`, mayor que el último tag
 alcanzable; el árbol y el índice limpios, archivos no rastreados incluidos;
 commits en `vLAST..HEAD`; la curación del CHANGELOG (`## [No publicado]` una sola
-vez y ningún `<!-- TODO: curar -->`); y la coherencia de los cinco portadores de
-versión. Solo si todo es válido ejecuta las puertas, una vez cada una y en este
+vez y ningún `<!-- TODO: curar -->`); y la coherencia de los portadores de versión (los
+cinco que llevan la versión; el sexto archivo de `VERSION_HOLDERS`, el CHANGELOG, se valida
+con su curación). Solo si todo es válido ejecuta las puertas, una vez cada una y en este
 orden:
 
 1. La disponibilidad de las descargas externas: una petición `HEAD` a cada una

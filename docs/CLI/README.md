@@ -57,7 +57,8 @@ La CLI Rust (clap) expone los comandos de nivel superior que listan las dos tabl
 | `devices` | Lista las salidas de audio del sistema y la entrada y la salida predeterminadas |
 | `doctor` | Diagnóstico del sistema y del estado del ciclo de vida (recibo, canal, `PATH`, pendientes, modelos) |
 | `setup` | Descarga los modelos pinneados vía HuggingFace Hub (sin índice: solo presencia de snapshot) |
-| `cleanup` | Borra el estado por categorías (`--voices`/`--synthetic-speech`/`--model`/`--all`, `--dry-run`, `--yes/-y`; sin categoría → exit 2) sin tocar el programa ni el `PATH` |
+| `cleanup` | Borra el estado por categorías (`--voices`/`--sessions`/`--synthetic-speech`/`--model`/`--all`, `--dry-run`, `--yes/-y`; sin categoría → exit 2) sin tocar el programa ni el `PATH` |
+| `app` | Abre la interfaz gráfica en el navegador, arrancando el daemon si hace falta |
 | `version` | Muestra la versión |
 | `translate` | Traduce texto es↔en sin síntesis de audio |
 

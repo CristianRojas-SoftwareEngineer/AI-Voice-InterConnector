@@ -420,7 +420,7 @@ El diseño contempla Windows, Linux y macOS. La demo puede presentarse tras su v
 - **Atribución de selecciones:** un segmento completamente dentro se incluye, uno completamente fuera se excluye, y uno que cruza el límite se avisa con la propuesta de mover el límite al borde del segmento.
 - **Detección de frase cortada:** Silero sobre el original guardado. Si el límite cae en habla, se propone el punto medio del silencio de al menos 400 ms más cercano.
 - **Corpus de medición:** voz `default` con textos versionados y semilla 4, más 1 minuto de voz real leída por el mantenedor, solo como confirmación. Ningún audio sintetizado ni grabado se versiona.
-- **Motivos nuevos:** `engines_reserved` (6), `browser_unavailable` (1), `app_unsupported` (1), `unauthorized` (1), `unsupported_version` (1), `invalid_frame` (1), `session_not_found` (3) y `export_failed` (1).
+- **Motivos nuevos:** `engines_reserved` (6), `browser_unavailable` (1), `app_unsupported` (1), `unauthorized` (1), `unsupported_version` (1) e `invalid_frame` (1). Una sesión desconocida no tiene motivo propio: se responde con el preexistente `invalid_identifier` (2).
 - **Calibración de reloj:** ventanas de 10 s al inicio y al final, o la sesión entera si dura menos de 20 s, con búsqueda de desfase de ±1 s. Son valores iniciales y el desfase residual se mide en la validación de Windows.
 
 #### Catálogo de mensajes

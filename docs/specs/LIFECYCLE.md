@@ -177,7 +177,7 @@ AI-Voice-InterConnector/
 | `self update` | Actualiza a la última versión estable o a una concreta | `--check`, `--version X.Y.Z`, `--force`/`-f`, `--no-setup`, `--yes`, `--json` |
 | `self uninstall` | Elimina el programa, la integración de PATH y (por defecto) el estado | `--keep-data`, `--dry-run`, `--yes`, `--json` |
 | `setup` | Provisiona los modelos fijados por la versión | `--force-update`, `--yes`, `--json` |
-| `cleanup` | Borra el estado por categorías, sin tocar el programa | `--model`, `--voices`, `--synthetic-speech`, `--all`, `--dry-run`, `--yes`, `--json` |
+| `cleanup` | Borra el estado por categorías, sin tocar el programa | `--model`, `--voices`, `--sessions`, `--synthetic-speech`, `--all`, `--dry-run`, `--yes`, `--json` |
 | `doctor` | Diagnóstico, incluido el estado del ciclo de vida | `--json` |
 
 Uso típico:
@@ -581,7 +581,7 @@ Actúa sobre la instalación registrada, sea cual sea la copia del binario que l
 5. **Parar el daemon.** Si falla → `daemon_stop_failed`, sin borrar nada.
 6. **Borrar el estado** (salvo con `--keep-data`):
     - **Sin `--keep-data`: la raíz de datos entera**, y no el plan de `cleanup --all`. El motivo es que al desinstalar **desaparece el programa, y con él las voces de fábrica** (con recibo de instalación, `cleanup --all` las protege porque van embebidas en el binario y el programa sigue instalado, así que `setup` las vuelve a materializar; sin recibo, `cleanup --all` ya no las protege, porque ningún `self uninstall` retirará ese estado). Dejarlas sería residuo dentro de una raíz de propiedad exclusiva, de modo que el destino del estado es la raíz completa —que R1 permite porque es exclusiva— en vez de la lista de categorías. Los modelos siguen el plan de `--model`, con sus reglas de propiedad, y el scratch cae entero. Después, el ejecutor del árbol de propiedad poda los contenedores que quedaron vacíos.
-   - **Con `--keep-data`: el plan de `cleanup --all` filtrado** —fuera modelos, voces y habla, dentro configuración, logs y estado del daemon—, que es lo coherente con lo que el usuario ha pedido. El directorio de programa se borra igual en los dos casos: la bandera conserva el estado, no el programa.
+   - **Con `--keep-data`: el plan de `cleanup --all` filtrado** —fuera modelos, voces, sesiones y habla, dentro configuración, logs y estado del daemon—, que es lo coherente con lo que el usuario ha pedido. El directorio de programa se borra igual en los dos casos: la bandera conserva el estado, no el programa.
 7. **Revertir el PATH** según el recibo:
    - el enlace, solo si apunta al directorio de programa;
    - los bloques delimitados de los perfiles;
@@ -594,13 +594,14 @@ Actúa sobre la instalación registrada, sea cual sea la copia del binario que l
 ### 8.6 `cleanup`
 
 ```text
-ai-voice-interconnector cleanup (--model | --voices | --synthetic-speech | --all) [--dry-run] [--yes] [--json]
+ai-voice-interconnector cleanup (--model | --voices | --sessions | --synthetic-speech | --all) [--dry-run] [--yes] [--json]
 ```
 
 | Flag | Borra | Nunca borra |
 |---|---|---|
 | `--model` | Modelos provisionados: todas las revisiones de los repos propios. La hoja exclusiva de la aplicación se borra entera siempre; de la caché compartida vigente, si la hay, solo los repos fijados | Modelos de otras herramientas en una caché compartida, si el usuario eligió `HF_HUB_CACHE` o `HF_HOME` (regla R3) |
 | `--voices` | Voces de usuario (clonadas o importadas) y su registro | Voces de fábrica (van embebidas en el binario) |
+| `--sessions` | El directorio de sesiones guardadas de la sesión en vivo (`<datos>/sessions`) | — |
 | `--synthetic-speech` | Audio sintetizado guardado | — |
 | `--all` | Todo lo anterior, más configuración, logs, `daemon.pid` y la hoja de temporales (`scratch`). **Sin recibo de instalación** (descarga manual, binario de `target/` o Cask de Homebrew, que no deja recibo) deja el estado en cero, como `self uninstall`: la raíz de datos entera (la voz de fábrica incluida, que se regenera en el primer uso), los modelos, los temporales, la poda de los contenedores vacíos y los ficheros de bloqueo y compuerta junto al directorio de programa, que son lo último que se borra | Programa e integración de PATH (eso es `self uninstall`) |
 
@@ -835,7 +836,7 @@ Las interrupciones se simulan con un punto de inyección de fallos que solo exis
 **Desinstalación y limpieza**
 
 17. `self uninstall --yes` elimina el programa, la integración de PATH y el estado, sin residuo dentro de las raíces de propiedad exclusiva. En Windows puede terminar con `removal_scheduled`, y el directorio desaparece cuando el proceso termina. Si el borrado no puede programarse, el comando termina con `program_dir_kept` y nunca con éxito.
-18. `self uninstall --keep-data` conserva modelos, voces y audios sintetizados.
+18. `self uninstall --keep-data` conserva modelos, voces, sesiones y audios sintetizados.
 19. Sin terminal y sin `--yes`, toda operación destructiva termina con `confirmation_required` y no borra nada.
 20. `--dry-run` en cualquier operación destructiva lista rutas y tamaños sin modificar el disco.
 21. Repetir `self uninstall` en un sistema ya limpio termina con éxito (`not_installed`).

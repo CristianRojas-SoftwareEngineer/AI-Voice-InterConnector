@@ -160,8 +160,8 @@ Los comandos están ordenados en secuencia de dependencia: cada paso solo requie
 ./ai-voice-interconnector voice remove --name mi_voz
 
 # 9. Limpiar el estado provisionado, por categoría o completo
-./ai-voice-interconnector cleanup --voices --synthetic-speech --model   # Sin tocar el programa ni el PATH
-./ai-voice-interconnector cleanup --all                                # Unión de las tres categorías
+./ai-voice-interconnector cleanup --voices --sessions --synthetic-speech --model   # Sin tocar el programa ni el PATH
+./ai-voice-interconnector cleanup --all                                # Unión de las cuatro categorías
 
 # 10. Operaciones sobre la instalación del usuario
 ./ai-voice-interconnector self update            # Actualizar a la última estable
