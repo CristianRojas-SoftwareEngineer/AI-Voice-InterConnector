@@ -189,6 +189,11 @@ fn first_missing_required_model(model_store: &ModelStore) -> Option<&'static str
 struct InferenceEngines {
     #[cfg(feature = "native-stt")]
     stt_engine: ParakeetEngine,
+    /// Modelo de detección de voz para recortar el silencio inicial, si el
+    /// modelo está provisionado; sin él los caminos de archivo completo
+    /// conservan el audio tal cual.
+    #[cfg(feature = "native-stt")]
+    vad_model: Option<Arc<dyn avi_core::VadModel>>,
     #[cfg(feature = "native-translation")]
     ct2_engines: [Ct2TranslationEngine; 2],
 }
@@ -228,6 +233,14 @@ impl DaemonState {
             return Err(MissingModel(name).into());
         }
         #[cfg(feature = "native-stt")]
+        let vad_model = model_store
+            .model_snapshot_path(avi_shared::paths::SILERO_VAD_MODEL)
+            .and_then(|dir| {
+                avi_stt::SileroVadModel::new(dir.join(avi_shared::paths::SILERO_VAD_MODEL_FILE))
+                    .ok()
+            })
+            .map(|model| Arc::new(model) as Arc<dyn avi_core::VadModel>);
+        #[cfg(feature = "native-stt")]
         let stt_engine = {
             let stt_dir = model_store.model_dir("parakeet-tdt-v3");
             // El daemon vive hasta cerrar el servidor; carga Parakeet directamente.
@@ -256,6 +269,8 @@ impl DaemonState {
             inference_engines: Some(InferenceEngines {
                 #[cfg(feature = "native-stt")]
                 stt_engine,
+                #[cfg(feature = "native-stt")]
+                vad_model,
                 #[cfg(feature = "native-translation")]
                 ct2_engines,
             }),

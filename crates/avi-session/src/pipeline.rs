@@ -23,8 +23,11 @@ use std::sync::Arc;
 use std::thread::JoinHandle;
 
 use anyhow::Context;
-use avi_core::engine::{transcribe_speech, SttEngine, TranscriptWithWords, TranslationEngine};
-use avi_core::exit_codes::CliError;
+use avi_core::engine::{
+    leading_voice_offset, transcribe_speech, SttEngine, TranscriptWithWords, TranslationEngine,
+    VadModel, VoiceActivityDetector,
+};
+use avi_core::exit_codes::{CliError, ExitCode};
 use avi_core::{validate_synthesis_text, SpeechSynthesizer, SynthesisRequest, VoiceSelection};
 
 use crate::events::{IncidentStage, InputLanguage, OutputMode, OutputStatus};
@@ -37,6 +40,9 @@ use avi_core::spoken::spoken_text;
 #[derive(Clone)]
 pub struct SessionEngines {
     pub stt: Arc<dyn SttEngine>,
+    /// Modelo de detección de voz para recortar el silencio inicial del
+    /// audio completo de cada segmento; `None` conserva el audio tal cual.
+    pub vad: Option<Arc<dyn VadModel>>,
     pub es_to_en: Arc<dyn TranslationEngine>,
     pub en_to_es: Arc<dyn TranslationEngine>,
     pub synthesizer: Arc<dyn SpeechSynthesizer>,
@@ -214,10 +220,19 @@ impl SegmentPipeline {
         let (text_tx, text_rx) = mpsc::channel::<Transcribed>();
 
         let stt = engines.stt.clone();
+        let detector = match &engines.vad {
+            Some(vad) => Some(
+                vad.detector()
+                    .context("no se pudo crear el detector de actividad vocal")?,
+            ),
+            None => None,
+        };
         let stage_cancel = cancel.clone();
         let transcription = std::thread::Builder::new()
             .name("avi-session-transcription".to_string())
-            .spawn(move || transcription_stage(job_rx, text_tx, stt.as_ref(), &stage_cancel))
+            .spawn(move || {
+                transcription_stage(job_rx, text_tx, stt.as_ref(), &stage_cancel, detector)
+            })
             .context("no se pudo arrancar el hilo de transcripción")?;
 
         let mut confirmer = Confirmer {
@@ -296,6 +311,7 @@ fn transcription_stage(
     texts: Sender<Transcribed>,
     stt: &dyn SttEngine,
     cancel: &AtomicBool,
+    mut detector: Option<Box<dyn VoiceActivityDetector>>,
 ) {
     for job in jobs {
         if cancel.load(Ordering::SeqCst) {
@@ -311,7 +327,21 @@ fn transcription_stage(
             Transcription::Skipped
         } else {
             let result = match job.input {
-                SegmentInput::Audio(audio) => transcribe_speech(stt, &audio),
+                SegmentInput::Audio(audio) => match detector.as_deref_mut() {
+                    Some(detector) => {
+                        let trim = leading_voice_offset(&audio, detector);
+                        if trim >= audio.len() {
+                            Err(CliError::new(
+                                ExitCode::InvalidInput,
+                                "empty_transcript",
+                                "No se reconoció voz en el audio.",
+                            ))
+                        } else {
+                            transcribe_speech(stt, &audio[trim..])
+                        }
+                    }
+                    None => transcribe_speech(stt, &audio),
+                },
                 SegmentInput::Transcribed(transcript) => Ok(transcript),
             };
             match result {
@@ -890,6 +920,7 @@ pub(crate) mod test_doubles {
     pub fn engines(stt: Arc<ScriptedStt>) -> SessionEngines {
         SessionEngines {
             stt,
+            vad: None,
             es_to_en: Arc::new(PrefixTranslator::new("EN:")),
             en_to_es: Arc::new(PrefixTranslator::new("ES:")),
             synthesizer: Arc::new(ChunkSynth::plain()),
@@ -1033,6 +1064,77 @@ mod tests {
         }
         pipeline.finish().unwrap();
         (collector.events(), pipeline.progress())
+    }
+
+    /// Detector falso de guion con ventanas de 1600 muestras: dos de
+    /// silencio y la tercera ya es voz; el reset vuelve al guion.
+    struct LeadingSilenceVad;
+
+    struct LeadingSilenceDetector {
+        next: usize,
+    }
+
+    impl VadModel for LeadingSilenceVad {
+        fn detector(&self) -> anyhow::Result<Box<dyn VoiceActivityDetector>> {
+            Ok(Box::new(LeadingSilenceDetector { next: 0 }))
+        }
+    }
+
+    impl VoiceActivityDetector for LeadingSilenceDetector {
+        fn window_len(&self) -> usize {
+            1600
+        }
+
+        fn speech_probability(&mut self, _window: &[f32]) -> anyhow::Result<f32> {
+            let prob = if self.next < 2 { 0.1 } else { 0.9 };
+            self.next += 1;
+            Ok(prob)
+        }
+
+        fn reset(&mut self) {
+            self.next = 0;
+        }
+    }
+
+    #[test]
+    fn audio_segment_is_trimmed_before_transcription() {
+        // Con detector, el audio completo se recorta hasta la primera voz
+        // antes de transcribir; el segmento se dobla igual y sin incidencias.
+        let collector = Arc::new(Collector::default());
+        let mut pipeline = SegmentPipeline::start(
+            PipelineConfig {
+                input_language: InputLanguage::Es,
+                voice: voice(),
+                translation_mode: TranslationMode::BySentences,
+            },
+            SessionEngines {
+                stt: ScriptedStt::new(&[Ok("hola")]),
+                vad: Some(Arc::new(LeadingSilenceVad)),
+                es_to_en: Arc::new(PrefixTranslator::new("EN:")),
+                en_to_es: Arc::new(PrefixTranslator::new("ES:")),
+                synthesizer: Arc::new(ChunkSynth::plain()),
+            },
+            Arc::new(crate::timeline::NoQueue),
+            collector.clone(),
+        )
+        .unwrap();
+        pipeline
+            .submit(SegmentJob {
+                segment_id: 0,
+                mode: OutputMode::En,
+                input: SegmentInput::Audio(vec![0; 16_000]),
+                own_secs: 1.0,
+                own_end_secs: 1.0,
+            })
+            .unwrap();
+        pipeline.finish().unwrap();
+        let events = collector.events();
+        assert!(incidents(&events).is_empty(), "eventos: {events:?}");
+        assert_eq!(completed(&events), vec![(0, OutputStatus::Complete)]);
+        assert!(events.iter().any(|e| matches!(
+            e,
+            PipelineEvent::Translated { segment_id: 0, text } if text == "EN:hola"
+        )));
     }
 
     fn completed(events: &[PipelineEvent]) -> Vec<(u32, OutputStatus)> {
@@ -1467,6 +1569,7 @@ mod tests {
             },
             SessionEngines {
                 stt: ScriptedStt::new(&[]),
+                vad: None,
                 es_to_en: Arc::new(es_to_en),
                 en_to_es: Arc::new(en_to_es),
                 synthesizer: Arc::new(ChunkSynth::plain()),

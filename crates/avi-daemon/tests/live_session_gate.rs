@@ -195,6 +195,7 @@ fn build_states(recorder: Arc<Recorder>) -> (tempfile::TempDir, Arc<DaemonState>
             inner: plain.stt,
             recorder,
         }),
+        vad: plain.vad.clone(),
         es_to_en: plain.es_to_en,
         en_to_es: plain.en_to_es,
         synthesizer: plain.synthesizer,

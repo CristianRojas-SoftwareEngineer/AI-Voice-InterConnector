@@ -1062,8 +1062,19 @@ fn local_dub_engines(
         reference: reference.map(|r| (r.path, r.fingerprint)),
         temperature,
     });
+    #[cfg(feature = "native-stt")]
+    let vad = avi_store::ModelStore::new()
+        .ok()
+        .and_then(|store| store.model_snapshot_path(avi_shared::paths::SILERO_VAD_MODEL))
+        .and_then(|dir| {
+            avi_stt::SileroVadModel::new(dir.join(avi_shared::paths::SILERO_VAD_MODEL_FILE)).ok()
+        })
+        .map(|model| Arc::new(model) as Arc<dyn avi_core::VadModel>);
+    #[cfg(not(feature = "native-stt"))]
+    let vad = None;
     Ok(avi_session::pipeline::SessionEngines {
         stt,
+        vad,
         es_to_en: translator.clone(),
         en_to_es: translator,
         synthesizer,
@@ -9648,6 +9659,7 @@ mod tests {
         let synth = Arc::new(RecordingDubSynth::default());
         let engines = avi_session::pipeline::SessionEngines {
             stt: Arc::new(FixedDubStt("son las 7:15")),
+            vad: None,
             es_to_en: Arc::new(PrefixDubTranslator("EN:")),
             en_to_es: Arc::new(PrefixDubTranslator("ES:")),
             synthesizer: synth.clone(),

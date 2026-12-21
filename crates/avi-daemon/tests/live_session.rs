@@ -177,6 +177,7 @@ fn engines(stt_delay: Duration) -> SessionEngines {
 fn engines_with(stt_delay: Duration, synthesizer: Arc<dyn SpeechSynthesizer>) -> SessionEngines {
     SessionEngines {
         stt: Arc::new(FixedStt(stt_delay)),
+        vad: None,
         es_to_en: Arc::new(PrefixTranslator("EN:")),
         en_to_es: Arc::new(PrefixTranslator("ES:")),
         synthesizer,

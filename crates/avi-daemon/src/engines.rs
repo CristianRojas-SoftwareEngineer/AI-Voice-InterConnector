@@ -40,8 +40,16 @@ impl DaemonState {
     /// par de idiomas, el reconocedor y el sintetizador. Un estado sin motores
     /// de inferencia falla en cada uso con un error explícito.
     pub fn session_engines(self: &Arc<Self>) -> SessionEngines {
+        #[cfg(feature = "native-stt")]
+        let vad = self
+            .inference_engines
+            .as_ref()
+            .and_then(|engines| engines.vad_model.clone());
+        #[cfg(not(feature = "native-stt"))]
+        let vad = None;
         SessionEngines {
             stt: Arc::new(DaemonStt(self.clone())),
+            vad,
             es_to_en: Arc::new(DaemonTranslator {
                 state: self.clone(),
                 pair: "es-en",
@@ -194,6 +202,7 @@ pub(crate) fn dub_engines(plain: SessionEngines, phases: DubPhases) -> SessionEn
     });
     SessionEngines {
         stt,
+        vad: plain.vad.clone(),
         es_to_en,
         en_to_es,
         synthesizer,
