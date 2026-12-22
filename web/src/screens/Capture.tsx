@@ -10,8 +10,10 @@ import {
   type CaptureParams,
   type CaptureSnapshot,
 } from "../audio/capture";
+import { useDevicePermission } from "../audio/devices";
 import type { ApiConfig } from "../protocol/api";
 import type { OutputMode } from "../protocol/messages";
+import { DeviceHelp } from "../ui/DeviceHelp";
 import { formatClock, LANGUAGE_LABELS } from "../ui/format";
 
 interface CaptureProps {
@@ -53,6 +55,7 @@ export function Capture({ config, params, onFinished, onBackToPrepare }: Capture
   const [requestedMode, setRequestedMode] = useState<OutputMode | null>(null);
   const [elapsedSecs, setElapsedSecs] = useState(0);
   const meterRef = useRef<HTMLElement | null>(null);
+  const permission = useDevicePermission();
 
   useEffect(() => {
     const controller = new CaptureController(config, {
@@ -122,6 +125,19 @@ export function Capture({ config, params, onFinished, onBackToPrepare }: Capture
     };
   }, [capturing]);
 
+  const retry = () => {
+    setRequestedMode(null);
+    setElapsedSecs(0);
+    void controllerRef.current?.retry();
+  };
+
+  // Al conceder el permiso desde el navegador, la sesión continúa sola.
+  const waitingPermission = snapshot?.phase === "error" && snapshot.deviceProblem === "blocked";
+  useEffect(() => {
+    if (waitingPermission && permission === "granted") retry();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [permission, waitingPermission]);
+
   const appliedMode = snapshot?.appliedMode;
   useEffect(() => {
     if (requestedMode !== null && requestedMode === appliedMode) setRequestedMode(null);
@@ -143,24 +159,27 @@ export function Capture({ config, params, onFinished, onBackToPrepare }: Capture
   if (snapshot.phase === "error") {
     return (
       <section class="screen" data-screen="capture">
-        <h1>La sesión no pudo continuar</h1>
-        <div role="alert" data-testid="capture-error" class="notice error">
-          <p>{snapshot.errorMessage ?? "La captura no pudo continuar."}</p>
+        <h1>
+          {snapshot.deviceProblem ? "La sesión aún no puede empezar" : "La sesión no pudo continuar"}
+        </h1>
+        <div data-testid="capture-error">
+          {snapshot.deviceProblem ? (
+            <DeviceHelp
+              problem={snapshot.deviceProblem}
+              afterwards="Vuelve aquí: la sesión empezará sola. Si el navegador recarga la página, pulsa otra vez «Empezar la sesión»."
+            />
+          ) : (
+            <p role="alert" class="notice error">
+              {snapshot.errorMessage ?? "La captura no pudo continuar."}
+            </p>
+          )}
         </div>
-        <p class="muted">
-          Si bloqueaste la cámara o el micrófono, permítelos desde el icono junto a la dirección de
-          la página y vuelve a intentarlo.
-        </p>
         <div class="row">
           <button
             type="button"
             class="primary"
             data-testid="capture-retry"
-            onClick={() => {
-              setRequestedMode(null);
-              setElapsedSecs(0);
-              void controller?.retry();
-            }}
+            onClick={retry}
           >
             Reintentar
           </button>

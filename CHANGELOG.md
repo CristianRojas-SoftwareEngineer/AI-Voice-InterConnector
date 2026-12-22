@@ -163,6 +163,7 @@ La migración al motor de síntesis 2.1.2 abarata la síntesis y mueve el ajuste
 - La interfaz gráfica tiene un diseño propio en azul oscuro, con los pasos de la sesión, el nivel del micrófono, el tiempo de grabación y lo que se está oyendo a la vista. Las confirmaciones son diálogos, y los tiempos, fechas y motivos de fallo se muestran en lenguaje corriente en vez de muestras e identificadores.
 - La revisión muestra el avance de cada video, su tiempo restante y el del conjunto. `GET /app/api/generations` lo informa en `progress`.
 - En la revisión, la onda y el video avanzan juntos: un clic lleva el video a ese punto y un fragmento, una toma o la sesión se pueden escuchar antes de exportarlos. `GET /app/api/sessions/{id}/alignment` entrega el desfase entre ambos.
+- Si la cámara o el micrófono no están disponibles, la interfaz gráfica explica qué hacer según el motivo: bloqueo del navegador o de Windows, dispositivo ausente u ocupado. Al conceder el permiso, la sesión empieza sola.
 
 ### Corregido
 

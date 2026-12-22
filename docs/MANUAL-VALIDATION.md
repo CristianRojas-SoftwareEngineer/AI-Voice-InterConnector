@@ -533,12 +533,13 @@ Con Chrome o Edge 159 o superior y los permisos de cámara y micrófono reales (
 ai-voice-interconnector app
 ```
 
-1. **Sin navegador compatible**: en un navegador no Chromium la preparación muestra el mensaje de bloqueo y no inicia la sesión. **Permisos denegados**: al denegar cámara o micrófono, la captura muestra su mensaje en español y no inicia.
+1. **Sin navegador compatible**: en un navegador no Chromium la preparación muestra el mensaje de bloqueo y no inicia la sesión. **Permisos denegados**: al bloquear cámara o micrófono, la captura no inicia y explica cómo permitirlos; al permitirlos desde el navegador, la sesión empieza sola. Con ellos ya bloqueados, la misma ayuda aparece en la preparación.
 2. **Sesión real con escucha**: con audífonos, prepara voz e idioma, habla en español e inglés, cambia de modo en una pausa, marca una toma, silencia y reactiva la escucha y detén la sesión con salida pendiente. Confirma sin retroalimentación audible de tu voz por los audífonos y con la salida artificial íntegra; escucha palabra a palabra la comprensión en ambos idiomas y anota cualquier corte.
 3. **Revisión y exportación**: elige la sesión completa, una toma y un fragmento libre, atiende los avisos de límite y genera las cuatro versiones; comprueba que los MP4 quedan en `AI Voice-InterConnector/<id de sesión>/` dentro de la carpeta Vídeos y que se reproducen (H.264 y AAC). Conserva una sesión para después y reábrela desde «Sesiones guardadas»; descarta otra sin guardar vídeos y confirma que deja de ofrecerse.
 4. **Parada ordenada**: con una sesión en vivo activa, ejecuta `daemon stop` desde otra terminal: la sesión se vacía y se finaliza antes de que el daemon se apague. Repite cerrando la pestaña a mitad de sesión: el daemon vacía y finaliza igual, y la sesión puede revisarse.
 5. **Recuperación tras matar el proceso**: mata el daemon a mitad de una captura y, en otra ocasión, a mitad de una generación; al reabrir con `app`, la captura ofrecida como recuperable se puede recuperar o descartar (el último instante puede faltar) y la versión interrumpida queda marcada como fallida por interrupción, reintentable, sin entregar un MP4 parcial.
-6. **Limpieza**: `ai-voice-interconnector cleanup --sessions` borra el material temporal de las sesiones, pero los MP4 ya exportados a la carpeta Vídeos permanecen.
+6. **Lecturas de voz real**: las usa la prueba `live_session_gate_real_voice` y no se versionan. Son una lectura de un minuto por idioma con su texto, en `%USERPROFILE%\Documents\AVI-validacion`: `lectura-es.wav`, `lectura-es.txt`, `lectura-en.wav` y `lectura-en.txt`. Se eligen con `AVI_GATE_REAL_AUDIO`, `AVI_GATE_REAL_TEXT` y `AVI_GATE_REAL_DIRECTION` (`es-en` o `en-es`).
+7. **Limpieza**: `ai-voice-interconnector cleanup --sessions` borra el material temporal de las sesiones, pero los MP4 ya exportados a la carpeta Vídeos permanecen.
 
 ## 11. Casos de error por exit code canónico
 

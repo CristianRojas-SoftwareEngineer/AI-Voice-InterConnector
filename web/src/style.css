@@ -182,6 +182,12 @@ details > .stack { padding-top: 12px; }
 }
 @keyframes turn { to { transform: rotate(1turn); } }
 
+/* Pasos para conceder el permiso, con el lugar del icono dibujado */
+.help-steps { display: grid; gap: 14px; padding-left: 24px; list-style: decimal; }
+.address-bar { display: flex; align-items: center; gap: 10px; width: min(360px, 100%); margin: 10px 0 6px; padding: 6px; color: var(--muted); background: var(--night); border: 1px solid var(--control-line); border-radius: 22px; }
+.address-bar svg { box-sizing: content-box; flex: none; padding: 5px; color: var(--ink); background: var(--own); border-radius: 50%; }
+.address-bar span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
 /* Listas de sesiones y versiones */
 .list > li { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 14px 0; }
 .list > li + li { border-top: 1px solid var(--line); }

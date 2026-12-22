@@ -16,8 +16,10 @@ import {
   type ApiConfig,
   type SessionSummary,
 } from "../protocol/api";
+import { useDevicePermission } from "../audio/devices";
 import { checkBrowserSupport } from "../protocol/browser";
 import type { InputLanguage, OutputMode } from "../protocol/messages";
+import { DeviceHelp } from "../ui/DeviceHelp";
 import { Dialog } from "../ui/Dialog";
 import { formatDate, LANGUAGE_LABELS } from "../ui/format";
 
@@ -135,6 +137,8 @@ export function Prepare({ config, onStart, onOpenSession }: PrepareProps) {
     name: string;
     audio: ArrayBuffer;
   } | null>(null);
+
+  const permission = useDevicePermission();
 
   const recorderRef = useRef<MediaRecorder | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
@@ -321,6 +325,10 @@ export function Prepare({ config, onStart, onOpenSession }: PrepareProps) {
         </p>
       )}
 
+      {browserOk && permission === "denied" && (
+        <DeviceHelp problem="blocked" afterwards="Vuelve aquí: este aviso desaparecerá." />
+      )}
+
       <div class="columns columns-prepare">
         <div class="panel divided">
           <div>
@@ -463,7 +471,9 @@ export function Prepare({ config, onStart, onOpenSession }: PrepareProps) {
               Empezar la sesión
             </button>
             <p class="muted small">
-              El navegador pedirá permiso para la cámara y el micrófono. Todo queda en este equipo.
+              {permission === "granted"
+                ? "Todo queda en este equipo."
+                : "El navegador te pedirá usar la cámara y el micrófono: elige «Permitir». Todo queda en este equipo."}
             </p>
           </div>
         </div>

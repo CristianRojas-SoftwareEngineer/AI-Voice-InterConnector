@@ -32,6 +32,7 @@ import type {
 } from "../protocol/messages";
 import { WORKLET_SOURCE } from "./captureWorklet";
 import { PlayedClock } from "./clock";
+import { deviceProblem, type DeviceProblem } from "./devices";
 import { PlaybackQueue } from "./playback";
 import { VideoRecorder } from "./videoRecorder";
 
@@ -53,6 +54,8 @@ export interface CaptureSnapshot {
   phase: CapturePhase;
   phaseText: string;
   errorMessage: string | null;
+  /** Motivo si el fallo fue al abrir la cámara y el micrófono. */
+  deviceProblem: DeviceProblem | null;
   appliedMode: OutputMode;
   soundingMode: OutputMode | null;
   closedCount: number;
@@ -139,6 +142,7 @@ export class CaptureController {
   private serverError: string | null = null;
   private videoWarning: string | null = null;
   private errorMessage: string | null = null;
+  private deviceProblem: DeviceProblem | null = null;
 
   private stopState: StopState | null = null;
   private pollTimer: ReturnType<typeof setInterval> | null = null;
@@ -164,6 +168,7 @@ export class CaptureController {
             ? "Esperando el último segundo de cámara…"
             : "",
       errorMessage: this.errorMessage,
+      deviceProblem: this.deviceProblem,
       appliedMode: this.appliedMode,
       soundingMode: this.soundingMode,
       closedCount: this.closedCount,
@@ -250,6 +255,7 @@ export class CaptureController {
     if (!params) return;
     this.phase = "iniciando";
     this.errorMessage = null;
+    this.deviceProblem = null;
     this.serverError = null;
     this.emit();
 
@@ -267,10 +273,9 @@ export class CaptureController {
           autoGainControl: false,
         },
       });
-    } catch {
-      this.fatal(
-        "No se pudo abrir la cámara y el micrófono; revisa los permisos del navegador y vuelve a intentarlo.",
-      );
+    } catch (error) {
+      this.deviceProblem = await deviceProblem(error);
+      this.fatal("No se pudieron abrir la cámara y el micrófono.");
       return;
     }
     this.stream = stream;
