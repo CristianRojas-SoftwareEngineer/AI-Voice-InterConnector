@@ -3144,7 +3144,7 @@ fn cleanup_model_yes_without_daemon_has_a_single_stage_and_the_same_stderr_with_
 /// bloqueo, que viven junto al directorio de programa.
 #[test]
 fn cleanup_all_without_receipt_leaves_no_data_root_and_no_lock_files() {
-    let (sandbox, envs) = sandbox_unique_state("cleanup-without-receipt");
+    let (sandbox, envs) = contract_sandbox("cleanup-without-receipt");
     let envs: Vec<(&str, &str)> = envs.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
     let data = sandbox.path().join("data");
     let lock = sandbox.path().join(avi_lifecycle::LIFECYCLE_LOCK_NAME);
