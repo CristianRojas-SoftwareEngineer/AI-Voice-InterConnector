@@ -1895,7 +1895,8 @@ async fn live_session_gate_short_phrases_between_long_silences() {
         .expect("síntesis del corpus");
         let log = run_repetition(&rig, &audio, language, mode).await;
         let of_type = |kind: &'static str| log.events.iter().filter(move |e| e["type"] == kind);
-        assert_eq!(of_type("incident").count(), 0, "hubo incidencias");
+        let incidents: Vec<&Value> = of_type("incident").collect();
+        assert!(incidents.is_empty(), "hubo incidencias: {incidents:?}");
         let heard: Vec<String> = of_type("segment.transcribed")
             .flat_map(|e| words(e["text"].as_str().expect("texto confirmado")))
             .collect();

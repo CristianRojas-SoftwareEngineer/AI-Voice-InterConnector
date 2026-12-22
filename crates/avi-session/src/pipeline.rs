@@ -610,8 +610,12 @@ impl Confirmer {
                         text: translated.clone(),
                     });
                     if self.config.translation_mode == TranslationMode::WithContext {
-                        if translated.ends_with(['.', '?', '!']) {
-                            // La oración se cerró: reinicio del contexto.
+                        let closed = |text: &str| text.trim_end().ends_with(['.', '?', '!']);
+                        if closed(&translated) || closed(&text) {
+                            // La oración se cerró: reinicio del contexto. Basta
+                            // con la fuente: el modelo a veces omite el signo
+                            // final, y continuar una oración ya cerrada le hace
+                            // emitir una traducción vacía.
                             self.clear_context();
                         } else {
                             // Se guarda lo emitido tras las reglas de signo
@@ -828,7 +832,9 @@ pub(crate) mod test_doubles {
     /// `falla-traduccion`. En la continuación anota los pares recibidos en
     /// `received` para que las pruebas verifiquen el contexto que pasó el
     /// recorrido; si el texto actual contiene `|punto`, quita el marcador y
-    /// termina la salida en «.» para ejercitar las reglas de signo.
+    /// termina la salida en «.» para ejercitar las reglas de signo; si acaba
+    /// en `|abierta.`, quita el marcador con su punto, como el modelo que
+    /// traduce una oración cerrada sin signo final.
     pub struct PrefixTranslator {
         pub prefix: &'static str,
         pub received: ContinuationCalls,
@@ -879,6 +885,9 @@ pub(crate) mod test_doubles {
             if current.contains("|punto") {
                 let text = current.replace("|punto", "");
                 return Ok(format!("{}{text}.", self.prefix));
+            }
+            if let Some(text) = current.strip_suffix("|abierta.") {
+                return Ok(format!("{}{text}", self.prefix));
             }
             Ok(format!("{}{current}", self.prefix))
         }
@@ -1734,6 +1743,20 @@ mod tests {
             translated_texts(&events),
             vec!["EN:uno,", "EN:dos,", "EN:tres,", "EN:cuatro.", "EN:cinco,"]
         );
+    }
+
+    /// Una oración cerrada en la fuente no pasa como contexto aunque su
+    /// traducción haya salido sin signo final: el modelo daría por terminada
+    /// la secuencia y la unidad siguiente saldría vacía.
+    #[test]
+    fn a_sentence_closed_in_the_source_resets_the_context() {
+        let jobs = vec![
+            job_transcribed(0, OutputMode::En, "gracias|abierta."),
+            job_transcribed(1, OutputMode::En, "escucha."),
+        ];
+        let (events, received) = run_with_translation_mode(TranslationMode::WithContext, jobs);
+        assert_eq!(translated_texts(&events), vec!["EN:gracias", "EN:escucha."]);
+        assert_eq!(received, vec![vec![], vec![]]);
     }
 
     #[test]

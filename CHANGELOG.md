@@ -177,6 +177,7 @@ La migración al motor de síntesis 2.1.2 abarata la síntesis y mueve el ajuste
 - En la sesión de doblaje en vivo, las frases cortas separadas por silencios largos ya no se pierden ni se retrasan: el reconocedor recibía como contexto todo el silencio anterior, tardaba en proporción y omitía frases (11 de 96 en la medición, ahora 2). Los silencios de más de 1 s se acortan antes de transcribir.
 - Si el navegador deja de capturar audio unos instantes, la sesión en vivo registra el hueco y lo rellena con silencio (hasta 60 s). Antes, el reloj de la sesión quedaba atrasado, el control de tempo aceleraba la voz sin necesidad y el audio se desalineaba del video.
 - Los videos de algunas sesiones no se generaban y fallaban con `calibration_failed`, aunque su audio coincidía con la grabación: la búsqueda del desfase entre ambos usaba pasos de 10 ms y podía saltarse el punto correcto.
+- En la sesión de doblaje en vivo, la frase que seguía a una oración breve como «Thank you.» podía quedarse sin doblar: si la traducción salía sin punto final, el traductor la recibía como oración abierta y devolvía la siguiente vacía. Ahora también cierra el contexto el punto de la frase original.
 - La interfaz gráfica avisaba de que el doblaje se atrasaba aunque no hubiera ninguna frase en espera.
 
 ### Cambios incompatibles
