@@ -61,10 +61,15 @@ const RIGHT_AUDIO_MS: u64 = 600;
 /// en ventanas de voz entre el corte elegido y la pieza. Sin ella, el
 /// reconocedor cambia de idioma o funde palabras.
 const PRIOR_MIN_MS: u64 = 1_000;
-/// Las palabras que empiezan a menos de esta distancia del fin de la pausa
-/// pertenecen a la pieza siguiente: las marcas del reconocedor ponen el
-/// inicio de la palabra que vuelve hasta 0,36 s antes del fin de la pausa.
-const RIGHT_SPLIT_MS: u64 = 450;
+/// Una palabra que empieza cuando la voz ya paró pertenece a la pieza
+/// siguiente: el reconocedor marca a veces el inicio de la palabra que vuelve
+/// hasta 0,36 s antes del fin de la pausa. El margen antes de ese fin es, por
+/// tanto, la duración de la pausa, con estos límites. Un margen fijo falla en
+/// los dos sentidos: con 450 ms, una pausa corta pasa a la pieza siguiente la
+/// última palabra anterior y el signo que cierra la oración; con 200 ms, una
+/// pausa larga se queda con la palabra que vuelve y ese signo deja de verse.
+const RIGHT_SPLIT_MIN_MS: u64 = 200;
+const RIGHT_SPLIT_MAX_MS: u64 = 450;
 /// Largo mínimo de una unidad para cerrarla en un fin de oración.
 const SENTENCE_MIN_MS: u64 = 2_000;
 /// Largo mínimo de una unidad para cerrarla en el fin de una cláusula,
@@ -169,6 +174,8 @@ pub enum Step {
 struct PendingPiece {
     /// Corte de la pausa que termina la pieza.
     cut: u64,
+    /// Inicio de la racha de no-voz de esa pausa.
+    pause_start: u64,
     /// Fin de la racha de no-voz de esa pausa. En un fin de turno el fin
     /// guardado es el inicio más 1 s: la voz aún no volvió.
     pause_end: u64,
@@ -382,6 +389,7 @@ impl AudioSegmenter {
                 if let Some(unit_mode) = self.open.as_ref().map(|open| open.mode) {
                     let piece = PendingPiece {
                         cut: pause_cut(run.start, PAUSE_MIN_WINDOWS, self.window_len),
+                        pause_start: run.start,
                         pause_end: run.start + ms_to_samples(1_000),
                         brief: false,
                         turn: true,
@@ -489,6 +497,7 @@ impl AudioSegmenter {
         }
         let piece = PendingPiece {
             cut,
+            pause_start: run.start,
             pause_end,
             brief,
             turn: false,
@@ -516,7 +525,7 @@ impl AudioSegmenter {
             self.open_unit(piece.piece_start, piece.unit_mode);
         }
         let aligned = self.align_left(from, raw);
-        let kept = piece_words(aligned, piece.pause_end, piece.turn);
+        let kept = piece_words(aligned, piece.pause_start, piece.pause_end, piece.turn);
         self.history
             .push((piece.cut, kept.iter().map(|w| word_key(&w.word)).collect()));
 
@@ -891,14 +900,23 @@ fn close_kind(
 }
 
 /// Palabras que se conservan de una pieza alineada: por la derecha, solo
-/// las que empiezan antes del fin de la pausa menos 450 ms; en un fin de
-/// turno, todas, porque el tramo termina en silencio.
-fn piece_words(aligned: Vec<WordTimestamp>, pause_end: u64, turn: bool) -> Vec<WordTimestamp> {
+/// las que empiezan antes del inicio de la pausa, acotado a entre 200 y
+/// 450 ms antes de su fin; en un fin de turno, todas, porque el tramo termina
+/// en silencio.
+fn piece_words(
+    aligned: Vec<WordTimestamp>,
+    pause_start: u64,
+    pause_end: u64,
+    turn: bool,
+) -> Vec<WordTimestamp> {
     if turn {
         return aligned;
     }
-    let boundary = pause_end as f64 / SAMPLE_RATE as f64
-        - ms_to_samples(RIGHT_SPLIT_MS) as f64 / SAMPLE_RATE as f64;
+    let margin = (pause_end - pause_start).clamp(
+        ms_to_samples(RIGHT_SPLIT_MIN_MS),
+        ms_to_samples(RIGHT_SPLIT_MAX_MS),
+    );
+    let boundary = (pause_end as f64 - margin as f64) / SAMPLE_RATE as f64;
     aligned
         .into_iter()
         .take_while(|word| word.start_sec < boundary)
@@ -1144,21 +1162,33 @@ mod tests {
 
     #[test]
     fn right_split_keeps_words_before_the_boundary() {
-        // Fin de la pausa en 2,08 s: el reparto cae en 1,63 s. Una palabra
-        // que empieza antes se conserva; la que empieza en el reparto o
-        // después pasa a la pieza siguiente. En un fin de turno se conserva
-        // todo.
-        let words = vec![
-            word("mundo.", 0.9, 1.5),
-            word("queda", 1.62, 1.9),
-            word("en", 1.64, 1.8),
-            word("sigue", 2.05, 2.5),
+        // Fin de la pausa en 2,08 s en todos los casos. Con una pausa de
+        // 128 ms, la última palabra anterior empieza a menos de 450 ms de ese
+        // fin y se conserva, con el punto que cierra la oración. Con una de
+        // 544 ms, la palabra que empieza 305 ms antes del fin es ya la que
+        // vuelve, porque la voz había parado, y pasa a la pieza siguiente. En
+        // un fin de turno se conserva todo.
+        let pause_end = 33_280;
+        let kept_texts = |words: &[WordTimestamp], pause_ms: u64, turn: bool| -> Vec<String> {
+            let pause_start = pause_end - ms_to_samples(pause_ms);
+            piece_words(words.to_vec(), pause_start, pause_end, turn)
+                .into_iter()
+                .map(|w| w.word)
+                .collect()
+        };
+        let short = [
+            word("los", 1.5, 1.66),
+            word("días.", 1.68, 2.4),
+            word("Luego", 1.9, 2.5),
         ];
-        let kept = piece_words(words.clone(), 33_280, false);
-        let texts: Vec<&str> = kept.iter().map(|w| w.word.as_str()).collect();
-        assert_eq!(texts, vec!["mundo.", "queda"]);
-        let kept = piece_words(words, 33_280, true);
-        assert_eq!(kept.len(), 4);
+        assert_eq!(kept_texts(&short, 128, false), ["los", "días."]);
+        let long = [
+            word("buen", 1.1, 1.3),
+            word("día.", 1.35, 1.7),
+            word("Mi", 1.775, 2.1),
+        ];
+        assert_eq!(kept_texts(&long, 544, false), ["buen", "día."]);
+        assert_eq!(kept_texts(&long, 544, true).len(), 3);
     }
 
     #[test]
