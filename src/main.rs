@@ -1006,6 +1006,7 @@ fn run_local_dub_with_sink(
             input: avi_session::pipeline::SegmentInput::Audio(pcm),
             own_secs,
             own_end_secs: own_secs,
+            context_only: false,
         })
         .map_err(|e| CliError::new(ExitCode::Error, "daemon_error", e.to_string()))?;
     pipeline

@@ -283,9 +283,8 @@ impl GenerationQueue {
             .collect()
     }
 
-    /// Coste previsto de una versión. Las artificiales doblan todas las
-    /// frases de la sesión, también las que quedan fuera de la selección,
-    /// porque cada una se traduce con el contexto de las anteriores.
+    /// Coste previsto de una versión. Las artificiales sintetizan solo las
+    /// frases de su selección; traducir las anteriores apenas cuesta.
     fn expected_work(&self, version: &GenerationVersion) -> LiveWork {
         let session = SessionId::parse(&version.session_id).ok();
         let rate = session
@@ -299,7 +298,8 @@ impl GenerationQueue {
                 .map(|events| segments_from_events(&events))
                 .unwrap_or_default()
                 .iter()
-                .map(|segment| segment.end_sample.saturating_sub(segment.start_sample))
+                .filter(|segment| segment.is_within(version.start_sample, version.end_sample))
+                .map(|segment| segment.length())
                 .sum(),
             _ => 0,
         };

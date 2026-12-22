@@ -69,6 +69,18 @@ pub struct SegmentInfo {
     pub mode: OutputMode,
 }
 
+impl SegmentInfo {
+    /// El segmento cabe entero entre `start` y `end`.
+    pub fn is_within(&self, start: u64, end: u64) -> bool {
+        self.start_sample >= start && self.end_sample <= end
+    }
+
+    /// Duración en muestras de entrada.
+    pub fn length(&self) -> u64 {
+        self.end_sample.saturating_sub(self.start_sample)
+    }
+}
+
 /// Límite de una selección al que se refiere un cruce o un aviso.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -554,7 +566,7 @@ pub fn plan_live_track(
 
     let mut attributed: Vec<&SegmentInfo> = segments
         .iter()
-        .filter(|segment| segment.start_sample >= start && segment.end_sample <= end)
+        .filter(|segment| segment.is_within(start, end))
         .collect();
     attributed.sort_by(|a, b| {
         a.start_sample
@@ -721,8 +733,9 @@ impl PipelineSink for Collector {
 
 /// Plan de una versión artificial a ritmo natural.
 ///
-/// Entrega todos los segmentos de la sesión al recorrido único —los
-/// anteriores a la selección siembran el contexto de traducción— y coloca
+/// Sintetiza solo los segmentos de la selección. Si hay que traducir, los
+/// anteriores pasan también por el recorrido, sin síntesis, porque cada
+/// traducción continúa las precedentes; los posteriores no influyen. Coloca
 /// solo los atribuidos, en serie desde el inicio de cada segmento.
 // Firma ancha deliberada: cada argumento es un dato distinto del plan.
 #[allow(clippy::too_many_arguments)]
@@ -761,17 +774,31 @@ pub fn plan_artificial_track(
     )
     .map_err(|_| failure("io_error"))?;
 
-    let length = |segment: &SegmentInfo| segment.end_sample.saturating_sub(segment.start_sample);
-    let total: u64 = segments.iter().map(length).sum();
+    let mut attributed: Vec<&SegmentInfo> = segments
+        .iter()
+        .filter(|segment| segment.is_within(start, end))
+        .collect();
+    let translates = match input_language {
+        InputLanguage::Es => target == OutputMode::En,
+        InputLanguage::En => target == OutputMode::Es,
+    };
+    let last_needed = segments
+        .iter()
+        .rposition(|segment| segment.is_within(start, end))
+        .map_or(0, |index| index + 1);
+    let total: u64 = attributed.iter().map(|segment| segment.length()).sum();
     let mut dubbed = 0;
-    for segment in segments {
+    for segment in &segments[..last_needed] {
+        let context_only = !segment.is_within(start, end);
+        if context_only && !translates {
+            continue;
+        }
         if cancel.load(Ordering::SeqCst) {
             pipeline.cancel();
             finish_best_effort(&mut pipeline);
             return Err(failure("interrupted"));
         }
-        let own_secs = (segment.end_sample.saturating_sub(segment.start_sample)) as f64
-            / f64::from(native_rate);
+        let own_secs = segment.length() as f64 / f64::from(native_rate);
         let input = match transcripts.get(&segment.segment_id) {
             Some(text) => SegmentInput::Transcribed(TranscriptWithWords {
                 text: text.clone(),
@@ -797,6 +824,7 @@ pub fn plan_artificial_track(
             input,
             own_secs,
             own_end_secs: segment.end_sample as f64 / f64::from(native_rate),
+            context_only,
         };
         if pipeline.submit(job).is_err() {
             pipeline.cancel();
@@ -808,7 +836,10 @@ pub fn plan_artificial_track(
             finish_best_effort(&mut pipeline);
             return Err(error);
         }
-        dubbed += length(segment);
+        if context_only {
+            continue;
+        }
+        dubbed += segment.length();
         report(dubbed as f64 / total.max(1) as f64);
     }
     if cancel.load(Ordering::SeqCst) {
@@ -830,10 +861,6 @@ pub fn plan_artificial_track(
     let selection_start_secs = start as f64 / f64::from(native_rate);
     let mut placements = Vec::new();
     let mut last_end_abs = selection_start_secs;
-    let mut attributed: Vec<&SegmentInfo> = segments
-        .iter()
-        .filter(|segment| segment.start_sample >= start && segment.end_sample <= end)
-        .collect();
     attributed.sort_by(|a, b| {
         a.start_sample
             .cmp(&b.start_sample)
@@ -1514,6 +1541,57 @@ mod tests {
         assert!(plan.samples[10_000..18_000]
             .iter()
             .all(|s| (*s - 2000).abs() <= 2));
+    }
+
+    /// Una selección recibe el mismo contexto de traducción que la sesión
+    /// entera, sintetiza solo sus frases y no toca las posteriores.
+    #[test]
+    fn a_selection_keeps_the_context_and_dubs_only_its_phrases() {
+        let segments: Vec<SegmentInfo> = (0..4)
+            .map(|id| {
+                let start = u64::from(id) * 1_600;
+                segment(id, start, start + 1_600, OutputMode::Original)
+            })
+            .collect();
+        let run = |start: u64, end: u64, target: OutputMode| {
+            let stt = ScriptedStt::new(&[Ok("uno"), Ok("dos"), Ok("tres"), Ok("cuatro")]);
+            let (translator, received) = PrefixTranslator::recording("EN:");
+            let parts = std::cell::RefCell::new(Vec::new());
+            let engines = SessionEngines {
+                stt: stt.clone(),
+                vad: None,
+                es_to_en: Arc::new(translator),
+                en_to_es: Arc::new(PrefixTranslator::new("ES:")),
+                synthesizer: Arc::new(DistinctSynth),
+            };
+            plan_artificial_track(
+                &segments,
+                &[],
+                &[500; 6_400],
+                16_000,
+                start,
+                end,
+                target,
+                engines,
+                voice(),
+                InputLanguage::Es,
+                &AtomicBool::new(false),
+                &|part| parts.borrow_mut().push(part),
+            )
+            .unwrap();
+            let contexts = received.lock().unwrap().clone();
+            (contexts, parts.into_inner(), stt.calls_left())
+        };
+        let (whole, dubbed, _) = run(0, 6_400, OutputMode::En);
+        assert_eq!(dubbed.len(), 4);
+        let (contexts, dubbed, untouched) = run(3_200, 4_800, OutputMode::En);
+        assert_eq!(contexts, whole[..3]);
+        assert_eq!(dubbed, [1.0]);
+        assert_eq!(untouched, 1, "la frase posterior no se procesa");
+        // Sin traducción no hace falta contexto.
+        let (_, dubbed, untouched) = run(3_200, 4_800, OutputMode::Es);
+        assert_eq!(dubbed, [1.0]);
+        assert_eq!(untouched, 3);
     }
 
     /// Señal que deja de parecerse a sí misma a 2 ms, como la voz: una

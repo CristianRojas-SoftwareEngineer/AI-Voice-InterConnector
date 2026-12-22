@@ -164,6 +164,7 @@ La migración al motor de síntesis 2.1.2 abarata la síntesis y mueve el ajuste
 - La revisión muestra el avance de cada video, su tiempo restante y el del conjunto. `GET /app/api/generations` lo informa en `progress`.
 - En la revisión, la onda y el video avanzan juntos: un clic lleva el video a ese punto y un fragmento, una toma o la sesión se pueden escuchar antes de exportarlos. `GET /app/api/sessions/{id}/alignment` entrega el desfase entre ambos.
 - Si la cámara o el micrófono no están disponibles, la interfaz gráfica explica qué hacer según el motivo: bloqueo del navegador o de Windows, dispositivo ausente u ocupado. Al conceder el permiso, la sesión empieza sola.
+- Exportar en español o inglés una toma o un fragmento sintetiza solo sus frases, no las de toda la sesión, con la misma traducción.
 
 ### Corregido
 

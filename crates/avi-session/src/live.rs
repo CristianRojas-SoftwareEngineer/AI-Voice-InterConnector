@@ -907,6 +907,7 @@ impl SegmentationWorker {
             own_secs: (segment.own_end - segment.own_start) as f64 / SAMPLE_RATE as f64,
             own_end_secs: to_native(self.native_rate, segment.own_end) as f64
                 / self.native_rate as f64,
+            context_only: false,
         });
         if let Err(e) = submitted {
             lock(&self.shared).failure.get_or_insert(e);

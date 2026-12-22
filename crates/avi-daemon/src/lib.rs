@@ -2624,6 +2624,7 @@ async fn dub_handler(State(state): State<SharedState>, Json(payload): Json<Value
                     input: avi_session::pipeline::SegmentInput::Audio(pcm),
                     own_secs,
                     own_end_secs: own_secs,
+                    context_only: false,
                 })?;
                 Ok(pipeline)
             });

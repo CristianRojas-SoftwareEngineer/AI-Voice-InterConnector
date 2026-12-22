@@ -119,6 +119,9 @@ pub struct SegmentJob {
     /// Instante en que terminó el audio original del segmento, en segundos
     /// del reloj de sesión: contra él se mide el atraso proyectado.
     pub own_end_secs: f64,
+    /// Solo aporta contexto a la traducción de los siguientes: se transcribe
+    /// y se traduce, pero se completa sin sintetizar.
+    pub context_only: bool,
 }
 
 /// Lo que se entrega de un segmento.
@@ -183,6 +186,7 @@ struct SegmentMeta {
     mode: OutputMode,
     own_secs: f64,
     own_end_secs: f64,
+    context_only: bool,
 }
 
 enum Transcription {
@@ -325,6 +329,7 @@ fn transcription_stage(
             mode: job.mode,
             own_secs: job.own_secs,
             own_end_secs: job.own_end_secs,
+            context_only: job.context_only,
         };
         let outcome = if job.mode == OutputMode::Original {
             Transcription::Skipped
@@ -636,6 +641,10 @@ impl Confirmer {
                 }
             }
         };
+        if meta.context_only {
+            self.complete(id, OutputStatus::Complete);
+            return;
+        }
         // El motor pronuncia mal las cifras: el texto que se sintetiza, y que
         // cuenta el control de tempo, va con ellas en palabras.
         let final_text = spoken_text(&final_text, token);
@@ -992,6 +1001,7 @@ mod tests {
             input: SegmentInput::Audio(vec![0; 160]),
             own_secs,
             own_end_secs: own_secs,
+            context_only: false,
         }
     }
 
@@ -1171,6 +1181,7 @@ mod tests {
                 input: SegmentInput::Audio(vec![0; 16_000]),
                 own_secs: 1.0,
                 own_end_secs: 1.0,
+                context_only: false,
             })
             .unwrap();
         pipeline.finish().unwrap();
@@ -1424,6 +1435,7 @@ mod tests {
             }),
             own_secs: 0.01,
             own_end_secs: 0.01,
+            context_only: false,
         };
         let (events, _) = run(InputLanguage::Es, stt, vec![job]);
         assert_eq!(completed(&events), vec![(0, OutputStatus::Complete)]);
@@ -1609,6 +1621,7 @@ mod tests {
             }),
             own_secs: 10.0,
             own_end_secs: 10.0 * f64::from(segment_id + 1),
+            context_only: false,
         }
     }
 
