@@ -121,7 +121,7 @@ Si un tramo de audio es continuo y tiene frecuencia de muestreo `f`, la distanci
 
 | ID | Decisión o medición pendiente | Evidencia que la cierra |
 |---|---|---|
-| D-union | Unión de ventanas por alineación de texto con más voces y bordes de consonante oclusiva, más allá del corpus ya medido. | Medición de unión con el corpus ampliado, con el criterio vigente de la puerta. En la revisión autónoma del 2026-12-21 no se encontró en el repo ni en `.work` ninguna grabación de voz real adicional utilizable (la lectura real no se versiona por diseño), y ampliar solo la voz sintética `default` repetiría la voz ya medida por la puerta; queda para la validación con voces reales en T23. |
+| D-union | Unión de ventanas por alineación de texto con más voces y bordes de consonante oclusiva, más allá del corpus ya medido. | Medición de unión con el corpus ampliado, con el criterio vigente de la puerta. Medida el 2026-12-22 con una lectura real de un minuto por idioma, 3 repeticiones idénticas por sentido y cero incidencias: **no cumple**. Es→en, 2,21 % de palabras afectadas (3 de 136: «backend» → «bakken», «me» → «mi» y una inserción); en→es, 3,85 % (5 de 130). El límite es 2 %. Ninguna oclusiva omitida. Acortar los silencios largos no influye: con y sin ello, el texto reconocido es el mismo. Son errores del reconocedor que cambian según la ventana de audio, no palabras perdidas en el corte. |
 
 ## Decisiones que deben cerrarse con evidencia
 

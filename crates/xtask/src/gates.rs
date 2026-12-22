@@ -189,9 +189,7 @@ fn check_web_e2e_gate(
     ffmpeg_dir: &std::path::Path,
 ) -> Result<()> {
     if !cfg!(windows) {
-        eprintln!(
-            "aviso: la suite E2E web solo se afirma en Windows; se omite en esta plataforma"
-        );
+        eprintln!("aviso: la suite E2E web solo se afirma en Windows; se omite en esta plataforma");
         return Ok(());
     }
     let status = web_e2e_command(root, ort_dylib, engine_bin, ffmpeg_dir)?.status()?;
@@ -527,7 +525,10 @@ mod tests {
                 .find(|(key, _)| key == name)
                 .map(|(_, v)| v.clone())
         };
-        assert_eq!(get("ORT_DYLIB_PATH").as_deref(), Some("/ort/libonnxruntime.so"));
+        assert_eq!(
+            get("ORT_DYLIB_PATH").as_deref(),
+            Some("/ort/libonnxruntime.so")
+        );
         assert_eq!(get("QWEN3_TTS_BIN").as_deref(), Some("/engine/qwen_tts"));
         assert!(get("PATH").is_some_and(|path| path.starts_with("/bundles/ffmpeg")));
     }

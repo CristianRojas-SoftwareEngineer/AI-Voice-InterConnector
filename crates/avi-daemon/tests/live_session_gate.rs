@@ -1926,8 +1926,9 @@ async fn live_session_gate_short_phrases_between_long_silences() {
 
 /// Confirmación de la unión con la voz real del mantenedor: WAV de
 /// cualquier tasa de muestreo y cualquier número de canales en
-/// `AVI_GATE_REAL_AUDIO` (el cargador lo convierte), con el texto de
-/// `live_session_real_voice_es.txt`, `es` con modo `en`.
+/// `AVI_GATE_REAL_AUDIO` (el cargador lo convierte). `AVI_GATE_REAL_DIRECTION`
+/// fija el sentido, `es-en` por defecto o `en-es`, y `AVI_GATE_REAL_TEXT` el
+/// texto leído, `live_session_real_voice_es.txt` por defecto.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "requiere los modelos de setup, incluido Silero, y el equipo limpio"]
 async fn live_session_gate_real_voice() {
@@ -1937,23 +1938,32 @@ async fn live_session_gate_real_voice() {
          en la práctica, assets/audios/Voice Sampler.wav)",
     );
     let audio = avi_audio::load_wav_48k_mono_pcm(&path).expect("WAV de la lectura");
-    let source = std::fs::read_to_string(
-        std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("tests/assets/live_session_real_voice_es.txt"),
-    )
-    .expect("texto de la lectura");
+    let direction = std::env::var("AVI_GATE_REAL_DIRECTION").unwrap_or_else(|_| "es-en".into());
+    let (language, mode) = match direction.as_str() {
+        "es-en" => ("es", "en"),
+        "en-es" => ("en", "es"),
+        other => panic!("AVI_GATE_REAL_DIRECTION debe ser es-en o en-es, no {other}"),
+    };
+    let text = std::env::var_os("AVI_GATE_REAL_TEXT").map_or_else(
+        || {
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("tests/assets/live_session_real_voice_es.txt")
+        },
+        std::path::PathBuf::from,
+    );
+    let source = std::fs::read_to_string(text).expect("texto de la lectura");
     let rig = rig().await;
     print_cpu_baseline(&cpu_baseline().await);
     println!("{TABLE_HEADER}");
     let mut results = Vec::new();
     let uncut = UncutTranscriber::new(&rig.engines, &audio);
     for index in 0..REPETITIONS {
-        let log = run_repetition(&rig, &audio, "es", "en").await;
-        let mut metrics = compute(&log, &source, "es", &|native| uncut.transcribe(native));
+        let log = run_repetition(&rig, &audio, language, mode).await;
+        let mut metrics = compute(&log, &source, language, &|native| uncut.transcribe(native));
         // Con 60 s las ventanas del Δ coinciden: la voz real juzga solo la
         // unión, sin magnitudes de estabilidad.
         metrics.stability = None;
-        print_repetition("voz real es→en", index, &metrics);
+        print_repetition(&format!("voz real {language}→{mode}"), index, &metrics);
         assert_valid(&metrics);
         results.push(metrics);
     }
