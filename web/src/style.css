@@ -216,8 +216,14 @@ progress::-webkit-progress-value { background: var(--dub); transition: inline-si
 
 /* Revisión */
 .review-video { display: block; width: 100%; aspect-ratio: 16 / 9; max-height: max(240px, min(440px, calc(100vh - 470px))); background: #0c1524; border-radius: 10px; cursor: pointer; }
-.transport .play { min-width: 128px; }
-.transport .numeric { margin-left: auto; }
+.player { display: grid; gap: 12px; }
+.transport { gap: 8px; }
+.transport .play { min-width: 124px; }
+.transport .numeric { margin: 0 auto 0 8px; }
+.transport .icon { display: inline-grid; place-items: center; width: 44px; padding: 0; }
+.transport input[type="range"] { width: 96px; height: 24px; margin: 0; accent-color: var(--text); cursor: pointer; }
+.player:fullscreen { grid-template-rows: minmax(0, 1fr) auto; padding: 16px 24px; background: var(--night); }
+.player:fullscreen .review-video { height: 100%; max-height: none; aspect-ratio: auto; border-radius: 0; }
 .selection { gap: 8px; min-height: 36px; }
 .selection button { padding: 4px 11px; }
 .element-range { justify-content: space-between; min-height: 36px; }

@@ -31,10 +31,10 @@ import {
   type ReviewElement,
 } from "./selection";
 import { usePlayback } from "./playback";
+import { PlayerControls } from "./PlayerControls";
 import { Waveform } from "./Waveform";
 import { Dialog } from "../ui/Dialog";
 import {
-  formatClock,
   formatDate,
   formatRange,
   formatRemaining,
@@ -109,6 +109,7 @@ export function Review({ config, sessionId, videoWarning, onDiscarded, onExit }:
   const [alignment, setAlignment] = useState<SessionAlignment>(UNALIGNED);
   const [alignmentFailed, setAlignmentFailed] = useState(false);
   const videoRef = useRef<HTMLVideoElement | null>(null);
+  const playerRef = useRef<HTMLDivElement | null>(null);
   const durationSecs = detail ? detail.final_sample / detail.sample_rate : 0;
   const playback = usePlayback(videoRef, alignment, durationSecs);
 
@@ -436,52 +437,37 @@ export function Review({ config, sessionId, videoWarning, onDiscarded, onExit }:
 
       <div class="columns columns-review">
         <div class="stack">
-          {videoUrl ? (
-            <video
-              ref={videoRef}
-              class="review-video"
-              data-testid="review-video"
-              src={videoUrl}
-              aria-label="Vídeo de la sesión"
-              onClick={playback.toggle}
-            />
-          ) : (
-            <div class="stage">
-              <div class="cover">
-                {videoFailed ? (
-                  <p>No se pudo cargar el vídeo. El audio sigue disponible.</p>
-                ) : (
-                  <p class="busy">Cargando el vídeo…</p>
-                )}
+          <div class="player" ref={playerRef}>
+            {videoUrl ? (
+              <video
+                ref={videoRef}
+                class="review-video"
+                data-testid="review-video"
+                src={videoUrl}
+                aria-label="Vídeo de la sesión"
+                onClick={playback.toggle}
+              />
+            ) : (
+              <div class="stage">
+                <div class="cover">
+                  {videoFailed ? (
+                    <p>No se pudo cargar el vídeo. El audio sigue disponible.</p>
+                  ) : (
+                    <p class="busy">Cargando el vídeo…</p>
+                  )}
+                </div>
               </div>
-            </div>
-          )}
+            )}
+            <PlayerControls
+              videoRef={videoRef}
+              playerRef={playerRef}
+              playback={playback}
+              durationSecs={durationSecs}
+              ready={videoUrl !== null}
+            />
+          </div>
 
           <div class="stack-tight">
-            <div class="row transport">
-              <button type="button" class="play" disabled={!videoUrl} onClick={playback.toggle}>
-                {playback.playing ? "Pausar" : "Reproducir"}
-              </button>
-              <button
-                type="button"
-                class="quiet"
-                disabled={!videoUrl}
-                onClick={() => playback.seek(playback.position - 5)}
-              >
-                Atrás 5 s
-              </button>
-              <button
-                type="button"
-                class="quiet"
-                disabled={!videoUrl}
-                onClick={() => playback.seek(playback.position + 5)}
-              >
-                Adelante 5 s
-              </button>
-              <span class="numeric" data-testid="playback-position">
-                {formatClock(playback.position)} de {formatClock(durationSecs)}
-              </span>
-            </div>
             <Waveform
               config={config}
               sessionId={sessionId}
