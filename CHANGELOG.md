@@ -169,6 +169,8 @@ La migración al motor de síntesis 2.1.2 abarata la síntesis y mueve el ajuste
 - El traductor ya no añade a mano la marca de fin de frase a la fuente (el modelo recibía los caracteres sueltos además de la marca real que pone el tokenizador) y fija la búsqueda voraz con haz 1 en toda llamada; antes traducía con el haz por defecto de la biblioteca.
 - `speech transcribe --word-timestamps` ya no pega una palabra a la anterior cuando el reconocedor emite el inicio de palabra como token suelto, lo que pasaba ante cifras y algunas vocales acentuadas («tiene12», «buenánimo»).
 - En Windows, una petición al residente de síntesis que recibía el error de E/S pendiente (997) salía como `synthesis_failed` en vez de reintentarse, porque esa lectura había devuelto «completada» sin datos; ahora las lecturas y conexiones que reciben ese error se reintentan hasta el plazo de la petición, y el diagnóstico nombra la operación que falló.
+- En la sesión de doblaje en vivo, las frases cortas separadas por silencios largos ya no se pierden ni se retrasan: el reconocedor recibía como contexto todo el silencio anterior, tardaba en proporción y omitía frases (11 de 96 en la medición, ahora 2). Los silencios de más de 1 s se acortan antes de transcribir.
+- Si el navegador deja de capturar audio unos instantes, la sesión en vivo registra el hueco y lo rellena con silencio (hasta 60 s). Antes, el reloj de la sesión quedaba atrasado, el control de tempo aceleraba la voz sin necesidad y el audio se desalineaba del video.
 
 ### Cambios incompatibles
 

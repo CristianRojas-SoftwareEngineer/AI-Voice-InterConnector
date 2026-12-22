@@ -11,7 +11,7 @@
 //! mide la estabilidad de la reproducción, la carga del equipo y las palabras
 //! afectadas en los bordes de los cortes forzados. Debe correrse compilada en
 //! release, con el equipo limpio: sin optimizar, los tiempos no representan al
-//! producto. Las dos pruebas fallan al arrancar si se compilaron sin optimizar.
+//! producto. Todas las pruebas de medición fallan al arrancar si se compilaron sin optimizar.
 //!
 //! El lector emula un navegador que reproduce en serie: al llegar el primer
 //! bloque de un segmento calcula cuándo empezaría a sonar — el mayor entre su
@@ -48,6 +48,9 @@
 //! carga del reconocedor: el audio que recibió y el tiempo que ocupó, por
 //! segundo de entrada. Al cerrar cada configuración se imprime la media de
 //! las tres repeticiones de esas cifras y de la latencia dicha→oída.
+//!
+//! Un caso aparte alterna frases cortas con silencios largos: el silencio entre
+//! intervenciones no puede hacer que el reconocedor omita una frase.
 //!
 //! El texto confirmado de cada segmento se lee de `segment.transcribed` en el
 //! registro de la sesión, y el motivo de cada corte de `segment.cut`. Cualquier
@@ -1854,6 +1857,71 @@ async fn live_session_gate_synthetic_corpus() {
         if passed { "CUMPLE" } else { "NO CUMPLE" }
     );
     assert!(passed, "la puerta no se cumple: {verdicts:?}");
+}
+
+/// Silencios, en segundos, que siguen por turno a cada frase corta.
+const SHORT_PHRASE_GAPS_SECS: [usize; 5] = [2, 6, 12, 3, 20];
+
+/// Frases cortas separadas por silencios largos: ninguna se omite. El
+/// reconocedor recibe voz anterior como contexto, y el silencio que la separa
+/// de la frase no debe hacerle perder palabras ni retrasar la decisión.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "requiere los modelos de setup, incluido Silero, y el equipo limpio"]
+async fn live_session_gate_short_phrases_between_long_silences() {
+    assert_release_build();
+    let rig = rig().await;
+    let corpus = corpus();
+    let mut omitted = Vec::new();
+    for (language, mode) in [("es", "en"), ("en", "es")] {
+        let phrases = corpus[&format!("{language}_short")].clone();
+        let engines = rig.engines.clone();
+        let sources = phrases.clone();
+        let audio = tokio::task::spawn_blocking(move || {
+            let mut audio = Vec::new();
+            for (phrase, gap) in sources
+                .iter()
+                .zip(SHORT_PHRASE_GAPS_SECS.into_iter().cycle())
+            {
+                audio.extend(synthesize_corpus(
+                    &engines,
+                    std::slice::from_ref(phrase),
+                    language,
+                ));
+                audio.resize(audio.len() + gap * NATIVE_RATE as usize, 0);
+            }
+            audio
+        })
+        .await
+        .expect("síntesis del corpus");
+        let log = run_repetition(&rig, &audio, language, mode).await;
+        let of_type = |kind: &'static str| log.events.iter().filter(move |e| e["type"] == kind);
+        assert_eq!(of_type("incident").count(), 0, "hubo incidencias");
+        let heard: Vec<String> = of_type("segment.transcribed")
+            .flat_map(|e| words(e["text"].as_str().expect("texto confirmado")))
+            .collect();
+        let slowest_ms = of_type("segment.decision")
+            .filter_map(|e| e["elapsed_ms"].as_u64())
+            .max()
+            .expect("hay decisiones");
+        println!("{language}→{mode} frases cortas: decisión más lenta {slowest_ms} ms");
+
+        // Una frase se omite si no se reconoció ninguna de sus palabras.
+        let reference: Vec<Vec<String>> = phrases.iter().map(|p| words(p)).collect();
+        let matched: std::collections::HashSet<usize> = align(&reference.concat(), &heard)
+            .iter()
+            .filter(|op| op.kind == OpKind::Match)
+            .filter_map(|op| op.reference)
+            .collect();
+        let mut first = 0;
+        for (phrase, phrase_words) in phrases.iter().zip(&reference) {
+            let end = first + phrase_words.len();
+            if !(first..end).any(|word| matched.contains(&word)) {
+                omitted.push(phrase.clone());
+            }
+            first = end;
+        }
+    }
+    assert!(omitted.is_empty(), "frases omitidas: {omitted:?}");
 }
 
 /// Confirmación de la unión con la voz real del mantenedor: WAV de

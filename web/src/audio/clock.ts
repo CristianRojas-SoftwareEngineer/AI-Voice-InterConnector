@@ -13,6 +13,12 @@
 // frecuenciaNegociada)`, la misma semántica que el emulador de la puerta
 // sintética. Aunque lleguen bloques repetidos solo se emite uno por
 // segmento.
+//
+// El reloj del contexto puede detenerse unos segundos sin aviso, y entonces
+// el micrófono pierde audio mientras el tiempo real sigue. Al llegar cada
+// bloque se compara el reloj del equipo con el del contexto: un salto entre
+// ambos es audio perdido y se suma a toda muestra posterior, para que la
+// cuenta de la sesión siga al tiempo real.
 
 export interface OutputTimestamp {
   contextTime?: number;
@@ -36,9 +42,14 @@ export interface PlayedRecord {
 }
 
 const TIMER_MS = 16;
+/// Salto mínimo entre los dos relojes que se trata como audio perdido. La
+/// oscilación normal entre bloques es de unos 8 ms y la deriva, mucho menor.
+const MIN_GAP_SECS = 0.25;
 
 export class PlayedClock {
   private originCtx: number | null = null;
+  private clockOffset: number | null = null;
+  private gaps: Array<{ atCtx: number; samples: number }> = [];
   private pending: Array<{ segmentId: number; scheduledStart: number }> = [];
   private emitted = new Set<number>();
   private log: PlayedRecord[] = [];
@@ -61,6 +72,25 @@ export class PlayedClock {
     if (this.originCtx === null) {
       this.originCtx = currentTime;
     }
+  }
+
+  /**
+   * Comprueba al llegar un bloque capturado si el reloj del contexto se
+   * detuvo desde el anterior. Devuelve las muestras perdidas hasta ahora.
+   */
+  noteCapturedBlock(): number {
+    const { currentTime, sampleRate } = this.deps.ctx;
+    const offset = this.nowMs() / 1000 - currentTime;
+    if (this.clockOffset !== null && offset - this.clockOffset >= MIN_GAP_SECS) {
+      const samples = Math.round((offset - this.clockOffset) * sampleRate);
+      this.gaps.push({ atCtx: currentTime, samples });
+    }
+    this.clockOffset = offset;
+    return this.lostSamplesAt(currentTime);
+  }
+
+  private lostSamplesAt(ctxTime: number): number {
+    return this.gaps.reduce((sum, gap) => (gap.atCtx <= ctxTime ? sum + gap.samples : sum), 0);
   }
 
   /**
@@ -122,9 +152,9 @@ export class PlayedClock {
     if (head.scheduledStart > correctedNow) return;
     this.pending.shift();
     this.emitted.add(head.segmentId);
-    const reportedSample = Math.round(
-      (head.scheduledStart - this.originCtx) * this.deps.ctx.sampleRate,
-    );
+    const reportedSample =
+      Math.round((head.scheduledStart - this.originCtx) * this.deps.ctx.sampleRate) +
+      this.lostSamplesAt(head.scheduledStart);
     const record: PlayedRecord = {
       segmentId: head.segmentId,
       scheduledStart: head.scheduledStart,

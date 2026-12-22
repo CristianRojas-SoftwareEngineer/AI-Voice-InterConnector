@@ -422,7 +422,8 @@ export class CaptureController {
     }
     if (message.type === "block" && message.samples && message.firstSample !== undefined) {
       const pcm = new Int16Array(message.samples);
-      const frame = encodeAudioIn(this.audioSeq, BigInt(message.firstSample), pcm);
+      const lost = this.clock?.noteCapturedBlock() ?? 0;
+      const frame = encodeAudioIn(this.audioSeq, BigInt(message.firstSample + lost), pcm);
       this.audioSeq += 1;
       this.sendCapturedBlock(frame);
     }

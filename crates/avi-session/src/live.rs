@@ -20,9 +20,10 @@
 //! remuestreador descarta su retardo propio al inicio, de modo que la muestra
 //! `j` de 16 kHz corresponde exactamente al instante de la muestra nativa
 //! `j * frecuencia_nativa / 16000`. Las posiciones de los segmentos se
-//! convierten con esa razón. Si el transporte pierde o reordena bloques, el reloj
-//! sigue la secuencia de muestras recibidas, que es la que conserva
-//! `original.pcm`, y la discontinuidad queda registrada.
+//! convierten con esa razón. Si un bloque declara una posición posterior a lo
+//! recibido, porque la captura se detuvo o el transporte perdió audio, el hueco
+//! se rellena con silencio también en `original.pcm`, de modo que el reloj siga
+//! al tiempo real. Toda discontinuidad queda registrada.
 
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -51,6 +52,12 @@ use crate::pipeline::{
     TranslationMode,
 };
 use crate::segmenter::{AudioSegmenter, ClosedSegment, Step, SAMPLE_RATE};
+use crate::silence::shorten_silences;
+
+/// Hueco máximo de la captura que se rellena con silencio, en segundos. Uno
+/// mayor no es un corte de audio, sino una suspensión del equipo o un mensaje
+/// mal formado, y rellenarlo escribiría audio sin límite.
+const MAX_FILLED_GAP_SECS: u64 = 60;
 
 /// Parámetros de una sesión.
 #[derive(Debug, Clone)]
@@ -431,8 +438,10 @@ impl LiveSession {
 
     /// Recibe un bloque de audio nativo: lo conserva en `original.pcm`, registra
     /// las discontinuidades de secuencia o de posición, lo lleva a 16 kHz y
-    /// alimenta al segmentador. Devuelve el primer fallo de escritura del almacén
-    /// o del detector.
+    /// alimenta al segmentador. Si la posición del bloque se adelanta a lo
+    /// recibido, la captura perdió audio: el hueco se rellena con silencio para
+    /// que la cuenta de muestras siga al reloj real. Devuelve el primer fallo de
+    /// escritura del almacén o del detector.
     pub fn push_audio(
         &mut self,
         seq: u32,
@@ -461,12 +470,29 @@ impl LiveSession {
                     "got": first_sample,
                 }));
             }
+        }
+        self.expected_seq = Some(seq.wrapping_add(1));
+        let rate = u64::from(self.native_rate);
+        let mut missing = first_sample.saturating_sub(self.received);
+        if missing <= MAX_FILLED_GAP_SECS * rate {
+            while missing > 0 {
+                let count = missing.min(rate);
+                self.ingest(&vec![0; count as usize])?;
+                missing -= count;
+            }
+        }
+        self.ingest(pcm_native)
+    }
+
+    /// Conserva audio nativo consecutivo y lo entrega al detector.
+    fn ingest(&mut self, pcm_native: &[i16]) -> anyhow::Result<()> {
+        {
+            let mut shared = lock(&self.shared);
             if let Some(writer) = shared.writer.as_mut() {
                 writer.append_original(pcm_native)?;
             }
             shared.input_sample += pcm_native.len() as u64;
         }
-        self.expected_seq = Some(seq.wrapping_add(1));
         self.received += pcm_native.len() as u64;
 
         let native: Vec<f32> = pcm_native.iter().map(|s| f32::from(*s) / 32768.0).collect();
@@ -786,7 +812,9 @@ impl SegmentationWorker {
 
     /// Palabras del tramo que pide el segmentador, con tiempos en segundos
     /// desde el inicio de la sesión, y el inicio efectivo transcrito tras
-    /// recortar el silencio inicial del fragmento. El error conserva todo
+    /// recortar el silencio inicial del fragmento. Los silencios largos
+    /// entre intervenciones se acortan antes de transcribir y los tiempos se
+    /// devuelven en la posición del audio completo. El error conserva todo
     /// el `CliError`: `empty_transcript` significa «sin palabras» y
     /// cualquier otro es un fallo visible que el bucle resuelve sin
     /// palabras para esa pieza, registrando mensaje y detalle.
@@ -808,19 +836,25 @@ impl SegmentationWorker {
         }
         let effective_from = from + trim as u64;
         let offset = effective_from as f64 / SAMPLE_RATE as f64;
+        let mut shortened = shorten_silences(&self.history[begin + trim..end], &mut *self.detector)
+            .map_err(|e| avi_core::exit_codes::CliError {
+                code: avi_core::exit_codes::ExitCode::TranscriptionFailed,
+                reason: "transcription_failed".into(),
+                message: "No se pudo detectar la voz del audio.".into(),
+                detail: Some(format!("{e:#}")),
+            })?;
         // Silencio garantizado tras la última voz del fragmento: sin él, un
         // fragmento que termina en el onset de la palabra siguiente puede
         // vaciar la decodificación entera aunque empiece bien.
-        let mut audio: Vec<i16> = self.history[begin + trim..end].to_vec();
-        ensure_trailing_silence(&mut audio);
-        transcribe_speech(self.stt.as_ref(), &audio).map(|t| {
+        ensure_trailing_silence(&mut shortened.pcm);
+        transcribe_speech(self.stt.as_ref(), &shortened.pcm).map(|t| {
             (
                 t.words
                     .into_iter()
                     .map(|w| WordTimestamp {
                         word: w.word,
-                        start_sec: w.start_sec + offset,
-                        end_sec: w.end_sec + offset,
+                        start_sec: shortened.source_secs(w.start_sec) + offset,
+                        end_sec: shortened.source_secs(w.end_sec) + offset,
                     })
                     .collect(),
                 effective_from,
@@ -1366,15 +1400,18 @@ mod tests {
     }
 
     #[test]
-    fn sequence_and_position_gaps_are_logged_as_discontinuities() {
+    fn position_gaps_are_logged_and_filled_with_silence() {
         let stt = ScriptedStt::new(&[]);
         let mut fx = fixture(16_000, OutputMode::Original, Vec::new(), stt);
-        let block = vec![0i16; 512];
+        let block = vec![7i16; 512];
         fx.session().push_audio(0, 0, &block).unwrap();
         // Falta el bloque 1: salta la secuencia y también la posición.
         fx.session().push_audio(2, 1_024, &block).unwrap();
         // La secuencia es la esperada, pero la posición no.
         fx.session().push_audio(3, 9_999, &block).unwrap();
+        // Un bloque atrasado y un salto mayor que el tope solo se registran.
+        fx.session().push_audio(4, 0, &block).unwrap();
+        fx.session().push_audio(5, 16_000 * 100, &block).unwrap();
         fx.session().output_played(0, 4_000);
         fx.stop().unwrap();
 
@@ -1395,14 +1432,31 @@ mod tests {
             vec![
                 ("seq".to_string(), 1, 2),
                 ("position".to_string(), 512, 1_024),
-                ("position".to_string(), 1_024, 9_999),
+                ("position".to_string(), 1_536, 9_999),
+                ("position".to_string(), 10_511, 0),
+                ("position".to_string(), 11_023, 1_600_000),
             ]
         );
         assert!(log
             .iter()
-            .any(|e| e["type"] == "output.played" && e["input_sample"] == 3 * 512));
-        // El audio original conserva todo lo recibido, sin huecos.
-        assert_eq!(fx.file_len("original.pcm"), 3 * 512 * 2);
+            .any(|e| e["type"] == "output.played" && e["input_sample"] == 11_535));
+        // Cada bloque queda en la posición que declaró, con silencio antes.
+        let original = std::fs::read(
+            SessionStore::at(fx.dir.path().to_path_buf())
+                .session_dir(&fx.id)
+                .join("original.pcm"),
+        )
+        .unwrap();
+        let samples: Vec<i16> = original
+            .chunks_exact(2)
+            .map(|b| i16::from_le_bytes([b[0], b[1]]))
+            .collect();
+        assert_eq!(samples.len(), 11_535);
+        for (position, sample) in samples.iter().enumerate() {
+            let received =
+                position < 512 || (1_024..1_536).contains(&position) || position >= 9_999;
+            assert_eq!(*sample, if received { 7 } else { 0 }, "muestra {position}");
+        }
     }
 
     /// Los intervalos de los segmentos se expresan en muestras nativas: la razón
