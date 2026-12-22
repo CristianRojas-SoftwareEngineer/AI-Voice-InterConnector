@@ -858,6 +858,10 @@ pub fn plan_artificial_track(
 const CALIBRATION_RATE_F: f64 = 16_000.0;
 const ANCHOR_WINDOW: usize = 160_000;
 const SEARCH_SAMPLES: i32 = 16_000;
+/// Reducción de la búsqueda gruesa: a 2 kHz el paso es de 0,5 ms. La voz deja
+/// de parecerse a sí misma en pocos milisegundos, así que un paso mayor puede
+/// saltarse el desfase correcto.
+const COARSE_FACTOR: usize = 8;
 
 enum AnchorOutcome {
     Found {
@@ -913,6 +917,43 @@ fn pearson_at(
     (sum_xy - width * mean_x * mean_y) / (var_x.sqrt() * var_y.sqrt())
 }
 
+/// Media de cada grupo de [`COARSE_FACTOR`] muestras.
+fn coarse(samples: &[f64]) -> Vec<f64> {
+    samples
+        .chunks_exact(COARSE_FACTOR)
+        .map(|group| group.iter().sum::<f64>() / COARSE_FACTOR as f64)
+        .collect()
+}
+
+/// Desfase con mayor correlación entre los indicados, y su coeficiente.
+fn best_delay(
+    original: &[f64],
+    video: &[f64],
+    original_start: usize,
+    window_len: usize,
+    delays: std::ops::RangeInclusive<i32>,
+) -> (i32, f64) {
+    let x = &original[original_start..original_start + window_len];
+    let mean_x = x.iter().sum::<f64>() / window_len as f64;
+    let var_x = x.iter().map(|v| (v - mean_x) * (v - mean_x)).sum::<f64>();
+    let mut best = (0, f64::NEG_INFINITY);
+    for delay in delays {
+        let coefficient = pearson_at(
+            original,
+            video,
+            original_start,
+            original_start as i32 + delay,
+            window_len,
+            mean_x,
+            var_x,
+        );
+        if coefficient > best.1 {
+            best = (delay, coefficient);
+        }
+    }
+    best
+}
+
 fn search_anchor(
     original: &[f64],
     video: &[f64],
@@ -920,48 +961,23 @@ fn search_anchor(
     window_len: usize,
 ) -> AnchorOutcome {
     let x = &original[original_start..original_start + window_len];
-    let mean_x = x.iter().sum::<f64>() / window_len as f64;
     let power: f64 = x.iter().map(|v| v * v).sum();
     if (power / window_len as f64).sqrt() < 0.01 {
         return AnchorOutcome::LowLevel;
     }
-    let var_x = x.iter().map(|v| (v - mean_x) * (v - mean_x)).sum::<f64>();
-    let mut best_delay = 0i32;
-    let mut best = f64::NEG_INFINITY;
-    let mut delay = -SEARCH_SAMPLES;
-    while delay <= SEARCH_SAMPLES {
-        let coefficient = pearson_at(
-            original,
-            video,
-            original_start,
-            original_start as i32 + delay,
-            window_len,
-            mean_x,
-            var_x,
-        );
-        if coefficient > best {
-            best = coefficient;
-            best_delay = delay;
-        }
-        delay += 160;
-    }
-    let from = (best_delay - 160).max(-SEARCH_SAMPLES);
-    let to = (best_delay + 160).min(SEARCH_SAMPLES);
-    for delay in from..=to {
-        let coefficient = pearson_at(
-            original,
-            video,
-            original_start,
-            original_start as i32 + delay,
-            window_len,
-            mean_x,
-            var_x,
-        );
-        if coefficient > best {
-            best = coefficient;
-            best_delay = delay;
-        }
-    }
+    let factor = COARSE_FACTOR as i32;
+    let limit = SEARCH_SAMPLES / factor;
+    let (coarse_delay, _) = best_delay(
+        &coarse(original),
+        &coarse(video),
+        original_start / COARSE_FACTOR,
+        window_len / COARSE_FACTOR,
+        -limit..=limit,
+    );
+    // Dos pasos gruesos a cada lado cubren el redondeo de la reducción.
+    let from = (coarse_delay * factor - 2 * factor).max(-SEARCH_SAMPLES);
+    let to = (coarse_delay * factor + 2 * factor).min(SEARCH_SAMPLES);
+    let (best_delay, best) = best_delay(original, video, original_start, window_len, from..=to);
     if best < 0.30 {
         return AnchorOutcome::LowCorrelation;
     }
@@ -1462,6 +1478,24 @@ mod tests {
         assert!(plan.samples[10_000..18_000]
             .iter()
             .all(|s| (*s - 2000).abs() <= 2));
+    }
+
+    /// Señal que deja de parecerse a sí misma a 2 ms, como la voz: una
+    /// búsqueda con pasos más anchos no encuentra el desfase.
+    #[test]
+    fn calibration_finds_offsets_between_coarse_steps() {
+        let mut state = 0x1234_5678u32;
+        let original: Vec<i16> = (0..CALIBRATION_RATE as usize * 15 / 32)
+            .flat_map(|_| {
+                state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                [((state >> 16) as i16).clamp(-9000, 9000); 32]
+            })
+            .collect();
+        for a in [0.2828, -0.3135, 0.0053] {
+            let video = warped_video(&original, a, 0.0);
+            let (found, _) = calibrate(&original, &video).unwrap();
+            assert!((found - a).abs() <= 0.0002, "{a} -> {found}");
+        }
     }
 
     fn calibration_signal(seconds: usize) -> Vec<i16> {
