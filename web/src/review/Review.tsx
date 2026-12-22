@@ -29,6 +29,8 @@ import {
   type ReviewElement,
 } from "./selection";
 import { Waveform } from "./Waveform";
+import { Dialog } from "../ui/Dialog";
+import { formatDate, formatRange, LANGUAGE_LABELS, selectionLabel } from "../ui/format";
 
 interface ReviewProps {
   config: ApiConfig;
@@ -54,16 +56,21 @@ const VARIANT_LABELS: Record<GenerationVariant, string> = {
 const STATUS_LABELS: Record<string, string> = {
   queued: "En cola",
   running: "Generando",
-  done: "Guardada",
+  done: "Guardado",
   failed: "Falló",
-  abandoned: "Abandonada",
+  abandoned: "Abandonado",
 };
 
-function elementLabel(element: ReviewElement): string {
-  if (element.kind === "session") return "Sesión completa";
-  if (element.kind === "take") return `Toma ${element.id.slice("take-".length)}`;
-  return `Fragmento ${element.startSample}–${element.endSample}`;
-}
+const REASON_LABELS: Record<string, string> = {
+  interrupted: "se interrumpió al cerrarse la aplicación",
+  selection_crosses_segment: "el corte parte una frase; crea un fragmento ajustado",
+  transcription_failed: "falló la transcripción",
+  translation_failed: "falló la traducción",
+  synthesis_failed: "falló la voz artificial",
+  voice_not_found: "la voz de la sesión ya no existe",
+  calibration_failed: "no se pudo sincronizar el audio con el vídeo",
+  ffmpeg_failed: "no se pudo crear el archivo de vídeo",
+};
 
 function errorText(error: unknown): string {
   if (error instanceof ReviewApiError) return error.message;
@@ -81,6 +88,8 @@ export function Review({ config, sessionId, videoWarning, onDiscarded, onExit }:
   const [dialog, setDialog] = useState<{ items: DialogItem[] } | null>(null);
   const [elementErrors, setElementErrors] = useState<Record<string, string>>({});
   const [message, setMessage] = useState("");
+  const [videoFailed, setVideoFailed] = useState(false);
+  const [busy, setBusy] = useState<"check" | "create" | "keep" | "discard" | null>(null);
   const [discardAtEnd, setDiscardAtEnd] = useState(false);
   const [discardConfirm, setDiscardConfirm] = useState(false);
   const [forcePrompt, setForcePrompt] = useState(false);
@@ -133,13 +142,14 @@ export function Review({ config, sessionId, videoWarning, onDiscarded, onExit }:
         objectUrl = URL.createObjectURL(blob);
         setVideoUrl(objectUrl);
       } catch {
-        setVideoUrl(null);
+        if (!cancelled) setVideoFailed(true);
       }
     })();
     return () => {
       cancelled = true;
       if (objectUrl) URL.revokeObjectURL(objectUrl);
       setVideoUrl(null);
+      setVideoFailed(false);
     };
   }, [config, sessionId]);
 
@@ -158,6 +168,7 @@ export function Review({ config, sessionId, videoWarning, onDiscarded, onExit }:
 
   const discardNow = useCallback(
     async (force: boolean) => {
+      setBusy("discard");
       try {
         await discardSession(config, sessionId, force);
         setDiscardConfirm(false);
@@ -166,7 +177,6 @@ export function Review({ config, sessionId, videoWarning, onDiscarded, onExit }:
       } catch (error) {
         if (error instanceof ReviewApiError && error.status === 409) {
           setForcePrompt(true);
-          setMessage(error.message);
         } else if (error instanceof ReviewApiError && error.status === 503) {
           setMessage(error.message);
           void refreshDetail();
@@ -174,6 +184,9 @@ export function Review({ config, sessionId, videoWarning, onDiscarded, onExit }:
         } else {
           setMessage(errorText(error));
         }
+        setDiscardConfirm(false);
+      } finally {
+        setBusy(null);
       }
     },
     [config, onDiscarded, refreshDetail, refreshGenerations, sessionId],
@@ -196,9 +209,10 @@ export function Review({ config, sessionId, videoWarning, onDiscarded, onExit }:
     setElementErrors({});
     const selected = selectedElements(elements);
     if (selected.length === 0) {
-      setMessage("Elige al menos una versión para algún elemento.");
+      setMessage("Marca al menos una versión para generar.");
       return;
     }
+    setBusy("check");
     try {
       const items: DialogItem[] = [];
       for (const element of selected) {
@@ -217,6 +231,8 @@ export function Review({ config, sessionId, videoWarning, onDiscarded, onExit }:
       setDialog({ items });
     } catch (error) {
       setMessage(errorText(error));
+    } finally {
+      setBusy(null);
     }
   };
 
@@ -224,6 +240,7 @@ export function Review({ config, sessionId, videoWarning, onDiscarded, onExit }:
     if (!dialog) return;
     const items = dialog.items;
     setDialog(null);
+    setBusy("create");
     setElementErrors({});
     const created: string[] = [];
     const errors: Record<string, string> = {};
@@ -252,6 +269,7 @@ export function Review({ config, sessionId, videoWarning, onDiscarded, onExit }:
     }
     setElementErrors(errors);
     await refreshGenerations();
+    setBusy(null);
   };
 
   const updateDecision = (elementId: string, boundary: "start" | "end", value: BoundaryDecision) => {
@@ -293,208 +311,328 @@ export function Review({ config, sessionId, videoWarning, onDiscarded, onExit }:
     }
   };
 
+  const keep = async () => {
+    setBusy("keep");
+    try {
+      await keepSession(config, sessionId);
+      await refreshDetail();
+    } catch (error) {
+      setMessage(errorText(error));
+    } finally {
+      setBusy(null);
+    }
+  };
+
   if (!detail) {
     return (
-      <section data-screen="review">
-        <h1>Revisión</h1>
-        <p>{message || "Cargando la sesión…"}</p>
+      <section class="screen" data-screen="review">
+        <h1>Revisa tu sesión</h1>
+        {message ? (
+          <p role="alert" class="notice error">
+            {message}
+          </p>
+        ) : (
+          <p class="busy">Cargando la sesión…</p>
+        )}
+        {message && onExit && (
+          <div class="row">
+            <button type="button" onClick={onExit}>
+              Volver al inicio
+            </button>
+          </div>
+        )}
       </section>
     );
   }
 
+  const rate = detail.sample_rate;
+  const chosenCount = elements.reduce((count, element) => count + element.variants.length, 0);
+
   return (
-    <section data-screen="review">
-      <h1>Revisión</h1>
+    <section class="screen" data-screen="review">
+      <div class="screen-head">
+        <div>
+          <h1>Revisa tu sesión</h1>
+          <p class="muted">
+            {formatDate(detail.created_at)}, hablada en{" "}
+            {(LANGUAGE_LABELS[detail.input_language] ?? detail.input_language).toLowerCase()}
+          </p>
+        </div>
+        <div class="row">
+          {onExit && (
+            <button type="button" class="quiet" onClick={onExit}>
+              Volver al inicio
+            </button>
+          )}
+          <button
+            type="button"
+            class="danger"
+            data-testid="discard-session"
+            disabled={liveOwn || busy !== null}
+            title={liveOwn ? "Espera a que terminen los vídeos en curso" : undefined}
+            onClick={() => setDiscardConfirm(true)}
+          >
+            Descartar
+          </button>
+          <button type="button" disabled={detail.keep || busy !== null} onClick={() => void keep()}>
+            {detail.keep ? "Conservada" : busy === "keep" ? "Conservando…" : "Conservar"}
+          </button>
+        </div>
+      </div>
+
       {videoWarning && (
-        <p role="status" class="aviso" data-testid="video-warning">
+        <p role="status" class="notice warning" data-testid="video-warning">
           {videoWarning}
         </p>
       )}
       {message && (
-        <p role="alert" class="error">
+        <p role="alert" class="notice error">
           {message}
         </p>
       )}
-      {forcePrompt && (
-        <div role="dialog" aria-label="Confirmar descarte igualmente">
-          <p>La sesión está conservada. ¿Descartarla igualmente?</p>
-          <button type="button" onClick={() => void discardNow(true)}>
-            Descartar igualmente
-          </button>
-          <button type="button" onClick={() => setForcePrompt(false)}>
-            Cancelar
-          </button>
-        </div>
-      )}
 
-      {videoUrl && (
-        <video controls data-testid="review-video" src={videoUrl} aria-label="Vídeo de la sesión" />
-      )}
-
-      <Waveform
-        config={config}
-        sessionId={sessionId}
-        sampleRate={detail.sample_rate}
-        onRegionChange={(start, end) => setDraft({ start, end })}
-      />
-      {draft && (
-        <p>
-          Región marcada: {draft.start}–{draft.end} muestras{" "}
-          <button type="button" onClick={addDraftFragment}>
-            Añadir como fragmento
-          </button>
-        </p>
-      )}
-
-      {elements.map((element) => (
-        <fieldset key={element.id}>
-          <legend>
-            {elementLabel(element)} ({element.startSample}–{element.endSample})
-          </legend>
-          <div role="group" aria-label={`Versiones de ${elementLabel(element)}`}>
-            {ALL_VARIANTS.map((variant) => (
-              <label key={variant}>
-                <input
-                  type="checkbox"
-                  checked={element.variants.includes(variant)}
-                  onChange={() =>
-                    setElements((prev) => toggleVariant(prev, element.id, variant))
-                  }
-                />{" "}
-                {VARIANT_LABELS[variant]}
-              </label>
-            ))}
-          </div>
-          {elementErrors[element.id] && (
-            <p role="alert" class="error">
-              {elementErrors[element.id]}
-            </p>
+      <div class="columns columns-review">
+        <div class="stack">
+          {videoUrl ? (
+            <video
+              controls
+              class="review-video"
+              data-testid="review-video"
+              src={videoUrl}
+              aria-label="Vídeo de la sesión"
+            />
+          ) : (
+            <div class="stage">
+              <div class="cover">
+                {videoFailed ? (
+                  <p>No se pudo cargar el vídeo. El audio sigue disponible.</p>
+                ) : (
+                  <p class="busy">Cargando el vídeo…</p>
+                )}
+              </div>
+            </div>
           )}
-        </fieldset>
-      ))}
 
-      <button type="button" data-testid="generate-versions" onClick={() => void prepareGeneration()}>
-        Generar versiones elegidas
-      </button>
-
-      <label>
-        <input
-          type="checkbox"
-          checked={discardAtEnd}
-          onChange={(event) => {
-            autoDiscardDone.current = false;
-            setDiscardAtEnd((event.target as HTMLInputElement).checked);
-          }}
-        />{" "}
-        Descartar al terminar
-      </label>
-
-      <h2>Versiones</h2>
-      {ownVersions.length === 0 ? (
-        <p>Todavía no hay versiones para esta sesión.</p>
-      ) : (
-        <ul>
-          {ownVersions.map((version) => (
-            <li key={version.gid}>
-              <span>
-                {version.gid} · {version.variant} · {version.selection}:{" "}
-                {STATUS_LABELS[version.status] ?? version.status}
-                {version.reason ? ` (${version.reason})` : ""}
-                {version.path ? ` — ${version.path}` : ""}
-              </span>{" "}
-              {(version.status === "queued" || version.status === "running") && (
-                <button type="button" onClick={() => void actOnVersion(version, "abandon")}>
-                  Abandonar
-                </button>
-              )}
-              {version.status === "failed" && (
+          <div class="stack-tight">
+            <h2>Tu voz original</h2>
+            <Waveform
+              config={config}
+              sessionId={sessionId}
+              sampleRate={rate}
+              onRegionChange={(start, end) => setDraft({ start, end })}
+            />
+            <div class="row">
+              {draft ? (
                 <>
-                  <button type="button" onClick={() => void actOnVersion(version, "retry")}>
-                    Reintentar
-                  </button>{" "}
-                  <button type="button" onClick={() => void actOnVersion(version, "abandon")}>
-                    Abandonar
+                  <p class="numeric">
+                    Región marcada: {formatRange(draft.start, draft.end, rate)}
+                  </p>
+                  <button type="button" class="compact" onClick={addDraftFragment}>
+                    Añadir como fragmento
                   </button>
                 </>
+              ) : (
+                <p class="muted small">Arrastra sobre la onda para exportar solo un fragmento.</p>
               )}
-              {version.status === "abandoned" && (
-                <button type="button" onClick={() => void actOnVersion(version, "retry")}>
-                  Reintentar
-                </button>
-              )}
-            </li>
-          ))}
-        </ul>
-      )}
+            </div>
+          </div>
+        </div>
 
-      <div>
-        <button
-          type="button"
-          onClick={() => {
-            void keepSession(config, sessionId)
-              .then(() => refreshDetail())
-              .catch((error: unknown) => setMessage(errorText(error)));
-          }}
-        >
-          Conservar
-        </button>{" "}
-        <button
-          type="button"
-          data-testid="discard-session"
-          disabled={liveOwn}
-          onClick={() => setDiscardConfirm(true)}
-        >
-          Descartar
-        </button>
-        {liveOwn && <span> Hay una generación en curso; espera a que termine.</span>}
-        {onExit && (
-          <button type="button" onClick={onExit}>
-            Salir de la revisión
-          </button>
-        )}
+        <div class="panel divided">
+          <div class="stack-tight">
+            <h2>¿Qué vídeos quieres?</h2>
+            <p class="muted small">
+              «En vivo» es lo que sonó durante la sesión. Español e Inglés se doblan de nuevo, sin
+              prisa.
+            </p>
+          </div>
+          {elements.map((element) => (
+            <div key={element.id}>
+              <fieldset class="stack-tight">
+                <legend>
+                  <h3>{selectionLabel(element.id, rate)}</h3>
+                </legend>
+                {element.kind !== "fragment" && (
+                  <p class="muted small numeric">
+                    {formatRange(element.startSample, element.endSample, rate)}
+                  </p>
+                )}
+                <div
+                  class="variants"
+                  role="group"
+                  aria-label={`Versiones de ${selectionLabel(element.id, rate)}`}
+                >
+                  {ALL_VARIANTS.map((variant) => (
+                    <label key={variant}>
+                      <input
+                        type="checkbox"
+                        checked={element.variants.includes(variant)}
+                        onChange={() =>
+                          setElements((prev) => toggleVariant(prev, element.id, variant))
+                        }
+                      />
+                      {VARIANT_LABELS[variant]}
+                    </label>
+                  ))}
+                </div>
+                {elementErrors[element.id] && (
+                  <p role="alert" class="notice error">
+                    {elementErrors[element.id]}
+                  </p>
+                )}
+              </fieldset>
+            </div>
+          ))}
+          <div class="stack-tight">
+            <button
+              type="button"
+              class="primary wide"
+              data-testid="generate-versions"
+              disabled={chosenCount === 0 || busy !== null}
+              onClick={() => void prepareGeneration()}
+            >
+              {busy === "check" || busy === "create"
+                ? "Preparando…"
+                : chosenCount === 0
+                  ? "Marca una versión"
+                  : `Generar ${chosenCount} ${chosenCount === 1 ? "vídeo" : "vídeos"}`}
+            </button>
+            <label class="check small">
+              <input
+                type="checkbox"
+                checked={discardAtEnd}
+                onChange={(event) => {
+                  autoDiscardDone.current = false;
+                  setDiscardAtEnd((event.target as HTMLInputElement).checked);
+                }}
+              />
+              Descartar la sesión cuando los vídeos estén listos
+            </label>
+          </div>
+        </div>
       </div>
 
-      {discardConfirm && (
-        <div role="dialog" aria-label="Confirmar descarte">
-          <p>Se descartará la sesión y su material temporal. Los vídeos ya guardados no se tocan.</p>
-          <button type="button" onClick={() => void discardNow(false)}>
-            Confirmar descarte
-          </button>{" "}
-          <button type="button" onClick={() => setDiscardConfirm(false)}>
-            Cancelar
-          </button>
-        </div>
+      <section class="stack-tight" aria-labelledby="versions-title">
+        <h2 id="versions-title">Vídeos generados</h2>
+        {ownVersions.length === 0 ? (
+          <p class="muted">Aquí verás el avance de cada vídeo y dónde quedó guardado.</p>
+        ) : (
+          <ul class="list">
+            {ownVersions.map((version) => (
+              <li key={version.gid}>
+                <div>
+                  <strong class="numeric">
+                    {selectionLabel(version.selection, rate)},{" "}
+                    {VARIANT_LABELS[version.variant as GenerationVariant] ?? version.variant}
+                  </strong>
+                  <p class={`small status status-${version.status}`} role="status">
+                    {STATUS_LABELS[version.status] ?? version.status}
+                    {version.reason
+                      ? `: ${REASON_LABELS[version.reason] ?? version.reason}`
+                      : ""}
+                  </p>
+                  {version.path && <p class="muted small path">{version.path}</p>}
+                </div>
+                <div class="row">
+                  {(version.status === "failed" || version.status === "abandoned") && (
+                    <button
+                      type="button"
+                      class="compact"
+                      onClick={() => void actOnVersion(version, "retry")}
+                    >
+                      Reintentar
+                    </button>
+                  )}
+                  {["queued", "running", "failed"].includes(version.status) && (
+                    <button
+                      type="button"
+                      class="quiet compact"
+                      onClick={() => void actOnVersion(version, "abandon")}
+                    >
+                      Abandonar
+                    </button>
+                  )}
+                </div>
+              </li>
+            ))}
+          </ul>
+        )}
+      </section>
+
+      {(discardConfirm || forcePrompt) && (
+        <Dialog
+          title={forcePrompt ? "La sesión está conservada" : "Descartar la sesión"}
+          onCancel={() => {
+            setDiscardConfirm(false);
+            setForcePrompt(false);
+          }}
+        >
+          <p>
+            {forcePrompt ? "Pediste conservarla. Si la descartas, se" : "Se"} borrarán su grabación
+            y sus tomas, y no se podrán recuperar. Los vídeos ya generados no se tocan.
+          </p>
+          <div class="dialog-actions">
+            <button
+              type="button"
+              onClick={() => {
+                setDiscardConfirm(false);
+                setForcePrompt(false);
+              }}
+            >
+              Cancelar
+            </button>
+            <button
+              type="button"
+              class="stop"
+              disabled={busy !== null}
+              onClick={() => void discardNow(forcePrompt)}
+            >
+              {forcePrompt ? "Descartar igualmente" : "Descartar la sesión"}
+            </button>
+          </div>
+        </Dialog>
       )}
 
       {dialog && (
-        <div role="dialog" aria-label="Avisos de límites" data-testid="boundary-dialog">
-          <h2>Revisa los límites</h2>
+        <Dialog
+          title="Antes de generar"
+          testId="boundary-dialog"
+          onCancel={() => setDialog(null)}
+        >
           {dialog.items.map((item) => (
-            <fieldset key={item.element.id}>
-              <legend>{elementLabel(item.element)}</legend>
-              {item.element.kind !== "fragment" && item.check.crossing.length > 0 && (
-                <p>
-                  {item.element.kind === "take"
-                    ? "Si un límite cruza un segmento, su versión en vivo no se generará; crea un fragmento ajustado."
-                    : "Hay límites que cruzan segmentos."}
+            <div key={item.element.id} class="stack-tight">
+              <h3>
+                {selectionLabel(item.element.id, rate)}:{" "}
+                {item.element.variants.map((variant) => VARIANT_LABELS[variant]).join(", ")}
+              </h3>
+              {item.element.kind === "take" && item.check.crossing.length > 0 && (
+                <p class="small">
+                  Un extremo de la toma corta una frase, así que su versión en vivo no se podrá
+                  generar. Para tenerla, crea un fragmento.
                 </p>
               )}
               {item.element.kind === "session" &&
-                item.check.phrase_warnings.map((warning, index) => (
-                  <p key={index}>
-                    Posible corte de frase en el límite de {warning.boundary === "start" ? "inicio" : "fin"}; la sesión completa se conserva entera.
+                item.check.crossing.length + item.check.phrase_warnings.length > 0 && (
+                  <p class="small">
+                    Puede haber una frase cortada en un extremo; la sesión se exporta entera.
                   </p>
-                ))}
+                )}
               {item.element.kind === "fragment" &&
                 (["start", "end"] as const).map((boundary) => {
                   const crossing = item.check.crossing.find((c) => c.boundary === boundary);
-                  const warning = item.check.phrase_warnings.find(
-                    (w) => w.boundary === boundary,
-                  );
+                  const warning = item.check.phrase_warnings.find((w) => w.boundary === boundary);
                   if (!crossing && !warning) return null;
+                  const original =
+                    boundary === "start" ? item.element.startSample : item.element.endSample;
+                  const shift = (sample: number) => {
+                    const seconds = (sample - original) / rate;
+                    return `${Math.abs(seconds).toLocaleString("es", { maximumFractionDigits: 1 })} s ${
+                      seconds < 0 ? "antes" : "después"
+                    }`;
+                  };
                   return (
-                    <label key={boundary}>
-                      Límite de {boundary === "start" ? "inicio" : "fin"}{" "}
+                    <label key={boundary} class="field small">
+                      El {boundary === "start" ? "inicio" : "final"} puede cortar una frase
                       <select
                         value={item.decisions[boundary]}
                         onChange={(event) =>
@@ -505,30 +643,40 @@ export function Review({ config, sessionId, videoWarning, onDiscarded, onExit }:
                           )
                         }
                       >
-                        <option value="keep_original">Mantener el original</option>
+                        <option value="keep_original">Dejarlo donde lo marqué</option>
                         {crossing && (
                           <option value="move_to_segment_edge">
-                            Mover al borde del segmento ({crossing.edge_sample})
+                            Moverlo al borde de la frase ({shift(crossing.edge_sample)})
                           </option>
                         )}
                         {warning && (
                           <option value="move_to_silence_midpoint">
-                            Mover al punto medio del silencio ({warning.proposal_sample})
+                            Moverlo a la pausa más cercana ({shift(warning.proposal_sample)})
                           </option>
                         )}
                       </select>
                     </label>
                   );
                 })}
-            </fieldset>
+            </div>
           ))}
-          <button type="button" data-testid="generate-cancel" onClick={() => setDialog(null)}>
-            Cancelar
-          </button>{" "}
-          <button type="button" data-testid="generate-confirm" onClick={() => void confirmGeneration()}>
-            Confirmar generación
-          </button>
-        </div>
+          <p class="muted small">
+            Los vídeos se generan uno tras otro. Mientras tanto no podrás empezar otra sesión.
+          </p>
+          <div class="dialog-actions">
+            <button type="button" data-testid="generate-cancel" onClick={() => setDialog(null)}>
+              Cancelar
+            </button>
+            <button
+              type="button"
+              class="primary"
+              data-testid="generate-confirm"
+              onClick={() => void confirmGeneration()}
+            >
+              Generar
+            </button>
+          </div>
+        </Dialog>
       )}
     </section>
   );

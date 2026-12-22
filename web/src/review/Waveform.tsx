@@ -20,6 +20,7 @@ export function Waveform({ config, sessionId, sampleRate, onRegionChange }: Wave
   const callbackRef = useRef(onRegionChange);
   callbackRef.current = onRegionChange;
   const [errorMessage, setErrorMessage] = useState("");
+  const [loading, setLoading] = useState(true);
 
   useEffect(() => {
     let destroyed = false;
@@ -35,8 +36,11 @@ export function Waveform({ config, sessionId, sampleRate, onRegionChange }: Wave
         const regions = RegionsPlugin.create();
         wavesurfer = WaveSurfer.create({
           container: containerRef.current,
-          plugins: [regions, TimelinePlugin.create()],
-          height: 120,
+          plugins: [regions, TimelinePlugin.create({ style: { color: "#afbdd2", fontSize: "12px" } })],
+          height: 88,
+          waveColor: "#a98247",
+          progressColor: "#f0b45e",
+          cursorColor: "#ebf0f8",
         });
         const emit = (region: { start: number; end: number }) => {
           callbackRef.current?.(
@@ -44,12 +48,20 @@ export function Waveform({ config, sessionId, sampleRate, onRegionChange }: Wave
             Math.round(region.end * sampleRate),
           );
         };
-        regions.on("region-created", emit);
+        regions.on("region-created", (created) => {
+          // Una sola región a la vez: la nueva sustituye a la anterior.
+          for (const region of regions.getRegions()) {
+            if (region !== created) region.remove();
+          }
+          emit(created);
+        });
         regions.on("region-updated", emit);
-        regions.enableDragSelection({ color: "rgba(59, 130, 246, 0.25)" });
+        regions.enableDragSelection({ color: "rgba(235, 240, 248, 0.2)" });
         await wavesurfer.loadBlob(blob);
+        if (!destroyed) setLoading(false);
       } catch {
         if (!destroyed) {
+          setLoading(false);
           setErrorMessage("No se pudo cargar la línea temporal del audio original.");
         }
       }
@@ -63,10 +75,11 @@ export function Waveform({ config, sessionId, sampleRate, onRegionChange }: Wave
   }, [config, sampleRate, sessionId]);
 
   return (
-    <section aria-label="Línea temporal del audio original">
-      <div ref={containerRef} data-testid="waveform" />
+    <section class="stack-tight" aria-label="Línea temporal del audio original">
+      <div ref={containerRef} class="waveform" data-testid="waveform" />
+      {loading && <p class="busy muted small">Cargando el audio…</p>}
       {errorMessage && (
-        <p role="alert" class="error">
+        <p role="alert" class="notice error">
           {errorMessage}
         </p>
       )}

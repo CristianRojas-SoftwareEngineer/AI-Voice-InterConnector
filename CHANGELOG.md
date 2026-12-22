@@ -160,6 +160,7 @@ La migración al motor de síntesis 2.1.2 abarata la síntesis y mueve el ajuste
 - El clonado acepta WAV de cualquier frecuencia, canales y profundidad, FLAC, MP3, Ogg Vorbis y M4A (con AAC o ALAC) en la CLI, el daemon y la interfaz gráfica, reconociendo el formato por el contenido; la referencia se valida decodificándola antes de llamar al motor, también cuando se pide `--denoise`.
 - La sesión de doblaje en vivo registra en `events.jsonl` el motivo del corte de cada segmento como `segment.cut` (`natural`, `sentence`, `clause`, `safety` o `end`) y su texto confirmado como `segment.transcribed`. Ninguno de los dos eventos se envía al navegador.
 - Interfaz gráfica completa tras el comando `app` (con el binario compilado con la feature `app`): preparación con creación de voz por micrófono o subida de archivo, captura en vivo con cámara a 720p, escucha original o artificial en español e inglés con cambios de modo y tomas, Silero VAD v6.3 como detector de actividad vocal provisionable por `setup`, y revisión de la sesión completa, las tomas y los fragmentos libres con exportación de las cuatro versiones (original, en vivo, español artificial e inglés artificial) como MP4 en la carpeta Vídeos del usuario, con recuperación de sesiones interrumpidas. Sin la feature, `app` sale con `app_unsupported`.
+- La interfaz gráfica tiene un diseño propio en azul oscuro, con los pasos de la sesión, el nivel del micrófono, el tiempo de grabación y lo que se está oyendo a la vista. Las confirmaciones son diálogos, y los tiempos, fechas y motivos de fallo se muestran en lenguaje corriente en vez de muestras e identificadores.
 
 ### Corregido
 
@@ -171,6 +172,8 @@ La migración al motor de síntesis 2.1.2 abarata la síntesis y mueve el ajuste
 - En Windows, una petición al residente de síntesis que recibía el error de E/S pendiente (997) salía como `synthesis_failed` en vez de reintentarse, porque esa lectura había devuelto «completada» sin datos; ahora las lecturas y conexiones que reciben ese error se reintentan hasta el plazo de la petición, y el diagnóstico nombra la operación que falló.
 - En la sesión de doblaje en vivo, las frases cortas separadas por silencios largos ya no se pierden ni se retrasan: el reconocedor recibía como contexto todo el silencio anterior, tardaba en proporción y omitía frases (11 de 96 en la medición, ahora 2). Los silencios de más de 1 s se acortan antes de transcribir.
 - Si el navegador deja de capturar audio unos instantes, la sesión en vivo registra el hueco y lo rellena con silencio (hasta 60 s). Antes, el reloj de la sesión quedaba atrasado, el control de tempo aceleraba la voz sin necesidad y el audio se desalineaba del video.
+- Los videos de algunas sesiones no se generaban y fallaban con `calibration_failed`, aunque su audio coincidía con la grabación: la búsqueda del desfase entre ambos usaba pasos de 10 ms y podía saltarse el punto correcto.
+- La interfaz gráfica avisaba de que el doblaje se atrasaba aunque no hubiera ninguna frase en espera.
 
 ### Cambios incompatibles
 

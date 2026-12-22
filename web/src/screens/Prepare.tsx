@@ -18,6 +18,8 @@ import {
 } from "../protocol/api";
 import { checkBrowserSupport } from "../protocol/browser";
 import type { InputLanguage, OutputMode } from "../protocol/messages";
+import { Dialog } from "../ui/Dialog";
+import { formatDate, LANGUAGE_LABELS } from "../ui/format";
 
 export interface PrepareParams {
   voice: string;
@@ -38,6 +40,12 @@ const MODE_LABELS: Record<OutputMode, string> = {
   original: "Original",
   es: "Español",
   en: "Inglés",
+};
+
+const MODE_HINTS: Record<OutputMode, string> = {
+  original: "Tu voz, sin doblar",
+  es: "Con la voz elegida",
+  en: "Con la voz elegida",
 };
 
 /** Codifica muestras en coma flotante a WAV PCM16 mono. */
@@ -110,7 +118,9 @@ function browserEnvironment() {
 type Phase = "reposo" | "grabando" | "procesando" | "clonando";
 
 export function Prepare({ config, onStart, onOpenSession }: PrepareProps) {
-  const [savedSessions, setSavedSessions] = useState<SessionSummary[]>([]);
+  const [savedSessions, setSavedSessions] = useState<SessionSummary[] | null>(null);
+  const [sessionsFailed, setSessionsFailed] = useState(false);
+  const [createdVoice, setCreatedVoice] = useState("");
   const [voices, setVoices] = useState<string[]>(["default"]);
   const [selectedVoice, setSelectedVoice] = useState("default");
   const [newName, setNewName] = useState("");
@@ -120,7 +130,6 @@ export function Prepare({ config, onStart, onOpenSession }: PrepareProps) {
   const [browserOk, setBrowserOk] = useState(true);
   const [browserMessage, setBrowserMessage] = useState("");
   const [phase, setPhase] = useState<Phase>("reposo");
-  const [stages, setStages] = useState<string[]>([]);
   const [errorMessage, setErrorMessage] = useState("");
   const [forcePrompt, setForcePrompt] = useState<{
     name: string;
@@ -147,13 +156,16 @@ export function Prepare({ config, onStart, onOpenSession }: PrepareProps) {
     listSessions(config)
       .then((sessions) =>
         setSavedSessions(
-          sessions.filter(
-            (session) => session.status === "finalized" || session.status === "recoverable",
-          ),
+          sessions
+            .filter(
+              (session) => session.status === "finalized" || session.status === "recoverable",
+            )
+            .sort((a, b) => b.created_at.localeCompare(a.created_at)),
         ),
       )
       .catch(() => {
-        // Sin sesiones legibles la sección queda vacía; no bloquea el inicio.
+        // No bloquea el inicio de una sesión nueva: solo se informa en la lista.
+        setSessionsFailed(true);
       });
   }, [config]);
 
@@ -183,19 +195,18 @@ export function Prepare({ config, onStart, onOpenSession }: PrepareProps) {
   const runClone = async (name: string, audio: ArrayBuffer, force: boolean) => {
     setPhase("clonando");
     setErrorMessage("");
-    setStages([]);
+    setCreatedVoice("");
     try {
       await cloneVoice(config, {
         name,
         audio,
         force,
-        onStage: (stage) => {
-          setStages((prev) => (prev[prev.length - 1] === stage ? prev : [...prev, stage]));
-        },
       });
       setForcePrompt(null);
       setPhase("reposo");
       setSelectedVoice(name);
+      setCreatedVoice(name);
+      setNewName("");
       try {
         const names = await listVoices(config);
         setVoices(["default", ...names.filter((n) => n !== "default")]);
@@ -291,172 +302,234 @@ export function Prepare({ config, onStart, onOpenSession }: PrepareProps) {
     onStart({ voice: selectedVoice, inputLanguage, mode });
   };
 
+  const cloning = phase === "procesando" || phase === "clonando";
+
   return (
-    <section>
-      <h1>Preparación</h1>
+    <section class="screen" data-screen="prepare">
+      <div class="screen-head">
+        <div>
+          <h1>Prepara tu sesión</h1>
+          <p class="muted">
+            Usa audífonos: si la voz doblada sale por los altavoces, el micrófono la volverá a captar.
+          </p>
+        </div>
+      </div>
 
       {!browserOk && (
-        <p role="alert" class="aviso-bloqueo">
+        <p role="alert" class="notice error">
           {browserMessage}
         </p>
       )}
 
-      <label>
-        Voz para la sesión
-        <select
-          value={selectedVoice}
-          onChange={(event) => setSelectedVoice((event.target as HTMLSelectElement).value)}
-        >
-          {voices.map((name) => (
-            <option key={name} value={name}>
-              {name}
-            </option>
-          ))}
-        </select>
-      </label>
+      <div class="columns columns-prepare">
+        <div class="panel divided">
+          <div>
+          <fieldset>
+            <legend>
+              <h2>¿En qué idioma vas a hablar?</h2>
+            </legend>
+            <div class="choices">
+              {(["es", "en"] as InputLanguage[]).map((value) => (
+                <label key={value} class="choice">
+                  <input
+                    type="radio"
+                    name="input-language"
+                    checked={inputLanguage === value}
+                    onChange={() => changeLanguage(value)}
+                  />
+                  <strong>{LANGUAGE_LABELS[value]}</strong>
+                </label>
+              ))}
+            </div>
+          </fieldset>
+          </div>
 
-      <fieldset>
-        <legend>Crear una voz propia</legend>
-        <label>
-          Nombre de la voz
-          <input
-            type="text"
-            value={newName}
-            placeholder="Mi voz"
-            onInput={(event) => setNewName((event.target as HTMLInputElement).value)}
-          />
-        </label>
-        {phase === "grabando" ? (
-          <button type="button" onClick={stopMicrophone}>
-            Parar grabación y clonar
-          </button>
-        ) : (
-          <button
-            type="button"
-            disabled={phase !== "reposo"}
-            onClick={() => void submitByMicrophone()}
-          >
-            Grabar muestra por micrófono
-          </button>
-        )}
-        <label>
-          o subir un archivo de audio
-          <input
-            type="file"
-            accept={ACCEPTED_AUDIO}
-            disabled={phase !== "reposo"}
-            onChange={(event) => {
-              const input = event.target as HTMLInputElement;
-              void submitByUpload(input.files?.[0] ?? null);
-            }}
-          />
-        </label>
-        {(phase === "procesando" || phase === "clonando") && (
-          <p aria-live="polite">
-            {phase === "procesando"
-              ? "Procesando la grabación…"
-              : "Clonando la voz…"}
-          </p>
-        )}
-        {stages.length > 0 && (
-          <ul aria-label="Etapas del clonado">
-            {stages.map((stage, index) => (
-              <li key={`${stage}-${index}`}>{stage}</li>
-            ))}
-          </ul>
-        )}
-      </fieldset>
+          <div>
+          <fieldset>
+            <legend>
+              <h2>¿Qué quieres oír?</h2>
+            </legend>
+            <p class="muted small">Puedes cambiarlo durante la sesión.</p>
+            <div class="choices">
+              {(["es", "en", "original"] as OutputMode[]).map((value) => (
+                <label key={value} class="choice">
+                  <input
+                    type="radio"
+                    name="output-mode"
+                    checked={mode === value}
+                    onChange={() => changeMode(value)}
+                  />
+                  <span>
+                    <strong>{MODE_LABELS[value]}</strong>
+                    <span class="muted small">{MODE_HINTS[value]}</span>
+                  </span>
+                </label>
+              ))}
+            </div>
+          </fieldset>
+          </div>
+
+          <div class="stack">
+            <label class="field">
+              <h2>Voz del doblaje</h2>
+              <select
+                value={selectedVoice}
+                onChange={(event) => setSelectedVoice((event.target as HTMLSelectElement).value)}
+              >
+                {voices.map((name) => (
+                  <option key={name} value={name}>
+                    {name === "default" ? "Predeterminada" : name}
+                  </option>
+                ))}
+              </select>
+            </label>
+            {createdVoice && (
+              <p role="status" class="notice success">
+                La voz «{createdVoice}» está lista y seleccionada.
+              </p>
+            )}
+
+            <details>
+              <summary>Crear una voz propia</summary>
+              <div class="stack">
+                <label class="field">
+                  Nombre de la voz
+                  <input
+                    type="text"
+                    value={newName}
+                    placeholder="mi_voz"
+                    disabled={phase !== "reposo"}
+                    onInput={(event) => setNewName((event.target as HTMLInputElement).value)}
+                  />
+                </label>
+                <p class="muted small">
+                  Graba hasta 30 segundos hablando con naturalidad, o sube un archivo WAV, FLAC,
+                  MP3, Ogg o M4A.
+                </p>
+                <div class="row">
+                  {phase === "grabando" ? (
+                    <button type="button" class="stop" onClick={stopMicrophone}>
+                      Terminar y crear la voz
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      disabled={phase !== "reposo"}
+                      onClick={() => void submitByMicrophone()}
+                    >
+                      Grabar muestra
+                    </button>
+                  )}
+                  <label class="file-button">
+                    <input
+                      type="file"
+                      accept={ACCEPTED_AUDIO}
+                      disabled={phase !== "reposo"}
+                      onChange={(event) => {
+                        const input = event.target as HTMLInputElement;
+                        void submitByUpload(input.files?.[0] ?? null).finally(() => {
+                          input.value = "";
+                        });
+                      }}
+                    />
+                    <span>Subir archivo</span>
+                  </label>
+                </div>
+                {phase === "grabando" && <p role="status">Grabando la muestra…</p>}
+                {cloning && (
+                  <p role="status" class="busy">
+                    {phase === "procesando"
+                      ? "Procesando la grabación…"
+                      : "Creando la voz. Puede tardar unos minutos."}
+                  </p>
+                )}
+                {errorMessage && (
+                  <p role="alert" class="notice error">
+                    {errorMessage}
+                  </p>
+                )}
+              </div>
+            </details>
+          </div>
+
+          <div class="stack-tight">
+            <button
+              type="button"
+              class="primary wide"
+              data-testid="prepare-start"
+              disabled={!browserOk || phase !== "reposo"}
+              onClick={startSession}
+            >
+              Empezar la sesión
+            </button>
+            <p class="muted small">
+              El navegador pedirá permiso para la cámara y el micrófono. Todo queda en este equipo.
+            </p>
+          </div>
+        </div>
+
+        <section class="stack-tight" data-testid="saved-sessions" aria-labelledby="saved-title">
+          <h2 id="saved-title">Sesiones guardadas</h2>
+          {sessionsFailed ? (
+            <p class="notice error">
+              No se pudieron leer las sesiones. Recarga la página para reintentarlo.
+            </p>
+          ) : savedSessions === null ? (
+            <p class="busy muted">Cargando las sesiones…</p>
+          ) : savedSessions.length === 0 ? (
+            <p class="muted">
+              Aquí aparecerán las sesiones que grabes, para volver a revisarlas y exportarlas.
+            </p>
+          ) : (
+            <ul class="list">
+              {savedSessions.map((session) => (
+                <li key={session.id}>
+                  <div>
+                    <strong>{formatDate(session.created_at)}</strong>
+                    <p class="muted small">
+                      {LANGUAGE_LABELS[session.input_language] ?? session.input_language}
+                      {session.keep ? ", conservada" : ""}
+                      {session.status === "recoverable" ? ", interrumpida" : ""}
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    class="compact"
+                    data-testid={`open-session-${session.id}`}
+                    aria-label={`Revisar la sesión del ${formatDate(session.created_at)}`}
+                    onClick={() => onOpenSession?.(session.id)}
+                  >
+                    Revisar
+                  </button>
+                </li>
+              ))}
+            </ul>
+          )}
+        </section>
+      </div>
 
       {forcePrompt && (
-        <div role="dialog" aria-label="Confirmar sustitución de la voz">
-          <p>
-            Ya existe una voz llamada «{forcePrompt.name}». ¿Quieres sustituirla por la
-            nueva muestra?
-          </p>
-          <button
-            type="button"
-            data-testid="clone-force-confirm"
-            onClick={() => {
-              const prompt = forcePrompt;
-              setForcePrompt(null);
-              void runClone(prompt.name, prompt.audio, true);
-            }}
-          >
-            Aceptar
-          </button>
-          <button type="button" onClick={() => setForcePrompt(null)}>
-            Cancelar
-          </button>
-        </div>
+        <Dialog title="Sustituir la voz" onCancel={() => setForcePrompt(null)}>
+          <p>Ya existe una voz llamada «{forcePrompt.name}». La muestra nueva la reemplazará.</p>
+          <div class="dialog-actions">
+            <button type="button" onClick={() => setForcePrompt(null)}>
+              Cancelar
+            </button>
+            <button
+              type="button"
+              class="primary"
+              data-testid="clone-force-confirm"
+              onClick={() => {
+                const prompt = forcePrompt;
+                setForcePrompt(null);
+                void runClone(prompt.name, prompt.audio, true);
+              }}
+            >
+              Sustituir
+            </button>
+          </div>
+        </Dialog>
       )}
-
-      <label>
-        Idioma en que vas a hablar
-        <select
-          value={inputLanguage}
-          onChange={(event) =>
-            changeLanguage((event.target as HTMLSelectElement).value as InputLanguage)
-          }
-        >
-          <option value="es">Español</option>
-          <option value="en">Inglés</option>
-        </select>
-      </label>
-
-      <label>
-        Modo inicial de escucha
-        <select
-          value={mode}
-          onChange={(event) =>
-            changeMode((event.target as HTMLSelectElement).value as OutputMode)
-          }
-        >
-          {(Object.keys(MODE_LABELS) as OutputMode[]).map((value) => (
-            <option key={value} value={value}>
-              {MODE_LABELS[value]}
-            </option>
-          ))}
-        </select>
-      </label>
-
-      {errorMessage && (
-        <p role="alert" class="error">
-          {errorMessage}
-        </p>
-      )}
-
-      <button
-        type="button"
-        data-testid="prepare-start"
-        disabled={!browserOk}
-        onClick={startSession}
-      >
-        Empezar la sesión
-      </button>
-
-      <section data-testid="saved-sessions" aria-label="Sesiones guardadas">
-        <h2>Sesiones guardadas</h2>
-        {savedSessions.length === 0 ? (
-          <p>Todavía no hay sesiones guardadas.</p>
-        ) : (
-          <ul>
-            {savedSessions.map((session) => (
-              <li key={session.id}>
-                <span>
-                  {session.id} · {session.created_at}
-                </span>{" "}
-                <button
-                  type="button"
-                  data-testid={`open-session-${session.id}`}
-                  onClick={() => onOpenSession?.(session.id)}
-                >
-                  Abrir en revisión
-                </button>
-              </li>
-            ))}
-          </ul>
-        )}
-      </section>
     </section>
   );
 }

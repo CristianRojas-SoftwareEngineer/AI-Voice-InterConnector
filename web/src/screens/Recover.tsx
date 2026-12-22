@@ -10,6 +10,7 @@ import {
   type ApiConfig,
   type SessionSummary,
 } from "../protocol/api";
+import { formatDate, LANGUAGE_LABELS } from "../ui/format";
 
 interface RecoverProps {
   config: ApiConfig;
@@ -53,62 +54,72 @@ export function Recover({ config, onRecovered, onExit }: RecoverProps) {
   };
 
   return (
-    <section data-screen="recover">
-      <h1>Recuperar sesión</h1>
-      <p>
-        Una sesión quedó interrumpida. Puedes recuperarla para revisarla o descartar su
-        material temporal; el último instante puede estar incompleto.
-      </p>
+    <section class="screen" data-screen="recover">
+      <div class="screen-head">
+        <div>
+          <h1>Recupera una sesión interrumpida</h1>
+          <p class="muted">
+            La aplicación se cerró antes de terminar. Puedes revisar lo que se guardó, aunque puede
+            faltar el último instante, o descartarlo.
+          </p>
+        </div>
+        {onExit && (
+          <button type="button" onClick={onExit}>
+            Decidir después
+          </button>
+        )}
+      </div>
       {message && (
-        <p role="alert" class="error">
+        <p role="alert" class="notice error">
           {message}
         </p>
       )}
-      {sessions.length === 0 ? (
-        <p>No hay sesiones recuperables.</p>
-      ) : (
-        <ul>
-          {sessions.map((session) => (
-            <li key={session.id}>
-              <span>
-                {session.id} · {session.created_at}
-              </span>{" "}
-              <button
-                type="button"
-                data-testid={`recover-${session.id}`}
-                onClick={() => {
-                  recoverSession(config, session.id)
-                    .then(() => onRecovered(session.id))
-                    .catch((error: unknown) =>
-                      setMessage(
-                        error instanceof Error ? error.message : "No se pudo recuperar la sesión.",
-                      ),
-                    );
-                }}
-              >
-                Recuperar
-              </button>{" "}
-              <button type="button" onClick={() => void discard(session.id, false)}>
-                Descartar
-              </button>
-              {forceFor === session.id && (
-                <>
-                  {" "}
-                  <span>Está conservada.</span>{" "}
-                  <button type="button" onClick={() => void discard(session.id, true)}>
-                    Descartar igualmente
+      <div class="panel">
+        {sessions.length === 0 ? (
+          <p>No quedan sesiones por recuperar.</p>
+        ) : (
+          <ul class="list">
+            {sessions.map((session) => (
+              <li key={session.id}>
+                <div>
+                  <strong>{formatDate(session.created_at)}</strong>
+                  <p class="muted small">
+                    {LANGUAGE_LABELS[session.input_language] ?? session.input_language}
+                    {forceFor === session.id ? ", marcada para conservar" : ""}
+                  </p>
+                </div>
+                <div class="row">
+                  <button
+                    type="button"
+                    class="danger compact"
+                    onClick={() => void discard(session.id, forceFor === session.id)}
+                  >
+                    {forceFor === session.id ? "Descartar igualmente" : "Descartar"}
                   </button>
-                </>
-              )}
-            </li>
-          ))}
-        </ul>
-      )}
-      {onExit && (
-        <button type="button" onClick={onExit}>
-          Ir a la preparación
-        </button>
-      )}
+                  <button
+                    type="button"
+                    class="primary compact"
+                    data-testid={`recover-${session.id}`}
+                    onClick={() => {
+                      recoverSession(config, session.id)
+                        .then(() => onRecovered(session.id))
+                        .catch((error: unknown) =>
+                          setMessage(
+                            error instanceof Error
+                              ? error.message
+                              : "No se pudo recuperar la sesión.",
+                          ),
+                        );
+                    }}
+                  >
+                    Recuperar
+                  </button>
+                </div>
+              </li>
+            ))}
+          </ul>
+        )}
+      </div>
     </section>
   );
 }

@@ -113,6 +113,9 @@ export class CaptureController {
   private playback: PlaybackQueue | null = null;
   private clock: PlayedClock | null = null;
 
+  /** Pico del último bloque capturado, de 0 a 1, para el medidor. */
+  inputLevel = 0;
+
   private audioSeq = 0;
   private queuedBlocks: Uint8Array[] = [];
   private recorderStarted = false;
@@ -422,6 +425,7 @@ export class CaptureController {
     }
     if (message.type === "block" && message.samples && message.firstSample !== undefined) {
       const pcm = new Int16Array(message.samples);
+      this.inputLevel = pcm.reduce((peak, value) => Math.max(peak, Math.abs(value)), 0) / 32768;
       const lost = this.clock?.noteCapturedBlock() ?? 0;
       const frame = encodeAudioIn(this.audioSeq, BigInt(message.firstSample + lost), pcm);
       this.audioSeq += 1;

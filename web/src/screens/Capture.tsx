@@ -12,6 +12,7 @@ import {
 } from "../audio/capture";
 import type { ApiConfig } from "../protocol/api";
 import type { OutputMode } from "../protocol/messages";
+import { formatClock, LANGUAGE_LABELS } from "../ui/format";
 
 interface CaptureProps {
   config: ApiConfig;
@@ -49,6 +50,9 @@ export function Capture({ config, params, onFinished, onBackToPrepare }: Capture
   const [snapshot, setSnapshot] = useState<CaptureSnapshot | null>(null);
   const [amber, setAmber] = useState(false);
   const [pauseHint, setPauseHint] = useState(false);
+  const [requestedMode, setRequestedMode] = useState<OutputMode | null>(null);
+  const [elapsedSecs, setElapsedSecs] = useState(0);
+  const meterRef = useRef<HTMLElement | null>(null);
 
   useEffect(() => {
     const controller = new CaptureController(config, {
@@ -77,9 +81,9 @@ export function Capture({ config, params, onFinished, onBackToPrepare }: Capture
     if (!snapshot) return;
     const evaluate = () => {
       const extrapolated =
-        snapshot.backlogAtPerf > 0
+        snapshot.backlogPending > 0
           ? snapshot.backlogOldestWaitMs + Math.max(0, performance.now() - snapshot.backlogAtPerf)
-          : snapshot.backlogOldestWaitMs;
+          : 0;
       setAmber((prev) =>
         prev
           ? !(extrapolated < AMBER_OFF_MS && snapshot.backlogPending < 2)
@@ -94,147 +98,255 @@ export function Capture({ config, params, onFinished, onBackToPrepare }: Capture
     return () => clearInterval(timer);
   }, [snapshot]);
 
+  const capturing = snapshot?.phase === "capturando";
+
+  // Tiempo de grabación y nivel del micrófono, solo mientras se captura.
+  useEffect(() => {
+    if (!capturing) return;
+    const startedAt = performance.now();
+    const clock = setInterval(() => setElapsedSecs((performance.now() - startedAt) / 1000), 250);
+    let frame = 0;
+    let shown = 0;
+    const paint = () => {
+      // Raíz cuadrada para que la voz normal ocupe buena parte del medidor.
+      const level = Math.sqrt(controllerRef.current?.inputLevel ?? 0);
+      shown = Math.max(level, shown * 0.92);
+      if (meterRef.current) meterRef.current.style.transform = `scaleX(${shown.toFixed(3)})`;
+      frame = requestAnimationFrame(paint);
+    };
+    paint();
+    return () => {
+      clearInterval(clock);
+      cancelAnimationFrame(frame);
+      if (meterRef.current) meterRef.current.style.transform = "scaleX(0)";
+    };
+  }, [capturing]);
+
+  const appliedMode = snapshot?.appliedMode;
+  useEffect(() => {
+    if (requestedMode !== null && requestedMode === appliedMode) setRequestedMode(null);
+  }, [appliedMode, requestedMode]);
+
   if (!snapshot) {
     return (
-      <section data-screen="capture">
-        <h1>Captura</h1>
-        <p>Abriendo la cámara y el micrófono…</p>
+      <section class="screen" data-screen="capture">
+        <h1>Sesión en vivo</h1>
+        <p class="busy">Abriendo la cámara y el micrófono…</p>
       </section>
     );
   }
 
   const controller = controllerRef.current;
-  const capturing = snapshot.phase === "capturando";
   const controlsEnabled = capturing && !snapshot.draining;
   const busy = snapshot.phase === "vaciando" || snapshot.phase === "esperandoCamara";
 
-  return (
-    <section data-screen="capture">
-      <h1>Captura</h1>
-
-      {snapshot.phase === "error" && (
-        <div role="alert" data-testid="capture-error" class="error-fatal">
+  if (snapshot.phase === "error") {
+    return (
+      <section class="screen" data-screen="capture">
+        <h1>La sesión no pudo continuar</h1>
+        <div role="alert" data-testid="capture-error" class="notice error">
           <p>{snapshot.errorMessage ?? "La captura no pudo continuar."}</p>
+        </div>
+        <p class="muted">
+          Si bloqueaste la cámara o el micrófono, permítelos desde el icono junto a la dirección de
+          la página y vuelve a intentarlo.
+        </p>
+        <div class="row">
           <button
             type="button"
+            class="primary"
             data-testid="capture-retry"
-            onClick={() => void controller?.retry()}
+            onClick={() => {
+              setRequestedMode(null);
+              setElapsedSecs(0);
+              void controller?.retry();
+            }}
           >
             Reintentar
           </button>
           <button type="button" onClick={onBackToPrepare}>
-            Volver a la preparación
+            Volver a preparar
           </button>
         </div>
-      )}
+      </section>
+    );
+  }
 
-      {snapshot.serverError && snapshot.phase !== "error" && (
-        <p role="alert" class="aviso">
+  const stateText = snapshot.phase === "iniciando" ? "Abriendo la cámara y el micrófono…" : snapshot.phaseText;
+
+  return (
+    <section class="screen" data-screen="capture">
+      <div class="screen-head">
+        <h1>Sesión en vivo</h1>
+        {capturing && (
+          <p class="recording numeric" aria-label="Tiempo de grabación">
+            Grabando {formatClock(elapsedSecs)}
+          </p>
+        )}
+      </div>
+
+      <div class="columns columns-capture">
+        <div class="stack">
+          <div class="stage">
+            <video ref={videoRef} muted playsInline autoPlay aria-label="Vista previa de la cámara" />
+            {!capturing && (
+              <div class="cover">
+                <p role="status" class="busy" data-testid={busy ? "stopping-phase" : undefined}>
+                  {stateText}
+                </p>
+              </div>
+            )}
+          </div>
+
+          <div class="lanes">
+            <div class="lane lane-own">
+              <div>
+                <span class="muted small">Hablas en</span>
+                <strong>{LANGUAGE_LABELS[params.inputLanguage]}</strong>
+              </div>
+              <div class="meter" role="img" aria-label="Nivel del micrófono">
+                <i ref={meterRef} />
+              </div>
+              <span class="small numeric">
+                <span data-testid="segment-count">{snapshot.closedCount}</span>{" "}
+                {snapshot.closedCount === 1 ? "frase" : "frases"}
+              </span>
+            </div>
+            <div class="lane lane-dub">
+              <div>
+                <span class="muted small">Se oye en</span>
+                <strong data-testid="sounding-mode">
+                  {snapshot.soundingMode === null
+                    ? "Aún nada"
+                    : snapshot.soundingMode === "original"
+                      ? "Original"
+                      : modeLabel(snapshot.soundingMode)}
+                </strong>
+              </div>
+              <span class="small">
+                {!snapshot.monitorOn
+                  ? "Silenciado para ti; se sigue grabando."
+                  : snapshot.soundingMode === "original"
+                    ? "Tu voz original se graba, pero no suena en los audífonos."
+                    : snapshot.backlogPending > 0
+                      ? "Preparando el doblaje…"
+                      : snapshot.closedCount === 0
+                        ? "Habla y haz una pausa: el doblaje empieza al cerrar la frase."
+                        : "Al día"}
+              </span>
+              <span class="small numeric">
+                {snapshot.backlogPending > 0 ? `${snapshot.backlogPending} en espera` : ""}
+              </span>
+            </div>
+          </div>
+        </div>
+
+        <div class="panel divided">
+          <div class="stack-tight">
+            <h2 id="mode-title">Quiero oír</h2>
+            <div class="segmented" role="group" aria-labelledby="mode-title">
+              {MODE_ON_CAPTURE.map((value) => (
+                <button
+                  key={value}
+                  type="button"
+                  data-testid={`mode-${value}`}
+                  disabled={!controlsEnabled}
+                  aria-pressed={snapshot.appliedMode === value}
+                  onClick={() => {
+                    setRequestedMode(value);
+                    controller?.requestMode(value);
+                  }}
+                >
+                  {MODE_BUTTON_LABELS[value]}
+                </button>
+              ))}
+            </div>
+            <p class="small muted" role="status">
+              {requestedMode !== null && requestedMode !== snapshot.appliedMode ? (
+                <>Cambiando a {modeLabel(requestedMode)}…</>
+              ) : (
+                <>
+                  Tus próximas frases saldrán en{" "}
+                  <strong data-testid="applied-mode">{modeLabel(snapshot.appliedMode)}</strong>.
+                </>
+              )}
+            </p>
+            <label class="check">
+              <input
+                type="checkbox"
+                data-testid="monitor-toggle"
+                checked={snapshot.monitorOn}
+                onChange={() => controller?.toggleMonitor()}
+              />
+              Escuchar el doblaje
+            </label>
+          </div>
+
+          <div class="stack-tight">
+            <h2>Toma</h2>
+            <p class="small muted" role="status" data-testid="take-state">
+              {snapshot.takeOpen
+                ? "Toma en curso. Termínala cuando acabes la parte que quieres guardar."
+                : "Sin toma. Marca una parte para encontrarla después en la revisión."}
+            </p>
+            <button
+              type="button"
+              class="wide"
+              data-testid="take-toggle"
+              disabled={!controlsEnabled}
+              onClick={() => controller?.markTake()}
+            >
+              {snapshot.takeOpen ? "Terminar toma" : "Marcar toma"}
+            </button>
+          </div>
+
+          <div class="stack-tight">
+            <button
+              type="button"
+              class="stop wide"
+              data-testid="stop-session"
+              disabled={!capturing}
+              onClick={() => void controller?.stop()}
+            >
+              Detener la sesión
+            </button>
+            <p class="small muted">Lo que falte por doblar se termina antes de cerrar.</p>
+          </div>
+        </div>
+      </div>
+
+      {snapshot.serverError && (
+        <p role="alert" class="notice error">
           {snapshot.serverError}
         </p>
       )}
-
-      <video ref={videoRef} muted playsInline autoPlay aria-label="Vista previa de la cámara" />
-
-      <div role="group" aria-label="Modo de salida">
-        {MODE_ON_CAPTURE.map((value) => (
-          <button
-            key={value}
-            type="button"
-            data-testid={`mode-${value}`}
-            disabled={!controlsEnabled}
-            aria-pressed={snapshot.appliedMode === value}
-            onClick={() => controller?.requestMode(value)}
-          >
-            {MODE_BUTTON_LABELS[value]}
-          </button>
-        ))}
-      </div>
-
-      <p>
-        Modo aplicado a la entrada:{" "}
-        <strong data-testid="applied-mode">{modeLabel(snapshot.appliedMode)}</strong>
-      </p>
-      <p>
-        Modo que está sonando:{" "}
-        <strong data-testid="sounding-mode">
-          {snapshot.soundingMode === "original"
-            ? "Original (sin monitorizar)"
-            : snapshot.soundingMode
-              ? modeLabel(snapshot.soundingMode)
-              : "—"}
-        </strong>
-      </p>
-
-      <label>
-        <input
-          type="checkbox"
-          data-testid="monitor-toggle"
-          checked={snapshot.monitorOn}
-          onChange={() => controller?.toggleMonitor()}
-        />{" "}
-        Escuchar salida
-      </label>
-
-      <p>
-        Segmentos cerrados:{" "}
-        <span data-testid="segment-count">{snapshot.closedCount}</span>
-      </p>
-
-      <p>
-        Toma: <span data-testid="take-state">{snapshot.takeOpen ? "Toma en curso" : "Sin toma"}</span>
-      </p>
-      <button
-        type="button"
-        data-testid="take-toggle"
-        disabled={!controlsEnabled}
-        onClick={() => controller?.markTake()}
-      >
-        {snapshot.takeOpen ? "Terminar toma" : "Marcar toma"}
-      </button>
-
-      {amber && (
-        <p role="status" class="aviso-ambar" data-testid="backlog-warning">
-          La salida se está atrasando ({snapshot.backlogPending} segmentos pendientes).
-        </p>
+      {(amber || pauseHint) && (
+        <div role="status" class="notice warning">
+          <p data-testid="backlog-warning">
+            El doblaje se está atrasando: {snapshot.backlogPending}{" "}
+            {snapshot.backlogPending === 1 ? "frase" : "frases"} en espera.
+          </p>
+          {pauseHint && (
+            <p data-testid="pause-hint">Haz una pausa breve para que te alcance.</p>
+          )}
+        </div>
       )}
-      {pauseHint && (
-        <p role="status" class="aviso-pausa" data-testid="pause-hint">
-          Haz una pausa breve para que la voz artificial alcance tu habla.
-        </p>
-      )}
-
       {snapshot.incidents.length > 0 && (
-        <ul aria-label="Incidencias de la sesión">
-          {snapshot.incidents.map((incident, index) => {
-            const label =
-              REASON_LABELS[incident.reason] ??
-              `${incident.reason} (sin traducción)`;
-            const omitted = snapshot.endedBySegment[incident.segment_id] === "omitted";
-            return (
+        <div role="alert" class="notice error">
+          <p>
+            <strong>Algunas frases no se doblaron por completo.</strong> Tu voz original sí se
+            grabó.
+          </p>
+          <ul>
+            {snapshot.incidents.map((incident, index) => (
               <li key={`${incident.segment_id}-${index}`}>
-                Segmento {incident.segment_id}: {label}
-                {omitted ? " — contenido omitido" : ""}
+                Frase {incident.segment_id + 1}: {REASON_LABELS[incident.reason] ?? incident.reason}
+                {snapshot.endedBySegment[incident.segment_id] === "omitted" ? ", omitida" : ""}
               </li>
-            );
-          })}
-        </ul>
+            ))}
+          </ul>
+        </div>
       )}
-
-      {busy && (
-        <p aria-live="polite" data-testid="stopping-phase">
-          {snapshot.phaseText}
-        </p>
-      )}
-
-      <button
-        type="button"
-        data-testid="stop-session"
-        disabled={!capturing}
-        onClick={() => void controller?.stop()}
-      >
-        Detener la sesión
-      </button>
     </section>
   );
 }

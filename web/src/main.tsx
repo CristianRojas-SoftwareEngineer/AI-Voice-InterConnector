@@ -4,7 +4,7 @@
 // Copyright (c) 2026 Cristián Rojas Arredondo.
 // SPDX-License-Identifier: MPL-2.0
 
-import { render } from "preact";
+import { render, type ComponentChildren } from "preact";
 import { useEffect, useState } from "preact/hooks";
 import { Prepare, type PrepareParams } from "./screens/Prepare";
 import { Capture } from "./screens/Capture";
@@ -22,6 +22,39 @@ const configFromPage = (): ApiConfig => {
 };
 
 type Screen = "prepare" | "capture" | "review" | "recover";
+
+const STEPS: Array<{ screen: Screen; label: string }> = [
+  { screen: "prepare", label: "Preparar" },
+  { screen: "capture", label: "Capturar" },
+  { screen: "review", label: "Revisar" },
+];
+
+/** Marco común: nombre de la aplicación y paso actual del recorrido. */
+function Shell({ screen, children }: { screen: Screen; children: ComponentChildren }) {
+  return (
+    <>
+      <header class="app-header">
+        <div class="brand">
+          <svg width="28" height="20" viewBox="0 0 28 20" aria-hidden="true">
+            <path d="M0 5h18" stroke="var(--own)" stroke-width="5" />
+            <path d="M10 15h18" stroke="var(--dub)" stroke-width="5" />
+          </svg>
+          AI Voice-InterConnector
+        </div>
+        <nav aria-label="Pasos de la sesión">
+          <ol class="steps">
+            {STEPS.map((step) => (
+              <li key={step.screen} aria-current={step.screen === screen ? "step" : undefined}>
+                {step.label}
+              </li>
+            ))}
+          </ol>
+        </nav>
+      </header>
+      <main data-screen={screen}>{children}</main>
+    </>
+  );
+}
 
 function App({ config }: { config: ApiConfig }) {
   const [screen, setScreen] = useState<Screen>("prepare");
@@ -57,27 +90,27 @@ function App({ config }: { config: ApiConfig }) {
 
   if (screen === "recover") {
     return (
-      <main data-screen="recover">
+      <Shell screen="recover">
         <Recover
           config={config}
           onRecovered={openReview}
           onExit={() => setScreen("prepare")}
         />
-      </main>
+      </Shell>
     );
   }
 
   if (screen === "prepare") {
     return (
-      <main data-screen="prepare">
+      <Shell screen="prepare">
         <Prepare config={config} onStart={handleStart} onOpenSession={openReview} />
-      </main>
+      </Shell>
     );
   }
 
   if (screen === "capture" && prepareParams) {
     return (
-      <main data-screen="capture">
+      <Shell screen="capture">
         <Capture
           config={config}
           params={prepareParams}
@@ -91,13 +124,13 @@ function App({ config }: { config: ApiConfig }) {
           }}
           onBackToPrepare={() => setScreen("prepare")}
         />
-      </main>
+      </Shell>
     );
   }
 
   if (screen === "review" && reviewSessionId) {
     return (
-      <main data-screen="review">
+      <Shell screen="review">
         <Review
           config={config}
           sessionId={reviewSessionId}
@@ -109,19 +142,19 @@ function App({ config }: { config: ApiConfig }) {
           }}
           onExit={() => setScreen("prepare")}
         />
-      </main>
+      </Shell>
     );
   }
 
   return (
-    <main data-screen={screen}>
-      <section data-screen={screen}>
+    <Shell screen={screen}>
+      <section class="screen" data-screen={screen}>
         <p>Esta pantalla no está disponible.</p>
         <button type="button" onClick={() => setScreen("prepare")}>
           Ir a la preparación
         </button>
       </section>
-    </main>
+    </Shell>
   );
 }
 
