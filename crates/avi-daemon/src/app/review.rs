@@ -34,7 +34,7 @@ use avi_session::export::{
     SelectionBoundary, TrackPlan,
 };
 use avi_session::generation::{
-    GenerationExecutor, GenerationJob, GenerationQueue, GenerationVersion,
+    GenerationExecutor, GenerationJob, GenerationQueue, GenerationStage, GenerationVersion,
 };
 use avi_store::{SessionId, SessionMeta, SessionStatus};
 
@@ -47,6 +47,7 @@ pub(super) fn router() -> Router<Arc<DaemonState>> {
         .route("/sessions/:id", get(session_detail))
         .route("/sessions/:id/original", get(session_original))
         .route("/sessions/:id/video", get(session_video))
+        .route("/sessions/:id/alignment", get(session_alignment))
         .route("/sessions/:id/check-selection", post(check_selection_route))
         .route("/sessions/:id/keep", post(keep_session))
         .route("/sessions/:id/discard", post(discard_session))
@@ -93,7 +94,7 @@ impl GenerationService {
         let state_link: Arc<Mutex<Option<Weak<DaemonState>>>> = Arc::new(Mutex::new(None));
         let link = state_link.clone();
         let executor: GenerationExecutor =
-            Arc::new(move |job, cancel| execute_generation(&link, job, cancel));
+            Arc::new(move |job, cancel, report| execute_generation(&link, job, cancel, report));
         let queue = GenerationQueue::with_executor(store, executor)?;
         let lease: Arc<Mutex<Option<GenerationLease>>> = Arc::new(Mutex::new(None));
         let gate: Arc<Mutex<()>> = Arc::new(Mutex::new(()));
@@ -234,6 +235,7 @@ fn execute_generation(
     link: &Arc<Mutex<Option<Weak<DaemonState>>>>,
     job: &GenerationJob,
     cancel: &AtomicBool,
+    report: &dyn Fn(GenerationStage),
 ) -> Result<PathBuf, String> {
     let weak = lock(link).clone().ok_or_else(|| "io_error".to_string())?;
     let state = weak.upgrade().ok_or_else(|| "io_error".to_string())?;
@@ -263,26 +265,20 @@ fn execute_generation(
             let native_engines = Some(state.session_engines());
             #[cfg(not(feature = "native-stt"))]
             let native_engines = None;
-            let dir = avi_shared::paths::program_dir().map_err(|_| "io_error".to_string())?;
-            let ffmpeg_name = if cfg!(windows) {
-                "ffmpeg.exe"
-            } else {
-                "ffmpeg"
-            };
-            (native_engines, dir.join(ffmpeg_name))
+            (native_engines, bundled_ffmpeg()?)
         }
     };
 
-    let video_audio = decode_video_audio(&ffmpeg_path, &video_path, cancel)?;
     let original_native = read_pcm(&state.session_store.original_path(&session_id))?;
     let native_rate = meta.sample_rate;
-    if native_rate == 0 {
-        return Err("io_error".to_string());
-    }
-    let original_16k = resample_to_16k(&original_native, native_rate)
-        .map_err(|error| error.reason().to_string())?;
-    let calibration =
-        calibrate(&original_16k, &video_audio).map_err(|error| error.reason().to_string())?;
+    let calibration = align_video(
+        &ffmpeg_path,
+        &video_path,
+        &original_native,
+        native_rate,
+        cancel,
+    )?;
+    report(GenerationStage::Prepared);
     let events = state
         .session_store
         .event_lines(&session_id)
@@ -333,6 +329,7 @@ fn execute_generation(
                 },
                 input_language,
                 cancel,
+                &|part| report(GenerationStage::Synthesis(part)),
             )
             .map_err(|error| error.reason().to_string())?
         }
@@ -355,8 +352,38 @@ fn execute_generation(
         calibration,
         job.start_sample as f64 / f64::from(native_rate),
         cancel,
+        &|part| report(GenerationStage::Render(part)),
     )
     .map_err(|error| error.reason().to_string())
+}
+
+/// FFmpeg instalado junto al programa.
+fn bundled_ffmpeg() -> Result<PathBuf, String> {
+    let name = if cfg!(windows) {
+        "ffmpeg.exe"
+    } else {
+        "ffmpeg"
+    };
+    avi_shared::paths::program_dir()
+        .map(|dir| dir.join(name))
+        .map_err(|_| "io_error".to_string())
+}
+
+/// Desfase en segundos y deriva en ppm entre el audio original y el vídeo.
+fn align_video(
+    ffmpeg: &Path,
+    video: &Path,
+    original_native: &[i16],
+    native_rate: u32,
+    cancel: &AtomicBool,
+) -> Result<(f64, f64), String> {
+    if native_rate == 0 {
+        return Err("io_error".to_string());
+    }
+    let video_audio = decode_video_audio(ffmpeg, video, cancel)?;
+    let original_16k = resample_to_16k(original_native, native_rate)
+        .map_err(|error| error.reason().to_string())?;
+    calibrate(&original_16k, &video_audio).map_err(|error| error.reason().to_string())
 }
 
 fn parse_input_language(value: &str) -> Option<InputLanguage> {
@@ -704,6 +731,53 @@ async fn session_original(
         .headers_mut()
         .insert(header::CONTENT_TYPE, "audio/wav".parse().unwrap());
     response
+}
+
+/// Correspondencia entre el vídeo y el audio original, para que la revisión
+/// reproduzca justo lo que se marca: `original = vídeo × (1 + deriva) + desfase`.
+async fn session_alignment(
+    State(state): State<Arc<DaemonState>>,
+    AxumPath(id): AxumPath<String>,
+) -> Response {
+    let session_id = match parse_session_id(&id) {
+        Ok(value) => value,
+        Err(response) => return *response,
+    };
+    let meta = match load_meta(&state, &session_id) {
+        Ok(meta) => meta,
+        Err(response) => return *response,
+    };
+    let aligned = tokio::task::spawn_blocking(move || {
+        let ffmpeg = match &state.generation_doubles {
+            Some(doubles) => doubles.ffmpeg.clone(),
+            None => bundled_ffmpeg()?,
+        };
+        let video = state
+            .session_store
+            .video_path(&session_id)
+            .map_err(|_| "io_error".to_string())?;
+        let original = read_pcm(&state.session_store.original_path(&session_id))?;
+        align_video(
+            &ffmpeg,
+            &video,
+            &original,
+            meta.sample_rate,
+            &AtomicBool::new(false),
+        )
+    })
+    .await;
+    match aligned {
+        Ok(Ok((offset_secs, drift_ppm))) => ok_json(json!({
+            "offset_secs": offset_secs,
+            "drift_ppm": drift_ppm,
+        })),
+        Ok(Err(reason)) => error_json(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            &reason,
+            "No se pudo alinear el vídeo con el audio original.",
+        ),
+        Err(_) => io_response(),
+    }
 }
 
 fn parse_range(value: &str, len: u64) -> Result<(u64, u64), ()> {
@@ -1153,9 +1227,22 @@ async fn create_generations(State(state): State<Arc<DaemonState>>, body: Bytes) 
 }
 
 async fn list_generations(State(state): State<Arc<DaemonState>>) -> Response {
-    ok_json(json!({
-        "versions": state.generation.queue().versions().iter().map(version_json).collect::<Vec<_>>()
-    }))
+    let queue = state.generation.queue();
+    let progress = queue.progress();
+    let versions: Vec<Value> = queue
+        .versions()
+        .iter()
+        .map(|version| {
+            let mut value = version_json(version);
+            // Solo los trabajos vivos tienen avance.
+            value["progress"] = json!(progress.get(&version.gid).map(|live| json!({
+                "fraction": live.fraction,
+                "remaining_secs": live.remaining_secs,
+            })));
+            value
+        })
+        .collect();
+    ok_json(json!({ "versions": versions }))
 }
 
 async fn abandon_generation(

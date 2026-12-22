@@ -1554,6 +1554,7 @@ fn render_with_positive_offset_keeps_the_corrected_frame() {
         duration_secs: 3.0,
     };
     let cancel = AtomicBool::new(false);
+    let encoded = std::cell::Cell::new(0.0);
     let rendered = render_mp4(
         &ffmpeg,
         &video,
@@ -1565,8 +1566,10 @@ fn render_with_positive_offset_keeps_the_corrected_frame() {
         (0.3, 0.0),
         0.0,
         &cancel,
+        &|part| encoded.set(part),
     )
     .expect("renderizar con desfase positivo");
+    assert!(encoded.get() > 0.0, "FFmpeg informa su avance");
     assert!(rendered.is_file());
 
     let info = std::process::Command::new(&ffmpeg)

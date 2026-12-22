@@ -8,6 +8,7 @@ import {
   createGenerations,
   discardSession,
   fetchSessionBinary,
+  getSessionAlignment,
   getSessionDetail,
   keepSession,
   listGenerations,
@@ -17,6 +18,7 @@ import {
   type BoundaryDecision,
   type GenerationVariant,
   type GenerationVersion,
+  type SessionAlignment,
   type SelectionCheck,
   type SessionDetail,
 } from "../protocol/api";
@@ -28,9 +30,17 @@ import {
   toggleVariant,
   type ReviewElement,
 } from "./selection";
+import { usePlayback } from "./playback";
 import { Waveform } from "./Waveform";
 import { Dialog } from "../ui/Dialog";
-import { formatDate, formatRange, LANGUAGE_LABELS, selectionLabel } from "../ui/format";
+import {
+  formatClock,
+  formatDate,
+  formatRange,
+  formatRemaining,
+  LANGUAGE_LABELS,
+  selectionLabel,
+} from "../ui/format";
 
 interface ReviewProps {
   config: ApiConfig;
@@ -60,6 +70,8 @@ const STATUS_LABELS: Record<string, string> = {
   failed: "Falló",
   abandoned: "Abandonado",
 };
+
+const UNALIGNED: SessionAlignment = { offset_secs: 0, drift_ppm: 0 };
 
 const REASON_LABELS: Record<string, string> = {
   interrupted: "se interrumpió al cerrarse la aplicación",
@@ -94,6 +106,11 @@ export function Review({ config, sessionId, videoWarning, onDiscarded, onExit }:
   const [discardConfirm, setDiscardConfirm] = useState(false);
   const [forcePrompt, setForcePrompt] = useState(false);
   const autoDiscardDone = useRef(false);
+  const [alignment, setAlignment] = useState<SessionAlignment>(UNALIGNED);
+  const [alignmentFailed, setAlignmentFailed] = useState(false);
+  const videoRef = useRef<HTMLVideoElement | null>(null);
+  const durationSecs = detail ? detail.final_sample / detail.sample_rate : 0;
+  const playback = usePlayback(videoRef, alignment, durationSecs);
 
   const refreshGenerations = useCallback(async () => {
     try {
@@ -150,6 +167,22 @@ export function Review({ config, sessionId, videoWarning, onDiscarded, onExit }:
       if (objectUrl) URL.revokeObjectURL(objectUrl);
       setVideoUrl(null);
       setVideoFailed(false);
+    };
+  }, [config, sessionId]);
+
+  useEffect(() => {
+    let cancelled = false;
+    getSessionAlignment(config, sessionId)
+      .then((found) => {
+        if (!cancelled) setAlignment(found);
+      })
+      .catch(() => {
+        if (!cancelled) setAlignmentFailed(true);
+      });
+    return () => {
+      cancelled = true;
+      setAlignment(UNALIGNED);
+      setAlignmentFailed(false);
     };
   }, [config, sessionId]);
 
@@ -346,6 +379,16 @@ export function Review({ config, sessionId, videoWarning, onDiscarded, onExit }:
   }
 
   const rate = detail.sample_rate;
+  const liveVersions = ownVersions.filter(
+    (version) => version.status === "queued" || version.status === "running",
+  );
+  // La última de la cola espera a todas las demás: su tiempo es el del conjunto.
+  const batchRemaining = Math.max(
+    0,
+    ...liveVersions.map((version) => version.progress?.remaining_secs ?? 0),
+  );
+  const playSamples = (start: number, end: number) =>
+    playback.playRange(start / rate, end / rate);
   const chosenCount = elements.reduce((count, element) => count + element.variants.length, 0);
 
   return (
@@ -395,11 +438,12 @@ export function Review({ config, sessionId, videoWarning, onDiscarded, onExit }:
         <div class="stack">
           {videoUrl ? (
             <video
-              controls
+              ref={videoRef}
               class="review-video"
               data-testid="review-video"
               src={videoUrl}
               aria-label="Vídeo de la sesión"
+              onClick={playback.toggle}
             />
           ) : (
             <div class="stage">
@@ -414,27 +458,77 @@ export function Review({ config, sessionId, videoWarning, onDiscarded, onExit }:
           )}
 
           <div class="stack-tight">
-            <h2>Tu voz original</h2>
+            <div class="row transport">
+              <button type="button" class="play" disabled={!videoUrl} onClick={playback.toggle}>
+                {playback.playing ? "Pausar" : "Reproducir"}
+              </button>
+              <button
+                type="button"
+                class="quiet"
+                disabled={!videoUrl}
+                onClick={() => playback.seek(playback.position - 5)}
+              >
+                Atrás 5 s
+              </button>
+              <button
+                type="button"
+                class="quiet"
+                disabled={!videoUrl}
+                onClick={() => playback.seek(playback.position + 5)}
+              >
+                Adelante 5 s
+              </button>
+              <span class="numeric" data-testid="playback-position">
+                {formatClock(playback.position)} de {formatClock(durationSecs)}
+              </span>
+            </div>
             <Waveform
               config={config}
               sessionId={sessionId}
-              sampleRate={rate}
-              onRegionChange={(start, end) => setDraft({ start, end })}
+              position={playback.position}
+              marked={draft !== null}
+              onSeek={(secs) => {
+                playback.seek(secs);
+                setDraft(null);
+              }}
+              onRegion={(start, end) => {
+                playback.seek(start);
+                setDraft({ start: Math.round(start * rate), end: Math.round(end * rate) });
+              }}
             />
-            <div class="row">
+            <div class="row selection">
               {draft ? (
                 <>
                   <p class="numeric">
                     Región marcada: {formatRange(draft.start, draft.end, rate)}
                   </p>
+                  <button
+                    type="button"
+                    class="compact"
+                    disabled={!videoUrl}
+                    onClick={() => playSamples(draft.start, draft.end)}
+                  >
+                    Escuchar la selección
+                  </button>
                   <button type="button" class="compact" onClick={addDraftFragment}>
                     Añadir como fragmento
                   </button>
+                  <button type="button" class="quiet compact" onClick={() => setDraft(null)}>
+                    Quitar
+                  </button>
                 </>
               ) : (
-                <p class="muted small">Arrastra sobre la onda para exportar solo un fragmento.</p>
+                <p class="muted small">
+                  Haz clic en la onda para ir a ese momento, o arrastra para marcar un fragmento.
+                </p>
               )}
             </div>
+            {alignmentFailed && (
+              <p class="muted small">
+                No se pudo sincronizar esta sesión: la onda puede ir unas décimas por delante del
+                vídeo.
+              </p>
+            )}
           </div>
         </div>
 
@@ -452,11 +546,22 @@ export function Review({ config, sessionId, videoWarning, onDiscarded, onExit }:
                 <legend>
                   <h3>{selectionLabel(element.id, rate)}</h3>
                 </legend>
-                {element.kind !== "fragment" && (
-                  <p class="muted small numeric">
-                    {formatRange(element.startSample, element.endSample, rate)}
-                  </p>
-                )}
+                <div class="row element-range">
+                  {element.kind !== "fragment" && (
+                    <span class="muted small numeric">
+                      {formatRange(element.startSample, element.endSample, rate)}
+                    </span>
+                  )}
+                  <button
+                    type="button"
+                    class="quiet compact"
+                    disabled={!videoUrl}
+                    aria-label={`Escuchar ${selectionLabel(element.id, rate)}`}
+                    onClick={() => playSamples(element.startSample, element.endSample)}
+                  >
+                    Escuchar
+                  </button>
+                </div>
                 <div
                   class="variants"
                   role="group"
@@ -514,6 +619,15 @@ export function Review({ config, sessionId, videoWarning, onDiscarded, onExit }:
 
       <section class="stack-tight" aria-labelledby="versions-title">
         <h2 id="versions-title">Vídeos generados</h2>
+        {liveVersions.length > 0 && (
+          <p role="status" class="busy" data-testid="batch-progress">
+            {liveVersions.length === 1
+              ? "Queda 1 vídeo"
+              : `Quedan ${liveVersions.length} vídeos`}
+            {batchRemaining > 0 ? `. Tiempo restante: ${formatRemaining(batchRemaining)}.` : "."} Puedes
+            seguir revisando mientras tanto.
+          </p>
+        )}
         {ownVersions.length === 0 ? (
           <p class="muted">Aquí verás el avance de cada vídeo y dónde quedó guardado.</p>
         ) : (
@@ -525,12 +639,27 @@ export function Review({ config, sessionId, videoWarning, onDiscarded, onExit }:
                     {selectionLabel(version.selection, rate)},{" "}
                     {VARIANT_LABELS[version.variant as GenerationVariant] ?? version.variant}
                   </strong>
-                  <p class={`small status status-${version.status}`} role="status">
+                  <p class={`small numeric status status-${version.status}`}>
                     {STATUS_LABELS[version.status] ?? version.status}
+                    {version.status === "running" &&
+                      version.progress &&
+                      ` ${Math.floor(version.progress.fraction * 100)} %, tiempo restante: ${formatRemaining(version.progress.remaining_secs)}`}
+                    {version.status === "queued" &&
+                      version.progress &&
+                      `, listo en ${formatRemaining(version.progress.remaining_secs)}`}
                     {version.reason
                       ? `: ${REASON_LABELS[version.reason] ?? version.reason}`
                       : ""}
                   </p>
+                  {version.status === "running" && (
+                    <progress
+                      max={1}
+                      value={version.progress?.fraction ?? 0}
+                      aria-label={`Avance de ${selectionLabel(version.selection, rate)}, ${
+                        VARIANT_LABELS[version.variant as GenerationVariant] ?? version.variant
+                      }`}
+                    />
+                  )}
                   {version.path && <p class="muted small path">{version.path}</p>}
                 </div>
                 <div class="row">

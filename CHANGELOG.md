@@ -161,6 +161,8 @@ La migración al motor de síntesis 2.1.2 abarata la síntesis y mueve el ajuste
 - La sesión de doblaje en vivo registra en `events.jsonl` el motivo del corte de cada segmento como `segment.cut` (`natural`, `sentence`, `clause`, `safety` o `end`) y su texto confirmado como `segment.transcribed`. Ninguno de los dos eventos se envía al navegador.
 - Interfaz gráfica completa tras el comando `app` (con el binario compilado con la feature `app`): preparación con creación de voz por micrófono o subida de archivo, captura en vivo con cámara a 720p, escucha original o artificial en español e inglés con cambios de modo y tomas, Silero VAD v6.3 como detector de actividad vocal provisionable por `setup`, y revisión de la sesión completa, las tomas y los fragmentos libres con exportación de las cuatro versiones (original, en vivo, español artificial e inglés artificial) como MP4 en la carpeta Vídeos del usuario, con recuperación de sesiones interrumpidas. Sin la feature, `app` sale con `app_unsupported`.
 - La interfaz gráfica tiene un diseño propio en azul oscuro, con los pasos de la sesión, el nivel del micrófono, el tiempo de grabación y lo que se está oyendo a la vista. Las confirmaciones son diálogos, y los tiempos, fechas y motivos de fallo se muestran en lenguaje corriente en vez de muestras e identificadores.
+- La revisión muestra el avance de cada video, su tiempo restante y el del conjunto. `GET /app/api/generations` lo informa en `progress`.
+- En la revisión, la onda y el video avanzan juntos: un clic lleva el video a ese punto y un fragmento, una toma o la sesión se pueden escuchar antes de exportarlos. `GET /app/api/sessions/{id}/alignment` entrega el desfase entre ambos.
 
 ### Corregido
 

@@ -10,11 +10,16 @@
 //! transición se persiste en la ficha de su sesión en el momento en que
 //! ocurre. El único trabajador nace perezosamente en el primer trabajo vivo
 //! y ejecuta los trabajos en el orden en que se encolaron.
+//!
+//! El avance de los trabajos vivos solo existe en memoria. Cada trabajo tiene
+//! un coste previsto por etapa; la ejecutora informa qué parte de cada una
+//! lleva hecha y el ritmo real del equipo corrige el tiempo que falta.
 
 use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
+use std::time::Instant;
 
 use avi_store::{SessionId, SessionStore, SessionVersion};
 
@@ -45,9 +50,89 @@ pub struct GenerationVersion {
     pub end_sample: u64,
 }
 
-/// Ejecutora de un trabajo: devuelve la ruta del MP4 o el motivo del fallo.
-pub type GenerationExecutor =
-    Arc<dyn Fn(&GenerationJob, &AtomicBool) -> Result<PathBuf, String> + Send + Sync>;
+/// Etapa de un trabajo y parte ya hecha de ella, de 0 a 1.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum GenerationStage {
+    /// Audio y vídeo ya leídos y alineados.
+    Prepared,
+    /// Doblaje de las frases; solo en las versiones artificiales.
+    Synthesis(f64),
+    /// Codificación del vídeo.
+    Render(f64),
+}
+
+/// Ejecutora de un trabajo: informa su avance por etapas y devuelve la ruta
+/// del MP4 o el motivo del fallo.
+pub type GenerationExecutor = Arc<
+    dyn Fn(&GenerationJob, &AtomicBool, &dyn Fn(GenerationStage)) -> Result<PathBuf, String>
+        + Send
+        + Sync,
+>;
+
+/// Avance de un trabajo vivo.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct GenerationProgress {
+    /// Parte hecha del trabajo, de 0 a 1; 0 mientras espera en la cola.
+    pub fraction: f64,
+    /// Segundos previstos hasta que termine, incluida la espera por los
+    /// trabajos que tiene delante.
+    pub remaining_secs: f64,
+}
+
+/// Costes medidos en el equipo de la demo sobre una sesión de 213 s: preparar
+/// cualquier vídeo, codificar cada segundo suyo y doblar cada segundo de
+/// habla. Solo fijan la previsión inicial y el peso de cada etapa.
+const PREPARE_SECS: f64 = 4.0;
+const RENDER_SECS_PER_SEC: f64 = 0.23;
+const SYNTHESIS_SECS_PER_SEC: f64 = 0.57;
+/// Peso, en segundos previstos, del ritmo ya conocido frente al del trabajo en
+/// curso: evita que los primeros instantes o un vídeo corto lo disparen.
+const PACE_PRIOR_SECS: f64 = 20.0;
+
+/// Coste previsto y avance de un trabajo vivo.
+struct LiveWork {
+    synthesis_secs: f64,
+    render_secs: f64,
+    prepared: bool,
+    synthesis_done: f64,
+    render_done: f64,
+    started: Option<Instant>,
+}
+
+impl LiveWork {
+    fn total_secs(&self) -> f64 {
+        PREPARE_SECS + self.synthesis_secs + self.render_secs
+    }
+
+    fn done_secs(&self) -> f64 {
+        let prepared = if self.prepared { PREPARE_SECS } else { 0.0 };
+        prepared + self.synthesis_secs * self.synthesis_done + self.render_secs * self.render_done
+    }
+
+    fn note(&mut self, stage: GenerationStage) {
+        self.prepared = true;
+        match stage {
+            GenerationStage::Prepared => {}
+            GenerationStage::Synthesis(part) => self.synthesis_done = part.clamp(0.0, 1.0),
+            GenerationStage::Render(part) => {
+                self.synthesis_done = 1.0;
+                self.render_done = part.clamp(0.0, 1.0);
+            }
+        }
+    }
+
+    /// Segundos reales por segundo previsto, partiendo del ritmo conocido.
+    fn pace(&self, known: f64) -> f64 {
+        let done = self.done_secs();
+        match self.started {
+            Some(started) if done > 0.0 => {
+                (started.elapsed().as_secs_f64() + PACE_PRIOR_SECS * known)
+                    / (done + PACE_PRIOR_SECS)
+            }
+            _ => known,
+        }
+    }
+}
 
 struct Inner {
     queue: VecDeque<String>,
@@ -55,6 +140,9 @@ struct Inner {
     cancels: HashMap<String, Arc<AtomicBool>>,
     next_gid: u64,
     started: bool,
+    live: HashMap<String, LiveWork>,
+    /// Ritmo aprendido de los trabajos terminados; 1 es el previsto.
+    pace: f64,
 }
 
 struct QueueState {
@@ -124,7 +212,7 @@ impl GenerationQueue {
                     .map_err(|e| e.to_string())?;
             }
         }
-        let fallback: GenerationExecutor = Arc::new(|_, _| Err("io_error".to_string()));
+        let fallback: GenerationExecutor = Arc::new(|_, _, _| Err("io_error".to_string()));
         Ok(Self {
             store,
             state: Arc::new(QueueState {
@@ -134,6 +222,8 @@ impl GenerationQueue {
                     cancels: HashMap::new(),
                     next_gid,
                     started: false,
+                    live: HashMap::new(),
+                    pace: 1.0,
                 }),
                 ready: Condvar::new(),
                 executor: Mutex::new(fallback),
@@ -168,6 +258,60 @@ impl GenerationQueue {
     pub fn has_live_work(&self) -> bool {
         let inner = lock(&self.state.inner);
         !inner.queue.is_empty() || inner.running.is_some()
+    }
+
+    /// Avance de cada trabajo vivo, por `gid`.
+    pub fn progress(&self) -> HashMap<String, GenerationProgress> {
+        let inner = lock(&self.state.inner);
+        let running = inner.running.iter();
+        let current = running.clone().find_map(|gid| inner.live.get(gid));
+        let pace = current.map_or(inner.pace, |work| work.pace(inner.pace));
+        let mut remaining_secs = 0.0;
+        running
+            .chain(inner.queue.iter())
+            .filter_map(|gid| {
+                let work = inner.live.get(gid)?;
+                remaining_secs += (work.total_secs() - work.done_secs()) * pace;
+                Some((
+                    gid.clone(),
+                    GenerationProgress {
+                        fraction: work.done_secs() / work.total_secs(),
+                        remaining_secs,
+                    },
+                ))
+            })
+            .collect()
+    }
+
+    /// Coste previsto de una versión. Las artificiales doblan todas las
+    /// frases de la sesión, también las que quedan fuera de la selección,
+    /// porque cada una se traduce con el contexto de las anteriores.
+    fn expected_work(&self, version: &GenerationVersion) -> LiveWork {
+        let session = SessionId::parse(&version.session_id).ok();
+        let rate = session
+            .as_ref()
+            .and_then(|id| self.store.load(id).ok())
+            .map_or(48_000.0, |meta| f64::from(meta.sample_rate.max(1)));
+        let speech_samples: u64 = match (version.variant.as_str(), &session) {
+            ("es" | "en", Some(id)) => self
+                .store
+                .event_lines(id)
+                .map(|events| segments_from_events(&events))
+                .unwrap_or_default()
+                .iter()
+                .map(|segment| segment.end_sample.saturating_sub(segment.start_sample))
+                .sum(),
+            _ => 0,
+        };
+        let selection = version.end_sample.saturating_sub(version.start_sample) as f64 / rate;
+        LiveWork {
+            synthesis_secs: speech_samples as f64 / rate * SYNTHESIS_SECS_PER_SEC,
+            render_secs: selection * RENDER_SECS_PER_SEC,
+            prepared: false,
+            synthesis_done: 0.0,
+            render_done: 0.0,
+            started: None,
+        }
     }
 
     fn find(&self, gid: &str) -> Option<GenerationVersion> {
@@ -353,6 +497,7 @@ impl GenerationQueue {
                 {
                     let mut inner = lock(&self.state.inner);
                     inner.queue.retain(|queued| queued != gid);
+                    inner.live.remove(gid);
                 }
                 self.state.ready.notify_all();
                 let version = self.update_version(gid, |version| {
@@ -379,12 +524,16 @@ impl GenerationQueue {
     }
 
     fn push_queued(&self, gid: &str) {
+        let work = self.find(gid).map(|version| self.expected_work(&version));
         {
             let mut inner = lock(&self.state.inner);
             if !inner.queue.iter().any(|queued| queued == gid)
                 && inner.running.as_deref() != Some(gid)
             {
                 inner.queue.push_back(gid.to_string());
+                if let Some(work) = work {
+                    inner.live.insert(gid.to_string(), work);
+                }
             }
         }
         self.state.ready.notify_all();
@@ -415,6 +564,9 @@ impl GenerationQueue {
                         let flag = Arc::new(AtomicBool::new(false));
                         inner.cancels.insert(gid.clone(), flag.clone());
                         inner.running = Some(gid.clone());
+                        if let Some(work) = inner.live.get_mut(&gid) {
+                            work.started = Some(Instant::now());
+                        }
                         break (gid, flag);
                     }
                     inner = self
@@ -425,7 +577,7 @@ impl GenerationQueue {
                 }
             };
             let Some(found) = self.find(&gid) else {
-                self.clear_running(&gid);
+                self.clear_running(&gid, false);
                 continue;
             };
             let job = GenerationJob {
@@ -442,8 +594,12 @@ impl GenerationQueue {
                 version.path = PathBuf::new();
             });
             let executor = lock(&self.state.executor).clone();
-            let outcome = executor(&job, &cancel);
-            self.clear_running(&gid);
+            let outcome = executor(&job, &cancel, &|stage| {
+                if let Some(work) = lock(&self.state.inner).live.get_mut(&gid) {
+                    work.note(stage);
+                }
+            });
+            self.clear_running(&gid, outcome.is_ok());
             if cancel.load(Ordering::SeqCst) {
                 self.update_best_effort(&gid, |version| {
                     version.status = "abandoned".to_string();
@@ -476,8 +632,16 @@ impl GenerationQueue {
         }
     }
 
-    fn clear_running(&self, gid: &str) {
+    /// Retira el trabajo en curso; si terminó bien, su ritmo sirve de
+    /// previsión para los siguientes.
+    fn clear_running(&self, gid: &str, finished: bool) {
         let mut inner = lock(&self.state.inner);
+        if let Some(mut work) = inner.live.remove(gid) {
+            if finished {
+                work.note(GenerationStage::Render(1.0));
+                inner.pace = work.pace(inner.pace);
+            }
+        }
         if inner.running.as_deref() == Some(gid) {
             inner.running = None;
         }
@@ -546,7 +710,7 @@ mod tests {
     }
 
     fn ok_executor(calls: Arc<AtomicUsize>) -> GenerationExecutor {
-        Arc::new(move |job, _| {
+        Arc::new(move |job, _, _| {
             calls.fetch_add(1, Ordering::SeqCst);
             Ok(PathBuf::from(format!("{}.mp4", job.gid)))
         })
@@ -560,7 +724,7 @@ mod tests {
         let executor: GenerationExecutor = {
             let calls = calls.clone();
             let fail = fail.clone();
-            Arc::new(move |job, _| {
+            Arc::new(move |job, _, _| {
                 calls.fetch_add(1, Ordering::SeqCst);
                 if fail.load(Ordering::SeqCst) {
                     Err("synthesis_failed".to_string())
@@ -593,7 +757,7 @@ mod tests {
         let release = Arc::new(AtomicBool::new(false));
         let executor: GenerationExecutor = {
             let release = release.clone();
-            Arc::new(move |_job, cancel| {
+            Arc::new(move |_job, cancel, _| {
                 while !release.load(Ordering::SeqCst) && !cancel.load(Ordering::SeqCst) {
                     std::thread::sleep(Duration::from_millis(2));
                 }
@@ -620,7 +784,7 @@ mod tests {
         release.store(true, Ordering::SeqCst);
 
         let (_dir2, store2, id2) = fixture();
-        let failing: GenerationExecutor = Arc::new(|_, _| Err("translation_failed".to_string()));
+        let failing: GenerationExecutor = Arc::new(|_, _, _| Err("translation_failed".to_string()));
         let queue2 = GenerationQueue::with_executor(store2, failing).unwrap();
         let failed = queue2.enqueue(&id2, "en", "session", 0, 144_000).unwrap();
         wait_status(&queue2, &failed.gid, "failed");
@@ -685,5 +849,67 @@ mod tests {
         assert!(!queue.has_live_work());
         assert!(queue.retry(&version.gid).is_err());
         assert_eq!(calls.load(Ordering::SeqCst), 0);
+    }
+
+    /// Un trabajo a medias informa su avance ponderado por etapas, y el que
+    /// espera suma el tiempo del que tiene delante. Al vaciarse la cola no
+    /// queda avance que informar.
+    #[test]
+    fn progress_follows_the_stages_and_accumulates_the_queue() {
+        let (_dir, store, id) = fixture();
+        let (entered, started) = std::sync::mpsc::channel();
+        let (release, gate) = std::sync::mpsc::channel::<()>();
+        let gate = Mutex::new(gate);
+        let entered = Mutex::new(entered);
+        let executor: GenerationExecutor = Arc::new(move |job, _, report| {
+            report(GenerationStage::Render(0.5));
+            lock(&entered).send(()).unwrap();
+            lock(&gate).recv().unwrap();
+            Ok(PathBuf::from(format!("{}.mp4", job.gid)))
+        });
+        let queue = GenerationQueue::with_executor(store, executor).unwrap();
+        let first = queue
+            .enqueue(&id, "original", "session", 0, 144_000)
+            .unwrap();
+        started.recv().unwrap();
+        let second = queue.enqueue(&id, "live", "session", 0, 144_000).unwrap();
+
+        let progress = queue.progress();
+        // 4 s de preparación hechos y la mitad de 0,69 s de codificación.
+        let half = (4.0 + 0.345) / 4.69;
+        assert!((progress[&first.gid].fraction - half).abs() < 1e-9);
+        assert_eq!(progress[&second.gid].fraction, 0.0);
+        // El segundo espera lo que falta del primero y suma su coste entero.
+        let ratio = progress[&second.gid].remaining_secs / progress[&first.gid].remaining_secs;
+        assert!(
+            (ratio - (0.345 + 4.69) / 0.345).abs() < 1e-6,
+            "razón {ratio}"
+        );
+
+        release.send(()).unwrap();
+        release.send(()).unwrap();
+        wait_status(&queue, &second.gid, "done");
+        assert!(queue.progress().is_empty());
+    }
+
+    #[test]
+    fn synthesis_weighs_by_its_expected_cost() {
+        let mut work = LiveWork {
+            synthesis_secs: 60.0,
+            render_secs: 20.0,
+            prepared: false,
+            synthesis_done: 0.0,
+            render_done: 0.0,
+            started: Some(Instant::now()),
+        };
+        assert_eq!(work.pace(1.5), 1.5, "sin avance manda el ritmo conocido");
+        work.note(GenerationStage::Prepared);
+        assert!((work.done_secs() - 4.0).abs() < 1e-9);
+        work.note(GenerationStage::Synthesis(0.5));
+        assert!((work.done_secs() - 34.0).abs() < 1e-9);
+        // Más rápido de lo previsto: el ritmo baja sin llegar a cero.
+        assert!(work.pace(1.0) < 0.5 && work.pace(1.0) > 0.3);
+        work.note(GenerationStage::Render(0.5));
+        assert!((work.done_secs() - 74.0).abs() < 1e-9);
     }
 }

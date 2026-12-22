@@ -13,9 +13,10 @@
 
 use std::collections::{BTreeMap, HashMap};
 use std::fmt;
+use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
 
@@ -737,6 +738,7 @@ pub fn plan_artificial_track(
     voice: VoiceSelection,
     input_language: InputLanguage,
     cancel: &AtomicBool,
+    report: &dyn Fn(f64),
 ) -> Result<TrackPlan, ExportFailure> {
     if native_rate == 0 || !matches!(target, OutputMode::Es | OutputMode::En) {
         return Err(failure("io_error"));
@@ -759,6 +761,9 @@ pub fn plan_artificial_track(
     )
     .map_err(|_| failure("io_error"))?;
 
+    let length = |segment: &SegmentInfo| segment.end_sample.saturating_sub(segment.start_sample);
+    let total: u64 = segments.iter().map(length).sum();
+    let mut dubbed = 0;
     for segment in segments {
         if cancel.load(Ordering::SeqCst) {
             pipeline.cancel();
@@ -803,6 +808,8 @@ pub fn plan_artificial_track(
             finish_best_effort(&mut pipeline);
             return Err(error);
         }
+        dubbed += length(segment);
+        report(dubbed as f64 / total.max(1) as f64);
     }
     if cancel.load(Ordering::SeqCst) {
         pipeline.cancel();
@@ -1111,6 +1118,8 @@ pub fn ffmpeg_args(
         "-hide_banner".into(),
         "-loglevel".into(),
         "error".into(),
+        "-progress".into(),
+        "pipe:1".into(),
         "-i".into(),
         video.to_string_lossy().into_owned(),
         "-i".into(),
@@ -1161,7 +1170,13 @@ fn write_wav(path: &Path, samples: &[i16]) -> std::io::Result<()> {
     file.sync_all()
 }
 
-/// Renderiza el MP4 de una versión en `dest_dir`.
+/// Microsegundos ya codificados que declara una línea de `-progress`.
+fn encoded_micros(line: &str) -> Option<u64> {
+    line.strip_prefix("out_time_us=")?.trim().parse().ok()
+}
+
+/// Renderiza el MP4 de una versión en `dest_dir` e informa con `report` la
+/// parte ya codificada, de 0 a 1.
 // Firma ancha deliberada: cada argumento mapea 1:1 a un dato del render.
 #[allow(clippy::too_many_arguments)]
 pub fn render_mp4(
@@ -1175,6 +1190,7 @@ pub fn render_mp4(
     calibration: (f64, f64),
     start_secs: f64,
     cancel: &AtomicBool,
+    report: &dyn Fn(f64),
 ) -> Result<PathBuf, ExportFailure> {
     std::fs::create_dir_all(dest_dir).map_err(|_| failure("io_error"))?;
     let work = dest_dir.join(format!(".avi-tmp-{gid}"));
@@ -1196,6 +1212,7 @@ pub fn render_mp4(
         calibration,
         start_secs,
         cancel,
+        report,
     );
     let result = match outcome {
         Ok(()) => {
@@ -1223,6 +1240,7 @@ fn render_in_work(
     calibration: (f64, f64),
     start_secs: f64,
     cancel: &AtomicBool,
+    report: &dyn Fn(f64),
 ) -> Result<(), ExportFailure> {
     let wav = work.join("track.wav");
     write_wav(&wav, &track.samples).map_err(|_| failure("io_error"))?;
@@ -1238,11 +1256,26 @@ fn render_in_work(
     let mut child = Command::new(ffmpeg)
         .args(&args)
         .stdin(Stdio::null())
-        .stdout(Stdio::null())
+        .stdout(Stdio::piped())
         .stderr(Stdio::null())
         .spawn()
         .map_err(|_| failure("ffmpeg_failed"))?;
+    // Un hilo vacía la salida de avance: el proceso se bloquearía si nadie la
+    // lee. Termina solo cuando el proceso la cierra.
+    let encoded = Arc::new(AtomicU64::new(0));
+    if let Some(stdout) = child.stdout.take() {
+        let encoded = encoded.clone();
+        std::thread::spawn(move || {
+            for line in BufReader::new(stdout).lines().map_while(Result::ok) {
+                if let Some(micros) = encoded_micros(&line) {
+                    encoded.store(micros, Ordering::Relaxed);
+                }
+            }
+        });
+    }
+    let total_micros = (track.duration_secs * 1_000_000.0).max(1.0);
     let status = loop {
+        report(encoded.load(Ordering::Relaxed) as f64 / total_micros);
         if cancel.load(Ordering::SeqCst) {
             if let Err(error) = child.kill() {
                 eprintln!("No se pudo detener FFmpeg: {error}");
@@ -1457,6 +1490,7 @@ mod tests {
             synthesizer: Arc::new(DistinctSynth),
         };
         let cancel = AtomicBool::new(false);
+        let parts = std::cell::RefCell::new(Vec::new());
         let plan = plan_artificial_track(
             &segments,
             &[],
@@ -1469,8 +1503,10 @@ mod tests {
             voice(),
             InputLanguage::Es,
             &cancel,
+            &|part| parts.borrow_mut().push(part),
         )
         .unwrap();
+        assert_eq!(parts.into_inner().last(), Some(&1.0));
         assert_eq!(plan.samples.len(), 19_200);
         assert!(plan.samples[100..9500]
             .iter()
@@ -1545,6 +1581,13 @@ mod tests {
                 "{drift} -> {found_drift}"
             );
         }
+    }
+
+    #[test]
+    fn encoded_micros_reads_only_the_progress_time() {
+        assert_eq!(encoded_micros("out_time_us=1500000"), Some(1_500_000));
+        assert_eq!(encoded_micros("out_time_us=N/A"), None);
+        assert_eq!(encoded_micros("frame=30"), None);
     }
 
     #[test]

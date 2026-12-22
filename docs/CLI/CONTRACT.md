@@ -942,9 +942,10 @@ Bajo `/app` el daemon sirve la interfaz y su API solo a peticiones con el `Host`
 | `/app/ws/video` | WS | Trozo de vídeo de la sesión, con confirmación por trozo |
 | `/app/api/sessions` y `/app/api/sessions/{id}` | GET | Listar sesiones y su detalle (segmentos, tomas y versiones) |
 | `/app/api/sessions/{id}/original` · `/video` | GET | El WAV del original y el vídeo (este último con `Range`) |
+| `/app/api/sessions/{id}/alignment` | GET | Correspondencia entre el vídeo y el audio original: `offset_secs` y `drift_ppm` |
 | `/app/api/sessions/{id}/check-selection` | POST | Comprobar una selección: incluidos, cruces y avisos de frase cortada |
 | `/app/api/sessions/{id}/keep` · `/discard` · `/recover` | POST | Conservar tras terminar, descartar el material temporal y recuperar lo interrumpido |
-| `/app/api/generations` · `/app/api/generations/{gid}/abandon` · `/retry` | GET / POST | Cola secuencial de versiones MP4, con abandono y reintento |
+| `/app/api/generations` · `/app/api/generations/{gid}/abandon` · `/retry` | GET / POST | Cola secuencial de versiones MP4, con abandono y reintento. En el listado, cada versión en cola o en curso lleva `progress` con `fraction` (de 0 a 1) y `remaining_secs` (segundos previstos hasta que termine, incluida su espera); en las demás es `null` |
 
 La reserva de motores es exclusiva: mientras hay una sesión en vivo o una generación en curso, las demás operaciones que usan los motores se rechazan con `engines_reserved` (HTTP 503, salida 6 en la CLI) sin esperar, y las de solo lectura siguen disponibles. `daemon stop` con una sesión activa es una **parada ordenada**: trata el fin como una solicitud de detener, vacía la salida pendiente y finaliza la sesión antes de apagarse, con un tope de 30 s sin progreso tras el cual se apaga conservando lo guardado y la sesión queda recuperable en el siguiente arranque. Los vídeos exportados se guardan en la carpeta Vídeos del usuario (`AI Voice-InterConnector/<id de sesión>/`, desviable con `AVI_VIDEOS_DIR`) y son dato del usuario: ni `cleanup` ni la desinstalación los tocan.
 

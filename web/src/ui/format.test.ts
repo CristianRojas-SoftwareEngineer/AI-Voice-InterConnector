@@ -1,7 +1,7 @@
 // Textos legibles de tiempos, fechas y selecciones.
 
 import { describe, expect, it } from "vitest";
-import { formatClock, formatDate, formatRange, selectionLabel } from "./format";
+import { formatClock, formatDate, formatRange, formatRemaining, selectionLabel } from "./format";
 
 describe("Textos de la interfaz", () => {
   it("muestra los segundos como minutos y segundos", () => {
@@ -14,6 +14,13 @@ describe("Textos de la interfaz", () => {
     expect(formatRange(0, 48000 * 61.5, 48000)).toBe("0:00,0 a 1:01,5");
     // El redondeo a décimas pasa al segundo siguiente sin mostrar «,10».
     expect(formatRange(0, 48000 * 59.96, 48000)).toBe("0:00,0 a 1:00,0");
+  });
+
+  it("redondea el tiempo restante", () => {
+    expect(formatRemaining(3)).toBe("unos segundos");
+    expect(formatRemaining(41)).toBe("unos 50 s");
+    expect(formatRemaining(51)).toBe("cerca de 1 min");
+    expect(formatRemaining(200)).toBe("unos 3 min");
   });
 
   it("nombra cada tipo de selección", () => {

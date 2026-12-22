@@ -202,6 +202,14 @@ export class ReviewApiError extends Error {
 export type GenerationVariant = "original" | "live" | "es" | "en";
 export type GenerationStatus = "queued" | "running" | "done" | "failed" | "abandoned";
 
+/** Avance de una versión en cola o en curso. */
+export interface GenerationProgress {
+  /** De 0 a 1. */
+  fraction: number;
+  /** Segundos previstos hasta que termine, incluida su espera en la cola. */
+  remaining_secs: number;
+}
+
 export interface GenerationVersion {
   gid: string;
   session_id: string;
@@ -212,6 +220,8 @@ export interface GenerationVersion {
   path: string;
   start_sample: number;
   end_sample: number;
+  /** Solo en el listado de generaciones; `null` si la versión no está viva. */
+  progress?: GenerationProgress | null;
 }
 
 export interface SessionSummary {
@@ -323,6 +333,22 @@ export async function getSessionDetail(
   return reviewJson<SessionDetail>(
     config,
     `/app/api/sessions/${encodeURIComponent(sessionId)}`,
+  );
+}
+
+/** `original = vídeo × (1 + deriva) + desfase`, en segundos. */
+export interface SessionAlignment {
+  offset_secs: number;
+  drift_ppm: number;
+}
+
+export async function getSessionAlignment(
+  config: ApiConfig,
+  sessionId: string,
+): Promise<SessionAlignment> {
+  return reviewJson<SessionAlignment>(
+    config,
+    `/app/api/sessions/${encodeURIComponent(sessionId)}/alignment`,
   );
 }
 

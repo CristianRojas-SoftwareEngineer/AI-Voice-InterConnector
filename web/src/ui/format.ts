@@ -9,6 +9,14 @@ export function formatClock(totalSeconds: number): string {
   return `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}`;
 }
 
+/** Tiempo restante aproximado, sin precisión que no se tiene. */
+export function formatRemaining(seconds: number): string {
+  if (seconds < 10) return "unos segundos";
+  if (seconds <= 50) return `unos ${Math.ceil(seconds / 10) * 10} s`;
+  const minutes = Math.max(1, Math.round(seconds / 60));
+  return minutes === 1 ? "cerca de 1 min" : `unos ${minutes} min`;
+}
+
 /** Intervalo de muestras como tiempos `m:ss,d`. */
 export function formatRange(startSample: number, endSample: number, sampleRate: number): string {
   const point = (sample: number) => {
