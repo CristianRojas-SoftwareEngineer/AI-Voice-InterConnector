@@ -323,7 +323,9 @@ pub struct TrackPlan {
 struct Placement {
     start_secs: f64,
     samples: Vec<i16>,
-    artificial: bool,
+    /// El inicio es el que informó el navegador al sonar. Si no lo es, el tramo
+    /// espera a que termine el anterior en vez de cortarlo.
+    heard_start: bool,
 }
 
 fn build_track(selection_secs: f64, placements: Vec<Placement>) -> TrackPlan {
@@ -372,7 +374,7 @@ pub fn plan_original(
         vec![Placement {
             start_secs: 0.0,
             samples: converted,
-            artificial: false,
+            heard_start: false,
         }],
     ))
 }
@@ -591,7 +593,7 @@ pub fn plan_live_track(
         if let Some(previous) = placed.last_mut() {
             let previous_end =
                 previous.start_secs + previous.samples.len() as f64 / f64::from(TRACK_RATE);
-            if candidate.artificial {
+            if candidate.heard_start {
                 if previous_end > candidate.start_secs {
                     let keep = round_samples((candidate.start_secs - previous.start_secs).max(0.0));
                     previous.samples.truncate(keep);
@@ -620,7 +622,7 @@ fn live_candidate(
         return Ok(Some(Placement {
             start_secs: segment.start_sample as f64 / f64::from(native_rate) - selection_start_secs,
             samples,
-            artificial: false,
+            heard_start: false,
         }));
     }
     let record = record.copied();
@@ -634,7 +636,8 @@ fn live_candidate(
     if source.is_empty() {
         return Ok(None);
     }
-    let start_secs = match record.and_then(|r| r.played.as_ref()) {
+    let played = record.and_then(|r| r.played.as_ref());
+    let start_secs = match played {
         Some(played) => {
             let arrival = played.session_ms as f64 / 1000.0;
             match played.reported {
@@ -642,6 +645,8 @@ fn live_candidate(
                 None => arrival,
             }
         }
+        // Una frase que se cierra al detener suena con la sesión ya cerrada y
+        // no llega a avisar: solo consta cuándo empezó a enviarse.
         None => match record.and_then(|r| r.started.as_ref()) {
             Some(started) => started.session_ms as f64 / 1000.0,
             None => return Ok(None),
@@ -660,7 +665,7 @@ fn live_candidate(
     Ok(Some(Placement {
         start_secs: dest,
         samples,
-        artificial: true,
+        heard_start: played.is_some(),
     }))
 }
 
@@ -883,7 +888,7 @@ pub fn plan_artificial_track(
         placements.push(Placement {
             start_secs: place_abs - selection_start_secs,
             samples,
-            artificial: true,
+            heard_start: false,
         });
     }
     Ok(build_track(selection_secs, placements))
@@ -1478,6 +1483,37 @@ mod tests {
         assert_eq!(plan.samples.len(), 144_000);
         assert!(plan.samples[1000..95_000].iter().all(|s| *s == 2000));
         assert!(plan.samples[96_000..].iter().all(|s| *s == 3000));
+    }
+
+    /// Dos frases cerradas al detener: la segunda empieza a enviarse mientras la
+    /// primera aún suena y ninguna avisa. La segunda espera y la primera se
+    /// conserva entera.
+    #[test]
+    fn live_track_keeps_a_phrase_whole_when_the_next_has_no_playback_notice() {
+        let segments = vec![
+            segment(0, 0, 48_000, OutputMode::Es),
+            segment(1, 48_000, 96_000, OutputMode::Es),
+        ];
+        let events = vec![
+            closed_event(0, 0, 48_000, "es"),
+            closed_event(1, 48_000, 96_000, "es"),
+            serde_json::json!({"type":"output.started","segment_id":0,"mode":"es","session_ms":0,"live_output_bytes":0}),
+            serde_json::json!({"type":"output.ended","segment_id":0,"status":"complete","session_ms":900,"live_output_bytes":96000}),
+            serde_json::json!({"type":"output.started","segment_id":1,"mode":"es","session_ms":1000,"live_output_bytes":96000}),
+            serde_json::json!({"type":"output.ended","segment_id":1,"status":"complete","session_ms":1500,"live_output_bytes":144000}),
+        ];
+        let original = vec![0i16; 96_000];
+        let mut live = vec![2000i16; 48_000];
+        live.extend(vec![3000i16; 24_000]);
+        let plan =
+            plan_live_track(&original, &live, 48_000, &segments, &events, 0, 96_000).unwrap();
+        assert_eq!(plan.samples.len(), 144_000);
+        assert!(plan.samples[1000..95_000]
+            .iter()
+            .all(|s| (*s - 2000).abs() <= 2));
+        assert!(plan.samples[97_000..143_000]
+            .iter()
+            .all(|s| (*s - 3000).abs() <= 2));
     }
 
     struct DistinctSynth;
