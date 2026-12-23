@@ -161,13 +161,10 @@ pub fn prune_obsolete_at(models_root: &Path, exclusive: bool) -> PruneOutcome {
         prune_unpinned_repos(models_root, &mut outcome);
     }
     for pin in avi_shared::paths::MODEL_REVISIONS {
-        let avi_shared::paths::ModelSource::HuggingFace { repo, revision } = pin.source else {
-            continue;
-        };
         let snapshots = models_root
-            .join(format!("models--{}", repo.replace('/', "--")))
+            .join(format!("models--{}", pin.repo.replace('/', "--")))
             .join("snapshots");
-        let live = live_snapshot_name(&snapshots, revision);
+        let live = live_snapshot_name(&snapshots, pin.revision);
         let entries = match std::fs::read_dir(&snapshots) {
             Ok(entries) => entries,
             Err(_) => continue,
@@ -198,12 +195,7 @@ pub fn prune_obsolete_at(models_root: &Path, exclusive: bool) -> PruneOutcome {
 fn prune_unpinned_repos(models_root: &Path, outcome: &mut PruneOutcome) {
     let pinned: Vec<String> = avi_shared::paths::MODEL_REVISIONS
         .iter()
-        .filter_map(|pin| match pin.source {
-            avi_shared::paths::ModelSource::HuggingFace { repo, .. } => {
-                Some(format!("models--{}", repo.replace('/', "--")))
-            }
-            avi_shared::paths::ModelSource::Url { .. } => None,
-        })
+        .map(|pin| format!("models--{}", pin.repo.replace('/', "--")))
         .collect();
     let Ok(entries) = std::fs::read_dir(models_root) else {
         return;
@@ -1212,10 +1204,8 @@ pub(crate) mod tests {
     /// Crea un snapshot falso del modelo `name` en su ubicación fijada.
     ///
     /// Lleva los ficheros que declara el pin, con la estructura real del
-    /// almacén, de modo que el snapshot satisface el contrato del modelo. En los
-    /// modelos de HuggingFace supera además la verificación de integridad; en
-    /// los de origen URL no, porque el contenido sembrado no tiene la SHA-256
-    /// del pin.
+    /// almacén, de modo que el snapshot satisface el contrato del modelo y supera
+    /// la verificación de integridad.
     pub(crate) fn fake_snapshot(name: &str) -> PathBuf {
         let pin = MODEL_REVISIONS
             .iter()
@@ -1291,14 +1281,11 @@ pub(crate) mod tests {
 
     /// El párrafo de apertura anuncia el número de modelos de la selección y la
     /// suma de los tamaños fijados en la tabla de pines, en escala decimal:
-    /// 3 683 636 358 bytes los 6 modelos, el Base de clonado, DPDFNet y Silero VAD
+    /// 3 683 631 199 bytes los 6 modelos, el Base de clonado, DPDFNet y Silero VAD
     /// incluidos.
     #[test]
     fn opening_paragraph_announces_the_total_of_the_selection() {
-        assert_eq!(
-            full_selection().estimated_bytes(),
-            3_681_432_255 + 2_204_103
-        );
+        assert_eq!(full_selection().estimated_bytes(), 3_683_631_199);
         assert_eq!(
             opening_paragraph(),
             [

@@ -2796,7 +2796,7 @@ mod tests {
             .iter()
             .map(|name| DownloadModel {
                 name,
-                expected_bytes: (*name == SIX[4]).then_some(2_516_106_051),
+                expected_bytes: (*name == SIX[4]).then_some(2_516_100_892),
             })
             .collect();
         progress.download_block(&models);

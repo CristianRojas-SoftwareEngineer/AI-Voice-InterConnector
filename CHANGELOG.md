@@ -180,17 +180,16 @@ La migración al motor de síntesis 2.1.2 abarata la síntesis y mueve el ajuste
 - En la sesión de doblaje en vivo, la frase que seguía a una oración breve como «Thank you.» podía quedarse sin doblar: si la traducción salía sin punto final, el traductor la recibía como oración abierta y devolvía la siguiente vacía. Ahora también cierra el contexto el punto de la frase original.
 - En el doblaje en vivo de habla continua, el segmentador ya no pasa por alto muchos finales de oración: atribuía al trozo siguiente la última palabra antes de una pausa corta, con su punto, y los trozos se alargaban y retrasaban el doblaje.
 - El reconocimiento de voz comete menos errores y es un 27 % más rápido con el modelo nuevo: 2,96 % de palabras erróneas en español frente a 3,70 %, 5,42 % en inglés frente a 7,41 % y 15,05 % en inglés con acento hispano frente a 18,85 %. La compresión del modelo anterior perdía palabras.
-- `setup` vuelve a poder descargar el modelo de reconocimiento en una instalación nueva: la revisión que fijaba el programa ya no existe en su repositorio de origen y daba error 404.
+- `setup` vuelve a poder descargar el modelo de reconocimiento en una instalación nueva: la revisión que fijaba el programa ya no existe en su repositorio de origen y daba error 404. Para que no se repita, ningún modelo se descarga ya de un repositorio ajeno.
 - Transcribir o doblar un archivo corto que empieza en plena voz ya no termina tan a menudo en `empty_transcript`: si se detectó voz y no salió ninguna palabra, se reintenta una vez con un breve silencio delante, que recupera unas seis de cada diez.
 - La interfaz gráfica avisaba de que el doblaje se atrasaba aunque no hubiera ninguna frase en espera.
 
 ### Cambios incompatibles
 
-- El modelo de reconocimiento cambia de repositorio (`CristianRojaas/parakeet-tdt-0.6b-v3-onnx-int8`): hay que volver a ejecutar `setup`, que descarga el nuevo y borra el anterior. Una versión anterior del programa que comparta esa carpeta de modelos deja de poder transcribir, porque ya no puede descargar el suyo.
-
+- Los seis modelos se descargan de nuevo, unos 3,7 GB, y los anteriores se borran. `self update` lo hace solo; si instalas de otra forma, ejecuta `setup`. Cambian el de reconocimiento y los de traducción, que además cambian de nombre (`opus-mt-tc-big-es-en` y `opus-mt-tc-big-en-es`); los de síntesis de voz y limpieza de ruido son los mismos, pero ahora vienen, como todos, de repositorios del proyecto en Hugging Face. Una versión anterior del programa que comparta esa carpeta de modelos deja de funcionar.
 - Al actualizar, las voces guardadas con un perfil que el motor 2.1.2 no carga se eliminan junto con sus locuciones al abrirse el almacén de voces, con un único aviso que las nombra por stderr y en `warnings` del sobre `--json`: hay que volver a clonarlas. La voz de fábrica `default` cambia a un perfil vigente y sus locuciones anteriores se borran al reinstalarse.
 - El clonado ya no rechaza un WAV truncado: se decodifica hasta donde llega, igual que hace el motor.
-- Los modelos de traducción cambian de nombre y de repositorio (`opus-mt-tc-big-es-en` y `opus-mt-tc-big-en-es`): hay que volver a ejecutar `setup`, que descarga los nuevos y borra los anteriores. Desaparece el motivo de corte `longest_gap` del registro de la sesión, cubierto por `safety` y el fin de cláusula.
+- Desaparece el motivo de corte `longest_gap` del registro de la sesión, cubierto por `safety` y el fin de cláusula.
 
 ### Cambiado
 

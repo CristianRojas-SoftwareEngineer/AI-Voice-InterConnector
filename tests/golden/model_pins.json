@@ -2,11 +2,8 @@
   "models": [
     {
       "name": "opus-mt-tc-big-es-en",
-      "source": {
-        "type": "huggingface",
-        "repo": "CristianRojaas/opus-mt-tc-big-es-en-ct2-int8",
-        "revision": "ef46e61af1021c16b0d6808935b8fe76ef477a03"
-      },
+      "repo": "CristianRojaas/opus-mt-tc-big-es-en-ct2-int8",
+      "revision": "ef46e61af1021c16b0d6808935b8fe76ef477a03",
       "approx_bytes": 245042624,
       "files": [
         "config.json",
@@ -18,11 +15,8 @@
     },
     {
       "name": "opus-mt-tc-big-en-es",
-      "source": {
-        "type": "huggingface",
-        "repo": "CristianRojaas/opus-mt-tc-big-en-es-ct2-int8",
-        "revision": "e0286eb9e04e953265a7c1f45562f7ee8d77a18c"
-      },
+      "repo": "CristianRojaas/opus-mt-tc-big-en-es-ct2-int8",
+      "revision": "e0286eb9e04e953265a7c1f45562f7ee8d77a18c",
       "approx_bytes": 245366199,
       "files": [
         "config.json",
@@ -34,11 +28,8 @@
     },
     {
       "name": "parakeet-tdt-v3",
-      "source": {
-        "type": "huggingface",
-        "repo": "CristianRojaas/parakeet-tdt-0.6b-v3-onnx-int8",
-        "revision": "d9c9243e2b48ce54c3d467938bc34800169dec6e"
-      },
+      "repo": "CristianRojaas/parakeet-tdt-0.6b-v3-onnx-int8",
+      "revision": "d9c9243e2b48ce54c3d467938bc34800169dec6e",
       "approx_bytes": 660060274,
       "files": [
         "encoder-model.int8.onnx",
@@ -49,11 +40,8 @@
     },
     {
       "name": "dpdfnet8",
-      "source": {
-        "type": "huggingface",
-        "repo": "Ceva-IP/DPDFNet",
-        "revision": "dd6818d00f50c836fed43a6243ebe49116de5964"
-      },
+      "repo": "CristianRojaas/dpdfnet8-48khz-hr-onnx",
+      "revision": "c703b2b331175d6617fef2d2c3e933276a4e29ff",
       "approx_bytes": 14857107,
       "files": [
         "onnx/dpdfnet8_48khz_hr.onnx"
@@ -61,12 +49,9 @@
     },
     {
       "name": "qwen3-tts-0.6b-base",
-      "source": {
-        "type": "huggingface",
-        "repo": "Qwen/Qwen3-TTS-12Hz-0.6B-Base",
-        "revision": "5d83992436eae1d760afd27aff78a71d676296fc"
-      },
-      "approx_bytes": 2516106051,
+      "repo": "CristianRojaas/qwen3-tts-12hz-0.6b-base",
+      "revision": "25277e9aeb7606e16d508c7f434c72098fc7a8c2",
+      "approx_bytes": 2516100892,
       "files": [
         "config.json",
         "generation_config.json",
@@ -83,11 +68,8 @@
     },
     {
       "name": "silero-vad-v6.3",
-      "source": {
-        "type": "url",
-        "url": "https://raw.githubusercontent.com/snakers4/silero-vad/63d4a2a7bfce8cd9bb39ed8fa0afcb5236d73e01/src/silero_vad/data/silero_vad.onnx",
-        "sha256": "f6f4407b41e05e277e7f5cfd9b9ae957b1dfe763c6076a934734c0b448e09b31"
-      },
+      "repo": "CristianRojaas/silero-vad-v6.3-onnx",
+      "revision": "8460b1b6c74da5fa3ef0e33a4546348cfcd7e193",
       "approx_bytes": 2204103,
       "files": [
         "silero_vad.onnx"

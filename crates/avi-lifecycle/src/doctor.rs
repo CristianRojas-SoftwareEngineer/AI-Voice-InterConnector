@@ -1008,7 +1008,7 @@ mod tests {
         env.roots.models_dir = env.roots.cache_container.join(crate::MODELS_SUBDIR);
         set_all_models(&env);
         let (base_repo, _) = avi_store::ModelStore::revision_of(avi_shared::paths::CLONING_MODEL)
-            .expect("el modelo Base es de HuggingFace");
+            .expect("el modelo Base tiene pin");
         let base_repo = env
             .roots
             .models_dir
@@ -1042,15 +1042,7 @@ mod tests {
         let report = report(&env, &env.roots.program_dir.join(exe_name()), "0.24.0");
 
         let name = avi_shared::paths::DPDFNET_MODEL.to_string();
-        // El contenido sembrado nunca tiene la SHA-256 del pin de Silero VAD
-        // (origen URL), así que ese modelo figura corrupto siempre.
-        assert_eq!(
-            report.models.corrupt,
-            vec![
-                name.clone(),
-                avi_shared::paths::SILERO_VAD_MODEL.to_string()
-            ]
-        );
+        assert_eq!(report.models.corrupt, vec![name.clone()]);
         assert!(!report.models.missing.contains(&name));
         assert!(!report.models.provisioned.contains(&name));
         assert!(report.failed.iter().any(|c| c == "models_intact"));

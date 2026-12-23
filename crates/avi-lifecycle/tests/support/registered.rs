@@ -92,11 +92,11 @@ impl Sandbox {
             for file in pin.files {
                 avi_store::test_support::seed_model_file(hub, pin.name, file, b"pesos");
             }
-            // Y su lock, atribuible a la aplicación (solo los modelos de
-            // HuggingFace tienen repo y lock).
-            if let Some((repo, _)) = avi_store::ModelStore::revision_of(pin.name) {
-                write(&hub.join(".locks").join(repo_dir(repo)).join("lock"), "");
-            }
+            // Y su lock, atribuible a la aplicación.
+            write(
+                &hub.join(".locks").join(repo_dir(pin.repo)).join("lock"),
+                "",
+            );
         }
         // `xet` y el `.locks` completo: globales de la caché, nunca nuestros.
         write(&hub.join("xet").join("shard"), "xet");

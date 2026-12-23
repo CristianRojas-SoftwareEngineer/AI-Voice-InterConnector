@@ -41,15 +41,16 @@ La traducción es **obligatoria**: `setup` siempre provisiona `opus-mt-tc-big-es
 
 ## Modelos provisionados (`MODEL_REVISIONS`)
 
-Cada modelo se fija por **commit hash** de HuggingFace, así que un push upstream no se propaga a los usuarios. Fuente: `crates/avi-shared/src/paths.rs`, donde cada entrada (`ModelPin`) lleva el nombre lógico, el repo, la revisión y el tamaño aproximado de su descarga.
+Cada modelo se fija por **commit hash** de HuggingFace, así que un push upstream no se propaga a los usuarios. Los seis repositorios son propios, también los de modelos ajenos que no se modifican: así, que un tercero borre el suyo no impide instalar el programa. Fuente: `crates/avi-shared/src/paths.rs`, donde cada entrada (`ModelPin`) lleva el nombre lógico, el repo, la revisión y el tamaño aproximado de su descarga.
 
 | Nombre lógico | Repo HF | Rol |
 |---|---|---|
 | `opus-mt-tc-big-es-en` | `CristianRojaas/opus-mt-tc-big-es-en-ct2-int8` | Traducción es→en (CTranslate2 int8, derivado de OPUS-MT tc-big de Tatoeba-MT, CC-BY-4.0) |
 | `opus-mt-tc-big-en-es` | `CristianRojaas/opus-mt-tc-big-en-es-ct2-int8` | Traducción en→es (CTranslate2 int8, derivado de OPUS-MT tc-big de Tatoeba-MT, CC-BY-4.0) |
 | `parakeet-tdt-v3` | `CristianRojaas/parakeet-tdt-0.6b-v3-onnx-int8` | STT (4 artefactos int8, los ficheros del pin; derivado de NVIDIA Parakeet TDT 0.6B v3, CC-BY-4.0) |
-| `dpdfnet8` | `Ceva-IP/DPDFNet` | Limpieza de ruido; opcional para arrancar el daemon, necesario para `--denoise` |
-| `qwen3-tts-0.6b-base` | `Qwen/Qwen3-TTS-12Hz-0.6B-Base` | Modelo Base: clona voces y sintetiza todas, la de fábrica `default` incluida |
+| `dpdfnet8` | `CristianRojaas/dpdfnet8-48khz-hr-onnx` | Limpieza de ruido; opcional para arrancar el daemon, necesario para `--denoise` (copia sin cambios de DPDFNet, de Ceva-IP, Apache-2.0) |
+| `qwen3-tts-0.6b-base` | `CristianRojaas/qwen3-tts-12hz-0.6b-base` | Modelo Base: clona voces y sintetiza todas, la de fábrica `default` incluida (copia sin cambios de Qwen3-TTS 0.6B Base, Apache-2.0) |
+| `silero-vad-v6.3` | `CristianRojaas/silero-vad-v6.3-onnx` | Detector de actividad vocal; opcional para arrancar el daemon, necesario para la sesión en vivo (copia sin cambios de Silero VAD v6.3, MIT) |
 
 Todos los modelos se provisionan siempre: no hay selección opcional.
 
@@ -84,7 +85,7 @@ El espacio en disco coincide con la descarga: `hf-hub` publica cada archivo de `
 ## Integridad e idempotencia
 
 - `is_provisioned(name)` valida no solo la existencia del snapshot sino también los ficheros del pin con `size > 0`, lo que evita una caché truncada que pasa `.exists()` y revienta al cargar. No lee el contenido: `setup` no hashea ningún modelo.
-- `ModelStore::ensure_downloaded(name, force, observer)` valida y hace rollback de snapshot y blobs ante una descarga parcial; con `force` vuelve a descargar sobre la copia existente aunque el modelo ya esté. Tras descargar, `ModelStore::verify_integrity` compara cada fichero del modelo con el nombre de su blob: la caché de HuggingFace nombra cada blob con el sha256 del contenido (ficheros LFS) o con el sha1 de git (el resto). Un fichero que no coincide con ninguno descarta el repo y sale con `checksum_mismatch`. Acredita que el contenido es el que el Hub asignó a esa revisión; no protege ante un Hub comprometido que sirva contenido y nombre coherentes. `doctor` y `speech denoise` usan la misma verificación. El progreso lo entrega a `observer` sin dibujar nada. La excepción es **Silero VAD v6.3** (`silero-vad-v6.3`), el sexto modelo de la selección: no vive en HuggingFace, sino en una URL fijada por commit (`https://raw.githubusercontent.com/snakers4/silero-vad/63d4a2a7bfce8cd9bb39ed8fa0afcb5236d73e01/src/silero_vad/data/silero_vad.onnx`, 2.204.103 bytes), y su integridad se verifica contra el SHA-256 fijado en el pin (`f6f4407b41e05e277e7f5cfd9b9ae957b1dfe763c6076a934734c0b448e09b31`) en lugar de contra un nombre de blob.
+- `ModelStore::ensure_downloaded(name, force, observer)` valida y hace rollback de snapshot y blobs ante una descarga parcial; con `force` vuelve a descargar sobre la copia existente aunque el modelo ya esté. Tras descargar, `ModelStore::verify_integrity` compara cada fichero del modelo con el nombre de su blob: la caché de HuggingFace nombra cada blob con el sha256 del contenido (ficheros LFS) o con el sha1 de git (el resto). Un fichero que no coincide con ninguno descarta el repo y sale con `checksum_mismatch`. Acredita que el contenido es el que el Hub asignó a esa revisión; no protege ante un Hub comprometido que sirva contenido y nombre coherentes. `doctor` y `speech denoise` usan la misma verificación. El progreso lo entrega a `observer` sin dibujar nada.
 - `Pending::is_empty()` es la condición de idempotencia: si no hay nada pendiente, no se descarga nada y no se pregunta el tamaño.
 
 ---

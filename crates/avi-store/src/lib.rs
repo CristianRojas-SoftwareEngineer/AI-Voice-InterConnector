@@ -14,8 +14,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use avi_shared::paths::{
-    data_dir, models_cache_dir, models_root_is_shared, ModelSource, MODELS_XET_SUBDIR,
-    MODEL_REVISIONS,
+    data_dir, models_cache_dir, models_root_is_shared, MODELS_XET_SUBDIR, MODEL_REVISIONS,
 };
 
 /// Magia con la que abre todo perfil de voz (`.qvoice`): los cuatro primeros
@@ -1241,14 +1240,7 @@ pub fn classify_download_failure(error: &anyhow::Error) -> DownloadFailure {
             return DownloadFailure::Integrity;
         }
         let Some(hf) = cause.downcast_ref::<hf_hub::HFError>() else {
-            // Descarga por URL: no pasa por `hf-hub`, así que sus fallos llegan
-            // como errores de `reqwest` o de E/S local.
-            if let Some(request) = cause.downcast_ref::<reqwest::Error>() {
-                return match request.status().map(|status| status.as_u16()) {
-                    Some(401 | 403 | 404) => DownloadFailure::Rejected,
-                    _ => DownloadFailure::Transport,
-                };
-            }
+            // Comprobar o borrar lo descargado es E/S propia, fuera de `hf-hub`.
             if cause.downcast_ref::<std::io::Error>().is_some() {
                 return DownloadFailure::Io;
             }
@@ -1339,45 +1331,27 @@ impl ModelStore {
         Self { base_dir }
     }
 
-    /// Resolución del repo HF y revisión pinneada de un modelo lógico. Un modelo
-    /// de origen URL no tiene repo ni revisión: devuelve `None`.
+    /// Resolución del repo HF y revisión pinneada de un modelo lógico.
     pub fn revision_of(model_name: &str) -> Option<(&'static str, &'static str)> {
         MODEL_REVISIONS
             .iter()
             .find(|pin| pin.name == model_name)
-            .and_then(|pin| match pin.source {
-                ModelSource::HuggingFace { repo, revision } => Some((repo, revision)),
-                ModelSource::Url { .. } => None,
-            })
-    }
-
-    /// Directorio de un modelo de origen URL bajo `base`:
-    /// `url/<nombre>/<sha256>/`. La SHA-256 forma parte de la ruta, de modo que
-    /// cambiar el pin nunca reutiliza un fichero de otra versión.
-    fn url_model_dir(base: &Path, name: &str, sha256: &str) -> PathBuf {
-        base.join("url").join(name).join(sha256)
+            .map(|pin| (pin.repo, pin.revision))
     }
 
     /// Ruta del snapshot HF de un modelo.
     ///
     /// La revisión pinneada puede ser un ref (`main`) o un commit hash. hf-hub
     /// materializa el snapshot bajo `snapshots/<commit-hash>` y deja la
-    /// resolución del ref en `refs/<revision>` (archivo con el hash). Un modelo
-    /// de origen URL resuelve a `url/<nombre>/<sha256>/`.
+    /// resolución del ref en `refs/<revision>` (archivo con el hash).
     pub fn model_snapshot_path(&self, model_name: &str) -> Option<PathBuf> {
         self.model_snapshot_status(model_name).unwrap_or(None)
     }
 
     /// Resuelve el snapshot HF y propaga errores al leer el ref.
     pub fn model_snapshot_status(&self, model_name: &str) -> Result<Option<PathBuf>> {
-        let Some(pin) = MODEL_REVISIONS.iter().find(|pin| pin.name == model_name) else {
+        let Some((repo, rev)) = ModelStore::revision_of(model_name) else {
             return Ok(None);
-        };
-        let (repo, rev) = match pin.source {
-            ModelSource::HuggingFace { repo, revision } => (repo, revision),
-            ModelSource::Url { sha256, .. } => {
-                return Ok(Some(Self::url_model_dir(&self.base_dir, pin.name, sha256)));
-            }
         };
         let repo_dir = self
             .base_dir
@@ -1464,8 +1438,6 @@ impl ModelStore {
     /// La presencia no se comprueba aquí: un fichero ausente es un error de
     /// lectura, no un contenido distinto. El llamador decide antes si el modelo
     /// está provisionado.
-    ///
-    /// En un modelo de origen URL el fichero se compara con la SHA-256 del pin.
     pub fn verify_integrity(&self, model_name: &str) -> Result<()> {
         let pin = MODEL_REVISIONS
             .iter()
@@ -1476,23 +1448,13 @@ impl ModelStore {
                     model_name
                 )
             })?;
+        let repo_dir = self
+            .base_dir
+            .join(format!("models--{}", pin.repo.replace('/', "--")));
         let snapshot = self.model_snapshot_path(model_name).ok_or_else(|| {
             anyhow::anyhow!("El modelo {} no tiene snapshot resoluble", model_name)
         })?;
-        match pin.source {
-            ModelSource::HuggingFace { repo, .. } => {
-                let repo_dir = self
-                    .base_dir
-                    .join(format!("models--{}", repo.replace('/', "--")));
-                verify_files_against_blobs(&repo_dir, &snapshot, pin.files)
-            }
-            ModelSource::Url { sha256, .. } => {
-                for file in pin.files {
-                    verify_file_sha256(&snapshot.join(file), sha256)?;
-                }
-                Ok(())
-            }
-        }
+        verify_files_against_blobs(&repo_dir, &snapshot, pin.files)
     }
 
     /// Descarga nativa de un modelo pinneado vía HuggingFace Hub.
@@ -1528,12 +1490,7 @@ impl ModelStore {
                     model_name
                 )
             })?;
-        let (repo_id, revision) = match pin.source {
-            ModelSource::HuggingFace { repo, revision } => (repo, revision),
-            ModelSource::Url { url, sha256 } => {
-                return Self::download_url_model(pin, url, sha256, force, observer).await;
-            }
-        };
+        let (repo_id, revision) = (pin.repo, pin.revision);
         let progress = hf_hub::progress::Progress::new(TrackerHandler {
             tracker: std::sync::Mutex::new(TransferTracker::default()),
             observer,
@@ -1637,140 +1594,6 @@ impl ModelStore {
         );
         Ok(snapshot)
     }
-
-    /// Provisiona un modelo de origen URL en `url/<nombre>/<sha256>/`. Sin
-    /// `force`, un fichero ya presente cuya SHA-256 coincide se reutiliza sin
-    /// red; en cualquier otro caso se descarga de nuevo. Devuelve el directorio
-    /// del modelo.
-    async fn download_url_model(
-        pin: &avi_shared::paths::ModelPin,
-        url: &str,
-        sha256: &str,
-        force: bool,
-        observer: Arc<dyn TransferObserver>,
-    ) -> Result<PathBuf> {
-        let [file] = pin.files else {
-            anyhow::bail!(
-                "El modelo {} de origen URL debe declarar exactamente un fichero",
-                pin.name
-            );
-        };
-        let dir = Self::url_model_dir(&models_cache_dir()?, pin.name, sha256);
-        let dest = dir.join(file);
-        if !force && dest.is_file() && verify_file_sha256(&dest, sha256).is_ok() {
-            return Ok(dir);
-        }
-        download_url_file(
-            &download_http_client()?,
-            url,
-            sha256,
-            &dest,
-            pin.approx_bytes,
-            observer.as_ref(),
-        )
-        .await?;
-        tracing::info!("Modelo {} listo en {}", pin.name, dir.display());
-        Ok(dir)
-    }
-}
-
-/// Exige que la SHA-256 del fichero sea `expected`. Si no coincide es un
-/// [`ArtifactIntegrity::ContentMismatch`].
-fn verify_file_sha256(path: &Path, expected: &str) -> Result<()> {
-    if sha256_file(path)? != expected {
-        return Err(ArtifactIntegrity::ContentMismatch {
-            artifact: path.to_path_buf(),
-        }
-        .into());
-    }
-    Ok(())
-}
-
-/// Descarga `url` en `dest` con el cliente acotado `http`: escribe en un
-/// temporal hermano con el token del propietario, verifica la SHA-256 y solo
-/// entonces lo renombra a `dest`. Si la verificación o la descarga fallan, el
-/// temporal se borra y `dest` queda como estaba. El progreso se entrega a
-/// `observer`; `total_hint` es el total que se informa si el servidor no declara
-/// la longitud.
-async fn download_url_file(
-    http: &reqwest::Client,
-    url: &str,
-    sha256: &str,
-    dest: &Path,
-    total_hint: u64,
-    observer: &dyn TransferObserver,
-) -> Result<()> {
-    let parent = dest
-        .parent()
-        .ok_or_else(|| anyhow::anyhow!("{} no tiene directorio padre", dest.display()))?;
-    std::fs::create_dir_all(parent)
-        .with_context(|| format!("No se pudo crear '{}'", parent.display()))?;
-    let tmp = owned_temp_path(dest)?;
-    let written =
-        write_verified_download(http, url, sha256, dest, &tmp, total_hint, observer).await;
-    if let Err(error) = written {
-        avi_shared::best_effort(
-            std::fs::remove_file(&tmp),
-            format_args!("no se pudo borrar el temporal {}", tmp.display()),
-        );
-        return Err(error);
-    }
-    std::fs::rename(&tmp, dest).with_context(|| {
-        format!(
-            "No se pudo renombrar '{}' a '{}'",
-            tmp.display(),
-            dest.display()
-        )
-    })
-}
-
-/// Escribe en `tmp` el cuerpo de `url` y comprueba su SHA-256 contra `sha256`.
-/// El fallo de integridad se atribuye a `dest`, el fichero que se publicaría.
-async fn write_verified_download(
-    http: &reqwest::Client,
-    url: &str,
-    sha256: &str,
-    dest: &Path,
-    tmp: &Path,
-    total_hint: u64,
-    observer: &dyn TransferObserver,
-) -> Result<()> {
-    use std::io::Write;
-    let mut response = http
-        .get(url)
-        .send()
-        .await
-        .with_context(|| format!("No se pudo descargar '{url}'"))?
-        .error_for_status()
-        .with_context(|| format!("El servidor rechazó la descarga de '{url}'"))?;
-    let total = response.content_length().unwrap_or(total_hint);
-    let mut out = std::fs::File::create(tmp)
-        .with_context(|| format!("No se pudo crear '{}'", tmp.display()))?;
-    let mut hasher = Sha256::new();
-    let mut completed = 0u64;
-    observer.update(0, total);
-    while let Some(chunk) = response
-        .chunk()
-        .await
-        .with_context(|| format!("Se interrumpió la descarga de '{url}'"))?
-    {
-        out.write_all(&chunk)
-            .with_context(|| format!("No se pudo escribir '{}'", tmp.display()))?;
-        hasher.update(&chunk);
-        completed += chunk.len() as u64;
-        observer.update(completed, total.max(completed));
-        observer.heartbeat(completed, total.max(completed));
-    }
-    out.flush()
-        .with_context(|| format!("No se pudo escribir '{}'", tmp.display()))?;
-    drop(out);
-    if format!("{:x}", hasher.finalize()) != sha256 {
-        return Err(ArtifactIntegrity::ContentMismatch {
-            artifact: dest.to_path_buf(),
-        }
-        .into());
-    }
-    Ok(())
 }
 
 /// SHA256 de un archivo, leído por bloques para no cargarlo entero.
@@ -1797,8 +1620,7 @@ pub fn sha256_file(path: &Path) -> Result<String> {
 /// del mensaje, igual que [`LocutionConflict`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ArtifactIntegrity {
-    /// El contenido del fichero no coincide con ningún blob del repo ni con la
-    /// SHA-256 del pin.
+    /// El contenido del fichero no coincide con ningún blob del repo.
     ContentMismatch {
         /// Ruta del fichero.
         artifact: PathBuf,
@@ -2681,22 +2503,12 @@ pub mod test_support {
             .iter()
             .find(|pin| pin.name == model_name)
             .unwrap_or_else(|| panic!("el modelo {model_name} no tiene pin"));
-        let target = match pin.source {
-            ModelSource::HuggingFace { repo, revision } => {
-                let repo_dir = cache_root.join(format!("models--{}", repo.replace('/', "--")));
-                let blobs = repo_dir.join("blobs");
-                std::fs::create_dir_all(&blobs).expect("directorio de blobs");
-                let name = format!("{:x}", Sha256::digest(contents));
-                std::fs::write(blobs.join(name), contents).expect("blob sembrado");
-                repo_dir.join("snapshots").join(revision).join(relative)
-            }
-            // Un modelo de origen URL no tiene blobs: solo el fichero bajo su
-            // directorio. El contenido sembrado no tiene la SHA-256 del pin, de
-            // modo que `verify_integrity` lo rechaza.
-            ModelSource::Url { sha256, .. } => {
-                ModelStore::url_model_dir(cache_root, pin.name, sha256).join(relative)
-            }
-        };
+        let repo_dir = cache_root.join(format!("models--{}", pin.repo.replace('/', "--")));
+        let blobs = repo_dir.join("blobs");
+        std::fs::create_dir_all(&blobs).expect("directorio de blobs");
+        let name = format!("{:x}", Sha256::digest(contents));
+        std::fs::write(blobs.join(name), contents).expect("blob sembrado");
+        let target = repo_dir.join("snapshots").join(pin.revision).join(relative);
         std::fs::create_dir_all(target.parent().expect("el fichero tiene directorio"))
             .expect("directorio del snapshot");
         std::fs::write(&target, contents).expect("fichero del snapshot sembrado");
@@ -2845,8 +2657,9 @@ mod tests {
         );
     }
 
-    /// El disco local es `io_error`, no un fallo de red: un `HFError::Io` directo
-    /// y el `XetError::Io` que `hf-hub` guarda en `HFError::Xet`.
+    /// El disco local es `io_error`, no un fallo de red: un `HFError::Io` directo,
+    /// el `XetError::Io` que `hf-hub` guarda en `HFError::Xet` y el fallo al
+    /// comprobar o borrar lo descargado.
     #[test]
     fn local_io_failures_are_classified_as_io() {
         let direct = anyhow::Error::from(hf_hub::HFError::Io(std::io::Error::new(
@@ -2871,6 +2684,14 @@ mod tests {
             ))),
             DownloadFailure::Io,
             "el error de disco de xet llega como XetError::Io y no como io::Error"
+        );
+
+        let local = anyhow::Error::from(std::io::Error::from(std::io::ErrorKind::PermissionDenied))
+            .context("No se pudo borrar el snapshot");
+        assert_eq!(
+            classify_download_failure(&local),
+            DownloadFailure::Io,
+            "un io::Error con contexto propio es E/S local"
         );
     }
 
@@ -5057,7 +4878,7 @@ mod tests {
         // Pin debe existir
         let (repo, rev) = ModelStore::revision_of("qwen3-tts-0.6b-base")
             .expect("qwen3-tts-0.6b-base debe estar en MODEL_REVISIONS");
-        assert_eq!(repo, "Qwen/Qwen3-TTS-12Hz-0.6B-Base");
+        assert_eq!(repo, "CristianRojaas/qwen3-tts-12hz-0.6b-base");
         assert_eq!(rev.len(), 40, "commit hash debe ser 40 chars");
         // Snapshot resuelve contra la raíz de modelos reubicada
         let saved = env_guard(&["AVI_CACHE_DIR", "HF_HUB_CACHE", "HF_HOME"]);
@@ -5127,183 +4948,6 @@ mod tests {
                 format!("datos de {file}").as_bytes(),
             );
         }
-    }
-
-    /// Servidor local que responde a toda petición con `status` y `body`; devuelve
-    /// la URL del recurso.
-    async fn serve_body(status: u16, body: &'static [u8]) -> String {
-        use tokio::io::{AsyncReadExt, AsyncWriteExt};
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
-            .await
-            .expect("se puede enlazar el servidor local de la prueba");
-        let addr = listener
-            .local_addr()
-            .expect("el servidor local tiene dirección");
-        tokio::spawn(async move {
-            loop {
-                let Ok((mut conn, _)) = listener.accept().await else {
-                    return;
-                };
-                tokio::spawn(async move {
-                    let mut request = Vec::new();
-                    let mut chunk = [0u8; 1024];
-                    while let Ok(read) = conn.read(&mut chunk).await {
-                        if read == 0 {
-                            break;
-                        }
-                        request.extend_from_slice(&chunk[..read]);
-                        if request.len() > 8192 || request.windows(4).any(|w| w == b"\r\n\r\n") {
-                            break;
-                        }
-                    }
-                    let head = format!(
-                        "HTTP/1.1 {status} Estado\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
-                        body.len()
-                    );
-                    let _ = conn.write_all(head.as_bytes()).await;
-                    let _ = conn.write_all(body).await;
-                });
-            }
-        });
-        format!("http://{addr}/modelo.onnx")
-    }
-
-    /// Observador que acumula las muestras de progreso recibidas.
-    #[derive(Default)]
-    struct RecordingObserver {
-        samples: Mutex<Vec<(u64, u64)>>,
-    }
-
-    impl TransferObserver for RecordingObserver {
-        fn update(&self, completed: u64, total: u64) {
-            self.samples.lock().unwrap().push((completed, total));
-        }
-    }
-
-    fn test_http_client() -> reqwest::Client {
-        download_http_client_with(std::time::Duration::from_secs(5)).unwrap()
-    }
-
-    /// Una descarga con la SHA-256 correcta publica el fichero, informa el
-    /// progreso hasta el total y no deja temporales.
-    #[tokio::test]
-    async fn url_download_publishes_a_verified_file() {
-        let dir = temp_dir("url_download_ok");
-        let url = serve_body(200, b"contenido del modelo").await;
-        let dest = dir.join("url").join("modelo").join("hash").join("m.onnx");
-        let observer = RecordingObserver::default();
-        download_url_file(
-            &test_http_client(),
-            &url,
-            &sha256_hex(b"contenido del modelo"),
-            &dest,
-            1,
-            &observer,
-        )
-        .await
-        .unwrap();
-        assert_eq!(std::fs::read(&dest).unwrap(), b"contenido del modelo");
-        let names: Vec<_> = std::fs::read_dir(dest.parent().unwrap())
-            .unwrap()
-            .map(|entry| entry.unwrap().file_name())
-            .collect();
-        assert_eq!(names.len(), 1, "sin temporales: {names:?}");
-        let samples = observer.samples.lock().unwrap();
-        assert_eq!(samples.first(), Some(&(0, 20)));
-        assert_eq!(samples.last(), Some(&(20, 20)));
-    }
-
-    /// Una SHA-256 distinta es un fallo de integridad: no se publica nada y el
-    /// temporal se borra.
-    #[tokio::test]
-    async fn url_download_rejects_a_wrong_sha256_and_cleans_up() {
-        let dir = temp_dir("url_download_bad_sha");
-        let url = serve_body(200, b"contenido del modelo").await;
-        let dest = dir.join("m.onnx");
-        let err = download_url_file(
-            &test_http_client(),
-            &url,
-            &sha256_hex(b"otro contenido"),
-            &dest,
-            1,
-            &RecordingObserver::default(),
-        )
-        .await
-        .unwrap_err();
-        assert_eq!(classify_download_failure(&err), DownloadFailure::Integrity);
-        assert!(!dest.exists());
-        assert_eq!(std::fs::read_dir(&*dir).unwrap().count(), 0);
-    }
-
-    /// Un cuerpo vacío no coincide con la SHA-256 del pin y no deja fichero.
-    #[tokio::test]
-    async fn url_download_rejects_an_empty_body() {
-        let dir = temp_dir("url_download_empty");
-        let url = serve_body(200, b"").await;
-        let dest = dir.join("m.onnx");
-        let err = download_url_file(
-            &test_http_client(),
-            &url,
-            &sha256_hex(b"contenido del modelo"),
-            &dest,
-            1,
-            &RecordingObserver::default(),
-        )
-        .await
-        .unwrap_err();
-        assert_eq!(classify_download_failure(&err), DownloadFailure::Integrity);
-        assert_eq!(std::fs::read_dir(&*dir).unwrap().count(), 0);
-    }
-
-    /// Un 404 se clasifica como rechazo y respeta el fichero previo.
-    #[tokio::test]
-    async fn url_download_failure_keeps_the_previous_file() {
-        let dir = temp_dir("url_download_404");
-        let url = serve_body(404, b"").await;
-        let dest = dir.join("m.onnx");
-        std::fs::write(&dest, b"previo").unwrap();
-        let err = download_url_file(
-            &test_http_client(),
-            &url,
-            &sha256_hex(b"contenido del modelo"),
-            &dest,
-            1,
-            &RecordingObserver::default(),
-        )
-        .await
-        .unwrap_err();
-        assert_eq!(classify_download_failure(&err), DownloadFailure::Rejected);
-        assert_eq!(std::fs::read(&dest).unwrap(), b"previo");
-        assert_eq!(std::fs::read_dir(&*dir).unwrap().count(), 1);
-    }
-
-    /// Un modelo de origen URL vive bajo `url/<nombre>/<sha256>/`; está
-    /// provisionado con su fichero no vacío, y el contenido que no tiene la
-    /// SHA-256 del pin no supera la verificación.
-    #[test]
-    fn url_model_is_provisioned_by_its_file_and_verified_by_sha256() {
-        let dir = temp_dir("url_model_store");
-        let store = ModelStore::at(dir.to_path_buf());
-        let name = avi_shared::paths::SILERO_VAD_MODEL;
-        let file = avi_shared::paths::SILERO_VAD_MODEL_FILE;
-        assert!(!store.is_provisioned(name));
-        let seeded = test_support::seed_model_file(&dir, name, file, b"marker");
-        let snapshot = store.model_snapshot_path(name).unwrap();
-        assert_eq!(snapshot, seeded.parent().unwrap());
-        assert!(snapshot.starts_with(dir.join("url").join(name)));
-        assert_eq!(store.model_dir(name), snapshot);
-        assert!(store.is_provisioned(name));
-        let err = store.verify_integrity(name).unwrap_err();
-        assert_eq!(classify_download_failure(&err), DownloadFailure::Integrity);
-        std::fs::write(&seeded, b"").unwrap();
-        assert!(!store.is_provisioned(name));
-        assert!(!store.provisioning_status(name).unwrap());
-    }
-
-    /// Un modelo de origen URL no tiene repo ni revisión de HuggingFace.
-    #[test]
-    fn url_model_has_no_hugging_face_revision() {
-        assert!(ModelStore::revision_of(avi_shared::paths::SILERO_VAD_MODEL).is_none());
     }
 
     /// Un modelo sembrado con la estructura de la caché supera la verificación,

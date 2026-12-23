@@ -1309,15 +1309,11 @@ fn cask_zap_entries() -> Vec<String> {
             avi_shared::paths::APP_NAME
         ),
     ];
-    // Los modelos de origen URL viven bajo `url/` en la raíz de modelos, que ya
-    // encabeza la lista: no tienen snapshot de HuggingFace que añadir.
     for pin in avi_shared::paths::MODEL_REVISIONS {
-        if let avi_shared::paths::ModelSource::HuggingFace { repo, .. } = pin.source {
-            entries.push(format!(
-                "~/.cache/huggingface/hub/models--{}",
-                repo.replace('/', "--")
-            ));
-        }
+        entries.push(format!(
+            "~/.cache/huggingface/hub/models--{}",
+            pin.repo.replace('/', "--")
+        ));
     }
     entries
 }
@@ -1766,13 +1762,9 @@ mod tests {
         assert!(!c.contains("\n  app "));
         assert!(c.contains("releases/download/v#{version}/"));
         assert!(c.contains("zap trash:"));
-        // El `zap` deriva de las canónicas: un snapshot por modelo pineado de
-        // HuggingFace.
+        // El `zap` deriva de las canónicas: un snapshot por modelo pineado.
         for pin in avi_shared::paths::MODEL_REVISIONS {
-            let avi_shared::paths::ModelSource::HuggingFace { repo, .. } = pin.source else {
-                continue;
-            };
-            let snapshot = format!("models--{}", repo.replace('/', "--"));
+            let snapshot = format!("models--{}", pin.repo.replace('/', "--"));
             assert!(
                 c.contains(&snapshot),
                 "el zap debe derivar el snapshot canónico {snapshot}"
@@ -1897,12 +1889,9 @@ mod tests {
             "~/Library/Application Support/{}",
             avi_shared::paths::APP_NAME
         )));
-        // Un snapshot por modelo pineado de HuggingFace, sin réplica literal.
+        // Un snapshot por modelo pineado, sin réplica literal.
         for pin in avi_shared::paths::MODEL_REVISIONS {
-            let avi_shared::paths::ModelSource::HuggingFace { repo, .. } = pin.source else {
-                continue;
-            };
-            let snapshot = format!("models--{}", repo.replace('/', "--"));
+            let snapshot = format!("models--{}", pin.repo.replace('/', "--"));
             assert!(
                 c.contains(&snapshot),
                 "el zap debe derivar el snapshot canónico {snapshot}"
@@ -1919,7 +1908,7 @@ mod tests {
                 "el zap no debe incluir el global {forbidden}"
             );
         }
-        // Conteo exacto: modelos + soporte + un snapshot por modelo de HuggingFace.
+        // Conteo exacto: modelos + soporte + un snapshot por modelo.
         let zap_block = c
             .split("zap trash: [")
             .nth(1)
@@ -1930,13 +1919,7 @@ mod tests {
         let trash_lines = zap_block.lines().filter(|l| l.contains('"')).count();
         assert_eq!(
             trash_lines,
-            2 + avi_shared::paths::MODEL_REVISIONS
-                .iter()
-                .filter(|pin| matches!(
-                    pin.source,
-                    avi_shared::paths::ModelSource::HuggingFace { .. }
-                ))
-                .count(),
+            2 + avi_shared::paths::MODEL_REVISIONS.len(),
             "el zap debe listar exactamente modelos + soporte + snapshots"
         );
     }
