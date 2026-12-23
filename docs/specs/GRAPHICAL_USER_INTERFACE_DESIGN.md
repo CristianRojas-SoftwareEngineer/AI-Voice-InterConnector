@@ -714,7 +714,7 @@ En esa sesión la captura perdió además 4,37 s que la pista del video sí cons
 
 En una lectura limpia de 138 palabras comete 5 errores y el anterior 2; el mantenedor aceptó esa excepción. Se comprobó también en Linux x64 y ARM, macOS ARM y Windows con Intel.
 
-Con ese modelo, la puerta larga incumplía el Δ en habla continua (+4,1 s es→en y +4,9 s en→es): el margen fijo de 0,45 s dejaba fuera de la pieza la última palabra anterior a una pausa corta, con su punto, y las unidades se alargaban. Con el margen según la duración de la pausa, y con Chrome grabando a la vez 1280×720 a 30 fps en VP9 desde una cámara simulada (1,3 núcleos de media), dio **CUMPLE en las 12 repeticiones** y cero incidencias. Estas son las cifras del 2026-12-23, medidas de nuevo sobre el código que se publica: el Δ es el intervalo de las tres repeticiones y las demás columnas, su peor valor.
+Con ese modelo, la puerta larga incumplía el Δ en habla continua (+4,1 s es→en y +4,9 s en→es): el margen fijo de 0,45 s dejaba fuera de la pieza la última palabra anterior a una pausa corta, con su punto, y las unidades se alargaban. Con el margen según la duración de la pausa, y con Chrome grabando a la vez 1280×720 a 30 fps en VP9 desde una cámara simulada (1,3 núcleos de media), dio **CUMPLE en las 12 repeticiones** y cero incidencias. Estas son las cifras del 2026-12-23: el Δ es el intervalo de las tres repeticiones y las demás columnas, su peor valor.
 
 | Configuración | Δ atraso | Ocupación | p95 del atraso | Palabras afectadas |
 |---|---:|---:|---:|---:|
@@ -722,6 +722,8 @@ Con ese modelo, la puerta larga incumplía el Δ en habla continua (+4,1 s es→
 | es→en continua | +0,04…+0,07 s | 0,832 | 6,21 s | 0 % |
 | en→es original | −0,61…−0,33 s | 0,917 | 7,43 s | 0,10 % |
 | en→es continua | −0,80…+1,57 s | 0,926 | 8,27 s | 0,10 % |
+
+La traducción dejó después de descartar oraciones, de modo que hay más texto que doblar. Se repitió una vez el caso con menos margen, en→es continua, con la misma cámara: **CUMPLE**, con Δ −0,16 s, ocupación 0,927, p95 7,98 s y cero incidencias.
 
 El resultado depende de que el equipo no tenga otra carga. Un intento anterior se descartó porque se lanzaron órdenes de diagnóstico durante la medición: frenaron la síntesis y la primera repetición llegó a un p95 de 11,33 s, por encima del límite. Consultar el escritorio por acceso remoto durante la medición válida no lo impidió.
 
@@ -741,6 +743,7 @@ Equipo de la demo: AMD Ryzen 7 5825U, 32 GB y Windows 11, con el binario optimiz
 | Comprobación | Resultado |
 |---|---|
 | Recorrido completo, de la preparación a las cuatro versiones en MP4 | Cumple en Chrome y en Edge |
+| Sesión final del mantenedor en Edge, con cámara, micrófono y audífonos reales | Dos lecturas de 37 frases, 2,7 minutos de español a inglés y 3,8 de inglés a español, con cero incidencias y un percentil 95 del atraso de 5,0 y 4,0 s. Recuperó los permisos bloqueados con las indicaciones de la pantalla. Su juicio: el doblaje se entiende y se sigue bien en los dos idiomas, y el video exportado se ve y se oye bien. Echó en falta una frase, que descubrió el defecto de traducción descrito abajo |
 | Estabilidad con el navegador grabando a la vez | Cumple en las 12 repeticiones, con cero incidencias (tabla de la subsección anterior) |
 | Sesión continua de 12 minutos, de inglés a español, en Edge | 155 frases y cero incidencias. El atraso no crece (Δ −1,10 s) y su percentil 95 es de 7,09 s. Se midió este sentido porque es el que más ocupa la línea de salida |
 | Integridad de las palabras con voz real | 0 % de palabras afectadas en ambos sentidos (límite, 2 %) y ninguna oclusiva omitida: una lectura de un minuto por idioma, tres repeticiones idénticas por sentido |
@@ -756,10 +759,13 @@ El desfase corregido al exportar no es el de la tabla: la cámara empieza a grab
 
 Una sesión anterior de 12 minutos perdió una frase y descubrió un defecto: en Windows, si el plazo de lectura de un socket vence justo cuando llegan datos, esos datos se pierden. El servicio espera ahora a que haya datos y solo entonces lee la respuesta del motor de voz. Con esa espera no se perdió ninguno de 104.351 mensajes, con 4.801 esperas vencidas.
 
+En la sesión final, «Y eso es todo. Gracias por escucharme.» se dobló solo como «And that's it.»: el traductor recibía varias oraciones juntas y descartaba parte sin dejar incidencia. En esa lectura se perdieron seis. Con la regla vigente de la unidad de traducción, las dos grabaciones del mantenedor, repetidas por el recorrido completo, se traducen sin perder ninguna oración, con cero incidencias; en la de español, medida sin otra carga, el percentil 95 del atraso es de 5,8 s. Dentro de una misma oración el modelo aún puede omitir o cambiar una palabra. Ninguna medición anterior comparaba el texto con su traducción, y por eso no lo detectaron.
+
 Otros dos recorridos en Chrome no se completaron: la sonda se detuvo a los 11 y a los 69 s porque el reloj de audio del navegador contó 128 muestras (2,9 ms) menos de las que había procesado. No es un corte: en ambos momentos sonaba una frase, y el audio reproducido coincide con el entregado por el servicio en todo el bloque, sin desplazamiento. En los dos casos era el primer recorrido tras arrancar el servicio; la causa no está determinada.
 
 **Diferencias con lo previsto para esta validación:**
 
+- Tras el arreglo de la traducción no se repitieron las 12 repeticiones ni la sesión de 12 minutos, por decisión del mantenedor: cinco minutos de habla continua bastan para ver si el atraso crece, y los demás casos tienen margen de sobra.
 - Las sesiones reales del mantenedor duraron unos 4 minutos y no 10 por idioma. La estabilidad en sesiones más largas se apoya en la sesión de 12 minutos, con la lectura en inglés del mantenedor repetida como micrófono; cada repetición de la puerta con el corpus dura de 5 a 6 minutos.
 - La puerta con el corpus usó una cámara simulada (1280×720 a 30 fps, VP9) y no la real, por decisión del mantenedor: así se repite sin ocuparlo, y la codificación del navegador, que es la carga que compite con el doblaje, es comparable.
 - El desfase se midió comparando imagen y sonido entre la grabación y el video exportado, sin palmadas: no depende de una marca manual y da un valor en cada tramo.
