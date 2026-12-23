@@ -205,18 +205,21 @@ impl std::fmt::Display for LifecycleError {
 
 impl std::error::Error for LifecycleError {}
 
+/// Direcciones de red de las pruebas, compartidas con las de integración: la
+/// única definición del puerto muerto y del endpoint que cierra. Va en la raíz
+/// porque dentro de un módulo en línea la ruta pasaría por una carpeta que no
+/// existe, y en Unix eso impide encontrar el archivo.
+#[cfg(test)]
+#[path = "../tests/support/net.rs"]
+mod test_net;
+
 #[cfg(test)]
 pub(crate) mod test_support {
     use std::path::Path;
     use std::sync::Mutex;
     use std::time::Duration;
 
-    /// Direcciones de red de las pruebas, compartidas con las de integración:
-    /// la única definición del puerto muerto y del endpoint que cierra.
-    #[path = "../../tests/support/net.rs"]
-    mod net;
-
-    pub use net::dead_port;
+    pub use crate::test_net::dead_port;
 
     /// Serializa las pruebas que tocan el entorno del proceso: el entorno es
     /// global, así que dos pruebas que lo mutan a la vez se contaminarían. Las
