@@ -65,21 +65,25 @@ export function DeviceHelp({ problem, blocked, afterwards }: DeviceHelpProps) {
           <p>{text.intro}</p>
           <ol class="help-steps">
             <li>
-              Pulsa el icono que está justo a la izquierda de la dirección, arriba en la ventana.
+              Arriba en esta ventana, pulsa el primer icono de la barra de direcciones. Suele ser
+              una «i».
               <div class="address-bar" aria-hidden="true">
                 <svg width="20" height="20" viewBox="0 0 24 24">
-                  <path
-                    d="M3 8h8M17 8h4M3 16h4M13 16h8"
-                    stroke="currentColor"
-                    stroke-width="2"
-                    stroke-linecap="round"
-                  />
-                  <circle cx="14" cy="8" r="3" fill="none" stroke="currentColor" stroke-width="2" />
-                  <circle cx="10" cy="16" r="3" fill="none" stroke="currentColor" stroke-width="2" />
+                  <path d="M19 12H5M11 6l-6 6 6 6" />
                 </svg>
-                <span>ejemplo.com/app</span>
+                <svg width="20" height="20" viewBox="0 0 24 24">
+                  <path d="M20 12a8 8 0 1 1-2.3-5.6M20 3.5V8h-4.5" />
+                </svg>
+                <div>
+                  <svg width="20" height="20" viewBox="0 0 24 24">
+                    <circle cx="12" cy="12" r="9" />
+                    <path d="M12 11v5M12 7.6v.01" />
+                  </svg>
+                  <span>
+                    <span class="muted">dominio</span>/app
+                  </span>
+                </div>
               </div>
-              <span class="muted small">Según el navegador, puede verse como una «i» o un candado.</span>
             </li>
             <li>{text.step}</li>
             <li>{afterwards}</li>

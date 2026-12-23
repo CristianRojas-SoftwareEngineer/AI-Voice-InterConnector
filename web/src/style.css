@@ -184,9 +184,10 @@ details > .stack { padding-top: 12px; }
 
 /* Pasos para conceder el permiso, con el lugar del icono dibujado */
 .help-steps { display: grid; gap: 14px; padding-left: 24px; list-style: decimal; }
-.address-bar { display: flex; align-items: center; gap: 10px; width: min(360px, 100%); margin: 10px 0 6px; padding: 6px; color: var(--muted); background: var(--night); border: 1px solid var(--control-line); border-radius: 22px; }
-.address-bar svg { box-sizing: content-box; flex: none; padding: 5px; color: var(--ink); background: var(--own); border-radius: 50%; }
-.address-bar span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.address-bar { display: flex; align-items: center; gap: 12px; width: min(400px, 100%); margin-top: 10px; }
+.address-bar svg { flex: none; fill: none; stroke: var(--muted); stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+.address-bar > div { display: flex; flex: 1; align-items: center; gap: 10px; padding: 5px; background: var(--night); border: 1px solid var(--control-line); border-radius: 22px; }
+.address-bar > div > svg { box-sizing: content-box; padding: 5px; stroke: var(--ink); background: var(--own); border-radius: 50%; }
 
 /* Listas de sesiones y versiones */
 .list > li { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 14px 0; }
