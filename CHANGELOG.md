@@ -179,6 +179,7 @@ La migración al motor de síntesis 2.1.2 abarata la síntesis y mueve el ajuste
 - Los videos de algunas sesiones no se generaban y fallaban con `calibration_failed`, aunque su audio coincidía con la grabación: la búsqueda del desfase entre ambos usaba pasos de 10 ms y podía saltarse el punto correcto.
 - En la sesión de doblaje en vivo, la frase que seguía a una oración breve como «Thank you.» podía quedarse sin doblar: si la traducción salía sin punto final, el traductor la recibía como oración abierta y devolvía la siguiente vacía. Ahora también cierra el contexto el punto de la frase original.
 - En el doblaje en vivo de habla continua, el segmentador ya no pasa por alto muchos finales de oración: atribuía al trozo siguiente la última palabra antes de una pausa corta, con su punto, y los trozos se alargaban y retrasaban el doblaje.
+- Transcribir o doblar un archivo corto que empieza en plena voz ya no termina tan a menudo en `empty_transcript`: si se detectó voz y no salió ninguna palabra, se reintenta una vez con un breve silencio delante, que recupera unas seis de cada diez.
 - La interfaz gráfica avisaba de que el doblaje se atrasaba aunque no hubiera ninguna frase en espera.
 
 ### Cambios incompatibles

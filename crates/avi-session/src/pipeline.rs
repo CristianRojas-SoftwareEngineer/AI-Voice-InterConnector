@@ -24,10 +24,10 @@ use std::thread::JoinHandle;
 
 use anyhow::Context;
 use avi_core::engine::{
-    ensure_trailing_silence, leading_voice_offset, transcribe_speech, SttEngine,
-    TranscriptWithWords, TranslationEngine, VadModel, VoiceActivityDetector,
+    transcribe_complete, SttEngine, TranscriptWithWords, TranslationEngine, VadModel,
+    VoiceActivityDetector,
 };
-use avi_core::exit_codes::{CliError, ExitCode};
+use avi_core::exit_codes::CliError;
 use avi_core::{validate_synthesis_text, SpeechSynthesizer, SynthesisRequest, VoiceSelection};
 
 use crate::events::{IncidentStage, InputLanguage, OutputMode, OutputStatus};
@@ -335,22 +335,8 @@ fn transcription_stage(
             Transcription::Skipped
         } else {
             let result = match job.input {
-                SegmentInput::Audio(mut audio) => {
-                    let trim = match detector.as_deref_mut() {
-                        Some(detector) => leading_voice_offset(&audio, detector),
-                        None => 0,
-                    };
-                    if trim >= audio.len() {
-                        Err(CliError::new(
-                            ExitCode::InvalidInput,
-                            "empty_transcript",
-                            "No se reconoció voz en el audio.",
-                        ))
-                    } else {
-                        audio.drain(..trim);
-                        ensure_trailing_silence(&mut audio);
-                        transcribe_speech(stt, &audio)
-                    }
+                SegmentInput::Audio(audio) => {
+                    transcribe_complete(stt, detector.as_deref_mut(), audio)
                 }
                 SegmentInput::Transcribed(transcript) => Ok(transcript),
             };

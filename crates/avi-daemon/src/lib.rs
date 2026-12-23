@@ -1306,38 +1306,19 @@ async fn transcribe_handler(
 
         let stt_state = state.clone();
         let stt_work = tokio::task::spawn_blocking(move || {
-            let mut pcm = pcm;
             let engines = stt_state.inference_engines.as_ref()?;
             #[cfg(feature = "native-stt")]
-            let trim = match &engines.vad_model {
-                Some(vad) => match vad.detector() {
-                    Ok(mut detector) => {
-                        avi_core::engine::leading_voice_offset(&pcm, &mut *detector)
-                    }
-                    Err(_) => 0,
-                },
-                None => 0,
-            };
+            let mut detector = engines
+                .vad_model
+                .as_ref()
+                .and_then(|vad| vad.detector().ok());
             #[cfg(not(feature = "native-stt"))]
-            let trim = 0usize;
-            if trim >= pcm.len() {
-                return Some(Err(avi_core::exit_codes::CliError::new(
-                    avi_core::exit_codes::ExitCode::InvalidInput,
-                    "empty_transcript",
-                    "No se reconoció voz en el audio.",
-                )));
-            }
-            pcm.drain(..trim);
-            avi_core::engine::ensure_trailing_silence(&mut pcm);
-            let mut outcome = avi_core::engine::transcribe_speech(&engines.stt_engine, &pcm);
-            if let Ok(outcome) = &mut outcome {
-                let trim_secs = trim as f64 / 16_000.0;
-                for word in &mut outcome.words {
-                    word.start_sec += trim_secs;
-                    word.end_sec += trim_secs;
-                }
-            }
-            Some(outcome)
+            let mut detector: Option<Box<dyn avi_core::VoiceActivityDetector>> = None;
+            Some(avi_core::engine::transcribe_complete(
+                &engines.stt_engine,
+                detector.as_deref_mut(),
+                pcm,
+            ))
         });
         match with_heartbeats(&tx, "transcribe", stt_work).await {
             None => {}

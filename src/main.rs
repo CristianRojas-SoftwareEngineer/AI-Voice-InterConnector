@@ -4538,7 +4538,7 @@ async fn handle_speech(json_mode: bool, action: SpeechCommands) -> Result<(), Cl
                     // 48 kHz, inferencia y vuelta a 16 kHz. El modelo se resuelve
                     // y verifica antes del trabajo pesado; fallo de modelo es
                     // `model_missing`, fallo de audio es `invalid_audio`.
-                    let mut pcm_for_stt = {
+                    let pcm_for_stt = {
                         #[cfg(feature = "native-denoise")]
                         let denoised = if denoise {
                             let work_dir = avi_process::scratch::tempdir("avi_transcribe_denoise_")
@@ -4588,36 +4588,13 @@ async fn handle_speech(json_mode: bool, action: SpeechCommands) -> Result<(), Cl
                             .ok()
                         })
                         .and_then(|model| avi_core::VadModel::detector(&model).ok());
-                    let trim = match detector.as_mut() {
-                        Some(detector) => {
-                            avi_core::engine::leading_voice_offset(&pcm_for_stt, &mut **detector)
-                        }
-                        None => 0,
-                    };
-                    let outcome = if trim >= pcm_for_stt.len() {
-                        Err(CliError::new(
-                            ExitCode::InvalidInput,
-                            "empty_transcript",
-                            "No se reconoció voz en el audio.",
-                        ))
-                    } else {
-                        pcm_for_stt.drain(..trim);
-                        avi_core::engine::ensure_trailing_silence(&mut pcm_for_stt);
-                        match progress.while_running(|| {
-                            avi_core::engine::transcribe_speech(&*engine, &pcm_for_stt)
-                        }) {
-                            Ok(mut outcome) => {
-                                let trim_secs = trim as f64 / 16_000.0;
-                                for word in &mut outcome.words {
-                                    word.start_sec += trim_secs;
-                                    word.end_sec += trim_secs;
-                                }
-                                Ok(outcome)
-                            }
-                            Err(e) => Err(e),
-                        }
-                    };
-                    outcome
+                    progress.while_running(|| {
+                        avi_core::engine::transcribe_complete(
+                            &*engine,
+                            detector.as_deref_mut(),
+                            pcm_for_stt,
+                        )
+                    })
                 }
                 .await;
                 finish_transcription(

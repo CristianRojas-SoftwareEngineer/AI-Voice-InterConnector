@@ -68,11 +68,7 @@ fn map_stt_result(
         }
     })?;
     if outcome.text.trim().is_empty() {
-        return Err(CliError::new(
-            ExitCode::InvalidInput,
-            "empty_transcript",
-            "No se reconoció voz en el audio.",
-        ));
+        return Err(empty_transcript());
     }
     if outcome.words.is_empty() {
         return Err(CliError::new(
@@ -86,6 +82,15 @@ fn map_stt_result(
         ));
     }
     Ok(outcome)
+}
+
+/// Error de un audio en el que no se reconoció ninguna palabra.
+fn empty_transcript() -> CliError {
+    CliError::new(
+        ExitCode::InvalidInput,
+        "empty_transcript",
+        "No se reconoció voz en el audio.",
+    )
 }
 
 /// Única fuente de la regla de transcripción para la CLI y el daemon: transcribe
@@ -152,6 +157,48 @@ pub const TRAILING_SILENCE_SAMPLES: usize = 9_600;
 /// entregar al reconocedor.
 pub fn ensure_trailing_silence(pcm: &mut Vec<i16>) {
     pcm.resize(pcm.len() + TRAILING_SILENCE_SAMPLES, 0);
+}
+
+/// Silencio que se antepone al reintentar un audio con voz del que el
+/// reconocedor no dio ninguna palabra, en muestras a 16 kHz (512 ms).
+const RETRY_LEADING_SILENCE_SAMPLES: usize = 8_192;
+
+/// Transcribe un audio completo a 16 kHz: recorta el silencio anterior a la
+/// primera voz, garantiza el silencio final y da las marcas de palabra en el
+/// tiempo del audio original. Sin detector se transcribe el audio tal cual.
+///
+/// Un audio corto que empieza en plena voz puede salir vacío. Si el detector
+/// encontró voz, se reintenta una vez con silencio antepuesto, que recupera
+/// unas seis de cada diez de esas transcripciones. No se antepone siempre
+/// porque ese silencio puede hacer que el reconocedor cambie de idioma. La
+/// sesión en vivo no usa esta función: su ventana siguiente repite el audio.
+pub fn transcribe_complete(
+    engine: &dyn SttEngine,
+    detector: Option<&mut (dyn VoiceActivityDetector + 'static)>,
+    mut pcm: Vec<i16>,
+) -> Result<TranscriptWithWords, CliError> {
+    let detects_voice = detector.is_some();
+    let trim = detector.map_or(0, |detector| leading_voice_offset(&pcm, detector));
+    if trim >= pcm.len() {
+        return Err(empty_transcript());
+    }
+    pcm.drain(..trim);
+    ensure_trailing_silence(&mut pcm);
+    let voice_start = trim as f64 / 16_000.0;
+    let mut origin = voice_start;
+    let mut outcome = transcribe_speech(engine, &pcm);
+    if detects_voice && matches!(&outcome, Err(e) if e.reason == "empty_transcript") {
+        pcm.splice(0..0, [0; RETRY_LEADING_SILENCE_SAMPLES]);
+        origin -= RETRY_LEADING_SILENCE_SAMPLES as f64 / 16_000.0;
+        outcome = transcribe_speech(engine, &pcm);
+    }
+    outcome.map(|mut transcript| {
+        for word in &mut transcript.words {
+            word.start_sec = (word.start_sec + origin).max(voice_start);
+            word.end_sec = (word.end_sec + origin).max(voice_start);
+        }
+        transcript
+    })
 }
 
 pub trait TranslationEngine: Send + Sync {
@@ -634,6 +681,53 @@ mod tests {
         let pcm = vec![0i16; 6];
         assert_eq!(leading_voice_offset(&pcm, &mut vad), 6);
         assert_eq!(vad.index, 1);
+    }
+
+    /// Motor falso que no reconoce nada salvo en audios que empiezan con el
+    /// silencio del reintento, y anota el largo de cada audio recibido.
+    struct EmptyWithoutLeadingSilence(std::sync::Mutex<Vec<usize>>);
+
+    impl SttEngine for EmptyWithoutLeadingSilence {
+        fn transcribe(&self, pcm: &[i16]) -> anyhow::Result<TranscriptWithWords> {
+            self.0.lock().unwrap().push(pcm.len());
+            let padded = pcm[..RETRY_LEADING_SILENCE_SAMPLES.min(pcm.len())]
+                .iter()
+                .all(|s| *s == 0);
+            FakeStt(FakeOutcome::Words(if padded { "hola mundo" } else { "" })).transcribe(pcm)
+        }
+    }
+
+    #[test]
+    fn complete_audio_with_voice_is_retried_once_when_it_comes_out_empty() {
+        // Una ventana sin voz (4 muestras) y después voz: la primera llamada
+        // sale vacía y el reintento lleva el silencio antepuesto. Las marcas
+        // vuelven al tiempo original sin bajar del inicio de la voz.
+        let engine = EmptyWithoutLeadingSilence(Default::default());
+        let mut vad = ScriptedVad::new(&[0.1, 0.9]);
+        let out = transcribe_complete(&engine, Some(&mut vad), vec![7; 20_000]).unwrap();
+        assert_eq!(out.text, "hola mundo");
+        let first = 20_000 - 4 + TRAILING_SILENCE_SAMPLES;
+        assert_eq!(
+            *engine.0.lock().unwrap(),
+            [first, first + RETRY_LEADING_SILENCE_SAMPLES]
+        );
+        let voice_start = 4.0 / 16_000.0;
+        assert_eq!(out.words[0].start_sec, voice_start);
+        assert!((out.words[1].end_sec - (0.9 - 0.512 + voice_start)).abs() < 1e-9);
+    }
+
+    #[test]
+    fn complete_audio_without_detected_voice_is_not_retried() {
+        // Sin detector no consta que haya voz, y sin voz detectada no se
+        // llega a transcribir.
+        let engine = EmptyWithoutLeadingSilence(Default::default());
+        let err = transcribe_complete(&engine, None, vec![7; 20_000]).unwrap_err();
+        assert_eq!(err.reason, "empty_transcript");
+        assert_eq!(engine.0.lock().unwrap().len(), 1);
+        let mut silent = ScriptedVad::new(&[0.1, 0.1]);
+        let err = transcribe_complete(&engine, Some(&mut silent), vec![7; 8]).unwrap_err();
+        assert_eq!(err.reason, "empty_transcript");
+        assert_eq!(engine.0.lock().unwrap().len(), 1);
     }
 
     #[test]
