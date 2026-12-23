@@ -1,12 +1,36 @@
 // Motivos por los que no se abren la cámara y el micrófono.
 
 import { describe, expect, it } from "vitest";
-import { deviceProblem } from "./devices";
+import { combine, deviceProblem } from "./devices";
+
+const statuses = (...values: string[]) => values.map((state) => ({ state }) as PermissionStatus);
 
 const states =
   (...values: string[]) =>
   async () =>
-    values.map((state) => ({ state }) as PermissionStatus);
+    statuses(...values);
+
+describe("combine", () => {
+  it("dice cuál de los dos está bloqueado", () => {
+    expect(combine(statuses("denied", "granted"))).toEqual({
+      state: "denied",
+      blocked: ["camera"],
+    });
+    expect(combine(statuses("prompt", "denied"))).toEqual({
+      state: "denied",
+      blocked: ["microphone"],
+    });
+    expect(combine(statuses("denied", "denied"))).toEqual({
+      state: "denied",
+      blocked: ["camera", "microphone"],
+    });
+  });
+
+  it("solo está concedido si lo están los dos", () => {
+    expect(combine(statuses("granted", "granted"))).toEqual({ state: "granted", blocked: [] });
+    expect(combine(statuses("granted", "prompt"))).toEqual({ state: "prompt", blocked: [] });
+  });
+});
 
 describe("deviceProblem", () => {
   it("distingue el bloqueo de haber cerrado la pregunta", async () => {

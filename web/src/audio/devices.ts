@@ -5,21 +5,31 @@ import { useEffect, useState } from "preact/hooks";
 /** Motivo por el que no se pudieron abrir la cámara y el micrófono. */
 export type DeviceProblem = "blocked" | "dismissed" | "system" | "missing" | "busy" | "unknown";
 
-/** `denied` si el navegador ya no volverá a preguntar por alguno de los dos. */
-export type DevicePermission = "granted" | "prompt" | "denied";
+export type Device = "camera" | "microphone";
 
+export interface DevicePermission {
+  /** `denied` si el navegador ya no volverá a preguntar por alguno de los dos. */
+  state: "granted" | "prompt" | "denied";
+  /** Los que el navegador tiene bloqueados. */
+  blocked: Device[];
+}
+
+const DEVICES: Device[] = ["camera", "microphone"];
+
+/** Consulta cada permiso, en el orden de `DEVICES`. */
 type Query = () => Promise<PermissionStatus[]>;
 
 const queryDevices: Query = () =>
   Promise.all(
-    ["camera", "microphone"].map((name) =>
-      navigator.permissions.query({ name: name as PermissionName }),
-    ),
+    DEVICES.map((name) => navigator.permissions.query({ name: name as PermissionName })),
   );
 
-function combine(statuses: PermissionStatus[]): DevicePermission {
-  if (statuses.some((status) => status.state === "denied")) return "denied";
-  return statuses.every((status) => status.state === "granted") ? "granted" : "prompt";
+/** Reúne el estado de los dos permisos, en el orden de `DEVICES`. */
+export function combine(statuses: PermissionStatus[]): DevicePermission {
+  const blocked = DEVICES.filter((_, index) => statuses[index]?.state === "denied");
+  if (blocked.length > 0) return { state: "denied", blocked };
+  const granted = statuses.every((status) => status.state === "granted");
+  return { state: granted ? "granted" : "prompt", blocked };
 }
 
 /** Clasifica el error de `getUserMedia`. */
@@ -34,7 +44,7 @@ export async function deviceProblem(
   // El navegador tiene permiso, pero el sistema operativo se lo niega a él.
   if (/system/i.test(message ?? "")) return "system";
   try {
-    return combine(await query()) === "denied" ? "blocked" : "dismissed";
+    return combine(await query()).state === "denied" ? "blocked" : "dismissed";
   } catch {
     return "blocked";
   }

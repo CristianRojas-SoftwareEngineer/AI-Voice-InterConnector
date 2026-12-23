@@ -131,10 +131,14 @@ export function Capture({ config, params, onFinished, onBackToPrepare }: Capture
     void controllerRef.current?.retry();
   };
 
-  // Al conceder el permiso desde el navegador, la sesión continúa sola.
+  // Al desbloquear los dispositivos desde el navegador, la sesión continúa sola.
+  // Si alguno queda por preguntar, abrirlos hace que el navegador pregunte.
   const waitingPermission = snapshot?.phase === "error" && snapshot.deviceProblem === "blocked";
+  const seenBlocked = useRef(false);
   useEffect(() => {
-    if (waitingPermission && permission === "granted") retry();
+    if (!waitingPermission) seenBlocked.current = false;
+    else if (permission?.state === "denied") seenBlocked.current = true;
+    else if (permission?.state === "granted" || seenBlocked.current) retry();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [permission, waitingPermission]);
 
@@ -166,6 +170,7 @@ export function Capture({ config, params, onFinished, onBackToPrepare }: Capture
           {snapshot.deviceProblem ? (
             <DeviceHelp
               problem={snapshot.deviceProblem}
+              blocked={permission?.blocked ?? []}
               afterwards="Vuelve aquí: la sesión empezará sola. Si el navegador recarga la página, pulsa otra vez «Empezar la sesión»."
             />
           ) : (

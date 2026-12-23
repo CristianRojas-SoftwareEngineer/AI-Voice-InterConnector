@@ -325,8 +325,12 @@ export function Prepare({ config, onStart, onOpenSession }: PrepareProps) {
         </p>
       )}
 
-      {browserOk && permission === "denied" && (
-        <DeviceHelp problem="blocked" afterwards="Vuelve aquí: este aviso desaparecerá." />
+      {browserOk && permission?.state === "denied" && (
+        <DeviceHelp
+          problem="blocked"
+          blocked={permission.blocked}
+          afterwards="Vuelve aquí: este aviso desaparecerá."
+        />
       )}
 
       <div class="columns columns-prepare">
@@ -471,7 +475,7 @@ export function Prepare({ config, onStart, onOpenSession }: PrepareProps) {
               Empezar la sesión
             </button>
             <p class="muted small">
-              {permission === "granted"
+              {permission?.state === "granted"
                 ? "Todo queda en este equipo."
                 : "El navegador te pedirá usar la cámara y el micrófono: elige «Permitir». Todo queda en este equipo."}
             </p>
