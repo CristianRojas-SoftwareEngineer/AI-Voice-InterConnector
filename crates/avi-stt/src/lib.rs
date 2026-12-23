@@ -245,7 +245,7 @@ mod tests {
             let distance = levenshtein_words(&ref_words, &hyp_words);
             let word_error_rate = distance as f64 / ref_words.len().max(1) as f64;
 
-            // el modelo Parakeet-TDT 0.6B int8 (export istupakov) alcanza
+            // el modelo Parakeet-TDT 0.6B int8 alcanza
             // RTF ~0.10 pero una tasa de error de palabras real de ~0.08–0.21 sobre
             // fixtures de voz sintética. Se valida paridad con ≤ 0.25, que abarca
             // el valor observado (0.083 watermark incluido el "jejeje" inicial no
@@ -284,9 +284,9 @@ mod tests {
 
     /// Regresión de fidelidad contra la referencia int8 (`parakeet_reference_int8.txt`).
     ///
-    /// El dorado se generó contrastando este decodificador contra `onnx-asr`
-    /// int8 con el mismo `nemo128.onnx` del pin: tokens y texto exactos en los
-    /// 4 audios fijados. Esta prueba fija esa equivalencia sin acoplar el
+    /// El dorado se generó con un decodificador independiente en Python sobre
+    /// el modelo del pin, contrastado con `onnx-asr`: texto exacto en los 4
+    /// audios fijados. Esta prueba fija esa equivalencia sin acoplar el
     /// producto a Python: texto y palabras exactos; marcas dentro de ±80 ms
     /// (un frame), porque los frames de token pueden desplazarse un frame
     /// entre versiones de ONNX Runtime sin que cambie la secuencia.

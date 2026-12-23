@@ -13,8 +13,10 @@
 //! mono a 16 kHz. Solo transcribe, nunca traduce (la traducción vía
 //! Marian/ct2rs vive en `avi-translation`, aislada).
 //!
-//! ## Peculiaridades del export int8 de `istupakov/parakeet-tdt-0.6b-v3-onnx`
+//! ## Peculiaridades del modelo int8 (derivado de la exportación de `istupakov`)
 //!
+//! - `nemo128.onnx` entrega las features ya recortadas a su longitud útil, así
+//!   que esa longitud es también la dimensión temporal del tensor.
 //! - `encoder_outputs` se consume con layout `[B, DIM=1024, T']` **sin
 //!   transponer** (el export fp32 de onnx-asr sí usa transpuesto + rank-4).
 //! - `targets`/`target_length` se pasan como **int32**, NO como i64.

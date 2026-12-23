@@ -1704,7 +1704,7 @@ mod tests {
 
     /// El resumen previo anuncia la descarga con el tamaño de la tabla de pines en
     /// escala decimal: la selección (Qwen3-TTS, los dos OPUS-MT tc-big, Parakeet y el
-    /// Base de clonado) suma 3 694 195 790 bytes, que son 3,7 GB. La línea del comando
+    /// Base de clonado) suma 3 683 636 358 bytes, que son 3,7 GB. La línea del comando
     /// lleva la extensión del sistema, que es la ruta que existe en disco.
     #[test]
     fn summary_announces_the_pinned_download_size() {

@@ -121,7 +121,7 @@ Si un tramo de audio es continuo y tiene frecuencia de muestreo `f`, la distanci
 
 | ID | Decisión o medición pendiente | Evidencia que la cierra |
 |---|---|---|
-| D-union | Unión de ventanas por alineación de texto con más voces y bordes de consonante oclusiva, más allá del corpus ya medido. | Medición de unión con el corpus ampliado, con el criterio vigente de la puerta. Medida el 2026-12-22 con una lectura real de un minuto por idioma, 3 repeticiones idénticas por sentido y cero incidencias: **no cumple**. Es→en, 2,21 % de palabras afectadas (3 de 136: «backend» → «bakken», «me» → «mi» y una inserción); en→es, 3,85 % (5 de 130). El límite es 2 %. Ninguna oclusiva omitida. Acortar los silencios largos no influye: con y sin ello, el texto reconocido es el mismo. Son errores del reconocedor que cambian según la ventana de audio, no palabras perdidas en el corte. |
+| D-union | Unión de ventanas por alineación de texto con más voces y bordes de consonante oclusiva, más allá del corpus ya medido. | Medición de unión con el corpus ampliado, con el criterio vigente de la puerta. Medida el 2026-12-22 con una lectura real de un minuto por idioma, 3 repeticiones idénticas por sentido y cero incidencias: **cumple**, con 0 % de palabras afectadas en ambos sentidos (límite, 2 %) y ninguna oclusiva omitida. Con el modelo de reconocimiento anterior no cumplía (2,21 % es→en y 3,85 % en→es): su compresión perdía palabras. Son dos lecturas de un solo hablante. |
 
 ## Decisiones que deben cerrarse con evidencia
 
@@ -703,6 +703,27 @@ El reconocedor expone un único contrato: un método que devuelve el texto y sus
 Se adopta 1 s porque no altera las pausas de una misma intervención. Limitar el audio previo dejaba decisiones de más de 2,5 s tras un silencio largo. Sobre 11 minutos del corpus de la puerta, los segmentos con y sin el cambio son idénticos. En la sesión real, la decisión más lenta bajó de 2,6 a 0,9 s, conservando los límites de sus 19 segmentos. La prueba `live_session_gate_short_phrases_between_long_silences` exige que no se omita ninguna frase. Los tiempos se midieron con otros programas activos en el equipo: valen para comparar, no como cifra absoluta.
 
 En esa sesión la captura perdió además 4,37 s que la pista del video sí conservaba, sin causa conocida; rellenar el hueco devolvió el desfase entre ambas a un valor constante (de −0,25 a −0,31 s en toda la sesión).
+
+**Modelo de reconocimiento y margen de corte (2026-12-22).** Los errores con voz real venían de la compresión INT8 de la exportación de Parakeet, que usaba una sola escala por capa. La exportación posterior la corrige, pero guarda los pesos con signo y ONNX Runtime desborda con ellos en los x86-64 sin VNNI, como el equipo de la demo: devuelve texto sin sentido. El modelo adoptado parte de esa exportación, con los pesos sin signo, y es un 27 % más rápido que el anterior. Palabras erróneas, con grabaciones no usadas para elegirlo:
+
+| Conjunto | Palabras | Modelo anterior | Modelo adoptado |
+|---|---:|---:|---:|
+| Lectura en español (FLEURS, 600 grabaciones) | 15.501 | 3,70 % | 2,96 % |
+| Lectura en inglés (FLEURS) | 1.605 | 7,41 % | 5,42 % |
+| Conversación en inglés con acento hispano (EdAcc) | 2.053 | 18,85 % | 15,05 % |
+
+En una lectura limpia de 138 palabras comete 5 errores y el anterior 2; el mantenedor aceptó esa excepción. Se comprobó también en Linux x64 y ARM, macOS ARM y Windows con Intel.
+
+Con ese modelo, la puerta larga incumplía el Δ en habla continua (+4,1 s es→en y +4,9 s en→es): el margen fijo de 0,45 s dejaba fuera de la pieza la última palabra anterior a una pausa corta, con su punto, y las unidades se alargaban. Con el margen según la duración de la pausa, y con Chrome grabando a la vez 1280×720 a 30 fps en VP9 desde una cámara simulada (1,3 núcleos de media), dio **CUMPLE en las 12 repeticiones** y cero incidencias:
+
+| Configuración | Δ atraso | Ocupación | p95 del atraso | Palabras afectadas |
+|---|---:|---:|---:|---:|
+| es→en original | −0,15…−0,11 s | 0,824 | 5,66 s | 0,62 % |
+| es→en continua | +0,06…+0,09 s | 0,831 | 6,22 s | 0 % |
+| en→es original | −0,62…−0,60 s | 0,925 | 7,11 s | 0,10 % |
+| en→es continua | −0,83…−0,60 s | 0,927 | 7,61 s | 0,10 % |
+
+**Audio que empieza en plena voz.** De 238 recortes de 1,5 a 3,5 s de lecturas humanas que empezaban a mitad de una frase, 138 salieron vacíos con el modelo adoptado y 141 con el anterior. Anteponer 512 ms de silencio recupera 87 de los 138, con texto correcto. Un archivo completo se reintenta así solo cuando sale vacío y hay voz detectada; hacerlo siempre provoca cambios de idioma. En la sesión en vivo no se reintenta, porque la ventana siguiente repite el audio: hacerlo subía de 12 a 15 los errores de las grabaciones reales.
 
 **Pendientes diagnosticados, con su solución estructural propuesta:**
 

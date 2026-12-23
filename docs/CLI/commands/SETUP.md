@@ -47,7 +47,7 @@ Cada modelo se fija por **commit hash** de HuggingFace, así que un push upstrea
 |---|---|---|
 | `opus-mt-tc-big-es-en` | `CristianRojaas/opus-mt-tc-big-es-en-ct2-int8` | Traducción es→en (CTranslate2 int8, derivado de OPUS-MT tc-big de Tatoeba-MT, CC-BY-4.0) |
 | `opus-mt-tc-big-en-es` | `CristianRojaas/opus-mt-tc-big-en-es-ct2-int8` | Traducción en→es (CTranslate2 int8, derivado de OPUS-MT tc-big de Tatoeba-MT, CC-BY-4.0) |
-| `parakeet-tdt-v3` | `istupakov/parakeet-tdt-0.6b-v3-onnx` | STT (4 artefactos int8, los ficheros del pin) |
+| `parakeet-tdt-v3` | `CristianRojaas/parakeet-tdt-0.6b-v3-onnx-int8` | STT (4 artefactos int8, los ficheros del pin; derivado de NVIDIA Parakeet TDT 0.6B v3, CC-BY-4.0) |
 | `dpdfnet8` | `Ceva-IP/DPDFNet` | Limpieza de ruido; opcional para arrancar el daemon, necesario para `--denoise` |
 | `qwen3-tts-0.6b-base` | `Qwen/Qwen3-TTS-12Hz-0.6B-Base` | Modelo Base: clona voces y sintetiza todas, la de fábrica `default` incluida |
 
