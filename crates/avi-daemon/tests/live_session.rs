@@ -584,15 +584,16 @@ async fn two_segments_with_a_mode_change_keep_their_event_order() {
         assert!(*index > position("output.started", 1) && *index < position("output.ended", 1));
     }
 
-    // El cierre: vaciado y fin, en ese orden y al final.
-    let tail: Vec<String> = frames
+    // El cierre: vaciado y fin, en ese orden, y nada después del fin. Entre los
+    // dos pueden llegar los mensajes de una frase que seguía pendiente.
+    let kinds: Vec<String> = frames.iter().map(Frame::kind).collect();
+    let closing: Vec<&String> = kinds
         .iter()
-        .map(Frame::kind)
-        .filter(|kind| kind != "backlog")
-        .rev()
-        .take(2)
+        .filter(|kind| matches!(kind.as_str(), "session.draining" | "session.ended"))
         .collect();
-    assert_eq!(tail, vec!["session.ended", "session.draining"]);
+    assert_eq!(closing, ["session.draining", "session.ended"]);
+    let last = kinds.iter().rfind(|kind| *kind != "backlog");
+    assert_eq!(last.map(String::as_str), Some("session.ended"));
     let Some(Frame::Json(ended)) = frames
         .iter()
         .find(|f| matches!(f, Frame::Json(v) if v["type"] == "session.ended"))

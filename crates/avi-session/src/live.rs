@@ -1143,14 +1143,16 @@ mod tests {
                 "output.ended"
             ]
         );
-        let tail: Vec<&str> = kinds
+        // Entre el vaciado y el fin pueden llegar los mensajes de una frase que
+        // seguía pendiente.
+        let closing: Vec<&str> = kinds
             .iter()
             .map(String::as_str)
-            .filter(|k| *k != "backlog")
-            .rev()
-            .take(2)
+            .filter(|k| matches!(*k, "session.draining" | "session.ended"))
             .collect();
-        assert_eq!(tail, vec!["session.ended", "session.draining"]);
+        assert_eq!(closing, ["session.draining", "session.ended"]);
+        let last = kinds.iter().rfind(|k| *k != "backlog");
+        assert_eq!(last.map(String::as_str), Some("session.ended"));
         let blocks = fx.recorder.blocks();
         let order: Vec<(u32, u32)> = blocks.iter().map(|b| (b.segment_id, b.seq)).collect();
         assert_eq!(order, vec![(0, 0), (0, 1), (1, 0), (1, 1)]);
