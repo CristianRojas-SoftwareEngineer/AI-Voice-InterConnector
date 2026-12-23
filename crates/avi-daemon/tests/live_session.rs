@@ -1145,6 +1145,32 @@ async fn wait_generation(state: &Arc<DaemonState>, gid: &str, wanted: &str) -> V
     panic!("la versión {gid} no llegó a {wanted}: {last}");
 }
 
+/// Al recuperar una sesión interrumpida, queda guardada como las demás: si
+/// siguiera como recuperable, la aplicación preguntaría por ella en cada
+/// apertura.
+#[tokio::test]
+async fn recovered_session_is_no_longer_offered_for_recovery() {
+    use axum::http::{Method, StatusCode};
+
+    let harness = review_state(engines(Duration::ZERO), script(128, &[]), missing_ffmpeg());
+    let id = seed_review_session(&harness, "sesion-caida", SessionStatus::Recoverable);
+
+    let (status, body) = review_request(
+        &harness.state,
+        Method::POST,
+        &format!("/app/api/sessions/{id}/recover"),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["status"], "finalized");
+
+    let (status, body) =
+        review_request(&harness.state, Method::GET, "/app/api/sessions", None).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["sessions"][0]["status"], "finalized");
+}
+
 #[tokio::test]
 async fn review_routes_list_detail_check_keep_and_discard() {
     use axum::http::{Method, StatusCode};

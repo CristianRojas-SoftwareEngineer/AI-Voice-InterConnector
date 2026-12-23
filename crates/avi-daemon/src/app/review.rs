@@ -1359,9 +1359,12 @@ async fn recover_session(
     if state.session_store.recover_unfinished().is_err() {
         return io_response();
     }
-    let meta = match load_meta(&state, &session_id) {
-        Ok(meta) => meta,
-        Err(response) => return *response,
+    // Recuperar resuelve la interrupción: la sesión queda guardada como las
+    // demás y la aplicación deja de preguntar por ella al abrirse.
+    let Ok(meta) = state.session_store.update_meta(&session_id, |meta| {
+        meta.status = SessionStatus::Finalized;
+    }) else {
+        return io_response();
     };
     match detail_json(&state, &meta) {
         Ok(detail) => ok_json(detail),
