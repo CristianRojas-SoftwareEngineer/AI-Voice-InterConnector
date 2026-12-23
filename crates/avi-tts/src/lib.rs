@@ -8,9 +8,9 @@
 
 use anyhow::{anyhow, Result};
 use avi_core::engine::{SpeechSynthesizer, SynthesisRequest, SynthesisStep, ENGINE_SAMPLE_RATE};
-use avi_process::loopback::Connection;
+use avi_process::loopback::{read_within, Connection};
 use serde::{Deserialize, Serialize};
-use std::io::{Read, Write};
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -817,24 +817,18 @@ fn open_request(
     let addr = std::net::ToSocketAddrs::to_socket_addrs(&(host.as_str(), port))?
         .next()
         .ok_or_else(|| anyhow!("No se pudo resolver {}:{}", host, port))?;
-    // Una E/S pendiente de Windows (error 997) al conectar no envió nada
-    // todavía: se reintenta con el plazo que quede, igual que en las lecturas.
-    let mut stream = loop {
-        let left = deadline.saturating_duration_since(Instant::now());
-        if left.is_zero() {
-            return Err(timed_out());
-        }
-        match avi_process::loopback::connect_timeout(&addr, left, connection) {
-            Ok(stream) => break stream,
-            Err(e) if is_io_pending(&e) => continue,
-            Err(e) if is_timeout(&e) => return Err(timed_out()),
-            Err(e) => {
-                return Err(anyhow!(
-                    "No se pudo conectar con el residente Qwen3-TTS en {host}:{port}: {e}"
-                ));
+    let left = deadline.saturating_duration_since(Instant::now());
+    if left.is_zero() {
+        return Err(timed_out());
+    }
+    let mut stream =
+        avi_process::loopback::connect_timeout(&addr, left, connection).map_err(|e| {
+            if is_timeout(&e) {
+                timed_out()
+            } else {
+                anyhow!("No se pudo conectar con el residente Qwen3-TTS en {host}:{port}: {e}")
             }
-        }
-    };
+        })?;
     let left = deadline.saturating_duration_since(Instant::now());
     if left.is_zero() {
         return Err(timed_out());
@@ -866,19 +860,12 @@ fn open_request(
     Ok(stream)
 }
 
-/// Un error de lectura o escritura por plazo de socket vencido, no un fallo real.
+/// Un error de conexión o escritura por plazo de socket vencido, no un fallo real.
 fn is_timeout(e: &std::io::Error) -> bool {
     matches!(
         e.kind(),
         std::io::ErrorKind::TimedOut | std::io::ErrorKind::WouldBlock
     )
-}
-
-/// Una operación de E/S pendiente de Windows (error 997, `ERROR_IO_PENDING`)
-/// devuelta como error: no consumió ni envió bytes, así que en una lectura o
-/// una conexión reintentarla hasta el plazo es seguro, como un plazo vencido.
-fn is_io_pending(e: &std::io::Error) -> bool {
-    e.raw_os_error() == Some(997)
 }
 
 /// Sonda `GET` sobre `TcpStream` (sin runtime async) para `/v1/health` del motor.
@@ -899,16 +886,10 @@ fn http_exchange(url: &str, timeout: Duration) -> Result<u16> {
         if left.is_zero() {
             return Err(anyhow::Error::new(SynthesisTimeout { budget: timeout }));
         }
-        stream
-            .set_read_timeout(Some(left.min(CANCEL_POLL)))
-            .map_err(|e| anyhow!("No se pudo fijar el plazo de lectura del socket: {e}"))?;
-        match stream.read(&mut chunk) {
-            Ok(0) => break,
-            Ok(n) => buf.extend_from_slice(&chunk[..n]),
-            Err(e)
-                if is_timeout(&e)
-                    || e.kind() == std::io::ErrorKind::Interrupted
-                    || is_io_pending(&e) => {}
+        match read_within(&mut stream, &mut chunk, left.min(CANCEL_POLL)) {
+            Ok(None) => {}
+            Ok(Some(0)) => break,
+            Ok(Some(n)) => buf.extend_from_slice(&chunk[..n]),
             Err(e) => {
                 return Err(anyhow!(
                     "No se pudo leer la respuesta del residente Qwen3-TTS: {e}"
@@ -1032,21 +1013,12 @@ fn http_stream_exchange(
         if left.is_zero() {
             return Err(anyhow::Error::new(SynthesisTimeout { budget: timeout }));
         }
-        stream
-            .set_read_timeout(Some(left.min(CANCEL_POLL)))
-            .map_err(|e| anyhow!("No se pudo fijar el plazo de lectura del socket: {e}"))?;
-        let eof = match stream.read(&mut chunk) {
-            Ok(0) => true,
-            Ok(n) => {
+        let eof = match read_within(&mut stream, &mut chunk, left.min(CANCEL_POLL)) {
+            Ok(None) => continue,
+            Ok(Some(0)) => true,
+            Ok(Some(n)) => {
                 buf.extend_from_slice(&chunk[..n]);
                 false
-            }
-            Err(e)
-                if is_timeout(&e)
-                    || e.kind() == std::io::ErrorKind::Interrupted
-                    || is_io_pending(&e) =>
-            {
-                continue;
             }
             Err(e) => {
                 return Err(anyhow!(
@@ -3335,18 +3307,6 @@ fn main() {
             .expect("el error debe envolver SynthesisTimeout");
         assert_eq!(timeout.budget, budget);
         server.join().unwrap();
-    }
-
-    /// El error 997 de Windows (E/S pendiente devuelta como error) se reconoce
-    /// como reintentable; cualquier otro error no.
-    #[test]
-    fn io_pending_is_recognized_only_for_error_997() {
-        assert!(is_io_pending(&std::io::Error::from_raw_os_error(997)));
-        assert!(!is_io_pending(&std::io::Error::from_raw_os_error(10060)));
-        assert!(!is_io_pending(&std::io::Error::new(
-            std::io::ErrorKind::ConnectionRefused,
-            "rechazado"
-        )));
     }
 
     /// Un servidor que sigue entregando fragmentos sin terminar nunca deja vencer una

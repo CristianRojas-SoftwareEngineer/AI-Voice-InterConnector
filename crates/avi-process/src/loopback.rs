@@ -4,7 +4,8 @@
 // Copyright (c) 2026 Cristián Rojas Arredondo.
 // SPDX-License-Identifier: MPL-2.0
 
-//! Conexiones TCP a procesos locales con fallo rápido para las sondas.
+//! Conexiones TCP a procesos locales: fallo rápido para las sondas y lectura con
+//! plazo que no pierde datos.
 //!
 //! Windows no da por rechazada una conexión al primer RST: reintenta el SYN
 //! durante unos 2 s antes de devolver `ConnectionRefused`, tanto contra un
@@ -110,6 +111,69 @@ pub fn connect_timeout(
     Ok(socket.into())
 }
 
+/// Lee lo que haya llegado a `stream`, esperando como mucho `timeout`. Devuelve
+/// `None` si no llegó nada, y entonces se puede volver a llamar sin perder datos;
+/// `Some(0)` es el cierre de la conexión.
+///
+/// En Windows no se usa el plazo de lectura del socket (`set_read_timeout`): si
+/// una lectura vence justo cuando llegan los datos, el sistema los consume sin
+/// entregarlos, a veces con el error 997, y la lectura siguiente continúa con un
+/// hueco. Por eso se espera primero a que haya datos y se lee solo entonces.
+#[cfg(windows)]
+pub fn read_within(
+    stream: &mut TcpStream,
+    buf: &mut [u8],
+    timeout: Duration,
+) -> io::Result<Option<usize>> {
+    use std::io::Read;
+    use std::os::windows::io::AsRawSocket;
+    use windows_sys::Win32::Networking::WinSock::{WSAPoll, POLLRDNORM, WSAPOLLFD};
+
+    let mut waiting = WSAPOLLFD {
+        fd: stream.as_raw_socket() as usize,
+        events: POLLRDNORM,
+        revents: 0,
+    };
+    // Al menos 1 ms: con 0 la espera no bloquearía y quien llama en bucle
+    // ocuparía un núcleo.
+    let millis = i32::try_from(timeout.as_millis())
+        .unwrap_or(i32::MAX)
+        .max(1);
+    // SAFETY: `waiting` es un único descriptor válido durante la llamada, que es
+    // síncrona, y el socket vive mientras dure el préstamo de `stream`.
+    match unsafe { WSAPoll(&mut waiting, 1, millis) } {
+        0 => Ok(None),
+        ready if ready > 0 => stream.read(buf).map(Some),
+        _ => Err(io::Error::last_os_error()),
+    }
+}
+
+/// Lee lo que haya llegado a `stream`, esperando como mucho `timeout`. Devuelve
+/// `None` si no llegó nada, y entonces se puede volver a llamar sin perder datos;
+/// `Some(0)` es el cierre de la conexión.
+#[cfg(unix)]
+pub fn read_within(
+    stream: &mut TcpStream,
+    buf: &mut [u8],
+    timeout: Duration,
+) -> io::Result<Option<usize>> {
+    use std::io::Read;
+
+    stream.set_read_timeout(Some(timeout.max(Duration::from_millis(1))))?;
+    match stream.read(buf) {
+        Ok(read) => Ok(Some(read)),
+        Err(e)
+            if matches!(
+                e.kind(),
+                io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut | io::ErrorKind::Interrupted
+            ) =>
+        {
+            Ok(None)
+        }
+        Err(e) => Err(e),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -130,6 +194,44 @@ mod tests {
         let elapsed = started.elapsed();
         assert_eq!(error.kind(), io::ErrorKind::ConnectionRefused, "{error}");
         assert!(elapsed < FAST, "el rechazo tardó {elapsed:?}");
+    }
+
+    /// Par de extremos conectados: el que lee y el que escribe.
+    fn connected() -> (TcpStream, TcpStream) {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("abrir un oyente local");
+        let addr = listener.local_addr().expect("dirección del oyente");
+        let reader = connect_timeout(&addr, Duration::from_secs(1), Connection::Work)
+            .expect("conectar al oyente");
+        let (writer, _) = listener.accept().expect("aceptar la conexión");
+        (reader, writer)
+    }
+
+    /// Una espera vencida no es un error, y lo que llega después se lee entero;
+    /// el cierre del otro extremo se distingue de no haber recibido nada.
+    #[test]
+    fn read_within_waits_reads_and_reports_the_close() {
+        use std::io::Write;
+        let (mut reader, mut writer) = connected();
+        let mut buf = [0u8; 16];
+        let wait = Duration::from_millis(20);
+        assert_eq!(read_within(&mut reader, &mut buf, wait).unwrap(), None);
+        writer.write_all(b"audio").expect("escribir");
+        let read = read_within(&mut reader, &mut buf, Duration::from_secs(1)).unwrap();
+        assert_eq!(&buf[..read.expect("hay datos")], b"audio");
+        drop(writer);
+        let closed = read_within(&mut reader, &mut buf, Duration::from_secs(1)).unwrap();
+        assert_eq!(closed, Some(0));
+    }
+
+    /// En Windows la espera no deja un plazo de lectura en el socket: con él, una
+    /// lectura que vence al llegar los datos los pierde.
+    #[cfg(windows)]
+    #[test]
+    fn read_within_never_sets_a_socket_read_timeout() {
+        let (mut reader, _writer) = connected();
+        let mut buf = [0u8; 16];
+        read_within(&mut reader, &mut buf, Duration::from_millis(5)).unwrap();
+        assert_eq!(reader.read_timeout().unwrap(), None);
     }
 
     #[test]
