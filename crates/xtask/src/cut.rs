@@ -383,7 +383,10 @@ pub(crate) fn apply_plan(plan: &CutPlan) -> Result<()> {
 }
 
 /// Núcleo de escritura, con el directorio del registro como entrada para poder
-/// probar la recuperación sin tocar el repositorio real.
+/// probar la recuperación sin tocar el repositorio real. El registro solo sirve
+/// para reanudar un corte interrumpido: se retira al escribir el último archivo,
+/// porque si quedara, el corte de la versión siguiente vería sus archivos como
+/// ajenos y se detendría.
 pub(crate) fn apply_with(plan: &CutPlan, reg: &Path) -> Result<()> {
     save_registry(reg, plan)?;
     for f in &plan.files {
@@ -397,6 +400,7 @@ pub(crate) fn apply_with(plan: &CutPlan, reg: &Path) -> Result<()> {
         })?;
         mark_written(reg, &f.path)?;
     }
+    std::fs::remove_dir_all(reg)?;
     Ok(())
 }
 
@@ -867,7 +871,7 @@ mod tests {
     }
 
     #[test]
-    fn cut_writes_plan_and_keeps_registry() {
+    fn cut_writes_plan_and_retires_registry() {
         let base = temp_dir("escritura");
         let plan = sample_plan(&base);
         let reg = base.join("registro");
@@ -876,8 +880,8 @@ mod tests {
         for f in &plan.files {
             assert_eq!(std::fs::read_to_string(&f.path).unwrap(), f.expected);
         }
-        let manifest = std::fs::read_to_string(reg.join("manifest.json")).unwrap();
-        assert!(manifest.contains("escrito"));
+        assert!(!reg.exists(), "un corte completo no deja registro");
+        assert_eq!(recover_at(&reg).unwrap(), ResumeOutcome::NoRegistry);
         let _ = std::fs::remove_dir_all(&base);
     }
 
