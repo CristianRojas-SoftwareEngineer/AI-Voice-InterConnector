@@ -11,6 +11,7 @@ Este documento explica **por qué** el pipeline de CircleCI tiene la forma que t
     - [Feedback pre-release](#feedback-pre-release)
     - [Simetría de puertas y builds](#simetría-de-puertas-y-builds)
     - [Modos de ejecución de la suite](#modos-de-ejecución-de-la-suite)
+    - [Mediciones del doblaje en vivo](#mediciones-del-doblaje-en-vivo)
     - [Hueco de cobertura de ARM64](#hueco-de-cobertura-de-arm64)
     - [Cumplimiento de licencias](#cumplimiento-de-licencias)
   - [2. Cachés](#2-cachés)
@@ -65,7 +66,8 @@ La tabla siguiente asigna cada combinación de ejecución a un único entorno. E
 | Combinación | Entorno | Comando / job |
 |---|---|---|
 | Suite completa Windows `--features full`, pruebas ordinarias | Local, `cargo xtask cut` | `cargo nextest run --workspace --features full --locked` |
-| Suite completa Windows `--features full`, pruebas `#[ignore]` | Local, `cargo xtask cut` | `cargo test --workspace --features full --locked -- --ignored --test-threads 1` |
+| Suite completa Windows `--features full`, pruebas `#[ignore]` | Local, `cargo xtask cut` | `cargo test --workspace --features full --locked -- --ignored --skip live_session_gate_ --test-threads 1` |
+| [Mediciones del doblaje en vivo](#mediciones-del-doblaje-en-vivo) | Local, a mano | `cargo test --release --locked -p avi-daemon --features native-stt,native-translation --test live_session_gate -- --ignored --nocapture` |
 | Workspace Linux sin features, proceso compartido y cobertura | CI, `build-all` | `test-shared-process` (`cargo llvm-cov --workspace --lcov`) |
 | Workspace macOS sin features, un proceso por prueba | CI, `build-all` | `test-macos` (`cargo nextest run --workspace --locked --no-fail-fast`) |
 | Instaladores Linux | CI, `build-all` | `test-bootstrap-linux` (bats) |
@@ -87,6 +89,10 @@ La tabla siguiente asigna cada combinación de ejecución a un único entorno. E
 La puerta local no se reduce a `--ignored`: las 9 pruebas de binarios exclusivos de Windows y los bloques `cfg(windows)` y `cfg(feature)` no están ignorados y CI no los compila. Reducir la puerta a las ignoradas los dejaría sin entorno.
 
 Si `publish-release` falla en cualquiera de las dos verificaciones de assets, el job falla y `publish-metadata`, que depende de él, no se ejecuta: el Cask no se actualiza hacia un Release defectuoso.
+
+### Mediciones del doblaje en vivo
+
+Las pruebas `live_session_gate_*` de `crates/avi-daemon/tests/live_session_gate.rs` miden atraso, ocupación e integridad de las palabras con los motores reales. No forman parte de ninguna puerta: solo valen con compilación optimizada y sin otra carga en el equipo, la del corpus completo dura más de una hora y la de voz real usa grabaciones que no se versionan. Se ejecutan a mano cuando cambia la captura, la segmentación, la traducción con contexto, la síntesis o el control de ritmo de la sesión, y su resultado se registra en el [diseño de la interfaz](specs/GRAPHICAL_USER_INTERFACE_DESIGN.md#estabilidad-de-la-reproducción-y-puerta-vigente).
 
 ### Divergencia aceptada: pruebas `unix` con `full`
 

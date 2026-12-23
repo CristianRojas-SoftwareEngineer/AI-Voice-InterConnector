@@ -280,9 +280,10 @@ orden:
    variables de recursos. Los tiempos de los comandos cortos son diagnósticos;
    sus contratos se comprueban sobre el ejecutable real. Después solo las que
    requieren recursos, con
-   `cargo test --workspace --features full --locked -- --ignored --test-threads 1`: en
-   serie, porque comparten el motor y en paralelo agotan el presupuesto de
-   síntesis. La fase de recursos prepara su propio entorno: asegura
+   `cargo test --workspace --features full --locked -- --ignored --skip live_session_gate_ --test-threads 1`:
+   en serie, porque comparten el motor y en paralelo agotan el presupuesto de
+   síntesis. Quedan fuera las [mediciones del doblaje en
+   vivo](CI.md#mediciones-del-doblaje-en-vivo). La fase de recursos prepara su propio entorno: asegura
    `ort-bundle/` en la versión fijada y lo impone con `ORT_DYLIB_PATH`; asegura
    el FFmpeg fijado en `ffmpeg-bundle/`, lo copia junto al binario de prueba y
    antepone su carpeta al `PATH`; y asegura el motor en `engine-bundle/` con

@@ -238,12 +238,19 @@ pub(crate) fn ordinary_harness_args() -> [&'static str; 6] {
     ]
 }
 
+/// Prefijo común de las mediciones del doblaje en vivo.
+const LIVE_SESSION_MEASUREMENTS: &str = "live_session_gate_";
+
 /// Programa y argumentos de la segunda fase: solo las pruebas ignoradas, con
 /// `libtest` serial. `--test-threads 1` es obligatorio aquí y no en la fase
 /// ordinaria: estas pruebas comparten el motor y, en paralelo, agotan el
 /// presupuesto de síntesis. `nextest` lanza un proceso por prueba y cada uno
 /// vuelve a arrancar el motor, así que en esta fase cuesta un 8 % más.
-pub(crate) fn resource_harness_args() -> [&'static str; 9] {
+///
+/// Las mediciones del doblaje en vivo quedan fuera: exigen compilación
+/// optimizada y equipo limpio, duran más de una hora y la de voz real necesita
+/// grabaciones que no se versionan. Se ejecutan a mano al cambiar ese recorrido.
+pub(crate) fn resource_harness_args() -> [&'static str; 11] {
     [
         "test",
         "--workspace",
@@ -252,6 +259,8 @@ pub(crate) fn resource_harness_args() -> [&'static str; 9] {
         "--locked",
         "--",
         "--ignored",
+        "--skip",
+        LIVE_SESSION_MEASUREMENTS,
         "--test-threads",
         "1",
     ]
@@ -387,7 +396,8 @@ mod tests {
 
     /// La fase de recursos corre solo las ignoradas con `libtest` serial: es el
     /// único arnés donde el paralelismo no paga porque cada prueba comparte el
-    /// motor.
+    /// motor. Deja fuera las mediciones del doblaje en vivo, que sin optimizar
+    /// se niegan a correr.
     #[test]
     fn resource_gate_resource_phase_runs_libtest_serially() {
         assert_eq!(
@@ -400,6 +410,8 @@ mod tests {
                 "--locked",
                 "--",
                 "--ignored",
+                "--skip",
+                "live_session_gate_",
                 "--test-threads",
                 "1"
             ]
@@ -408,7 +420,8 @@ mod tests {
 
     /// Las dos fases particionan la suite: la ordinaria no puede seleccionar
     /// ignoradas y la de recursos solo puede seleccionar ignoradas, de modo que
-    /// ninguna prueba se ejecuta dos veces ni queda sin ejecutarse.
+    /// ninguna prueba se ejecuta dos veces. Solo quedan sin ejecutar las
+    /// mediciones del doblaje en vivo.
     #[test]
     fn resource_gate_partitions_suite_without_repetition() {
         let ordinary = ordinary_harness_args();

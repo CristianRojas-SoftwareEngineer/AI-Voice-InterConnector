@@ -333,8 +333,9 @@ La batería completa la ejecuta la puerta de `cargo xtask cut` en dos fases: las
 pruebas ordinarias con `cargo nextest run --workspace --features full
 --locked`, en paralelo.
 Las que requieren recursos se ejecutan con `cargo test --workspace --features
-full --locked -- --ignored --test-threads 1`, en serie. Se lanza sobre una
-máquina sin otra carga.
+full --locked -- --ignored --skip live_session_gate_ --test-threads 1`, en
+serie. Se lanza sobre una máquina sin otra carga. Las [mediciones del doblaje en
+vivo](CI.md#mediciones-del-doblaje-en-vivo) van aparte.
 Las pruebas que arrancan un daemon real esperan su arranque con el mismo plazo
 que el producto (30 s para publicar su dirección), y una CPU saturada por más
 binarios de prueba en paralelo o por otra carga puede superarlo y producir
