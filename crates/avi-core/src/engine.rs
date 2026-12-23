@@ -204,20 +204,20 @@ pub fn transcribe_complete(
 pub trait TranslationEngine: Send + Sync {
     fn translate(&self, text: &str) -> anyhow::Result<String>;
 
-    /// Traduce `current` continuando la traducción ya emitida de las
-    /// unidades anteriores de la misma sesión.
+    /// Traduce `current` continuando la traducción ya emitida de la misma
+    /// oración.
     ///
-    /// `previous` son hasta dos pares en orden (texto fuente de una unidad
-    /// anterior, traducción ya emitida de esa unidad). La fuente combina
+    /// `previous` son hasta dos pares en orden (texto fuente de un trozo
+    /// anterior, traducción ya emitida de ese trozo). La fuente combina
     /// esas fuentes con `current` y el destino parte de las traducciones
     /// ya emitidas como prefijo, de modo que el motor continúa donde iba:
-    /// una unidad corta que empieza a mitad de una oración conserva el
-    /// sujeto y el modo de las anteriores en vez de traducirse aislada.
+    /// un trozo corto que empieza a mitad de una oración conserva el
+    /// sujeto y el modo de los anteriores en vez de traducirse aislado.
     ///
     /// Devuelve solo la continuación que corresponde a `current`, sin el
     /// prefijo ya emitido, sin la marca final de fin de frase y recortada.
-    /// Con `previous` vacío traduce `current` en una sola llamada, sin
-    /// partirlo en oraciones.
+    /// `current` contiene a lo sumo una oración: el modelo descarta lo que
+    /// siga a la primera, así que quien llama parte antes el texto.
     fn translate_continuation(
         &self,
         previous: &[(String, String)],
@@ -309,9 +309,10 @@ pub trait Segmenter: Send + Sync {
 }
 
 /// Segmentador jerárquico de cuatro niveles (párrafo → oración → puntuación
-/// fuerte → tokens): cada nivel solo se aplica a los fragmentos que aún exceden
-/// `max_length`; el resto se deja intacto. Ningún nivel rompe una palabra ni
-/// pierde texto.
+/// fuerte → tokens). Los dos primeros se aplican siempre, porque el modelo de
+/// traducción trabaja por oración y descarta lo que siga a la primera; los dos
+/// últimos, solo a las oraciones que exceden `max_length`. Ningún nivel rompe
+/// una palabra ni pierde texto.
 ///
 /// El nivel de oración usa una regla determinista propia (escaneo manual de
 /// caracteres). No maneja abreviaturas ni decimales (p. ej. "Sr.", "3.14"): es
@@ -341,13 +342,9 @@ impl Segmenter for HierarchicalSegmenter {
 }
 
 impl HierarchicalSegmenter {
-    /// Nivel 1→2: si el párrafo cabe en `max_length` se devuelve entero; si no,
-    /// se particiona por oraciones y cada oración que aún exceda el límite cae
-    /// al nivel de puntuación fuerte (replica `_segment_paragraph`).
+    /// Nivel 1→2: parte el párrafo en oraciones, y cada oración que exceda
+    /// `max_length` cae al nivel de puntuación fuerte.
     fn segment_paragraph(&self, paragraph: &str) -> Vec<String> {
-        if paragraph.chars().count() <= self.max_length {
-            return vec![paragraph.to_string()];
-        }
         let mut segments = Vec::new();
         for sentence in split_sentences(paragraph) {
             if sentence.chars().count() <= self.max_length {

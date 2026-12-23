@@ -167,6 +167,7 @@ Doblar la propia voz solo era posible con comandos y sobre audio ya grabado, y u
 
 ### Corregido
 
+- La traducción ya no se come oraciones. Con un texto de menos de 512 caracteres y varias oraciones, el modelo traducía una y descartaba el resto sin avisar: «Y eso es todo. Gracias por escucharme.» salía solo como «And that's it.». Ahora cada oración se traduce por separado. Aplica a `translate`, `synthesize`, `speech dub`, `POST /translate` y `POST /dub`.
 - Toda síntesis lleva las cifras escritas en palabras del idioma de destino: horas, porcentajes, decimales, miles, años y cardinales, con concordancia de género y apócope en español. Antes, el motor leía las cifras inglesas como en español («7:15» sonaba «Sede Kifise») y confundía cantidades («2500» salía «two hundred and fifteen»). Aplica a `synthesize`, `say`, `speech dub`, `POST /dub` y la sesión en vivo.
 - El silencio al principio de un archivo podía hacer que su transcripción o su doblaje salieran en otro idioma. Ahora se recorta antes de reconocer y las marcas por palabra se dan en el tiempo del archivo original. Un archivo que termina a mitad de una palabra todavía puede inventar cómo acaba.
 - El traductor ya no añade a mano la marca de fin de frase a la fuente (el modelo recibía los caracteres sueltos además de la marca real que pone el tokenizador) y fija la búsqueda voraz con haz 1 en toda llamada; antes traducía con el haz por defecto de la biblioteca.

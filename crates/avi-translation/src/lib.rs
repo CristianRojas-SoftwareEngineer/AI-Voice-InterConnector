@@ -291,6 +291,43 @@ mod tests {
         );
     }
 
+    /// Un texto corto de varias oraciones se traduce entero: el modelo
+    /// descarta lo que siga a la primera si las recibe juntas.
+    #[cfg(feature = "native-translation")]
+    #[test]
+    #[ignore = "requiere los modelos CT2 es-en y en-es"]
+    fn ct2translationengine_keeps_every_short_sentence() {
+        use crate::Ct2TranslationEngine;
+
+        for (pair, text, expected) in [
+            (
+                "es-en",
+                "Y eso es todo. Gracias por escucharme.",
+                ["it", "Thank"],
+            ),
+            (
+                "es-en",
+                "No es mi parte favorita. Pongo música.",
+                ["favorite", "music"],
+            ),
+            (
+                "en-es",
+                "Can you believe it? Thank you for listening.",
+                ["creer", "racias"],
+            ),
+        ] {
+            let engine =
+                Ct2TranslationEngine::new(require_ct2(pair)).expect("el modelo CT2 debe cargar");
+            let translated = engine.translate(text).expect("la traducción se completa");
+            for word in expected {
+                assert!(
+                    translated.contains(word),
+                    "falta {word:?} al traducir {text:?}: {translated:?}"
+                );
+            }
+        }
+    }
+
     /// Carga un modelo CT2 real (OPUS-MT tc-big es→en, ya convertido y
     /// validado en disco) construido como el motor —`with_tokenizer` con el
     /// tokenizador SentencePiece— y ejecuta una traducción corta sin añadir
@@ -689,9 +726,8 @@ mod tests {
             Ok(batch.iter().map(|s| s.to_uppercase()).collect())
         };
 
-        // El primer párrafo excede la longitud máxima del segmentador (512) y
-        // se parte en 20 oraciones; el segundo cabe entero y es un solo
-        // segmento.
+        // Todo párrafo se parte en oraciones, también el que cabe en la
+        // longitud máxima del segmentador (512).
         let long_paragraph = paragraph_of_n_sentences(20);
         let text = format!("{}\n\nHola mundo. Adiós ahora.", long_paragraph.join(" "));
 
@@ -703,7 +739,7 @@ mod tests {
             vec![
                 long_paragraph[..10].to_vec(),
                 long_paragraph[10..].to_vec(),
-                vec!["Hola mundo. Adiós ahora.".to_string()],
+                vec!["Hola mundo.".to_string(), "Adiós ahora.".to_string()],
             ],
             "el párrafo largo se traduce en lotes de 10 y el corto en uno propio"
         );
@@ -792,10 +828,9 @@ mod tests {
         let sizes = RefCell::new(Vec::new());
         let double = translator_double(&calls, &sizes);
 
-        // `HierarchicalSegmenter` con `""` devuelve un párrafo con una única
-        // oración vacía (comportamiento real observado del segmentador); la
-        // oración vacía no debe invocar al traductor y el párrafo conserva su
-        // posición para no alterar el reensamblado.
+        // `HierarchicalSegmenter` con `""` devuelve un párrafo sin oraciones:
+        // no debe invocar al traductor y el párrafo conserva su posición para
+        // no alterar el reensamblado.
         let paragraphs = HierarchicalSegmenter::default().segment("");
         let result = super::translate_batches_by_paragraph(paragraphs, &double)
             .expect("un texto vacío no debe fallar");

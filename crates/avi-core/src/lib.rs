@@ -64,6 +64,21 @@ mod tests {
     }
 
     #[test]
+    fn test_short_paragraph_is_split_into_sentences() {
+        // Un párrafo que cabe en el límite también se parte: quien traduce
+        // trabaja por oración y descartaría lo que siga a la primera.
+        let segmenter = HierarchicalSegmenter::default();
+        assert_eq!(
+            segmenter.segment("Y eso es todo. ¿Vienes? Gracias por escucharme."),
+            vec![vec![
+                "Y eso es todo.",
+                "¿Vienes?",
+                "Gracias por escucharme."
+            ]]
+        );
+    }
+
+    #[test]
     fn test_multi_sentence_text_splits_in_es() {
         // Invariante estructural: un único párrafo que excede `max_length` se
         // parte en más de un segmento y ninguno es igual al texto completo.

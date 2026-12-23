@@ -466,6 +466,69 @@ fn apply_sign_rules(source: &str, mut continuation: String) -> String {
     continuation
 }
 
+/// Trozos de una unidad que se traducen por separado: el modelo trabaja por
+/// oración y descarta lo que siga a la primera. Corta tras «. ? !» seguido de
+/// espacio. Un punto seguido de minúscula no cierra la oración: es una pausa
+/// que el reconocedor tomó por final, así que pasa a coma y el trozo siguiente
+/// la continúa. Unos puntos suspensivos seguidos de minúscula no cortan.
+fn sentence_fragments(text: &str) -> Vec<String> {
+    let mut fragments = Vec::new();
+    let mut current = String::new();
+    let mut words = text.split_whitespace().peekable();
+    while let Some(word) = words.next() {
+        if !current.is_empty() {
+            current.push(' ');
+        }
+        current.push_str(word);
+        let Some(next) = words.peek() else { break };
+        let open = word.ends_with('.') && next.starts_with(char::is_lowercase);
+        if !word.ends_with(['.', '?', '!']) || (open && word.ends_with("..")) {
+            continue;
+        }
+        if open {
+            current.pop();
+            current.push(',');
+        }
+        fragments.push(std::mem::take(&mut current));
+    }
+    if !current.is_empty() {
+        fragments.push(current);
+    }
+    fragments
+}
+
+/// Traduce una unidad trozo a trozo, cada uno como continuación de lo que
+/// `context` tenga abierto, y une las traducciones con un espacio. Al terminar,
+/// `context` guarda hasta dos trozos de la oración que siga abierta.
+fn translate_with_context(
+    translator: &dyn TranslationEngine,
+    context: &mut Vec<(String, String)>,
+    text: &str,
+) -> anyhow::Result<String> {
+    let closed = |text: &str| text.trim_end().ends_with(['.', '?', '!']);
+    let mut emitted: Vec<String> = Vec::new();
+    for fragment in sentence_fragments(text) {
+        let continuation = translator.translate_continuation(context, &fragment)?;
+        let translated = apply_sign_rules(&fragment, continuation);
+        if !translated.is_empty() {
+            emitted.push(translated.clone());
+        }
+        if closed(&translated) || closed(&fragment) {
+            // La oración se cerró: reinicio del contexto. Basta con la fuente:
+            // el modelo a veces omite el signo final, y continuar una oración
+            // ya cerrada le hace emitir una traducción vacía.
+            context.clear();
+        } else {
+            // Se guarda lo emitido tras las reglas de signo, antes de
+            // verbalizarlo.
+            context.push((fragment, translated));
+            let excess = context.len().saturating_sub(2);
+            context.drain(..excess);
+        }
+    }
+    Ok(emitted.join(" "))
+}
+
 /// Segunda etapa: traduce y sintetiza.
 struct Confirmer {
     config: PipelineConfig,
@@ -480,10 +543,10 @@ struct Confirmer {
     /// segmentos en orden, así su coeficiente ajustado sigue el orden de
     /// entrega.
     tempo: TempoController,
-    /// Contexto de traducción de esta sesión: hasta dos pares (texto de
-    /// la unidad, traducción ya emitida tras las reglas de signo) de las
-    /// unidades anteriores traducidas. El motor sigue sin estado y
-    /// compartido; el contexto pertenece a cada recorrido.
+    /// Contexto de traducción de esta sesión: hasta dos pares (texto del
+    /// trozo, traducción ya emitida tras las reglas de signo) de la oración
+    /// que sigue abierta. El motor sigue sin estado y compartido; el contexto
+    /// pertenece a cada recorrido.
     translation_context: Vec<(String, String)>,
     /// Par al que pertenece el contexto guardado, para vaciarlo cuando
     /// cambia el par de traducción.
@@ -585,9 +648,9 @@ impl Confirmer {
             let translator = self.engines.translator(pair);
             let result = match self.config.translation_mode {
                 TranslationMode::BySentences => translator.translate(&text),
-                TranslationMode::WithContext => translator
-                    .translate_continuation(&self.translation_context, &text)
-                    .map(|continuation| apply_sign_rules(&text, continuation)),
+                TranslationMode::WithContext => {
+                    translate_with_context(translator, &mut self.translation_context, &text)
+                }
             };
             match result {
                 Ok(translated) => {
@@ -595,26 +658,6 @@ impl Confirmer {
                         segment_id: id,
                         text: translated.clone(),
                     });
-                    if self.config.translation_mode == TranslationMode::WithContext {
-                        let closed = |text: &str| text.trim_end().ends_with(['.', '?', '!']);
-                        if closed(&translated) || closed(&text) {
-                            // La oración se cerró: reinicio del contexto. Basta
-                            // con la fuente: el modelo a veces omite el signo
-                            // final, y continuar una oración ya cerrada le hace
-                            // emitir una traducción vacía.
-                            self.clear_context();
-                        } else {
-                            // Se guarda lo emitido tras las reglas de signo
-                            // (este mismo valor, antes de verbalizarlo).
-                            self.translation_context
-                                .push((text.clone(), translated.clone()));
-                            let excess = self.translation_context.len().saturating_sub(2);
-                            if excess > 0 {
-                                self.translation_context.drain(..excess);
-                            }
-                            self.context_pair = Some(pair);
-                        }
-                    }
                     translated
                 }
                 Err(e) => {
@@ -1743,6 +1786,68 @@ mod tests {
         let (events, received) = run_with_translation_mode(TranslationMode::WithContext, jobs);
         assert_eq!(translated_texts(&events), vec!["EN:gracias", "EN:escucha."]);
         assert_eq!(received, vec![vec![], vec![]]);
+    }
+
+    /// Cada oración de una unidad se traduce en su propia llamada: el modelo
+    /// trabaja por oración y descarta lo que siga a la primera.
+    #[test]
+    fn every_sentence_of_a_unit_is_translated() {
+        let jobs = vec![
+            job_transcribed(0, OutputMode::En, "así que voy"),
+            job_transcribed(1, OutputMode::En, "caminando. Compro tomates."),
+            job_transcribed(2, OutputMode::En, "¿Sabes qué? Gracias por"),
+            job_transcribed(3, OutputMode::En, "escucharme."),
+        ];
+        let (events, received) = run_with_translation_mode(TranslationMode::WithContext, jobs);
+        assert_eq!(
+            translated_texts(&events),
+            vec![
+                "EN:así que voy",
+                "EN:caminando. EN:Compro tomates.",
+                "EN:¿Sabes qué? EN:Gracias por",
+                "EN:escucharme.",
+            ]
+        );
+        // Solo continúa a la anterior la oración que quedó abierta.
+        assert_eq!(
+            received,
+            vec![
+                vec![],
+                vec![("así que voy".to_string(), "EN:así que voy".to_string())],
+                vec![],
+                vec![],
+                vec![],
+                vec![("Gracias por".to_string(), "EN:Gracias por".to_string())],
+            ]
+        );
+    }
+
+    /// Un punto seguido de minúscula es una pausa que el reconocedor tomó por
+    /// final: lo que sigue continúa la misma oración.
+    #[test]
+    fn a_stop_before_lowercase_continues_the_sentence() {
+        let jobs = vec![job_transcribed(
+            0,
+            OutputMode::En,
+            "Hola. hoy quiero contarte algo.",
+        )];
+        let (events, received) = run_with_translation_mode(TranslationMode::WithContext, jobs);
+        assert_eq!(
+            translated_texts(&events),
+            vec!["EN:Hola, EN:hoy quiero contarte algo."]
+        );
+        assert_eq!(
+            received,
+            vec![vec![], vec![("Hola,".to_string(), "EN:Hola,".to_string())]]
+        );
+    }
+
+    #[test]
+    fn ellipsis_before_lowercase_and_decimals_do_not_split() {
+        assert_eq!(
+            sentence_fragments("Me parece que... quizá mida 3.14 metros. Sí."),
+            vec!["Me parece que... quizá mida 3.14 metros.", "Sí."]
+        );
     }
 
     #[test]
