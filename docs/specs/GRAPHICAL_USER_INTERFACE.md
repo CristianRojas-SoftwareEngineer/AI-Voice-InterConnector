@@ -1,6 +1,6 @@
 # Especificación del MVP: sesión local de cámara y doblaje
 
-> Estado: alcance v1 congelado el 2026-12-21, con confirmaciones pendientes en la validación E2E (umbrales de RNF-04 sobre el recorrido implementado y unión con voces reales) registradas en el anexo final y en el registro de decisiones abiertas del [diseño técnico](GRAPHICAL_USER_INTERFACE_DESIGN.md). Esta especificación es la única fuente del *qué* (alcance, requisitos y criterios de aceptación); el diseño técnico es la única fuente del *cómo vigente* y de la evidencia que lo respalda. Ante un conflicto, manda esta especificación sobre el comportamiento y se corrige el diseño; la transcripción de la conversación de origen que dio lugar a ambos documentos es solo historia y procedencia, sin autoridad normativa.
+> Estado: alcance v1 congelado el 2026-12-21 y validado en Windows el 2026-12-23, con las mediciones en el [diseño técnico](GRAPHICAL_USER_INTERFACE_DESIGN.md#validación-en-windows-2026-12-23). Esta especificación es la única fuente del *qué* (alcance, requisitos y criterios de aceptación); el diseño técnico es la única fuente del *cómo vigente* y de la evidencia que lo respalda. Ante un conflicto, manda esta especificación sobre el comportamiento y se corrige el diseño; la transcripción de la conversación de origen que dio lugar a ambos documentos es solo historia y procedencia, sin autoridad normativa.
 
 ## Propósito
 
@@ -19,7 +19,7 @@ Quedan fuera las videollamadas, la comunicación entre participantes, la identif
 - La voz propia se crea desde el micrófono en WAV o subiendo un archivo FLAC, MP3, Ogg Vorbis o M4A, formatos que el motor de clonación ya acepta; la subida es parte del v1.
 - En vivo se procesa un solo modo a la vez (RF-24), con los cambios aplicados al segmento siguiente (RF-07) y captura de vídeo a 1280×720@30 según el diseño técnico.
 - La revisión abarca la sesión completa, las tomas marcadas y los fragmentos libres (RF-15), con las cuatro versiones por elemento —original, en vivo, español artificial e inglés artificial— generadas tras la sesión a ritmo natural (RF-16, RF-19).
-- Orden de implementación: captura (preparación y sesión en vivo), después el exportador, después la revisión; la validación E2E (T23) confirma los umbrales de RNF-04 y la unión con voces reales (D-union).
+- Orden de implementación: captura (preparación y sesión en vivo), después el exportador, después la revisión. La validación en Windows confirmó los umbrales de RNF-04 y, con voz real, un 0 % de palabras afectadas por los cortes en ambos sentidos.
 
 ## Conceptos
 
@@ -105,7 +105,7 @@ Si las intervenciones A y B se asignaron a inglés artificial y, mientras se pro
 - RNF-01. La captura, inferencia, datos temporales y videos permanecen en el equipo local; el MVP no requiere servicios remotos de procesamiento.
 - RNF-02. La interfaz comunica el estado de captura, el modo seleccionado, el retraso y las omisiones, sin presentar una salida incompleta como completa.
 - RNF-03. Deben evaluarse la comprensión y continuidad de la transcripción, traducción y voz generada en español e inglés usando el recorrido completo.
-- RNF-04. La latencia y la capacidad sostenida se medirán en condiciones representativas. Umbrales numéricos adoptados el 2026-12-21, a confirmar sobre el recorrido completo en navegador en la validación E2E: Δ de atraso ≤ 3 s, ocupación de la reproducción ≤ 0,95, p95 del atraso ≤ 11 s, unión cumplida y cero incidencias, con los mismos criterios de la puerta sintética del diseño técnico.
+- RNF-04. La latencia y la capacidad sostenida se medirán en condiciones representativas. Umbrales numéricos adoptados el 2026-12-21 y cumplidos en la validación en Windows: Δ de atraso ≤ 3 s, ocupación de la reproducción ≤ 0,95, p95 del atraso ≤ 11 s, unión cumplida y cero incidencias, con los mismos criterios de la puerta sintética del diseño técnico.
 - RNF-05. Los datos temporales deben permitir recuperar la sesión disponible tras una interrupción, sin prometer recuperar muestras que no llegaron a conservarse.
 - RNF-06. El daemon permanece en loopback y valida `Host`. Las rutas gráficas aceptan únicamente el origen exacto de la interfaz y exigen un token de sesión impredecible en una cabecera propia para operaciones que cambian estado. En los canales WebSocket, donde el navegador no permite cabeceras propias, el token va en el primer mensaje del canal y se rechaza todo mensaje anterior. Las rutas CLI mantienen el rechazo de solicitudes con `Origin`; no se habilita CORS general.
 - RNF-07. Mientras hay una sesión en vivo activa, el daemon reserva los motores de transcripción, traducción y síntesis para ella y rechaza con un error tipado las demás peticiones que los necesiten. Las operaciones de solo lectura, como el estado y la lista de voces, siguen disponibles. El rechazo queda documentado en el contrato de la CLI.
@@ -143,12 +143,4 @@ Cada escenario debe comprobarse en la implementación integrada, en las platafor
 | CA-25 | Abrir la interfaz en Chrome o Edge: funciona. Abrirla en un navegador no soportado: muestra un mensaje claro y no inicia la sesión. | RF-28 |
 | CA-26 | Solicitar dos versiones de una toma: se generan una tras otra en el orden pedido. Mientras se genera la primera, solicitar una tercera la añade a la cola y la revisión sigue disponible. Abandonar la versión en curso libera los motores: la cola continúa o, si no quedan versiones, se puede iniciar una sesión. | RF-29 |
 
-La atribución de segmentos que cruzan una selección y la detección de frases cortadas siguen las reglas fijadas en el diseño. Quedan por formular los criterios de latencia y calidad, que dependen de resultados medidos.
-
-## Pendientes de medición (anexo)
-
-Cada pendiente se cierra midiendo en el scratchpad antes de implementar su parte, con hipótesis y criterio fijados antes de medir; al cerrarse, su resultado se traslada a los requisitos o al diseño técnico y la fila desaparece. El registro completo de decisiones abiertas —incluidas las técnicas, no solo las de esta especificación— vive en el diseño técnico, en su sección «Registro de decisiones abiertas».
-
-| Pendiente | Qué falta medir o decidir | Cierra con |
-|---|---|---|
-| Unión de ventanas con más voces | La alineación de texto en bordes de consonante oclusiva con voces distintas de las medidas. El detector, Silero VAD v6.3, y los parámetros del segmentador por piezas (pausa de 128 ms, una transcripción por pieza con 600 ms posteriores y 1 s previo, cierres por puntuación con mínimos de 2 s en oración y 2,5/3 s en cláusula según el idioma) ya están fijados en el diseño. | Medición de unión con el corpus ampliado. |
+La atribución de segmentos que cruzan una selección y la detección de frases cortadas siguen las reglas fijadas en el diseño. Los criterios de latencia son los de RNF-04. Lo que quede por medir o decidir se registra en el diseño técnico, en su sección «Registro de decisiones abiertas».
