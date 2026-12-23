@@ -1173,8 +1173,12 @@ jobs:
             # cae bajo el umbral: es la última línea base medida (76,47 %,
             # truncada) menos un punto, que absorbe la variación entre corridas.
             # Se sube a mano cuando la cobertura crece de forma sostenida.
-            cargo llvm-cov --workspace --locked --lcov --output-path lcov.info --fail-under-lines 75 --verbose
-            cargo llvm-cov report
+            # `--failure-mode all` descarta con un aviso el perfil truncado de un
+            # proceso muerto mientras lo escribía: la suite mata daemons que están
+            # saliendo. Sin la opción, un solo perfil así hace fallar el job con
+            # todas las pruebas en verde.
+            cargo llvm-cov --workspace --locked --lcov --output-path lcov.info --fail-under-lines 75 --failure-mode all --verbose
+            cargo llvm-cov report --failure-mode all
             echo "[STEP] Ejecutar suite con cobertura - FIN"
       - run:
           name: Estadísticas de sccache (hit-rate)
