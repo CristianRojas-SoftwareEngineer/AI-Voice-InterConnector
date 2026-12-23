@@ -8,7 +8,7 @@ y el proyecto adhiere a [Versionado Semántico](https://semver.org/lang/es/), co
 
 ## Tabla de contenidos
 
-- [No publicado](#no-publicado)
+- [0.53.0 — 2026-12-23](#0530--2026-12-23)
 - [0.52.0 — 2026-12-06](#0520--2026-12-06)
 - [0.51.0 — 2026-12-02](#0510--2026-12-02)
 - [0.50.0 — 2026-11-30](#0500--2026-11-30)
@@ -149,7 +149,7 @@ y el proyecto adhiere a [Versionado Semántico](https://semver.org/lang/es/), co
 - [0.1.1 — 2026-07-07](#011--2026-07-07)
 - [0.1.0 — 2026-07-03](#010--2026-07-03)
 
-## [No publicado]
+## [0.53.0] — 2026-12-23
 
 Doblar la propia voz solo era posible con comandos y sobre audio ya grabado, y una instalación nueva había dejado de poder descargar el modelo de reconocimiento. Esta versión añade una interfaz gráfica local que dobla la voz mientras te grabas con la cámara y exporta el video en español o en inglés, arregla las instalaciones nuevas y estrena modelos de reconocimiento y traducción y un motor de síntesis que gasta menos cómputo.
 
@@ -4514,3 +4514,4 @@ estado con el que nace el producto.
 [0.51.0]: https://github.com/CristianRojas-SoftwareEngineer/AI-Voice-InterConnector/compare/v0.50.0...v0.51.0
 [No publicado]: https://github.com/CristianRojas-SoftwareEngineer/AI-Voice-InterConnector/compare/v0.52.0...HEAD
 [0.52.0]: https://github.com/CristianRojas-SoftwareEngineer/AI-Voice-InterConnector/compare/v0.51.0...v0.52.0
+[0.53.0]: https://github.com/CristianRojas-SoftwareEngineer/AI-Voice-InterConnector/compare/v0.52.0...v0.53.0
