@@ -19,9 +19,9 @@
 //! accidente de unificación de features, y convierte un eslabón ausente en un
 //! fallo de la puerta en vez de en un reporte de usuario.
 //!
-//! Sin dependencias nuevas: lo que hace falta es lectura de manifiestos, una expresión regular sobre el código fuente y
-//! comparación de cadenas. No compila nada, de modo que corre en la puerta
-//! featureless sin C++.
+//! Sin dependencias nuevas: lo que hace falta es lectura de manifiestos, una
+//! expresión regular sobre el código fuente y comparación de cadenas. No
+//! compila nada, de modo que corre en la puerta featureless sin C++.
 
 use anyhow::{bail, Result};
 use regex::Regex;

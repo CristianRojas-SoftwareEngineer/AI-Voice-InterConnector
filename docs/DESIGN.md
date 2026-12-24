@@ -83,8 +83,8 @@ AI-Voice-InterConnector/
 │   ├── avi-audio/                      # AudioService (cpal, hound)
 │   ├── avi-tts/                        # Qwen3TtsEngine, GenerationOptions, resident
 │   ├── avi-shared/                     # Fuente única de rutas y canonicalización (la consumen los crates directamente)
-│   ├── avi-term/                       # Núcleo de presentación en terminal: paleta, formatos, línea de etapa, catálogo de etapas e indicador de fases (crate hoja)
-│   ├── avi-process/                    # Flags de creación de procesos y borrado diferido (Windows); sondas de loopback
+│   ├── avi-term/                       # Núcleo de presentación en terminal: paleta, formatos, línea de etapa, catálogo de etapas, indicador de fases y ayuda de la CLI en español (`cli_spanish`, tras la feature `cli`)
+│   ├── avi-process/                    # Flags de creación de procesos y borrado diferido (Windows); sondas de loopback; escritura atómica de registros
 │   ├── avi-store/                      # VoiceStore, SpeechStore, ModelStore (hf-hub; progreso por observador, sin dibujo; cache_dir propio; los pines `MODEL_REVISIONS` viven en avi-shared)
 │   │   └── assets/default/             # reference.qvoice de la voz de fábrica `default` (huella de timbre), embebido
 │   ├── avi-daemon/                     # Servidor HTTP del daemon (axum), rutas gráficas /app y generación de versiones

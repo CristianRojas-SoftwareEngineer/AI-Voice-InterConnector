@@ -5865,7 +5865,7 @@ async fn handle_self(json_mode: bool, action: SelfSub) -> Result<Outcome, CliErr
                     .map_err(lifecycle_error_to_cli)?;
             // `setup_failed` es un **éxito parcial** —el programa está instalado y
             // lo único que falta es la provisión—, con código propio. No es un `CliError`:
-            // el resumen final y el envelope se emiten igual, y lo único que cambia es
+            // el cierre y el envelope se emiten igual, y lo único que cambia es
             // el `reason` y el código de salida. `Outcome::Verdict` es el mecanismo que ya
             // existe para eso —el comando emitió su payload y solo queda fijar el código—,
             // y es el mismo que usa `doctor` para su envelope único.

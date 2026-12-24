@@ -10,7 +10,7 @@
 //! empezar, y en este orden: completar la transacción que una operación anterior
 //! dejó a medias, y barrer lo que quedó huérfano. Sin esto, una instalación
 //! interrumpida deja el directorio de programa en un estado que el usuario no
-//! puede distinguir del bueno, y cada litter de aparcaos, stagings y temporales
+//! puede distinguir del bueno, y cada residuo de aparcados, stagings y temporales
 //! se acumula sin que nada lo recoja.
 //!
 //! 1. **Transacción pendiente.** Si hay diario, se revierte restaurando lo
@@ -24,8 +24,9 @@
 //!    se informa. Los nombres sin token no son de este modelo y no se tocan. Las
 //!    raíces son fijas:
 //!    - el scratch (`<raíz de temporales>/<token>/`);
-//!    - los temporales con token y los stagings de voz de los directorios de
-//!      programa, de datos, de enlaces, de voces, de habla y de sesiones;
+//!    - los temporales con token y los staging de voz en el directorio de
+//!      programa, el de datos y el de enlaces, y en cada entrada de voces,
+//!      habla y sesiones;
 //!    - los stagings de instalación hermanos del directorio de programa y los
 //!      aparcados `.old-<token>-<único>` de dentro;
 //!    - los `<destino>.removal-failed.log` del borrado diferido, junto al
