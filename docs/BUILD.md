@@ -312,8 +312,8 @@ librería para su gate de pruebas con recursos, junto con
 `QWEN3_TTS_BIN` apuntando al motor de `engine-bundle/` para que los hijos CLI
 lo resuelvan sin exigir un programa instalado.
 
-Las pruebas que codifican, remuestrean o analizan medios resuelven `ffmpeg` por
-`PATH` (`find_ffmpeg`), así que desde el repositorio hay que tener el binario
+Las pruebas de `denoise` que invocan FFmpeg resuelven el ejecutable por
+`PATH`. Para ejecutarlas directamente desde el repositorio hay que tener el binario
 fijado y anteponerlo. `cargo xtask bootstrap` ya deja `ffmpeg-bundle/` con el
 artefacto que [`packaging/pins.json`](../packaging/pins.json) fija para el
 target del host, verificado con su SHA-256 y con el humo de versión y de los
