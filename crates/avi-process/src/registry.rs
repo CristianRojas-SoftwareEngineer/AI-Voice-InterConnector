@@ -52,25 +52,8 @@ pub struct PidFile {
 /// Escribe el pidfile completo de forma atómica: temporal hermano y renombrado,
 /// de modo que un lector nunca ve medio JSON.
 pub fn write_pid_file(data_dir: &Path, file: &PidFile) -> anyhow::Result<()> {
-    let path = pid_path(data_dir);
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent)?;
-    }
-    let content = serde_json::to_string_pretty(file)?;
-    let owner = crate::current_owner_token()?;
-    let temp = avi_shared::staging_names::temp_file::sibling(&path, &owner)
-        .ok_or_else(|| anyhow::anyhow!("{} no tiene un nombre de fichero UTF-8", path.display()))?;
-    std::fs::write(&temp, content.as_bytes())?;
-    match std::fs::rename(&temp, &path) {
-        Ok(()) => Ok(()),
-        Err(e) => {
-            avi_shared::best_effort(
-                std::fs::remove_file(&temp),
-                format_args!("no se pudo borrar el temporal {}", temp.display()),
-            );
-            Err(e.into())
-        }
-    }
+    std::fs::create_dir_all(data_dir)?;
+    crate::write_atomically(&pid_path(data_dir), &serde_json::to_vec_pretty(file)?)
 }
 
 /// Clasificación de un PID leído de un fichero de estado.

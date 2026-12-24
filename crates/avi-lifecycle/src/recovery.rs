@@ -399,10 +399,15 @@ pub fn preview_with(
     found
 }
 
-/// Directorios donde viven temporales con token y stagings de voz: datos,
-/// enlaces, y cada entrada de los almacenes `voices`, `speech` y `sessions`.
+/// Directorios donde viven temporales con token y stagings de voz: el programa
+/// (recibo y diario), datos, enlaces, y cada entrada de los almacenes `voices`,
+/// `speech` y `sessions`.
 fn family_dirs(roots: Roots<'_>, unreadable: &mut Vec<(PathBuf, String)>) -> Vec<PathBuf> {
-    let mut dirs = vec![roots.data_dir.to_path_buf(), roots.bin_dir.to_path_buf()];
+    let mut dirs = vec![
+        roots.program_dir.to_path_buf(),
+        roots.data_dir.to_path_buf(),
+        roots.bin_dir.to_path_buf(),
+    ];
     for store in ["voices", "speech", "sessions"] {
         for entry in list_entries(&roots.data_dir.join(store), unreadable) {
             if entry.file_type().is_ok_and(|kind| kind.is_dir()) {
@@ -652,6 +657,14 @@ mod tests {
         let dir = scratch("recovery-families");
         let sandbox = Sandbox::new(&dir);
         let dead = token(21, "gone");
+        let in_program = sandbox
+            .program
+            .join(temp_file::name(crate::receipt::RECEIPT_NAME, &dead));
+        let in_session = sandbox
+            .data
+            .join("sessions")
+            .join("20260101T000000Z")
+            .join(temp_file::name("session.json", &dead));
         let in_data = sandbox.data.join(temp_file::name("daemon.pid", &dead));
         let in_bin = sandbox
             .bin
@@ -677,7 +690,16 @@ mod tests {
             .join("voices")
             .join("ana")
             .join("reference.qvoice");
-        for path in [&in_data, &in_bin, &in_voice, &in_speech, &live, &plain] {
+        for path in [
+            &in_program,
+            &in_session,
+            &in_data,
+            &in_bin,
+            &in_voice,
+            &in_speech,
+            &live,
+            &plain,
+        ] {
             write_file(path, "x");
         }
         write_file(&voice_staging_dir.join("reference.qvoice"), "x");
@@ -685,6 +707,8 @@ mod tests {
         let outcome = recover_with(sandbox.roots(), classify_by_start).unwrap();
 
         let mut expected = vec![
+            in_program.clone(),
+            in_session.clone(),
             in_data.clone(),
             in_bin.clone(),
             in_voice.clone(),

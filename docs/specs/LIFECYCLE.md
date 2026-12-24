@@ -389,7 +389,7 @@ Los dos prompts terminan con un espacio, para que la respuesta no quede pegada. 
 1. Si existe un diario de transacción pendiente (`<programa>/.transaction.json`), completa el rollback restaurando lo aparcado, o el commit si la transacción ya estaba confirmada.
 2. Barre por identidad exacta en raíces fijas, y solo lo que lleva token: clasifica el token de cada residuo y borra los de dueño `Dead`; conserva sin informar los `Ours`; conserva e informa los `Unknown`. Las raíces son:
    - los scratch `tmp/<token>/` del contenedor de caché;
-   - los temporales con token y los stagings de voz del directorio de datos, del directorio del enlace del comando y de cada directorio de voz de los almacenes de voces y de habla;
+   - los temporales con token del programa (recibo y diario), de la raíz de datos, del directorio del enlace del comando y de cada entrada de los almacenes de voces, habla y sesiones; el mismo recorrido identifica los stagings de voz;
    - los stagings de instalación hermanos del directorio de programa y los aparcados `.old-<token>-<nanos>` de su interior;
    - los `<destino>.removal-failed.log` junto al directorio de programa y junto a sus aparcados: se retiran cuando el destino ya no existe, y mientras exista se informa como fallo pendiente (el borrado diferido no se completó).
 

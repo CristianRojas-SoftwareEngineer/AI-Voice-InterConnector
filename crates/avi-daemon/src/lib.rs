@@ -3005,16 +3005,7 @@ pub enum ReadySignal {
 /// Un fallo de escritura o de rename se devuelve con la ruta: sin fichero ready
 /// el padre no puede saber que el daemon está listo.
 fn publish_ready_record(path: &std::path::Path, content: &str) -> anyhow::Result<()> {
-    let owner = avi_process::current_owner_token()?;
-    let tmp = avi_shared::staging_names::temp_file::sibling(path, &owner)
-        .ok_or_else(|| anyhow::anyhow!("{} no tiene un nombre de fichero UTF-8", path.display()))?;
-    std::fs::write(&tmp, content).map_err(|e| {
-        anyhow::anyhow!(
-            "no se pudo escribir el fichero ready {}: {e}",
-            tmp.display()
-        )
-    })?;
-    std::fs::rename(&tmp, path).map_err(|e| {
+    avi_process::write_atomically(path, content.as_bytes()).map_err(|e| {
         anyhow::anyhow!(
             "no se pudo publicar el fichero ready {}: {e}",
             path.display()

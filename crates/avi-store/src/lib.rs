@@ -1943,27 +1943,12 @@ fn video_file_name(meta: &SessionMeta) -> Result<String> {
     Ok(format!("video.{}", video_extension(&meta.video_mime)?))
 }
 
-/// Publica `session.json` con temporal propio y renombrado: un lector ve el
-/// contenido anterior o el nuevo, nunca uno a medias.
+/// Publica `session.json` de forma atómica: un lector ve el contenido anterior o
+/// el nuevo, nunca uno a medias.
 fn publish_session_meta(dir: &Path, meta: &SessionMeta) -> Result<()> {
     let dest = dir.join(SESSION_FILE);
-    let tmp = owned_temp_path(&dest)?;
-    let published = serde_json::to_vec_pretty(meta)
-        .map_err(anyhow::Error::from)
-        .and_then(|bytes| {
-            let mut file = std::fs::File::create(&tmp)?;
-            std::io::Write::write_all(&mut file, &bytes)?;
-            file.sync_all()?;
-            Ok(())
-        })
-        .and_then(|()| std::fs::rename(&tmp, &dest).map_err(Into::into));
-    if published.is_err() {
-        avi_shared::best_effort(
-            std::fs::remove_file(&tmp),
-            format_args!("no se pudo borrar el temporal {}", tmp.display()),
-        );
-    }
-    published.with_context(|| format!("no se pudo publicar {}", dest.display()))
+    avi_process::write_atomically(&dest, &serde_json::to_vec_pretty(meta)?)
+        .with_context(|| format!("no se pudo publicar {}", dest.display()))
 }
 
 /// Añade `bytes` al final de `file` y los vuelca a disco.

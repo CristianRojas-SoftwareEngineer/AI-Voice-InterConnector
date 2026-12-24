@@ -433,20 +433,10 @@ fn restore_entry(source: &Path, dest: &Path) -> anyhow::Result<()> {
 /// Escribe el diario de forma atómica: temporal hermano y renombrado, porque un
 /// diario a medio escribir es peor que no tener diario.
 fn write_journal(program_dir: &Path, journal: &Journal) -> anyhow::Result<()> {
-    let dest = journal_path(program_dir);
-    let temp = program_dir.join(format!("{JOURNAL_NAME}.tmp-{}", std::process::id()));
-    let text = serde_json::to_string_pretty(journal)?;
-    std::fs::write(&temp, text.as_bytes())?;
-    match std::fs::rename(&temp, &dest) {
-        Ok(()) => Ok(()),
-        Err(e) => {
-            avi_shared::best_effort(
-                std::fs::remove_file(&temp),
-                format_args!("no se pudo borrar el temporal {}", temp.display()),
-            );
-            Err(e.into())
-        }
-    }
+    avi_process::write_atomically(
+        &journal_path(program_dir),
+        &serde_json::to_vec_pretty(journal)?,
+    )
 }
 
 /// Convierte una ruta relativa del manifiesto (`/`) en una ruta de la plataforma.

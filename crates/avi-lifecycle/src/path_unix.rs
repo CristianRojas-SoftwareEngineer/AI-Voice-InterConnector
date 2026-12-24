@@ -380,7 +380,7 @@ pub fn create_symlink(link: &Path, program_exe: &Path, force: bool) -> Result<()
         std::fs::create_dir_all(parent)
             .map_err(|e| LifecycleError::path_conflict(format!("{}: {e}", parent.display())))?;
     }
-    let owner = avi_process::current_owner_token()
+    let temp = avi_process::owned_temp_path(link)
         .map_err(|e| LifecycleError::path_conflict(format!("{e}")))?;
     let temp = avi_shared::staging_names::temp_file::sibling(link, &owner).ok_or_else(|| {
         LifecycleError::path_conflict(format!(

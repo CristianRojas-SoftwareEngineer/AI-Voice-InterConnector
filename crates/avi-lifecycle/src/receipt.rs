@@ -202,20 +202,10 @@ pub fn parse(text: &str) -> anyhow::Result<InstallReceipt> {
 /// Escribe el recibo de forma atómica: temporal hermano, escritura, renombrado
 /// sobre el destino. Un corte a mitad deja el recibo anterior intacto.
 pub fn write_to(receipt: &InstallReceipt, program_dir: &Path) -> anyhow::Result<()> {
-    let dest = receipt_path(program_dir);
-    let temp = program_dir.join(format!("{RECEIPT_NAME}.tmp-{}", std::process::id()));
-    let text = serde_json::to_string_pretty(receipt)?;
-    std::fs::write(&temp, text.as_bytes())?;
-    match std::fs::rename(&temp, &dest) {
-        Ok(()) => Ok(()),
-        Err(e) => {
-            avi_shared::best_effort(
-                std::fs::remove_file(&temp),
-                format_args!("no se pudo borrar el temporal {}", temp.display()),
-            );
-            Err(e.into())
-        }
-    }
+    avi_process::write_atomically(
+        &receipt_path(program_dir),
+        &serde_json::to_vec_pretty(receipt)?,
+    )
 }
 
 /// Inversa de la conversión de instante Unix a fecha civil de

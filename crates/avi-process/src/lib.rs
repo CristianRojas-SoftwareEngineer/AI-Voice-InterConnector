@@ -331,6 +331,35 @@ pub fn owner_token_of(pid: u32) -> anyhow::Result<OwnerToken> {
     }
 }
 
+/// Temporal hermano de `dest` con el token de este proceso en el nombre: dos
+/// procesos que escriben el mismo destino nunca comparten temporal, y la
+/// recuperación reconoce por el nombre los que deja un proceso muerto.
+pub fn owned_temp_path(dest: &std::path::Path) -> anyhow::Result<std::path::PathBuf> {
+    let owner = current_owner_token()?;
+    avi_shared::staging_names::temp_file::sibling(dest, &owner)
+        .ok_or_else(|| anyhow::anyhow!("{} no tiene un nombre de fichero UTF-8", dest.display()))
+}
+
+/// Publica `bytes` en `dest` de forma atómica: temporal hermano volcado a disco
+/// y renombrado. Un lector ve el contenido anterior o el nuevo, nunca uno a
+/// medias, y un fallo deja el anterior intacto y retira el temporal.
+pub fn write_atomically(dest: &std::path::Path, bytes: &[u8]) -> anyhow::Result<()> {
+    let temp = owned_temp_path(dest)?;
+    let published = std::fs::File::create(&temp)
+        .and_then(|mut file| {
+            std::io::Write::write_all(&mut file, bytes)?;
+            file.sync_all()
+        })
+        .and_then(|()| std::fs::rename(&temp, dest));
+    if published.is_err() {
+        avi_shared::best_effort(
+            std::fs::remove_file(&temp),
+            format_args!("no se pudo borrar el temporal {}", temp.display()),
+        );
+    }
+    Ok(published?)
+}
+
 /// Clasifica el propietario que describe `token` observando el sistema.
 pub fn classify_owner(token: &OwnerToken) -> OwnerState {
     classify_owner_with(token, observe_identity)
@@ -860,6 +889,28 @@ mod tests {
         assert_eq!(token.pid(), std::process::id());
         assert_eq!(classify_owner(&token), OwnerState::Ours);
         assert_eq!(OwnerToken::parse(&token.format()), Some(token));
+    }
+
+    /// La publicación atómica sustituye el contenido y no deja temporal, tampoco
+    /// cuando el renombrado falla porque el destino es un directorio.
+    #[test]
+    fn write_atomically_replaces_and_leaves_no_temporary() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let dest = dir.path().join("estado.json");
+        write_atomically(&dest, b"uno").unwrap();
+        write_atomically(&dest, b"dos").unwrap();
+        assert_eq!(std::fs::read(&dest).unwrap(), b"dos");
+
+        let blocked = dir.path().join("ocupado.json");
+        std::fs::create_dir(&blocked).unwrap();
+        assert!(write_atomically(&blocked, b"x").is_err());
+
+        let mut names: Vec<String> = std::fs::read_dir(dir.path())
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        names.sort();
+        assert_eq!(names, ["estado.json", "ocupado.json"]);
     }
 
     /// El mismo PID con otro inicio es otro proceso: está muerto para el token.
