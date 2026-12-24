@@ -30,7 +30,7 @@
 //! descargar lo que falte, porque la provisión no depende de nada que sobreviva al
 //! borrado.
 
-use crate::confirm::{self, Confirmation, Decision, Kind};
+use crate::confirm::{self, Decision, Kind};
 use crate::daemon_stop::{self, ProcessControl};
 use crate::ownership;
 use crate::receipt::InstallReceipt;
@@ -86,10 +86,10 @@ impl Category {
 /// Raíces sobre las que opera `cleanup`, como dato y no como llamada a
 /// `avi-store`.
 ///
-/// El motivo es el mismo que en [`crate::install::Env`]: las pruebas aisladas tienen
-/// aisladas funcionen con las raíces reubicadas a temporales, y en Windows las Known
-/// Folders ignoran `LOCALAPPDATA`, así que un sandbox que no pase las raíces por
-/// parámetro no representaría nada del mecanismo que se quiere probar.
+/// El motivo es el mismo que en [`crate::install::Env`]: las pruebas aisladas operan
+/// sobre raíces reubicadas a temporales, y en Windows las Known Folders ignoran
+/// `LOCALAPPDATA`, así que un sandbox que no pase las raíces por parámetro no
+/// representaría nada del mecanismo que se quiere probar.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Roots {
     /// Directorio de programa. `cleanup` no lo borra —eso es `self
@@ -110,7 +110,7 @@ pub struct Roots {
     pub scratch_root: PathBuf,
     /// Directorio del enlace del comando, donde también se barren temporales.
     pub bin_dir: PathBuf,
-    /// `$HOME`, una de las rutas que el directorio de programa nunca puede ser. Vacío donde el producto no lo necesita.
+    /// `$HOME`, una de las rutas que el directorio de programa nunca puede ser.
     pub home: PathBuf,
     /// Caché HF compartida que eligió el usuario (`HF_HUB_CACHE` o `HF_HOME`) y que
     /// rige ahora, si rige. Es una raíz externa **adicional** a la hoja exclusiva: de
@@ -510,14 +510,13 @@ fn collect_model(roots: &Roots, collected: &mut Vec<Target>, preserved: &mut Vec
         return;
     }
     for pin in avi_shared::paths::MODEL_REVISIONS {
-        let repo_dir = models.join(format!("models--{}", pin.repo.replace('/', "--")));
-        push(collected, repo_dir.clone(), Category::Model);
-        // Los locks de cada repo propio son atribuibles a la aplicación, así que caen con su repo. El `.locks` completo no.
+        let repo = pin.repo_dir_name();
+        push(collected, models.join(&repo), Category::Model);
+        // Los locks de cada repo propio son atribuibles a la aplicación, así que
+        // caen con su repo. El `.locks` completo no.
         push(
             collected,
-            models
-                .join(".locks")
-                .join(format!("models--{}", pin.repo.replace('/', "--"))),
+            models.join(".locks").join(&repo),
             Category::Model,
         );
     }
@@ -717,9 +716,6 @@ impl Outcome {
     }
 }
 
-/// Línea con la que se cierra `cleanup` cuando no hay nada que borrar.
-const NOTHING_TO_CLEAN: &str = "No había nada que limpiar.";
-
 /// Ejecuta `cleanup`.
 ///
 /// El orden es el de las reglas de borrado: sin categoría no se borra nada; la
@@ -728,26 +724,14 @@ const NOTHING_TO_CLEAN: &str = "No había nada que limpiar.";
 /// ejecución real la recuperación y el barrido van **antes** del plan, para que el
 /// plan que el usuario ve y confirma sea el que queda después del barrido y no una
 /// lista que el barrido va a invalidar.
+///
+/// El indicador de fase se abre **después** de la confirmación, de modo que el
+/// prompt nunca comparte línea con una fase, y se cierra al terminar el borrado. Si
+/// el usuario cancela, nunca se abrió.
 pub async fn run(
     roots: &Roots,
     options: &Options,
     control: &dyn ProcessControl,
-) -> anyhow::Result<Outcome> {
-    run_with_progress(roots, options, control, false).await
-}
-
-/// Igual que [`run`], pero con la frontera del indicador.
-///
-/// `progress` dice si la CLI quiere un indicador de fase. La librería lo abre
-/// **después** de la confirmación interna —la frontera está entre `plan` y el
-/// barrido—, de modo que el prompt de la confirmación nunca comparte línea con
-/// una fase. Si el usuario cancela, el indicador nunca se abrió y por eso la
-/// librería no lo cierra; si confirma, lo cierra al terminar el barrido.
-pub async fn run_with_progress(
-    roots: &Roots,
-    options: &Options,
-    control: &dyn ProcessControl,
-    progress: bool,
 ) -> anyhow::Result<Outcome> {
     // Sin categoría, `usage_error` sin borrar nada. Antes de
     // cualquier otra cosa, incluido el bloqueo.
@@ -788,9 +772,7 @@ pub async fn run_with_progress(
         } else {
             drop(lock);
         }
-        if progress {
-            avi_term::line::ok(NOTHING_TO_CLEAN);
-        }
+        avi_term::line::ok("No había nada que limpiar.");
         return Ok(Outcome {
             status: "cleanup_complete",
             swept: recovery
@@ -824,23 +806,26 @@ pub async fn run_with_progress(
     }
     stages.push(&avi_term::stage::CLEANING);
     let stage_count = stages.len();
-    if progress {
-        avi_term::report::declare(avi_term::report::Pipeline::new(vec![
-            avi_term::report::PhaseSpec {
-                id: "cleanup",
-                title: "Limpieza",
-                stages,
-            },
-        ]));
-    }
+    avi_term::report::declare(avi_term::report::Pipeline::new(vec![
+        avi_term::report::PhaseSpec {
+            id: "cleanup",
+            title: "Limpieza",
+            stages,
+        },
+    ]));
 
     // `cleanup` es destructiva: el plan con categorías y tamaños, el mismo que
-    // muestra la simulación, y confirmación `[s/N]` fuera del reloj del comando.
-    let decision = confirm(&plan, options)?;
+    // muestra la simulación, y confirmación `[s/N]` fuera del reloj del comando. El
+    // barrido ya ocurrió, así que el plan no lo anuncia.
+    let decision = confirm::ask(
+        Kind::Destructive,
+        "¿Borrar lo indicado?",
+        &plan_lines(&plan, None),
+        &[],
+        options.assume_yes,
+    )?;
     if decision == Decision::Cancelled {
-        if progress {
-            avi_term::line::special_closing(Kind::Destructive.cancelled_closing());
-        }
+        avi_term::line::special_closing(Kind::Destructive.cancelled_closing());
         // Recibo del plan aunque se cancele: lo que se habría borrado.
         let planned: Vec<String> = plan
             .paths()
@@ -855,65 +840,44 @@ pub async fn run_with_progress(
         });
     }
 
-    // La frontera: el indicador nace **después** de la confirmación, porque el
-    // prompt no puede quedar pegado a una fase. La cancelación ya salió, así que
-    // desde aquí el barrido siempre ocurre. Con una sola etapa no deja su línea
-    // y queda solo el cierre.
-    let indicator = progress.then(|| {
-        let indicator = avi_term::progress::PhaseProgress::new();
-        if stage_count == 1 {
-            indicator.single_stage()
-        } else {
-            indicator
-        }
-    });
+    // Con una sola etapa el indicador no deja su línea y queda solo el cierre.
+    let progress = if stage_count == 1 {
+        avi_term::progress::PhaseProgress::new().single_stage()
+    } else {
+        avi_term::progress::PhaseProgress::new()
+    };
 
     // Antes de borrar recursos que el daemon usa, se detiene el daemon. Si no
     // se detiene, `daemon_stop_failed` y nada del plan se borra. La etapa solo
     // existe si había un daemon activo.
     if daemon_active {
-        if let Some(indicator) = indicator.as_ref() {
-            indicator.phase(&avi_term::stage::STOPPING);
-        }
+        progress.phase(&avi_term::stage::STOPPING);
     }
     let daemon = daemon_stop::stop_announcing(
         &roots.data_dir,
         &daemon_stop::default_addr(),
         control,
-        &|| {
-            if let Some(indicator) = indicator.as_ref() {
-                indicator.phase(&avi_term::stage::DRAINING);
-            }
-        },
+        &|| progress.phase(&avi_term::stage::DRAINING),
     )
     .await;
     if let Err(failure) = daemon_stop::require_stopped(&daemon) {
-        if let Some(indicator) = indicator {
-            indicator.fail();
-        }
+        progress.fail();
         return Err(failure.into());
     }
     if daemon_active {
-        if let Some(indicator) = indicator.as_ref() {
-            indicator.end_stage();
-        }
+        progress.end_stage();
     }
-    if daemon.was_running && progress {
+    if daemon.was_running {
         avi_term::line::warn(
             "El daemon estaba en marcha y se detuvo; vuelve a iniciarlo con \
              `ai-voice-interconnector daemon start`",
         );
     }
-    if let Some(indicator) = indicator.as_ref() {
-        indicator.phase(&avi_term::stage::CLEANING);
-    }
+    progress.phase(&avi_term::stage::CLEANING);
 
     // El borrado puede tardar: el contador avanza mientras dura.
-    let delete = || ownership::execute(&roots.ownership_tree(), &plan.ownership);
-    let report = match indicator.as_ref() {
-        Some(indicator) => indicator.while_running(delete),
-        None => delete(),
-    };
+    let report =
+        progress.while_running(|| ownership::execute(&roots.ownership_tree(), &plan.ownership));
     let mut removed = Vec::new();
     // Rutas que no se pudieron borrar, con su causa: se avisa de cada una tras
     // cerrar la etapa para que el aviso salga debajo de su línea.
@@ -962,23 +926,21 @@ pub async fn run_with_progress(
     // Sin fallos, la línea de cierre lleva la duración del barrido, la del reloj
     // que mostró las fases. Con fallos, la etapa queda `✗`, cada ruta lleva su
     // aviso debajo y el cierre lo escribe quien convierte el desenlace en error.
-    if let Some(indicator) = indicator {
-        if failures.is_empty() {
-            indicator.finish(
-                "Limpieza completada",
-                &[avi_term::fmt::count(
-                    deleted_targets,
-                    "ruta borrada",
-                    "rutas borradas",
-                )],
-            );
-        } else {
-            indicator.fail_current();
-            for (path, cause) in &failures {
-                avi_term::line::warn(format!("No se pudo borrar {}: {cause}", path.display()));
-            }
-            indicator.close();
+    if failures.is_empty() {
+        progress.finish(
+            "Limpieza completada",
+            &[avi_term::fmt::count(
+                deleted_targets,
+                "ruta borrada",
+                "rutas borradas",
+            )],
+        );
+    } else {
+        progress.fail_current();
+        for (path, cause) in &failures {
+            avi_term::line::warn(format!("No se pudo borrar {}: {cause}", path.display()));
         }
+        progress.close();
     }
     let failed = failures
         .iter()
@@ -1057,28 +1019,6 @@ pub fn simulate(roots: &Roots, options: &Options) -> Outcome {
         failed: Vec::new(),
         plan_lines,
     }
-}
-
-/// Aplica la confirmación con el plan ya calculado, fuera del reloj del comando
-/// y sin escribir el texto de cancelación, que pinta quien llama tras el
-/// separador. En la ejecución el barrido ya ocurrió, así que el plan no lo
-/// anuncia.
-fn confirm(plan: &DeletionPlan, options: &Options) -> anyhow::Result<Decision> {
-    let summary = plan_lines(plan, None);
-    let stdin = std::io::stdin();
-    let mut entry = stdin.lock();
-    confirm::ask(
-        &Confirmation {
-            kind: Kind::Destructive,
-            question: "¿Borrar lo indicado?",
-            summary: &summary,
-            entries: &[],
-            assume_yes: options.assume_yes,
-            stdin_is_terminal: std::io::IsTerminal::is_terminal(&stdin),
-        },
-        &mut entry,
-        &mut std::io::stderr(),
-    )
 }
 
 /// Plan legible: la única composición del plan de `cleanup`, que imprimen igual la

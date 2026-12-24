@@ -430,8 +430,8 @@ fn restore_entry(source: &Path, dest: &Path) -> anyhow::Result<()> {
     Ok(std::fs::rename(source, dest)?)
 }
 
-/// Escribe el diario de forma atómica: temporal hermano y renombrado, porque un
-/// diario a medio escribir es peor que no tener diario.
+/// Escribe el diario de forma atómica, porque un diario a medio escribir es peor
+/// que no tener diario.
 fn write_journal(program_dir: &Path, journal: &Journal) -> anyhow::Result<()> {
     avi_process::write_atomically(
         &journal_path(program_dir),

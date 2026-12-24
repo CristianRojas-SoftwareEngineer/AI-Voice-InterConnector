@@ -44,9 +44,9 @@ avi-session = { path = "crates/avi-session" }
 # distribuido no contiene el punto de inyección de fallo.
 avi-lifecycle = { path = "crates/avi-lifecycle" }
 avi-shared = { path = "crates/avi-shared" }
-# Núcleo de presentación en terminal: arranque de consola (secuencias ANSI) compartido
-# con `xtask` (`avi_term::line::init_console`), color, formatos y etapas.
-avi-term = { path = "crates/avi-term" }
+# Núcleo de presentación en terminal: arranque de consola (secuencias ANSI) y ayuda de
+# la CLI en español, compartidos con `xtask`, color, formatos y etapas.
+avi-term = { path = "crates/avi-term", features = ["cli"] }
 # Limpieza de ruido DPDFNet para archivos de audio y vídeo. Opt-in: el
 # subcomando `speech denoise` solo existe con `native-denoise`, que el paquete
 # de producto activa mediante `full`.

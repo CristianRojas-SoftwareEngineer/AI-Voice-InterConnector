@@ -50,11 +50,10 @@ pub mod update;
 pub mod update_fetch;
 pub mod update_resolve;
 
-pub use avi_shared::logs::create_log;
 pub use avi_shared::paths::{
-    bin_dir, cache_container, data_dir, install_dir, logs_dir_in, models_cache_dir,
-    models_root_is_shared, scratch_root, shared_hf_root, APP_NAME, LIFECYCLE_GATE_NAME,
-    LIFECYCLE_LOCK_NAME, MODELS_SUBDIR, MODELS_XET_SUBDIR, PARKED_DIR_PREFIX, STAGING_DIR_PREFIX,
+    bin_dir, cache_container, data_dir, install_dir, logs_dir_in, models_cache_dir, scratch_root,
+    shared_hf_root, APP_NAME, LIFECYCLE_GATE_NAME, LIFECYCLE_LOCK_NAME, MODELS_SUBDIR,
+    PARKED_DIR_PREFIX, STAGING_DIR_PREFIX,
 };
 pub use avi_store::{canonical_path_entry_matches, canonical_path_key};
 
@@ -169,13 +168,6 @@ impl LifecycleError {
     /// resolverlo.
     pub fn network_error(message: impl Into<String>) -> Self {
         Self::new("network_error", message.into())
-    }
-
-    /// Hugging Face rechaza un modelo fijado (401, 403 o 404): el repositorio, la
-    /// revisión o el archivo no existe o dejó de ser público. Reintentar no lo
-    /// resuelve; hace falta una versión que vuelva a fijar el modelo.
-    pub fn model_unavailable(message: impl Into<String>) -> Self {
-        Self::new("model_unavailable", message.into())
     }
 
     /// GitHub responde 404 a la versión o al asset pedido: no existe para esta
@@ -343,15 +335,11 @@ pub(crate) mod test_support {
 
         /// Redirección 302 hacia `location`, con cuerpo vacío.
         pub fn redirect(location: &str) -> Self {
-            Self {
-                status: 302,
-                body: Vec::new(),
-                extra_headers: vec![("Location".to_string(), location.to_string())],
-                chunk_size: None,
-                chunk_pause: Duration::from_millis(1),
-                silent_after_headers: false,
-                declared_length: None,
-            }
+            Self::with_headers(
+                302,
+                Vec::new(),
+                vec![("Location".to_string(), location.to_string())],
+            )
         }
 
         /// Sirve `body_size` bytes en tramos de `chunk_size` con `pause` entre
@@ -383,98 +371,8 @@ pub(crate) mod test_support {
     /// `GET` sin cuerpo: lee hasta el fin de las cabeceras, anota la ruta de la
     /// primera línea y responde con `Content-Length` y cierre de conexión, que es
     /// lo que un cliente HTTP necesita para no quedarse esperando.
-    pub async fn serve_responses(
-        responses: Vec<FakeResponse>,
-    ) -> (
-        String,
-        std::sync::Arc<std::sync::Mutex<Vec<String>>>,
-        tokio::task::JoinHandle<()>,
-    ) {
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
-            .await
-            .expect("se puede enlazar el servidor local de la prueba");
-        let addr = listener
-            .local_addr()
-            .expect("el servidor local tiene dirección");
-        let seen: std::sync::Arc<std::sync::Mutex<Vec<String>>> = Default::default();
-        let handle = {
-            let seen = std::sync::Arc::clone(&seen);
-            tokio::spawn(async move {
-                use tokio::io::{AsyncReadExt, AsyncWriteExt};
-                for canned in responses {
-                    let Ok((mut conn, _)) = listener.accept().await else {
-                        return;
-                    };
-                    let mut request = Vec::new();
-                    let mut chunk = [0u8; 1024];
-                    while let Ok(read) = conn.read(&mut chunk).await {
-                        if read == 0 {
-                            break;
-                        }
-                        request.extend_from_slice(&chunk[..read]);
-                        if request.len() > 8192 || request.windows(4).any(|w| w == b"\r\n\r\n") {
-                            break;
-                        }
-                    }
-                    let path = String::from_utf8_lossy(&request)
-                        .lines()
-                        .next()
-                        .unwrap_or_default()
-                        .split_whitespace()
-                        .nth(1)
-                        .unwrap_or_default()
-                        .to_string();
-                    seen.lock()
-                        .unwrap_or_else(|poisoned| poisoned.into_inner())
-                        .push(path);
-                    let reason = match canned.status {
-                        200 => "OK",
-                        302 => "Found",
-                        404 => "Not Found",
-                        500 => "Internal Server Error",
-                        _ => "OK",
-                    };
-                    let declared = canned.declared_length.unwrap_or(canned.body.len() as u64);
-                    let mut head = format!("HTTP/1.1 {} {reason}\r\n", canned.status);
-                    if !canned
-                        .extra_headers
-                        .iter()
-                        .any(|(name, _)| name.eq_ignore_ascii_case("Transfer-Encoding"))
-                    {
-                        head.push_str(&format!("Content-Length: {declared}\r\n"));
-                    }
-                    head.push_str("Connection: close\r\n");
-                    for (name, value) in &canned.extra_headers {
-                        head.push_str(&format!("{name}: {value}\r\n"));
-                    }
-                    head.push_str("\r\n");
-                    {
-                        let _ = conn.write_all(head.as_bytes()).await;
-                        if canned.silent_after_headers {
-                            // Se anuncia el cuerpo y no se envía nada: la prueba
-                            // espera el plazo de silencio del cliente.
-                            tokio::time::sleep(Duration::from_secs(5)).await;
-                            continue;
-                        }
-                        match canned.chunk_size {
-                            Some(size) if size > 0 && !canned.body.is_empty() => {
-                                for piece in canned.body.chunks(size) {
-                                    if conn.write_all(piece).await.is_err() {
-                                        break;
-                                    }
-                                    tokio::time::sleep(canned.chunk_pause).await;
-                                }
-                            }
-                            _ => {
-                                let _ = conn.write_all(&canned.body).await;
-                            }
-                        }
-                        let _ = conn.flush().await;
-                    }
-                }
-            })
-        };
-        (format!("http://{addr}"), seen, handle)
+    pub async fn serve_responses(responses: Vec<FakeResponse>) -> FakeServer {
+        serve(responses, None).await
     }
 
     /// Como [`serve_responses`], pero parte la respuesta de cada conexión en
@@ -484,11 +382,23 @@ pub(crate) mod test_support {
         responses: Vec<FakeResponse>,
         segment_size: usize,
         pause: Duration,
-    ) -> (
+    ) -> FakeServer {
+        serve(responses, Some((segment_size, pause))).await
+    }
+
+    /// URL base, rutas pedidas en orden y tarea de un servidor de prueba.
+    type FakeServer = (
         String,
         std::sync::Arc<std::sync::Mutex<Vec<String>>>,
         tokio::task::JoinHandle<()>,
-    ) {
+    );
+
+    /// Cuerpo común de los dos servidores: `segments` parte la respuesta entera,
+    /// cabeceras incluidas, en tramos del tamaño dado con una pausa entre ellos.
+    async fn serve(
+        responses: Vec<FakeResponse>,
+        segments: Option<(usize, Duration)>,
+    ) -> FakeServer {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
             .await
             .expect("se puede enlazar el servidor local de la prueba");
@@ -547,18 +457,49 @@ pub(crate) mod test_support {
                         head.push_str(&format!("{name}: {value}\r\n"));
                     }
                     head.push_str("\r\n");
-                    let wire: Vec<u8> = head.bytes().chain(canned.body.iter().copied()).collect();
-                    for piece in wire.chunks(segment_size.max(1)) {
-                        if conn.write_all(piece).await.is_err() {
-                            break;
+                    if let Some((size, pause)) = segments {
+                        let wire = [head.as_bytes(), &canned.body].concat();
+                        write_in_pieces(&mut conn, &wire, size, pause).await;
+                        let _ = conn.flush().await;
+                        continue;
+                    }
+                    let _ = conn.write_all(head.as_bytes()).await;
+                    if canned.silent_after_headers {
+                        // Se anuncia el cuerpo y no se envía nada: la prueba
+                        // espera el plazo de silencio del cliente.
+                        tokio::time::sleep(Duration::from_secs(5)).await;
+                        continue;
+                    }
+                    match canned.chunk_size {
+                        Some(size) => {
+                            write_in_pieces(&mut conn, &canned.body, size, canned.chunk_pause).await
                         }
-                        tokio::time::sleep(pause).await;
+                        None => {
+                            let _ = conn.write_all(&canned.body).await;
+                        }
                     }
                     let _ = conn.flush().await;
                 }
             })
         };
         (format!("http://{addr}"), seen, handle)
+    }
+
+    /// Escribe `bytes` en tramos de `size` con `pause` entre ellos; se detiene si
+    /// el cliente cierra.
+    async fn write_in_pieces(
+        conn: &mut tokio::net::TcpStream,
+        bytes: &[u8],
+        size: usize,
+        pause: Duration,
+    ) {
+        use tokio::io::AsyncWriteExt;
+        for piece in bytes.chunks(size) {
+            if conn.write_all(piece).await.is_err() {
+                break;
+            }
+            tokio::time::sleep(pause).await;
+        }
     }
 
     /// Identidad de proceso con el instante de arranque y la imagen dados.

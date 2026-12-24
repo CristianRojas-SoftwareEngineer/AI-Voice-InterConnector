@@ -195,8 +195,7 @@ fn build_states(recorder: Arc<Recorder>) -> (tempfile::TempDir, Arc<DaemonState>
     );
     let silero = engines
         .model_store
-        .model_snapshot_path(avi_shared::paths::SILERO_VAD_MODEL)
-        .expect("falta el modelo de Silero: ejecuta setup")
+        .model_dir(avi_shared::paths::SILERO_VAD_MODEL)
         .join(avi_shared::paths::SILERO_VAD_MODEL_FILE);
     let vad = avi_stt::SileroVadModel::new(silero).expect("modelo de Silero");
 
@@ -303,8 +302,7 @@ const CONTINUOUS_PAUSE_MS: usize = 150;
 fn compress_pauses(engines: &DaemonState, pcm48: &[i16]) -> Vec<i16> {
     let silero = engines
         .model_store
-        .model_snapshot_path(avi_shared::paths::SILERO_VAD_MODEL)
-        .expect("falta el modelo de Silero: ejecuta setup")
+        .model_dir(avi_shared::paths::SILERO_VAD_MODEL)
         .join(avi_shared::paths::SILERO_VAD_MODEL_FILE);
     let model = avi_stt::SileroVadModel::new(silero).expect("modelo de Silero");
     let mut detector = avi_core::VadModel::detector(&model).expect("detector de Silero");

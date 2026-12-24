@@ -9,6 +9,7 @@
 use anyhow::{anyhow, Result};
 use avi_core::engine::{SpeechSynthesizer, SynthesisRequest, SynthesisStep, ENGINE_SAMPLE_RATE};
 use avi_process::loopback::{read_within, Connection};
+use avi_shared::paths::CLONING_MODEL;
 use serde::{Deserialize, Serialize};
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -274,44 +275,25 @@ fn resolve_binary() -> Result<Option<PathBuf>> {
     Ok(None)
 }
 
-/// Resolución por capas del directorio de un modelo del motor llamado
-/// `dir_name`:
-/// 1. la variable `env_var` (si está definida debe ser un directorio existente);
-/// 2. snapshot no vacío en la raíz de modelos (`ModelStore::model_snapshot_path`).
+/// Variable que sustituye la carpeta del modelo Base.
+const BASE_MODEL_DIR_VAR: &str = "QWEN3_TTS_BASE_MODEL_DIR";
+
+/// Directorio del modelo Base, el único modelo de síntesis: lo usan el clonado
+/// (`--ref-audio`) y la síntesis de todas las voces. Se resuelve por capas:
+/// 1. la variable [`BASE_MODEL_DIR_VAR`] (si está definida debe ser un
+///    directorio existente);
+/// 2. el modelo provisionado en la raíz de modelos.
 ///
 /// `Ok(None)` indica que ninguna capa lo halló; un error de E/S al inspeccionar
-/// el snapshot se propaga.
-fn resolve_named_model_dir(env_var: &str, dir_name: &str) -> Result<Option<PathBuf>> {
-    if let Some(dir) = validated_env_path(env_var, std::env::var_os(env_var), false)? {
+/// el modelo se propaga.
+pub fn resolve_base_model_dir() -> Result<Option<PathBuf>> {
+    let overridden = std::env::var_os(BASE_MODEL_DIR_VAR);
+    if let Some(dir) = validated_env_path(BASE_MODEL_DIR_VAR, overridden, false)? {
         return Ok(Some(dir));
     }
-    if let Some(p) = avi_store::ModelStore::new()?.model_snapshot_path(dir_name) {
-        if p.is_dir() {
-            let has_entries = p
-                .read_dir()
-                .and_then(|mut entries| entries.next().transpose())
-                .map_err(|e| {
-                    anyhow!(
-                        "No se pudo inspeccionar el directorio del modelo '{}': {}",
-                        p.display(),
-                        e
-                    )
-                })?
-                .is_some();
-            if has_entries {
-                return Ok(Some(p));
-            }
-        }
-    }
-    Ok(None)
-}
-
-/// Directorio del modelo Base (`qwen3-tts-0.6b-base`), el único modelo de
-/// síntesis: lo usan el clonado (`--ref-audio`) y la síntesis de todas las
-/// voces. La variable de entorno es `QWEN3_TTS_BASE_MODEL_DIR`. Capas en
-/// [`resolve_named_model_dir`].
-pub fn resolve_base_model_dir() -> Result<Option<PathBuf>> {
-    resolve_named_model_dir("QWEN3_TTS_BASE_MODEL_DIR", "qwen3-tts-0.6b-base")
+    let store = avi_store::ModelStore::new()?;
+    let provisioned = store.provisioning_status(CLONING_MODEL)?;
+    Ok(provisioned.then(|| store.model_dir(CLONING_MODEL)))
 }
 
 /// Falta el modelo de pesos que exige la síntesis (el Base). Los llamadores lo
@@ -3633,50 +3615,28 @@ fn main() {
         );
     }
 
-    /// `resolve_named_model_dir` devuelve el directorio de la variable del
-    /// modelo cuando existe, y `None` cuando ninguna capa lo halla.
+    /// El modelo Base sale de la raíz de modelos solo cuando está completo, y la
+    /// variable de entorno manda sobre ella.
     #[test]
-    fn resolve_named_model_dir_prefers_env_var() {
-        let _guard = RESOLUTION_ENV_GUARD
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        let _restore = ResolutionRestore::take(&["AVI_TTS_TEST_SIN_DEFINIR"]);
-        let work = tempfile::tempdir().expect("debe crear el directorio de prueba");
-        std::env::set_var("AVI_TTS_TEST_SIN_DEFINIR", work.path());
-        let found = resolve_named_model_dir("AVI_TTS_TEST_SIN_DEFINIR", "fixture-inexistente-xyz")
-            .expect("la resolución no debe fallar");
-        assert_eq!(found, Some(work.path().to_path_buf()));
-        std::env::remove_var("AVI_TTS_TEST_SIN_DEFINIR");
-        let missing =
-            resolve_named_model_dir("AVI_TTS_TEST_SIN_DEFINIR", "fixture-inexistente-xyz")
-                .expect("la resolución no debe fallar");
-        assert_eq!(missing, None, "sin variable ni snapshot no hay modelo");
-    }
-
-    /// `resolve_named_model_dir` halla el snapshot no vacío de la raíz de
-    /// modelos de AVI cuando la variable del modelo no está definida.
-    #[test]
-    fn resolve_named_model_dir_finds_model_snapshot() {
+    fn base_model_dir_resolves_the_variable_and_then_the_provisioned_model() {
         let _guard = RESOLUTION_ENV_GUARD
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         let _restore =
-            ResolutionRestore::take(&["AVI_CACHE_DIR", "HF_XET_CACHE", "AVI_TTS_TEST_SIN_DEFINIR"]);
+            ResolutionRestore::take(&["AVI_CACHE_DIR", "HF_XET_CACHE", BASE_MODEL_DIR_VAR]);
         let cache = tempfile::tempdir().expect("debe crear la caché de prueba");
         std::env::set_var("AVI_CACHE_DIR", cache.path());
-        std::env::remove_var("AVI_TTS_TEST_SIN_DEFINIR");
-        let (repo, rev) = avi_store::ModelStore::revision_of("qwen3-tts-0.6b-base")
-            .expect("el modelo Base debe tener un pin de revisión");
-        let snapshot = cache
-            .path()
-            .join("models")
-            .join(format!("models--{}", repo.replace('/', "--")))
-            .join("snapshots")
-            .join(rev);
-        std::fs::create_dir_all(&snapshot).expect("debe crear el snapshot");
-        std::fs::write(snapshot.join("config.json"), b"{}").expect("debe escribir el snapshot");
-        let found = resolve_named_model_dir("AVI_TTS_TEST_SIN_DEFINIR", "qwen3-tts-0.6b-base")
-            .expect("la resolución no debe fallar");
-        assert_eq!(found, Some(snapshot));
+        std::env::remove_var(BASE_MODEL_DIR_VAR);
+        let resolve = || resolve_base_model_dir().expect("la resolución no debe fallar");
+        assert_eq!(resolve(), None, "sin variable ni modelo no hay carpeta");
+
+        let model =
+            avi_store::test_support::seed_model(&cache.path().join("models"), CLONING_MODEL);
+        assert_eq!(resolve(), Some(model.clone()));
+        std::fs::remove_file(model.join("config.json")).expect("debe quitar un fichero del modelo");
+        assert_eq!(resolve(), None, "un modelo incompleto no cuenta");
+
+        std::env::set_var(BASE_MODEL_DIR_VAR, cache.path());
+        assert_eq!(resolve(), Some(cache.path().to_path_buf()));
     }
 }

@@ -49,8 +49,6 @@ mod net;
 mod process_env;
 #[path = "support/registered.rs"]
 mod registered;
-#[path = "support/repo.rs"]
-mod repo;
 #[path = "support/runtime.rs"]
 mod runtime;
 mod support;

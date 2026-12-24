@@ -37,7 +37,7 @@ pub(crate) enum StepOutcome {
 
 /// Ejecuta git sobre `root` y devuelve la salida estándar; un código distinto de
 /// cero es un error con el mensaje de git.
-fn git(root: &Path, args: &[&str]) -> Result<String> {
+pub(crate) fn git(root: &Path, args: &[&str]) -> Result<String> {
     let out = Command::new("git")
         .arg("-C")
         .arg(root)

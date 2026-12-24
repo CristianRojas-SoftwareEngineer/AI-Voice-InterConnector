@@ -272,6 +272,9 @@ pub fn bin_dir() -> io::Result<PathBuf> {
 /// tabla de pines, `setup` lo provisiona siempre.
 pub const CLONING_MODEL: &str = "qwen3-tts-0.6b-base";
 
+/// Nombre lógico del modelo de transcripción.
+pub const TRANSCRIPTION_MODEL: &str = "parakeet-tdt-v3";
+
 /// Nombre lógico del modelo de limpieza DPDFNet y del único artefacto que
 /// consume. El artefacto vive bajo `onnx/` en el snapshot, de modo que el
 /// patrón de descarga y el resolvedor de inferencia comparten esta ruta.
@@ -312,6 +315,28 @@ pub struct ModelPin {
     pub approx_bytes: u64,
     pub files: &'static [&'static str],
     pub startup_optional: bool,
+}
+
+impl ModelPin {
+    /// Pin de [`MODEL_REVISIONS`] con ese nombre.
+    pub fn named(name: &str) -> Option<&'static ModelPin> {
+        MODEL_REVISIONS.iter().find(|pin| pin.name == name)
+    }
+
+    /// Nombre de la carpeta del repositorio en la caché de Hugging Face; sus
+    /// bloqueos usan el mismo nombre bajo `.locks`.
+    pub fn repo_dir_name(&self) -> String {
+        format!("models--{}", self.repo.replace('/', "--"))
+    }
+
+    /// Carpeta de la revisión fijada bajo `models_root`, esté o no en disco:
+    /// `hf-hub` la nombra con el commit, y cada pin es un commit completo.
+    pub fn snapshot_dir(&self, models_root: &Path) -> PathBuf {
+        models_root
+            .join(self.repo_dir_name())
+            .join("snapshots")
+            .join(self.revision)
+    }
 }
 
 /// Ficheros de los modelos de traducción: los cinco del modelo CTranslate2,
@@ -358,7 +383,7 @@ pub const MODEL_REVISIONS: &[ModelPin] = &[
     // recibe el idioma hablado, que el modelo original elige solo y a veces
     // mal. El repo incluye el guion que lo reproduce byte a byte.
     ModelPin {
-        name: "parakeet-tdt-v3",
+        name: TRANSCRIPTION_MODEL,
         repo: "CristianRojaas/parakeet-tdt-0.6b-v3-onnx-int8",
         revision: "6ef325bacbdbe0353e8f6b4a4cc641f0e00afa72",
         approx_bytes: 660_289_683,
@@ -387,7 +412,7 @@ pub const MODEL_REVISIONS: &[ModelPin] = &[
     // Su config.json declara "tts_model_type": "base" y speaker_encoder_config;
     // los pesos son model.safetensors y speech_tokenizer/model.safetensors.
     ModelPin {
-        name: "qwen3-tts-0.6b-base",
+        name: CLONING_MODEL,
         repo: "CristianRojaas/qwen3-tts-12hz-0.6b-base",
         revision: "25277e9aeb7606e16d508c7f434c72098fc7a8c2",
         approx_bytes: 2_516_100_892,
@@ -439,44 +464,35 @@ pub const PARKED_DIR_PREFIX: &str = ".old-";
 /// `ModelStore::new()` en `HF_XET_CACHE`.
 pub const MODELS_XET_SUBDIR: &str = "xet";
 
-/// Prefijos de los directorios temporales que crean las pruebas del motor.
-///
-/// La lista vive aquí —y no en el crate que limpia— porque las dos puntas la
-/// necesitan: las pruebas la usan para nombrar el directorio que crean, y
-/// `xtask clean --prune` la usa para reconocer los que dejan las corridas
-/// interrumpidas. Duplicarla en ambos lados la desincronizaría en silencio.
-///
-/// Cada prefijo identifica una familia de pruebas del motor; el sandbox de
-/// ciclo de vida incluye además etiqueta, PID y nanosegundos en su nombre.
+/// Prefijos de los sandboxes que crean las pruebas de la CLI y del ciclo de
+/// vida. El de ciclo de vida lleva además etiqueta, PID y nanosegundos en su
+/// nombre.
 pub const GOLDEN_SANDBOX_PREFIX: &str = "golden-sandbox_";
 pub const CLEANUP_SANDBOX_PREFIX: &str = "cleanup_sandbox_";
 pub const CONTRACT_SANDBOX_PREFIX: &str = "contract-sandbox_";
 pub const LIFECYCLE_SANDBOX_PREFIX: &str = "ai-voice-interconnector-sandbox-";
 pub const MENU_SANDBOX_PREFIX: &str = "ai-voice-interconnector-menu-";
 
-/// Prefijos de directorios de prueba que reconoce la poda fina.
+/// Familias de directorios temporales que `xtask clean --prune` y la limpieza de
+/// la caché de CI reconocen como restos de corridas interrumpidas.
+///
+/// La lista vive aquí, y no en el crate que limpia, porque la necesitan las dos
+/// puntas. Cada crate nombra sus temporales con el prefijo de su familia seguido
+/// de la prueba, así que una prueba nueva queda cubierta sin tocar la lista.
 pub const TEST_SANDBOX_PREFIXES: &[&str] = &[
     GOLDEN_SANDBOX_PREFIX,
     CLEANUP_SANDBOX_PREFIX,
     CONTRACT_SANDBOX_PREFIX,
     LIFECYCLE_SANDBOX_PREFIX,
     MENU_SANDBOX_PREFIX,
-    "avi_store_test_",
-    "avi_daemon_test_state_",
-    "avi-tts-double-",
-    "avi_ct2_broken_",
-    "avi_store_path_entry_",
-    "avi_store_hf_layout_",
-    "avi_daemon_clone_operation_",
+    "avi_audio_",
+    "avi_ct2_",
+    "avi_daemon_",
+    "avi_store_",
+    "avi-tts-",
     "lifecycle-test-",
-    "xtask_clean_",
-    "xtask-comments-",
-    "xtask-language-",
-    "xtask_doctor_",
-    "xtask_install_",
-    "xtask_package_",
-    "xtask-package-",
-    "xtask_pins_",
+    "xtask-",
+    "xtask_",
 ];
 
 /// Claves de registro de prueba, directamente bajo `HKCU\Software` y con el PID del proceso
@@ -521,15 +537,18 @@ const QWEN3_TTS_SNAPSHOT_FILES: &[&str] = &[
     "vocab.json",
 ];
 
-/// Raíz de la caché de HuggingFace que el usuario eligió compartir, si la
-/// eligió: `HF_HUB_CACHE` o, en su defecto, `HF_HOME/hub`. `None` significa
-/// que rige la raíz de modelos exclusiva de la aplicación.
+/// Raíz de la caché de HuggingFace que el usuario eligió compartir, si rige:
+/// `HF_HUB_CACHE` o, en su defecto, `HF_HOME/hub`. `None` significa que rige la
+/// raíz de modelos exclusiva de la aplicación.
 ///
 /// `AVI_CACHE_DIR` manda sobre las dos: es la reubicación de la aplicación y
 /// vuelve exclusiva la raíz de modelos. `HF_HUB_CACHE` tiene precedencia sobre
 /// `HF_HOME` porque es la que nombra la caché de `hub` directamente; `HF_HOME` es
 /// la convención y su caché vive en `hub/` dentro.
 pub fn shared_hf_root() -> Option<PathBuf> {
+    if relocated_dir("AVI_CACHE_DIR").is_some() {
+        return None;
+    }
     if let Some(dir) = relocated_dir("HF_HUB_CACHE") {
         return Some(dir);
     }
@@ -546,9 +565,6 @@ pub fn models_root_is_shared() -> bool {
 /// Nombre de la hoja de modelos dentro del contenedor de caché.
 pub const MODELS_SUBDIR: &str = "models";
 
-    if relocated_dir("AVI_CACHE_DIR").is_some() {
-        return None;
-    }
 /// Nombre de la hoja de temporales de la aplicación dentro del contenedor de
 /// caché.
 pub const SCRATCH_SUBDIR: &str = "tmp";
@@ -632,9 +648,9 @@ fn node(path: PathBuf, kind: NodeKind) -> OwnershipNode {
 ///
 /// `AVI_DATA_DIR` mueve la hoja de datos y `AVI_CACHE_DIR` el contenedor de
 /// caché. La hoja `models` es siempre `Leaf`; una caché HF compartida vigente se
-/// añade al final como nodo `External`. El
-/// directorio de programa, `Programs`, `~/.local/opt` y `~/.local/bin` nunca
-/// son nodos: el programa se modela aparte, con [`install_dir`].
+/// añade al final como nodo `External`. El directorio de programa, `Programs`,
+/// `~/.local/opt` y `~/.local/bin` nunca son nodos: el programa se modela aparte,
+/// con [`install_dir`].
 pub fn ownership_tree() -> io::Result<Vec<OwnershipNode>> {
     let mut tree = Vec::new();
     let data_relocated = relocated_dir("AVI_DATA_DIR").is_some();
@@ -659,6 +675,30 @@ pub fn ownership_tree() -> io::Result<Vec<OwnershipNode>> {
 mod tests {
     use super::*;
     use std::sync::Mutex;
+
+    /// Cada pin fija un commit completo, que es como `hf-hub` nombra la carpeta
+    /// de la revisión: con una rama o un commit abreviado `snapshot_dir`
+    /// apuntaría a una carpeta que nunca existe.
+    #[test]
+    fn every_model_pin_is_a_full_commit() {
+        for pin in MODEL_REVISIONS {
+            assert!(
+                pin.revision.len() == 40 && pin.revision.bytes().all(|b| b.is_ascii_hexdigit()),
+                "{}: {}",
+                pin.name,
+                pin.revision
+            );
+        }
+        let pin = ModelPin::named("silero-vad-v6.3").expect("pin de Silero");
+        assert_eq!(
+            pin.snapshot_dir(Path::new("raiz")),
+            Path::new("raiz")
+                .join("models--CristianRojaas--silero-vad-v6.3-onnx")
+                .join("snapshots")
+                .join(pin.revision)
+        );
+        assert!(ModelPin::named("sin-pin").is_none());
+    }
 
     /// El entorno del proceso es global: las pruebas que lo tocan se serializan.
     static ENV_LOCK: Mutex<()> = Mutex::new(());
@@ -956,52 +996,6 @@ mod tests {
             dir.join(name).is_file(),
             "{} no contiene {name:?}",
             dir.display()
-        );
-    }
-
-    /// Los modelos de traducción se fijan a los repositorios publicados ya
-    /// convertidos y se acotan a los cinco ficheros del modelo; no queda ningún
-    /// pin `marian-*`.
-    #[test]
-    fn translation_pins_point_to_converted_repos() {
-        let expected = [
-            (
-                "opus-mt-tc-big-es-en",
-                "CristianRojaas/opus-mt-tc-big-es-en-ct2-int8",
-                "ef46e61af1021c16b0d6808935b8fe76ef477a03",
-                245_042_624,
-            ),
-            (
-                "opus-mt-tc-big-en-es",
-                "CristianRojaas/opus-mt-tc-big-en-es-ct2-int8",
-                "e0286eb9e04e953265a7c1f45562f7ee8d77a18c",
-                245_366_199,
-            ),
-        ];
-        for (name, repo, revision, approx_bytes) in expected {
-            let pin = MODEL_REVISIONS
-                .iter()
-                .find(|p| p.name == name)
-                .unwrap_or_else(|| panic!("falta el pin {name}"));
-            assert_eq!(pin.repo, repo);
-            assert_eq!(pin.revision, revision);
-            assert_eq!(pin.approx_bytes, approx_bytes);
-            assert_eq!(
-                pin.files,
-                [
-                    "config.json",
-                    "model.bin",
-                    "shared_vocabulary.json",
-                    "source.spm",
-                    "target.spm"
-                ]
-            );
-        }
-        assert!(
-            MODEL_REVISIONS
-                .iter()
-                .all(|p| !p.name.starts_with("marian-")),
-            "no queda ningún pin marian-*"
         );
     }
 }

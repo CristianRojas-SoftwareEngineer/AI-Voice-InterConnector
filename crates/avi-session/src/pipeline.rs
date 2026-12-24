@@ -1053,72 +1053,20 @@ mod tests {
         }
     }
 
-    /// Procesa un solo segmento `es`→`en` con el doble que anota ritmos y
-    /// devuelve los `rate` recibidos, en orden.
-    fn run_recording_rate(text: &str, own_secs: f64) -> Vec<Option<f32>> {
-        let rates: ReceivedRates = Arc::new(Mutex::new(Vec::new()));
-        let collector = Arc::new(Collector::default());
-        let stt = ScriptedStt::new(&[Ok(text)]);
-        let mut pipeline = SegmentPipeline::start(
-            PipelineConfig {
-                input_language: InputLanguage::Es,
-                voice: voice(),
-                translation_mode: TranslationMode::BySentences,
-                natural_rate: false,
-            },
-            engines_recording_rates(stt, rates.clone()),
-            Arc::new(crate::timeline::NoQueue),
-            collector,
-        )
-        .unwrap();
-        pipeline
-            .submit(job_with_own_secs(1, OutputMode::En, own_secs))
-            .unwrap();
-        pipeline.finish().unwrap();
-        let received = rates.lock().unwrap().clone();
-        received
-    }
-
-    /// Fuente de atraso constante para las pruebas del lazo de tempo.
     struct FixedLag(f64);
 
-    impl crate::timeline::LagSource for FixedLag {
+    impl LagSource for FixedLag {
         fn projected_lag_secs(&self, _own_end_secs: f64) -> f64 {
             self.0
         }
     }
 
-    /// Como [`run_recording_rate`], pero con una fuente de atraso alto: el
-    /// recorrido debe pedir una velocidad mayor que sin atraso.
-    fn run_recording_rate_with_lag(text: &str, own_secs: f64, lag_secs: f64) -> Vec<Option<f32>> {
-        let rates: ReceivedRates = Arc::new(Mutex::new(Vec::new()));
-        let collector = Arc::new(Collector::default());
-        let stt = ScriptedStt::new(&[Ok(text)]);
-        let mut pipeline = SegmentPipeline::start(
-            PipelineConfig {
-                input_language: InputLanguage::Es,
-                voice: voice(),
-                translation_mode: TranslationMode::BySentences,
-                natural_rate: false,
-            },
-            engines_recording_rates(stt, rates.clone()),
-            Arc::new(FixedLag(lag_secs)),
-            collector,
-        )
-        .unwrap();
-        pipeline
-            .submit(job_with_own_secs(1, OutputMode::En, own_secs))
-            .unwrap();
-        pipeline.finish().unwrap();
-        let received = rates.lock().unwrap().clone();
-        received
-    }
-
-    /// Como [`run_recording_rate_with_lag`], pero en modo natural: el ritmo
-    /// pedido debe ser exactamente el natural y el `Planned`, 1,0.
-    fn run_recording_rate_natural(
+    /// Procesa un segmento español→inglés y devuelve sus ritmos y eventos.
+    fn run_recording_rate(
         text: &str,
         own_secs: f64,
+        lag: impl LagSource + 'static,
+        natural_rate: bool,
     ) -> (Vec<Option<f32>>, Vec<PipelineEvent>) {
         let rates: ReceivedRates = Arc::new(Mutex::new(Vec::new()));
         let collector = Arc::new(Collector::default());
@@ -1128,10 +1076,10 @@ mod tests {
                 input_language: InputLanguage::Es,
                 voice: voice(),
                 translation_mode: TranslationMode::BySentences,
-                natural_rate: true,
+                natural_rate,
             },
             engines_recording_rates(stt, rates.clone()),
-            Arc::new(FixedLag(8.0)),
+            Arc::new(lag),
             collector.clone(),
         )
         .unwrap();
@@ -1537,7 +1485,7 @@ mod tests {
     fn pipeline_requests_rate_above_natural_when_text_overruns_segment() {
         // «EN:» + 100 caracteres sin límites de frase estiman ~5,7 s en
         // inglés contra un original de 1 s: el cociente topa en el máximo.
-        let rates = run_recording_rate(&"a".repeat(100), 1.0);
+        let (rates, _) = run_recording_rate(&"a".repeat(100), 1.0, crate::timeline::NoQueue, false);
         assert_eq!(rates.len(), 1, "una sola síntesis: {rates:?}");
         let rate = rates[0].expect("el recorrido siempre pide ritmo");
         assert!(rate > 1.0, "rate {rate} debe superar el natural");
@@ -1551,7 +1499,7 @@ mod tests {
     fn single_segment_pipeline_rate_matches_fresh_controller() {
         let text = "hola mundo esto es una frase de prueba";
         let own_secs = 2.0;
-        let rates = run_recording_rate(text, own_secs);
+        let (rates, _) = run_recording_rate(text, own_secs, crate::timeline::NoQueue, false);
         assert_eq!(rates.len(), 1, "una sola síntesis: {rates:?}");
         // La traducción del doble antepone «EN:» al texto transcrito.
         let translated = format!("EN:{text}");
@@ -1626,8 +1574,12 @@ mod tests {
     fn high_projected_lag_requests_a_higher_rate() {
         let text = "hola mundo esto es una frase de prueba";
         let own_secs = 2.0;
-        let without = run_recording_rate(text, own_secs);
-        let with_lag = run_recording_rate_with_lag(text, own_secs, 8.0);
+        let (without, _) = run_recording_rate(text, own_secs, crate::timeline::NoQueue, false);
+        let (with_lag, events) = run_recording_rate(text, own_secs, FixedLag(8.0), false);
+        assert!(events.iter().any(|event| matches!(
+            event,
+            PipelineEvent::Planned { projected_lag_secs, .. } if *projected_lag_secs == 8.0
+        )));
         assert_eq!(without.len(), 1);
         assert_eq!(with_lag.len(), 1);
         let without = without[0].expect("el recorrido siempre pide ritmo");
@@ -1650,8 +1602,12 @@ mod tests {
     /// proyectado alto, y su `Planned` lleva ese ritmo.
     #[test]
     fn natural_rate_requests_exactly_one_even_with_high_lag() {
-        let (rates, events) =
-            run_recording_rate_natural("hola mundo esto es una frase de prueba", 2.0);
+        let (rates, events) = run_recording_rate(
+            "hola mundo esto es una frase de prueba",
+            2.0,
+            FixedLag(8.0),
+            true,
+        );
         assert_eq!(rates, vec![Some(1.0)]);
         assert!(events.iter().any(|event| matches!(
             event,
@@ -1664,7 +1620,7 @@ mod tests {
     fn tempo_counts_the_verbalized_text() {
         let text = "nos vemos a las 7:15 con 45% de lluvia";
         let own_secs = 2.0;
-        let rates = run_recording_rate(text, own_secs);
+        let (rates, _) = run_recording_rate(text, own_secs, crate::timeline::NoQueue, false);
         let spoken = spoken_text(&format!("EN:{text}"), "en");
         assert!(!spoken.contains("7:15"), "{spoken}");
         let expected = crate::tempo::TempoController::new().plan(&spoken, "en", own_secs, 0.0);

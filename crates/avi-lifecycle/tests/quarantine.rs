@@ -456,11 +456,7 @@ fn install_strips_quarantine_from_whole_program_dir() {
     }
     let outcome = quarantine::strip_bounded(&tree.program, MAX_DEPTH, &fake);
     let asked = fake.asked();
-    assert!(
-        outcome.is_clear(),
-        "el recorrido no falla: {:?}",
-        outcome.failed
-    );
+    assert_eq!(outcome.failed, [], "el recorrido no falla");
     assert_eq!(
         outcome.cleared.len(),
         placed.len(),
@@ -525,10 +521,10 @@ fn install_strips_quarantine_from_whole_program_dir() {
     // informa de que no hay nada que quitar sin escribir nada. Ni dentro del directorio de
     // programa ni fuera.
     let before = listing::list(&tree.root);
-    let real = quarantine::strip(&tree.program);
-    assert!(
-        real.is_nothing_to_do(),
-        "fuera de macOS no hay nada que quitar: {real:?}"
+    assert_eq!(
+        quarantine::strip(&tree.program),
+        Outcome::default(),
+        "fuera de macOS no hay nada que quitar"
     );
     assert_eq!(
         listing::list(&tree.root),
@@ -614,7 +610,7 @@ fn quarantine_strip_walks_the_whole_program_dir_and_nothing_outside() {
         "y son exactamente esos: los directorios de entrada se preguntan pero no tienen \
          el atributo, así que no se limpian"
     );
-    assert!(outcome.is_clear(), "sin fallos: {:?}", outcome.failed);
+    assert_eq!(outcome.failed, [], "sin fallos");
     assert_eq!(fake.remaining(), 0, "no queda nada en cuarentena");
 
     // 2. Se preguntó por todos los archivos, y **solo** por cosas del directorio de
@@ -668,8 +664,8 @@ fn quarantine_strip_walks_the_whole_program_dir_and_nothing_outside() {
 /// Un fallo en un archivo **no corta** el recorrido: los demás también necesitan
 /// quedarse limpios, y la regla exige que ninguno conserve la cuarentena.
 ///
-/// Y el resultado lo dice: `is_clear()` es `false` porque hay un archivo que no se pudo
-/// limpiar, que es exactamente la información que el resumen final muestra.
+/// Y el resultado lo dice: `failed` lleva el archivo que no se pudo limpiar con su
+/// motivo, que es lo que la instalación muestra como aviso.
 #[test]
 fn quarantine_strip_reports_failures_and_keeps_going() {
     let tree = Tree::new("failures");
@@ -693,10 +689,6 @@ fn quarantine_strip_reports_failures_and_keeps_going() {
         outcome.failed[0].1.contains("no se pudo quitar"),
         "y el motivo se propaga: {:?}",
         outcome.failed[0].1
-    );
-    assert!(
-        !outcome.is_clear(),
-        "`is_clear` es falso: queda un archivo sin limpiar, y el resumen lo dirá"
     );
     assert_eq!(
         outcome.cleared.len(),
@@ -764,7 +756,7 @@ fn quarantine_strip_respects_the_depth_limit() {
         nested.len(),
         "y los anidados siguen en cuarentena, que es lo que el límite delimita"
     );
-    assert!(outcome.is_clear(), "sin fallos: {:?}", outcome.failed);
+    assert_eq!(outcome.failed, [], "sin fallos");
 }
 
 /// Un directorio que no se puede listar no se da por limpio: queda en `failed` con su
@@ -774,7 +766,6 @@ fn quarantine_strip_reports_unlistable_directories() {
     let tree = Tree::new("unlistable");
     let missing = tree.program.join("missing");
     let outcome = quarantine::strip_bounded(&missing, MAX_DEPTH, &Fake::new());
-    assert!(!outcome.is_clear(), "un directorio ilegible no está limpio");
     let failed: Vec<&PathBuf> = outcome.failed.iter().map(|(path, _)| path).collect();
     assert_eq!(failed, vec![&missing]);
 }
@@ -791,23 +782,19 @@ fn quarantine_strip_is_idempotent() {
     }
 
     let first = quarantine::strip_bounded(&tree.program, MAX_DEPTH, &fake);
-    assert!(
-        !first.is_nothing_to_do(),
-        "la primera pasada sí tenía trabajo: {first:?}"
-    );
     let first_cleared = fake.cleared();
     assert_eq!(
-        first_cleared.len(),
-        placed.len(),
-        "y limpió el bundle entero"
+        (first.cleared.len(), first_cleared.len()),
+        (placed.len(), placed.len()),
+        "la primera pasada limpió el bundle entero"
     );
 
     let second = quarantine::strip_bounded(&tree.program, MAX_DEPTH, &fake);
-    assert!(
-        second.is_nothing_to_do(),
-        "la segunda pasada informa de que no hay nada que quitar: {second:?}"
+    assert_eq!(
+        second,
+        Outcome::default(),
+        "la segunda pasada informa de que no hay nada que quitar"
     );
-    assert!(second.is_clear(), "y no es un fallo: devuelve éxito");
     assert_eq!(
         fake.cleared(),
         first_cleared,
@@ -815,21 +802,8 @@ fn quarantine_strip_is_idempotent() {
     );
 }
 
-/// El resultado por defecto es «no hay nada que hacer», que es lo que la instalación
-/// espera antes de llamar a la limpieza. Afirmarlo evita que un `Default` mal construido
-/// pase por una limpieza correcta.
-#[test]
-fn quarantine_default_outcome_is_nothing_to_do() {
-    let outcome = Outcome::default();
-    assert!(outcome.cleared.is_empty());
-    assert!(outcome.failed.is_empty());
-    assert!(outcome.is_clear());
-    assert!(outcome.is_nothing_to_do());
-}
-
 /// La marca es la que nombra la limpieza. Se afirma en todas partes, no solo en macOS: es
-/// parte
-/// del contrato del módulo.
+/// parte del contrato del módulo.
 #[test]
 fn quarantine_attribute_name_is_the_one_the_spec_names() {
     assert_eq!(quarantine::BLOCK_MARKER, "com.apple.quarantine");
@@ -864,15 +838,11 @@ fn quarantine_outside_macos_has_nothing_to_do_and_touches_nothing() {
     );
     let before = listing::list(&tree.root);
 
-    let outcome = quarantine::strip(&tree.program);
-
-    assert!(
-        outcome.is_nothing_to_do(),
-        "la operación informa de que no hay nada que quitar: {outcome:?}"
+    assert_eq!(
+        quarantine::strip(&tree.program),
+        Outcome::default(),
+        "la operación informa de que no hay nada que quitar"
     );
-    assert!(outcome.is_clear(), "y devuelve éxito");
-    assert!(outcome.cleared.is_empty(), "no se limpió nada");
-    assert!(outcome.failed.is_empty(), "y nada falló");
     assert_eq!(
         listing::list(&tree.root),
         before,
@@ -922,11 +892,7 @@ fn quarantine_strip_survives_a_real_directory_loop() {
     std::os::unix::fs::symlink(&root, dir.join("back")).expect("se crea el lazo");
 
     let outcome = quarantine::strip(&program);
-    assert!(
-        outcome.is_clear(),
-        "el lazo no produce fallos: {:?}",
-        outcome.failed
-    );
+    assert_eq!(outcome.failed, [], "el lazo no produce fallos");
     assert!(
         !quarantine::has(&file).expect("se consulta el archivo anidado"),
         "y la limpieza alcanzó al archivo anidado antes de encontrarse con el lazo"

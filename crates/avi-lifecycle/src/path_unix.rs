@@ -382,12 +382,6 @@ pub fn create_symlink(link: &Path, program_exe: &Path, force: bool) -> Result<()
     }
     let temp = avi_process::owned_temp_path(link)
         .map_err(|e| LifecycleError::path_conflict(format!("{e}")))?;
-    let temp = avi_shared::staging_names::temp_file::sibling(link, &owner).ok_or_else(|| {
-        LifecycleError::path_conflict(format!(
-            "{} no tiene un nombre de fichero UTF-8",
-            link.display()
-        ))
-    })?;
     avi_shared::best_effort(
         std::fs::remove_file(&temp),
         format_args!(

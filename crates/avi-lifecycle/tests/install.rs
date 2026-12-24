@@ -117,8 +117,8 @@ async fn install_twice_is_idempotent() {
         assert!(integration.symlink.is_none());
     }
     assert!(
-        first.needs_new_terminal(),
-        "el `PATH` se tocó, así que el resumen pide terminal nueva"
+        first.path_rewritten,
+        "la primera pasada reescribe el `PATH`"
     );
 
     // ── Segunda instalación, desde el mismo bundle ──────────────────────────────
@@ -146,7 +146,7 @@ async fn install_twice_is_idempotent() {
         "la integración es la misma: ni entradas ni bloques nuevos"
     );
     assert!(
-        !second.path_changed(),
+        !second.path_rewritten,
         "y la segunda pasada no reescribe el `PATH`: la entrada ya estaba"
     );
     assert!(
@@ -159,10 +159,6 @@ async fn install_twice_is_idempotent() {
     assert_eq!(
         second.models, first.models,
         "el estado de los modelos es el mismo"
-    );
-    assert!(
-        first.path_changed() && !second.path_changed(),
-        "pero la primera pasada sí reescribió el `PATH` y la segunda no"
     );
     assert!(
         second.receipt.path_integration == first.receipt.path_integration,
@@ -468,11 +464,7 @@ async fn no_modify_path_leaves_path_untouched() {
     .await
     .expect("la instalación se completa");
     assert_eq!(outcome.path_integration, PathIntegration::none());
-    assert!(!outcome.path_changed(), "no se cambió el `PATH`");
-    assert!(
-        !outcome.needs_new_terminal(),
-        "así que no se pide terminal nueva"
-    );
+    assert!(!outcome.path_rewritten, "no se cambió el `PATH`");
     assert!(
         !sandbox.home.join(".profile").exists(),
         "no se creó ningún perfil"

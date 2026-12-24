@@ -372,6 +372,7 @@ dependencies = [
 name = "avi-term"
 version = "0.1.0"
 dependencies = [
+ "clap",
  "libc",
  "windows-sys 0.52.0",
 ]

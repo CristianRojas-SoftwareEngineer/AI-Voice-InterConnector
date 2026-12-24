@@ -62,6 +62,10 @@ use std::process::Command;
 #[allow(dead_code)]
 mod net;
 
+#[path = "support/decoy_daemon.rs"]
+mod decoy_daemon;
+use decoy_daemon::{seed_decoy_daemon_pidfile, DecoyPort};
+
 /// Ruta al binario bajo test, inyectada por Cargo en tests de integración.
 const BIN: &str = env!("CARGO_BIN_EXE_ai-voice-interconnector");
 
@@ -118,66 +122,11 @@ fn system_crt_dll(_relative: &str) -> Option<PathBuf> {
     None
 }
 
-/// Puerto TCP de `127.0.0.1` reservado sin oyente: un socket enlazado sobre el
-/// que nunca se llama a `listen`. Mientras la guarda viva, el SO no puede
-/// asignar el puerto a otro proceso ni a otra prueba, y toda conexión a él se
-/// rechaza.
-struct ReservedPort {
-    port: u16,
-    _socket: tokio::net::TcpSocket,
-}
-
-impl ReservedPort {
-    fn reserve() -> Self {
-        let socket = tokio::net::TcpSocket::new_v4().expect("crear el socket del puerto reservado");
-        socket
-            .bind(std::net::SocketAddr::from(([127, 0, 0, 1], 0)))
-            .expect("reservar un puerto local");
-        let port = socket
-            .local_addr()
-            .expect("dirección del puerto reservado")
-            .port();
-        ReservedPort {
-            port,
-            _socket: socket,
-        }
-    }
-}
-
-/// Siembra en `data_dir` un `daemon.pid` señuelo: su dirección apunta a un
-/// puerto reservado sin oyente durante toda la prueba y sus PID están fuera de
-/// rango. Así una orden que consulte o detenga el daemon recibe un rechazo de
-/// conexión, no cae a 127.0.0.1:8765 (el del usuario) ni barre por imagen los
-/// `qwen_tts` de la máquina, porque el `resident_pid` registrado no es 0.
-///
-/// Las claves `identity`/`resident_identity`/`resident_port` van presentes
-/// porque el esquema las exige: sin ellas el fichero es ilegible y se descarta,
-/// así que el señuelo no protegería nada. Devuelve la guarda del puerto, que el
-/// llamante conserva mientras use el señuelo.
-fn seed_decoy_daemon_pidfile(data_dir: &Path) -> ReservedPort {
-    let decoy = ReservedPort::reserve();
-    let dead_pid = u32::MAX - 1;
-    let fake = serde_json::json!({ "start": "0", "image": "fake-identity.exe" });
-    let content = serde_json::json!({
-        "pid": dead_pid,
-        "addr": format!("127.0.0.1:{}", decoy.port),
-        "started_at": null,
-        "resident_pid": dead_pid,
-        "identity": fake,
-        "resident_identity": fake,
-        "resident_port": null,
-    });
-    std::fs::create_dir_all(data_dir).expect("crear directorio de datos");
-    std::fs::write(data_dir.join("daemon.pid"), content.to_string())
-        .expect("sembrar daemon.pid señuelo");
-    decoy
-}
-
-/// Sandbox del contrato: un directorio con las raíces del hijo, un `tmp` aislado y un
-/// staging con el bundle completo alrededor de una copia del binario.
 /// Pin de modelo que `Sandbox::new` deja sin sembrar para provocar el fallo de descarga.
 const UNSEEDED_PIN: &str = "opus-mt-tc-big-es-en";
 
+/// Sandbox del contrato: un directorio con las raíces del hijo, un `tmp` aislado y un
+/// staging con el bundle completo alrededor de una copia del binario.
 struct Sandbox {
     /// Ejecutable a invocar: la **copia** del staging, que es la que tiene el bundle alrededor.
     exe: PathBuf,
@@ -185,7 +134,7 @@ struct Sandbox {
     /// reubicar por variable de la aplicación.
     envs: Vec<(String, String)>,
     /// Puerto al que apunta el `daemon.pid` señuelo, reservado mientras viva el sandbox.
-    _decoy: ReservedPort,
+    _decoy: DecoyPort,
     /// Dueño del directorio raíz: lo borra al soltarse el sandbox, también con pánico.
     _guard: tempfile::TempDir,
 }
@@ -239,9 +188,7 @@ impl Sandbox {
             if pin.name == UNSEEDED_PIN {
                 continue;
             }
-            for file in pin.files {
-                avi_store::test_support::seed_model_file(&models, pin.name, file, b"pesos");
-            }
+            avi_store::test_support::seed_model(&models, pin.name);
         }
 
         // Endpoint de HuggingFace en un oyente local que cierra cada conexión:

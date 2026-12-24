@@ -263,25 +263,6 @@ fn post_json(uri: &str, body: Value) -> Request<Body> {
 // la verifica la serie de tests pesada, con la cosecha por identidad de la
 // instancia aislada.
 
-/// Exige `nemo128.onnx` del snapshot de Parakeet: la raíz de modelos vive fuera
-/// del repo y la provisiona `ai-voice-interconnector setup`. El constructor de
-/// recursos llama esta puerta antes de cargar los motores;
-/// los contratos que no transcriben no necesitan el recurso.
-#[cfg(feature = "native-stt")]
-fn require_parakeet() {
-    let model_dir = avi_store::ModelStore::new()
-        .expect("la raíz de modelos debe resolverse")
-        .model_snapshot_path("parakeet-tdt-v3")
-        .expect("el modelo parakeet-tdt-v3 debe tener un pin de revisión");
-    let preprocessor = model_dir.join("nemo128.onnx");
-    std::fs::metadata(&preprocessor).unwrap_or_else(|e| {
-        panic!(
-            "requiere Parakeet: falta {} ({e}): provisiona Parakeet con `ai-voice-interconnector setup`",
-            preprocessor.display()
-        )
-    });
-}
-
 /// La puerta del recurso precede a la construcción que carga los motores; un
 /// estado de contrato nunca se emplea para la inferencia STT. El motor TTS usa el
 /// mismo binario que `clone_state`: sin fijarlo, su resolución depende de que otra
@@ -289,7 +270,7 @@ fn require_parakeet() {
 /// sola o en otro orden recibe `model_missing`.
 #[cfg(feature = "native-stt")]
 fn resource_state() -> Arc<DaemonState> {
-    require_parakeet();
+    avi_store::test_support::require_model("parakeet-tdt-v3");
     prepare_shared_env();
     let mut state = DaemonState::with_stores(
         VoiceStore::at(process_root().join("resource/voices")),
@@ -300,20 +281,9 @@ fn resource_state() -> Arc<DaemonState> {
     Arc::new(state)
 }
 
-/// Exige `model.safetensors` del snapshot del modelo Base de clonado: lo
-/// provisiona `ai-voice-interconnector setup`.
+/// Exige el modelo Base de clonado y síntesis.
 fn require_base_model() {
-    let model_dir = avi_store::ModelStore::new()
-        .expect("la raíz de modelos debe resolverse")
-        .model_snapshot_path("qwen3-tts-0.6b-base")
-        .expect("el modelo qwen3-tts-0.6b-base debe tener un pin de revisión");
-    let weights = model_dir.join("model.safetensors");
-    std::fs::metadata(&weights).unwrap_or_else(|e| {
-        panic!(
-            "falta {} ({e}): provisiona el modelo Base con `ai-voice-interconnector setup`",
-            weights.display()
-        )
-    });
+    avi_store::test_support::require_model(avi_shared::paths::CLONING_MODEL);
 }
 
 /// Binario del motor en `engine-bundle/` del workspace.

@@ -646,7 +646,7 @@ fn detail_json(state: &DaemonState, meta: &SessionMeta) -> Result<Value, Box<Res
 async fn list_sessions(State(state): State<Arc<DaemonState>>) -> Response {
     let sessions: Vec<Value> = state
         .session_store
-        .list_tolerant()
+        .list()
         .iter()
         .map(|meta| {
             json!({
@@ -896,11 +896,11 @@ fn detector_for_check(state: &DaemonState) -> Option<Box<dyn VoiceActivityDetect
         use avi_core::VadModel as _;
         let dir = state
             .model_store
-            .model_snapshot_path(avi_shared::paths::SILERO_VAD_MODEL)?;
-        let model =
-            avi_stt::SileroVadModel::new(dir.join(avi_shared::paths::SILERO_VAD_MODEL_FILE))
-                .ok()?;
-        model.detector().ok()
+            .model_dir(avi_shared::paths::SILERO_VAD_MODEL);
+        avi_stt::SileroVadModel::new(dir.join(avi_shared::paths::SILERO_VAD_MODEL_FILE))
+            .ok()?
+            .detector()
+            .ok()
     }
     #[cfg(not(feature = "native-stt"))]
     None

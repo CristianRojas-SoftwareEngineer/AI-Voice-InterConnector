@@ -189,12 +189,12 @@ impl Env {
 /// Subclave de registro del `PATH` del usuario, o cadena vacía donde no hay
 /// registro.
 #[cfg(windows)]
-fn registry_subkey_default() -> String {
+pub(crate) fn registry_subkey_default() -> String {
     crate::path_windows::ENV_SUBKEY.to_string()
 }
 
 #[cfg(not(windows))]
-fn registry_subkey_default() -> String {
+pub(crate) fn registry_subkey_default() -> String {
     String::new()
 }
 
@@ -222,31 +222,15 @@ pub struct Options {
     pub handover: bool,
 }
 
-impl Options {
-    /// Opciones de una instalación desatendida, que es lo que el bootstrap invoca.
-    pub fn unattended() -> Self {
-        Self {
-            assume_yes: true,
-            ..Self::default()
-        }
-    }
-}
-
-/// Estado de los modelos tras la operación: una de las cuatro líneas del resumen
-/// final.
+/// Estado de los modelos tras la operación.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ModelsState {
     /// `--no-setup`: no se provisionó nada.
     Skipped,
     /// Ya estaba todo provisionado y no se descargó nada.
     AlreadyProvisioned,
-    /// Se provisionó lo que faltaba: cuántos modelos, cuántos bytes y en cuánto
-    /// tiempo.
-    Provisioned {
-        count: usize,
-        bytes: u64,
-        elapsed: std::time::Duration,
-    },
+    /// Se descargó lo que faltaba.
+    Provisioned,
     /// Se empezó a provisionar y falló. El programa queda instalado, que es lo que se
     /// llama éxito parcial de `setup_failed`.
     ///
@@ -261,38 +245,13 @@ pub enum ModelsState {
 }
 
 impl ModelsState {
-    /// Literal del contrato `--json`: no se usa en el texto, que describe el estado con
-    /// [`ModelsState::describe`].
+    /// Literal del contrato `--json`.
     pub fn as_str(&self) -> &'static str {
         match self {
             Self::Skipped => "skipped",
             Self::AlreadyProvisioned => "already_provisioned",
-            Self::Provisioned { .. } => "provisioned",
+            Self::Provisioned => "provisioned",
             Self::Failed { .. } => "failed",
-        }
-    }
-
-    /// Descripción en español para el resumen de texto.
-    pub fn describe(&self) -> String {
-        match self {
-            Self::Skipped => "no se provisionaron (--no-setup)".to_string(),
-            Self::AlreadyProvisioned => "ya estaban provisionados".to_string(),
-            Self::Provisioned {
-                count,
-                bytes,
-                elapsed,
-            } => format!(
-                "{} {}, {} en {}",
-                if *count == 1 {
-                    "se descargó"
-                } else {
-                    "se descargaron"
-                },
-                avi_term::fmt::count(*count as u64, "modelo", "modelos"),
-                avi_term::fmt::bytes(*bytes),
-                avi_term::fmt::duration(*elapsed)
-            ),
-            Self::Failed { .. } => "falló la provisión".to_string(),
         }
     }
 }
@@ -309,26 +268,19 @@ pub struct Outcome {
     pub receipt: InstallReceipt,
     /// Textos de los avisos que el propio flujo emitió, en el orden en que salieron.
     pub warnings: Vec<String>,
-    /// Resumen previo, el que se mostró **antes** de confirmar. Se
-    /// conserva porque es el que anuncia los cambios y con el que el binario compone
-    /// el envelope; el final es el estado.
+    /// Resumen previo, el que se mostró **antes** de confirmar y anuncia los cambios.
     pub summary_before: Vec<String>,
     /// Estado de la integración del `PATH`, tal como queda en el recibo y como lo
     /// revierte `self uninstall`. Registra el estado, no el diff de esta pasada.
     pub path_integration: PathIntegration,
     /// `true` si esta pasada **reescribió** el `PATH` —el enlace, el bloque de perfil o
-    /// el valor del registro—. Es lo que decide si el resumen pide una terminal nueva,
-    /// y no coincide con `path_integration.modify_path` cuando la entrada ya estaba.
+    /// el valor del registro—. Es lo que decide si se avisa de que las terminales ya
+    /// abiertas no lo verán, y no coincide con `path_integration.modify_path` cuando la
+    /// entrada ya estaba.
     pub path_rewritten: bool,
     pub models: ModelsState,
-    /// Desenlace de la parada del daemon, que el resumen necesita para indicar cómo
-    /// reiniciarlo en el resumen final.
+    /// Desenlace de la parada del daemon.
     pub daemon: StopOutcome,
-    /// Una instalación ajena detectada, que la detección de instalación previa solo
-    /// avisa: coexistir con un Cask no bloquea.
-    pub foreign_in_path: Option<PathBuf>,
-    /// Archivos que la recuperación no pudo limpiar.
-    pub recovery_kept: Vec<PathBuf>,
     /// Cómo quedó el aparcado que el reemplazo transaccional no pudo
     /// borrar por tener algo en uso, tras retirarlo como unidad. `None` en
     /// reparación (sin reemplazo) y cuando nada quedó pendiente.
@@ -342,26 +294,13 @@ impl Outcome {
         self.path_integration.modify_path
     }
 
-    /// `true` si esta pasada reescribió el `PATH`, que es lo que hace que el resumen
-    /// pida abrir una terminal nueva: el proceso que ejecutó `curl | sh` no puede
-    /// cambiar el `PATH` de su shell padre.
-    pub fn path_changed(&self) -> bool {
-        self.path_rewritten
-    }
-
-    /// `true` si el resumen tiene que pedir una terminal nueva.
-    pub fn needs_new_terminal(&self) -> bool {
-        self.path_changed()
-    }
-
     /// `reason` de contrato y código de salida de la operación cuando el desenlace **no**
     /// es un éxito limpio, y `None` cuando lo es.
     ///
     /// `setup_failed` es **éxito parcial** con código propio —`SetupFailed =
     /// 11` de la tabla cerrada—, no un error: el programa está instalado y lo único que
     /// falta es la provisión. Por eso vive aquí y no como `Err` de [`install`], que
-    /// perdería el resumen final y dejaría al usuario sin el estado de su
-    /// instalación. Quien cablea decide qué hacer con él: emitir el envelope y salir por
+    /// dejaría al usuario sin el estado de su instalación. Quien cablea decide qué hacer con él: emitir el envelope y salir por
     /// veredicto con el código, que es lo que hace `self install`.
     ///
     /// Es el **único** sitio donde se decide el `reason` de la operación, de modo que
@@ -404,8 +343,6 @@ impl Outcome {
             path_rewritten: false,
             models: ModelsState::Skipped,
             daemon: StopOutcome::default(),
-            foreign_in_path: None,
-            recovery_kept: Vec::new(),
             parked: None,
         }
     }
@@ -721,7 +658,7 @@ pub async fn install(
     }
 
     // Recorrido de una fase con N fijo. Se mira el daemon antes de declarar. Con
-    // Con `handover` el hijo declara igualmente el recorrido, para reservar el ancho
+    // `handover` el hijo declara igualmente el recorrido, para reservar el ancho
     // de la columna, pero sus etapas salen sin numerar y anidadas dentro de la
     // etapa del proceso padre.
     let daemon_active = daemon_stop::is_active(&env.data_dir, &env.daemon_addr, control).await;
@@ -761,7 +698,13 @@ pub async fn install(
         avi_term::report::declare_items(&stage::DOWNLOADING, &pending.models);
     }
 
-    let decision = confirm(question, &previous_summary, &entries, kind, options)?;
+    let decision = confirm::ask(
+        kind,
+        question,
+        &previous_summary,
+        &entries,
+        options.assume_yes,
+    )?;
     if decision == confirm::Decision::Cancelled {
         avi_term::line::special_closing(kind.cancelled_closing());
         return Ok(Outcome::cancelled(env, mode));
@@ -932,8 +875,7 @@ pub async fn install(
     // ── `setup` en el mismo proceso, salvo `--no-setup` ──────────────
     // El bloqueo exclusivo se retiene hasta aquí: `setup` escribe en la caché de
     // modelos, y ningún comando de uso ni otra operación puede cruzarse con esa
-    // escritura. Las
-    // descargas son etapas del mismo indicador, que se cierra después.
+    // escritura. Las descargas son etapas del mismo indicador, que se cierra después.
     let models = if options.no_setup {
         ModelsState::Skipped
     } else {
@@ -961,8 +903,6 @@ pub async fn install(
         path_rewritten,
         models,
         daemon,
-        foreign_in_path,
-        recovery_kept: recovery.kept,
         parked,
     })
 }
@@ -990,32 +930,6 @@ fn parked_message(parked: &Path, retirement: Retirement) -> Option<String> {
             parked.display()
         )),
     }
-}
-
-/// Aplica la tabla de confirmaciones. `stdin` y `stderr` se toman aquí porque son la
-/// única entrada y salida del prompt, y el prompt va a stderr para no contaminar el
-/// envelope `--json`.
-fn confirm(
-    question: &str,
-    summary: &[String],
-    entries: &[confirm::PlanEntry],
-    kind: confirm::Kind,
-    options: &Options,
-) -> anyhow::Result<confirm::Decision> {
-    let stdin = std::io::stdin();
-    let mut entry = stdin.lock();
-    confirm::ask(
-        &confirm::Confirmation {
-            kind,
-            question,
-            summary,
-            entries,
-            assume_yes: options.assume_yes,
-            stdin_is_terminal: std::io::IsTerminal::is_terminal(&stdin),
-        },
-        &mut entry,
-        &mut std::io::stderr(),
-    )
 }
 
 /// Qué se va a hacer con el `PATH`, para el resumen previo.
@@ -1088,8 +1002,8 @@ pub fn plan_path(env: &Env, options: &Options) -> PathPlan {
 /// de la integración, no el diff de esta pasada: si registrara solo lo que se cambió,
 /// una segunda instalación desde el mismo bundle escribiría un recibo sin entrada de
 /// `PATH` y `self uninstall` no podría revertir la que puso la primera, dejando
-/// residuo. El `bool` sí es el diff, y es lo que decide si el resumen pide una
-/// terminal nueva.
+/// residuo. El `bool` sí es el diff, y es lo que decide si se avisa de que las
+/// terminales ya abiertas no verán el `PATH`.
 pub fn apply_path(
     env: &Env,
     options: &Options,
@@ -1191,7 +1105,7 @@ async fn provision(provisioner: &impl setup::Provisioner, progress: &PhaseProgre
     };
     // La instalación solo descarga lo que falta: nunca fuerza la re-descarga.
     match setup::provision(&store, provisioner, progress, false).await {
-        Ok(done) => {
+        Ok(downloaded) => {
             // Lo que no se pueda borrar no invalida lo provisionado: se avisa.
             match setup::prune_obsolete() {
                 Ok(pruned) => setup::warn_prune_failures(&pruned),
@@ -1203,13 +1117,10 @@ async fn provision(provisioner: &impl setup::Provisioner, progress: &PhaseProgre
                     }
                 }
             }
-            match done.stats {
-                None => ModelsState::AlreadyProvisioned,
-                Some(stats) => ModelsState::Provisioned {
-                    count: done.downloaded.len(),
-                    bytes: stats.bytes,
-                    elapsed: stats.elapsed,
-                },
+            if downloaded.is_empty() {
+                ModelsState::AlreadyProvisioned
+            } else {
+                ModelsState::Provisioned
             }
         }
         Err(setup::ProvisionError::Download { name, cause }) => ModelsState::Failed {
@@ -1225,9 +1136,8 @@ async fn provision(provisioner: &impl setup::Provisioner, progress: &PhaseProgre
 /// [`setup::retry_advice`] decide según la causa (reintentar con `setup` solo
 /// cuando puede resolverlo).
 ///
-/// **Una sola fuente** para el resumen final y para el `reason` del envelope, para que
-/// las dos salidas no puedan divergir: es la razón de que el mensaje viva aquí y no en las
-/// dos ramas que lo imprimen.
+/// **Una sola fuente** para el error en texto y para el del traspaso de `self update`,
+/// para que las dos salidas no puedan divergir.
 fn setup_failed_message(program_dir: &Path, cause: &LifecycleError) -> String {
     format!(
         "La provisión de modelos no se completó ({}: {}). El programa queda instalado en {} \
@@ -1407,7 +1317,7 @@ mod tests {
         };
         let options = Options {
             no_setup: true,
-            ..Options::unattended()
+            ..Options::default()
         };
         let summary = compose_summary(
             &env,
@@ -1486,6 +1396,7 @@ mod tests {
     }
 
     /// Con un almacén vacío, la provisión de install descarga los dos modelos de
+    /// traducción.
     #[test]
     fn install_provision_downloads_translation_from_empty_store() {
         let _registry = avi_term::report::test_guard();
@@ -1499,10 +1410,7 @@ mod tests {
             &setup::tests::FakeProvisioner,
             &PhaseProgress::new(),
         ));
-        assert!(
-            matches!(models, ModelsState::Provisioned { .. }),
-            "{models:?}"
-        );
+        assert_eq!(models, ModelsState::Provisioned);
         for pair in ["opus-mt-tc-big-es-en", "opus-mt-tc-big-en-es"] {
             assert!(
                 avi_store::ModelStore::new().unwrap().is_provisioned(pair),
@@ -1521,13 +1429,10 @@ mod tests {
         let (_guard, root) = setup::tests::cache_relocated("install-provision-prune");
         std::env::set_var("AVI_DATA_DIR", root.join("data"));
         let models_dir = crate::models_cache_dir().unwrap();
-        let pinned = avi_shared::paths::MODEL_REVISIONS[0]
-            .repo
-            .replace('/', "--");
-        let old_revision = models_dir
-            .join(format!("models--{pinned}"))
-            .join("snapshots/obsolete-0000");
-        let old_repo = models_dir.join("models--Retired--model");
+        let old_revision = avi_shared::paths::MODEL_REVISIONS[0]
+            .snapshot_dir(&models_dir)
+            .with_file_name("obsolete-0000");
+        let old_repo = models_dir.join("models--owner--unpinned");
         for dir in [&old_revision, &old_repo] {
             std::fs::create_dir_all(dir).unwrap();
             std::fs::write(dir.join("weights.bin"), "versión anterior").unwrap();
@@ -1536,12 +1441,9 @@ mod tests {
             &setup::tests::FakeProvisioner,
             &PhaseProgress::new(),
         ));
-        assert!(
-            matches!(models, ModelsState::Provisioned { .. }),
-            "{models:?}"
-        );
+        assert_eq!(models, ModelsState::Provisioned);
         assert!(!old_revision.exists(), "la revisión anterior sigue ahí");
-        assert!(!old_repo.exists(), "el repositorio retirado sigue ahí");
+        assert!(!old_repo.exists(), "el repositorio sin pin sigue ahí");
         std::fs::remove_dir_all(&root).ok();
     }
 
@@ -1626,47 +1528,13 @@ mod tests {
         );
     }
 
-    /// El texto describe cada estado en español y nunca imprime el literal del contrato.
-    #[test]
-    fn models_describe_in_spanish_and_never_the_contract_literal() {
-        let cause = LifecycleError::network_error("sin red");
-        let cases = [
-            (ModelsState::Skipped, "no se provisionaron (--no-setup)"),
-            (ModelsState::AlreadyProvisioned, "ya estaban provisionados"),
-            (
-                ModelsState::Provisioned {
-                    count: 6,
-                    bytes: 3_694_195_790,
-                    elapsed: std::time::Duration::from_secs(119),
-                },
-                "se descargaron 6 modelos, 3,7 GB en 1 min 59 s",
-            ),
-            (
-                ModelsState::Provisioned {
-                    count: 1,
-                    bytes: 1_000_000_000,
-                    elapsed: std::time::Duration::from_secs(10),
-                },
-                "se descargó 1 modelo, 1,0 GB en 10,0 s",
-            ),
-            (ModelsState::Failed { cause }, "falló la provisión"),
-        ];
-        for (state, text) in cases {
-            assert_eq!(state.describe(), text);
-            assert!(
-                !state.describe().contains(state.as_str()),
-                "la descripción de {state:?} contiene su literal de contrato"
-            );
-        }
-    }
-
     /// El mensaje del éxito parcial solo recomienda reintentar cuando puede servir.
     #[test]
     fn setup_failed_message_advises_by_cause() {
         let program = Path::new("programa");
         let rejected = setup_failed_message(
             program,
-            &LifecycleError::model_unavailable("modelo: 404".to_string()),
+            &LifecycleError::new("model_unavailable", "modelo: 404".to_string()),
         );
         assert!(!rejected.contains("puedes reintentarlo"), "{rejected}");
         assert!(rejected.contains("reintentar no lo resuelve"), "{rejected}");
@@ -1761,7 +1629,7 @@ mod tests {
         };
         let summary = compose_summary(
             &env,
-            &Options::unattended(),
+            &Options::default(),
             Mode::Install,
             &None,
             &PathPlan::default(),

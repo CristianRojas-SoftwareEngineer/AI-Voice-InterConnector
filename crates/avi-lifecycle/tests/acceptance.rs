@@ -48,8 +48,6 @@ mod no_terminal;
 mod process_env;
 #[path = "support/registered.rs"]
 mod registered;
-#[path = "support/repo.rs"]
-mod repo;
 #[path = "support/runtime.rs"]
 mod runtime;
 #[path = "support/shared.rs"]
@@ -63,7 +61,7 @@ use avi_lifecycle::install::{self, ModelsState};
 use avi_lifecycle::receipt::{self, InstallReceipt, PathIntegration};
 use avi_lifecycle::setup;
 use avi_lifecycle::uninstall;
-use avi_shared::paths::MODEL_REVISIONS;
+use avi_shared::paths::{ModelPin, MODEL_REVISIONS};
 use avi_store::ModelStore;
 use inert::Inert;
 use registered::Now;
@@ -150,19 +148,17 @@ fn run_category(sandbox: &Sandbox, runtime: &tokio::runtime::Runtime, options: c
     );
 }
 
-/// Provisiona en el sandbox los repos de la selección, con los archivos críticos que
-/// `avi-store` exige para dar cada uno por provisionado.
-///
-/// Es lo que permite que la provisión **no toque la red**: con los snapshots ya en su
-/// sitio, la provisión no tiene repos que descargar. Cada repo de pruebas se escribe con
-/// los nombres de archivo que el producto espera, no con un marcador, porque `is_provisioned` decide
-/// por presencia y tamaño de esos archivos.
+/// Provisiona en el sandbox los modelos de la selección, para que la provisión **no
+/// toque la red**: con ellos ya en su sitio no tiene nada que descargar.
 fn provision_selection(sandbox: &Sandbox) {
     for pin in MODEL_REVISIONS {
-        for file in pin.files {
-            avi_store::test_support::seed_model_file(&sandbox.models_dir, pin.name, file, b"pesos");
-        }
+        avi_store::test_support::seed_model(&sandbox.models_dir, pin.name);
     }
+}
+
+/// Pin de un modelo de traducción, para las pruebas que siguen un modelo concreto.
+fn translation_pin() -> &'static ModelPin {
+    ModelPin::named("opus-mt-tc-big-es-en").expect("el modelo de traducción está fijado")
 }
 
 // ─── Instalación idempotente ──────────────────────────────────────────────────────
@@ -248,7 +244,7 @@ fn install_twice_is_idempotent() {
         .expect("la primera instalación se completa");
     assert_eq!(first.status, "installed", "la primera pasada instala");
     assert!(
-        first.path_changed(),
+        first.path_rewritten,
         "la primera pasada reescribe el `PATH`"
     );
     let first_receipt = normalized_receipt(&first.receipt);
@@ -290,7 +286,7 @@ fn install_twice_is_idempotent() {
         "la integración registrada es la misma, no el diff de esta pasada"
     );
     assert!(
-        !second.path_changed(),
+        !second.path_rewritten,
         "la segunda pasada no reescribe el `PATH`: la entrada ya estaba"
     );
     assert!(
@@ -391,7 +387,7 @@ fn install_path_stage_reports_the_path_state_once() {
         ))
         .expect("la primera instalación se completa");
     assert!(
-        first.path_changed(),
+        first.path_rewritten,
         "la primera pasada reescribe el `PATH`, que es el estado que hay que probar"
     );
     let path_notes: Vec<_> = stages_since(before)
@@ -431,7 +427,7 @@ fn install_path_stage_reports_the_path_state_once() {
             &crate::install_env::RemovesNow,
         ))
         .expect("la segunda instalación se completa");
-    assert!(!second.path_changed());
+    assert!(!second.path_rewritten);
     let path_notes: Vec<_> = stages_since(before)
         .into_iter()
         .filter(|(label, _)| *label == avi_term::stage::PATH_ADD.label)
@@ -586,9 +582,8 @@ fn setup_failure_keeps_install() {
 
     // Un solo pin sin sembrar y el endpoint de HuggingFace en un endpoint local que
     // cierra la conexión: la descarga falla sin tocar la red real.
-    let (unseeded_repo, _) =
-        ModelStore::revision_of(UNSEEDED_PIN).expect("el pin sin sembrar existe");
-    std::fs::remove_dir_all(sandbox.models_dir.join(repo::repo_dir(unseeded_repo)))
+    let unseeded = ModelPin::named(UNSEEDED_PIN).expect("el pin sin sembrar existe");
+    std::fs::remove_dir_all(sandbox.models_dir.join(unseeded.repo_dir_name()))
         .expect("se quita el snapshot del pin");
     std::env::set_var("HF_ENDPOINT", net::closing_endpoint());
 
@@ -1008,13 +1003,7 @@ fn keep_data_preserves_state() {
     // Lo que se conserva.
     assert!(
         inspect::exists(&sandbox.models_dir.join("xet"))
-            && inspect::exists(
-                &sandbox.models_dir.join(repo::repo_dir(
-                    ModelStore::revision_of("opus-mt-tc-big-es-en")
-                        .expect("el modelo de traducción está fijado")
-                        .0
-                ))
-            ),
+            && inspect::exists(&translation_pin().snapshot_dir(&sandbox.models_dir)),
         "los modelos se quedan: {:?}",
         outcome.preserved
     );
@@ -1685,15 +1674,12 @@ fn shared_resources_survive() {
     let own_temp = seed_orphan_scratch(&sandbox);
 
     // Lo que es atribuible a la aplicación, y lo que nunca lo es.
-    let (repo, rev) = ModelStore::revision_of("opus-mt-tc-big-es-en")
-        .map(|(repo, rev)| (repo.to_string(), rev.to_string()))
-        .expect("el repo de traducción está fijado");
-    let our_repo = sandbox.models_dir.join(repo::repo_dir(&repo));
-    let our_snapshot = our_repo.join("snapshots").join(&rev);
+    let our_repo = sandbox.models_dir.join(translation_pin().repo_dir_name());
+    let our_snapshot = translation_pin().snapshot_dir(&sandbox.models_dir);
     let our_lock = sandbox
         .models_dir
         .join(".locks")
-        .join(repo::repo_dir(&repo));
+        .join(translation_pin().repo_dir_name());
     let foreign = sandbox.models_dir.join("models--other--tool");
     let foreign_lock = sandbox
         .models_dir
@@ -2506,16 +2492,11 @@ fn hf_cache_set_after_install_keeps_exclusive_leaf_removable() {
         // El usuario fija su caché HF después de instalar: sin `AVI_CACHE_DIR` en el
         // entorno, que es lo que hace vigente la variable.
         let hub = s.root.join("late-hub");
-        let (repo, rev) = ModelStore::revision_of("opus-mt-tc-big-es-en")
-            .map(|(repo, rev)| (repo.to_string(), rev.to_string()))
-            .expect("el repo de traducción está fijado");
-        let our_repo = hub.join(repo::repo_dir(&repo));
+        let repo = translation_pin().repo_dir_name();
+        let our_repo = hub.join(&repo);
         let foreign = hub.join("models--other--tool");
-        support::write(&our_repo.join("snapshots").join(&rev).join("w.bin"), "p");
-        support::write(
-            &hub.join(".locks").join(repo::repo_dir(&repo)).join("l"),
-            "",
-        );
+        support::write(&translation_pin().snapshot_dir(&hub).join("w.bin"), "p");
+        support::write(&hub.join(".locks").join(&repo).join("l"), "");
         support::write(&hub.join("xet").join("shard"), "xet");
         support::write(&foreign.join("other.safetensors"), "ajeno");
         std::env::remove_var("AVI_CACHE_DIR");

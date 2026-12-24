@@ -127,21 +127,8 @@ fn read_pid_file_silent(data_dir: &Path) -> Option<PidFile> {
     }
 }
 
-/// PID del daemon registrado, o `None` si no hay pidfile, es ilegible o el esquema
-/// no trae `pid`.
-pub fn read_pid(data_dir: &Path) -> Option<u32> {
-    read_pid_file_silent(data_dir)
-        .map(|f| f.pid)
-        .filter(|pid| *pid != 0)
-}
-
 /// PID del residente registrado: `0`, que significa desconocido, si el pidfile
-/// falta o no trae el campo. Un pidfile descartado se avisa.
-pub fn read_resident_pid(data_dir: &Path) -> u32 {
-    read_pid_file(data_dir).map(|f| f.resident_pid).unwrap_or(0)
-}
-
-/// Igual que [`read_resident_pid`] sin avisar del descarte, para los pasos del
+/// falta o se descarta. No avisa del descarte, porque lo usan los pasos del
 /// protocolo que ya lo avisaron al empezar.
 fn read_resident_pid_silent(data_dir: &Path) -> u32 {
     read_pid_file_silent(data_dir)
@@ -243,11 +230,11 @@ pub trait ProcessControl {
 }
 
 /// Desenlace de la parada, que es lo que permite producir `daemon_stop_failed` y
-/// lo que necesita el resumen de la operación para decir cómo reiniciar el daemon.
+/// decir cómo reiniciar el daemon.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct StopOutcome {
-    /// El daemon estaba en ejecución antes de parar. Es el dato que el resumen
-    /// necesita para indicar cómo reiniciarlo.
+    /// El daemon estaba en ejecución antes de parar. Es lo que decide si se avisa de
+    /// que hay que volver a iniciarlo.
     pub was_running: bool,
     /// La parada se completó: no queda daemon ni residente registrado vivos. Con
     /// el pidfile perdido no hay PID de residente que verificar.
@@ -274,14 +261,6 @@ pub struct StopOutcome {
     /// Lo que quedó vivo cuando `stopped` es `false`. `None` si la parada fue
     /// completa.
     pub remaining: Option<String>,
-}
-
-impl StopOutcome {
-    /// Sin daemon ni pidfile: la parada es un no-op verificable. Es el caso que
-    /// afirma `stop_is_noop_without_pidfile`.
-    pub fn is_noop(&self) -> bool {
-        !self.was_running && self.stopped
-    }
 }
 
 /// Traduce un desenlace que no paró a `daemon_stop_failed`, que es un error
@@ -1048,7 +1027,6 @@ mod tests {
             outcome.remaining.is_none(),
             "no queda nada vivo que nombrar"
         );
-        assert!(outcome.is_noop(), "es un no-op, y `is_noop` lo reconoce");
         assert_eq!(
             control.killed.load(Ordering::Relaxed),
             0,
@@ -1254,32 +1232,33 @@ mod tests {
         // 1. Un pidfile truncado —el caso que deja un corte a mitad de escritura—
         //    se lee como ausente, no como un error ni como un PID de basura.
         crate::test_support::write_file(&path, "{\"pid\": 4242, \"addr\": \"127.0.0.1:876");
-        assert_eq!(read_pid(&data), None, "un JSON truncado no da PID");
-        assert_eq!(read_resident_pid(&data), 0, "ni PID de residente");
+        assert!(
+            read_pid_file(&data).is_none(),
+            "un JSON truncado se lee como ausente"
+        );
+        assert_eq!(read_resident_pid_silent(&data), 0, "ni PID de residente");
         assert_eq!(read_addr(&data), None, "ni dirección");
         assert_eq!(
             resolve_client_addr_with(&data, None),
             DEFAULT_ADDR,
             "se cae al valor por defecto"
         );
-        assert!(
-            read_pid_file(&data).is_none(),
-            "y el parseo entero falla limpio"
-        );
 
         // 2. Un fichero al que le faltan claves se descarta como ilegible: se
         //    propaga como ausencia, nunca como un PID sin contrastar.
         crate::test_support::write_file(&path, r#"{"pid": 4242}"#);
-        assert_eq!(read_pid(&data), None, "sin identidad no hay PID legítimo");
-        assert_eq!(read_resident_pid(&data), 0, "ni PID de residente");
+        assert!(
+            read_pid_file(&data).is_none(),
+            "sin identidad no hay PID legítimo"
+        );
+        assert_eq!(read_resident_pid_silent(&data), 0, "ni PID de residente");
         assert_eq!(read_addr(&data), None);
         assert_eq!(resolve_client_addr_with(&data, None), DEFAULT_ADDR);
-        assert!(read_pid_file(&data).is_none());
 
         // 3. Un `pid` inválido no se interpreta.
         for garbage in ["{}", r#"{"pid": "x"}"#, "[]", "no soy json", ""] {
             crate::test_support::write_file(&path, garbage);
-            assert_eq!(read_pid(&data), None, "basura: {garbage:?}");
+            assert!(read_pid_file(&data).is_none(), "basura: {garbage:?}");
         }
 
         // 4. La escritura es atómica: temporal hermano y renombrado, sin residuo.
@@ -1296,8 +1275,8 @@ mod tests {
             serde_json::from_str::<PidFile>(&written).is_ok(),
             "lo que hay en disco es JSON completo, nunca medio: {written}"
         );
-        assert_eq!(read_pid(&data), Some(4242));
-        assert_eq!(read_resident_pid(&data), 77);
+        assert_eq!(read_pid_file(&data).map(|f| f.pid), Some(4242));
+        assert_eq!(read_resident_pid_silent(&data), 77);
         assert_eq!(read_addr(&data).as_deref(), Some("127.0.0.1:8765"));
         assert_eq!(
             std::fs::read_dir(&data).unwrap().count(),
@@ -1317,14 +1296,14 @@ mod tests {
                 identity_of("111", "daemon.exe"),
             )
             .unwrap();
-            if let (Some(loaded), Some(addr)) = (read_pid(&data), read_addr(&data)) {
-                assert_eq!(loaded, pid, "el PID leído es el último escrito");
-                assert_eq!(
-                    addr, "127.0.0.1:9",
-                    "la dirección leída es la última escrita"
-                );
-                assert_eq!(read_resident_pid(&data), round, "el residente también");
-            }
+            let file = read_pid_file(&data).expect("cada escritura deja un pidfile completo");
+            assert_eq!(file.pid, pid, "el PID leído es el último escrito");
+            assert_eq!(
+                file.addr.as_deref(),
+                Some("127.0.0.1:9"),
+                "la dirección leída es la última escrita"
+            );
+            assert_eq!(file.resident_pid, round, "el residente también");
         }
 
         // 6. Con el pidfile truncado, la parada sigue siendo un no-op: es el

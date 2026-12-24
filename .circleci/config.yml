@@ -321,13 +321,8 @@ commands:
             rm -rf -- target/.tmp* target/golden-avi-daemon
             target/golden-sandbox_* target/cleanup_sandbox_* target/contract-sandbox_*
             target/ai-voice-interconnector-sandbox-* target/ai-voice-interconnector-menu-*
-            target/avi_store_test_* target/avi_daemon_test_state_* target/avi-tts-double-*
-            target/avi_ct2_broken_* target/avi_store_path_entry_* target/avi_store_hf_layout_*
-            target/avi_daemon_clone_operation_* target/lifecycle-test-* target/xtask_clean_*
-            target/xtask-comments-* target/xtask-language-* target/xtask_doctor_*
-            target/xtask_install_* target/xtask_package_* target/xtask-package-*
-            target/xtask_pins_* target/xtask-ffmpeg-* target/xtask-first-party-*
-            target/xtask-headers-* target/xtask-ort-*
+            target/avi_audio_* target/avi_ct2_* target/avi_daemon_* target/avi_store_*
+            target/avi-tts-* target/lifecycle-test-* target/xtask-* target/xtask_*
           when: on_success
       - save_cache:
           key: target-v6-{{ checksum ".cache-root" }}-{{ arch }}-<< parameters.os >>-<< pipeline.parameters.rust_pin >>-<< parameters.variant >><< parameters.extra >>-{{ checksum "Cargo.lock.cachekey" }}-{{ checksum ".vendor-patches.tree" }}

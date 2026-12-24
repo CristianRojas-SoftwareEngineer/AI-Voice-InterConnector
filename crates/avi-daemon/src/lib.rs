@@ -245,16 +245,16 @@ impl DaemonState {
             return Err(MissingModel(name).into());
         }
         #[cfg(feature = "native-stt")]
-        let vad_model = model_store
-            .model_snapshot_path(avi_shared::paths::SILERO_VAD_MODEL)
-            .and_then(|dir| {
-                avi_stt::SileroVadModel::new(dir.join(avi_shared::paths::SILERO_VAD_MODEL_FILE))
-                    .ok()
-            })
-            .map(|model| Arc::new(model) as Arc<dyn avi_core::VadModel>);
+        let vad_model = avi_stt::SileroVadModel::new(
+            model_store
+                .model_dir(avi_shared::paths::SILERO_VAD_MODEL)
+                .join(avi_shared::paths::SILERO_VAD_MODEL_FILE),
+        )
+        .ok()
+        .map(|model| Arc::new(model) as Arc<dyn avi_core::VadModel>);
         #[cfg(feature = "native-stt")]
         let stt_engine = {
-            let stt_dir = model_store.model_dir("parakeet-tdt-v3");
+            let stt_dir = model_store.model_dir(avi_shared::paths::TRANSCRIPTION_MODEL);
             // El daemon vive hasta cerrar el servidor; carga Parakeet directamente.
             ParakeetEngine::new(&stt_dir).map_err(|e| {
                 anyhow::anyhow!("fallo al cargar el modelo STT {}: {e}", stt_dir.display())
@@ -1622,31 +1622,7 @@ pub fn validate_transcribe_input(body: &Value) -> Result<Vec<i16>, InputError> {
 /// arranque), `daemon_error` (estado sin motores) y `translation_failed`.
 #[cfg(feature = "native-translation")]
 fn translate_resident(state: &DaemonState, pair: &str, text: &str) -> Result<String, InputError> {
-    let model_name = avi_shared::paths::translation_model_name(pair);
-    // El snapshot puede borrarse tras cargar el residente; se informa la
-    // pérdida del recurso sin reconstruir el motor bajo demanda.
-    if !state.model_store.is_provisioned(&model_name) {
-        return Err(InputError {
-            reason: "model_missing",
-            message: format!(
-                "Falta el modelo de traducción {}.",
-                pair.replace('-', " → ")
-            ),
-        });
-    }
-    let Some(engines) = state.inference_engines.as_ref() else {
-        return Err(InputError {
-            reason: "daemon_error",
-            message: "El estado de contrato no puede traducir.".to_string(),
-        });
-    };
-    use avi_core::engine::TranslationEngine;
-    engines.ct2_engines[usize::from(pair == "en-es")]
-        .translate(text)
-        .map_err(|e| InputError {
-            reason: "translation_failed",
-            message: e.to_string(),
-        })
+    with_translator(state, pair, |engine| engine.translate(text))
 }
 
 /// Continúa la traducción de `current` con el motor CT2 residente del par
@@ -1658,6 +1634,19 @@ fn translate_resident_continuation(
     pair: &str,
     previous: &[(String, String)],
     current: &str,
+) -> Result<String, InputError> {
+    with_translator(state, pair, |engine| {
+        engine.translate_continuation(previous, current)
+    })
+}
+
+/// Entrega a `translate` el motor CT2 residente del par `pair` y clasifica los
+/// fallos.
+#[cfg(feature = "native-translation")]
+fn with_translator(
+    state: &DaemonState,
+    pair: &str,
+    translate: impl FnOnce(&dyn avi_core::engine::TranslationEngine) -> anyhow::Result<String>,
 ) -> Result<String, InputError> {
     let model_name = avi_shared::paths::translation_model_name(pair);
     // El snapshot puede borrarse tras cargar el residente; se informa la
@@ -1677,13 +1666,10 @@ fn translate_resident_continuation(
             message: "El estado de contrato no puede traducir.".to_string(),
         });
     };
-    use avi_core::engine::TranslationEngine;
-    engines.ct2_engines[usize::from(pair == "en-es")]
-        .translate_continuation(previous, current)
-        .map_err(|e| InputError {
-            reason: "translation_failed",
-            message: e.to_string(),
-        })
+    translate(&engines.ct2_engines[usize::from(pair == "en-es")]).map_err(|e| InputError {
+        reason: "translation_failed",
+        message: e.to_string(),
+    })
 }
 
 /// Valida el cuerpo de `/translate`: texto no vacío e idiomas de origen y
@@ -2997,13 +2983,11 @@ pub enum ReadySignal {
 // - éxito: `addr=<dirección real>`, `warm=<estado>` y `pid=<pid del daemon>`;
 // - fallo: `error=port_in_use` + `port=`, `error=warm_voice_missing` + `voice=`,
 //   `error=model_missing` + `message=` o `error=startup_failed` + `message=`.
-// El registro de fallo nunca lleva `addr=`: los lectores toman `addr=` como
-// señal de listo, y uno que no conozca `error=` debe seguir viendo aún-no-listo.
+// El registro de fallo nunca lleva `addr=`, que es la señal de listo.
 
-/// Publica `content` en el fichero ready con escritura atómica (temporal
-/// hermano + rename), de modo que un lector nunca ve un registro a medias.
-/// Un fallo de escritura o de rename se devuelve con la ruta: sin fichero ready
-/// el padre no puede saber que el daemon está listo.
+/// Publica `content` en el fichero ready de forma atómica, de modo que un lector
+/// nunca ve un registro a medias. Un fallo se devuelve con la ruta: sin fichero
+/// ready el padre no puede saber que el daemon está listo.
 fn publish_ready_record(path: &std::path::Path, content: &str) -> anyhow::Result<()> {
     avi_process::write_atomically(path, content.as_bytes()).map_err(|e| {
         anyhow::anyhow!(
@@ -3547,9 +3531,7 @@ mod tests {
             .iter()
             .filter(|pin| !pin.startup_optional)
         {
-            for file in pin.files {
-                avi_store::test_support::seed_model_file(dir.path(), pin.name, file, b"pesos");
-            }
+            avi_store::test_support::seed_model(dir.path(), pin.name);
         }
         assert!(!store.is_provisioned(avi_shared::paths::SILERO_VAD_MODEL));
         assert_eq!(first_missing_required_model(&store), None);
@@ -3654,7 +3636,7 @@ mod tests {
             .unwrap_err()
             .to_string();
         assert!(
-            err.contains("no se pudo escribir el fichero ready"),
+            err.contains("no se pudo publicar el fichero ready"),
             "{err}"
         );
         assert!(!path.exists());
@@ -3752,20 +3734,11 @@ mod tests {
                 .expect_err("sin snapshot no se puede traducir");
         assert_eq!(missing.reason, "model_missing");
 
+        avi_store::test_support::seed_model(
+            &models,
+            &avi_shared::paths::translation_model_name("es-en"),
+        );
         let store = ModelStore::at(models);
-        let snapshot = store
-            .model_snapshot_path(&avi_shared::paths::translation_model_name("es-en"))
-            .expect("el modelo tiene pin");
-        std::fs::create_dir_all(&snapshot).expect("snapshot de prueba");
-        for file in [
-            "config.json",
-            "model.bin",
-            "shared_vocabulary.json",
-            "source.spm",
-            "target.spm",
-        ] {
-            std::fs::write(snapshot.join(file), b"x").expect("fichero del snapshot");
-        }
         let no_engines = translate_resident(&state_with(store), "es-en", "hola")
             .expect_err("sin motores residentes no se puede traducir");
         assert_eq!(no_engines.reason, "daemon_error");
@@ -5063,27 +5036,24 @@ mod tests {
         assert_ne!(status, StatusCode::PAYLOAD_TOO_LARGE);
     }
 
-    /// Helper: construye un WAV PCM 16-bit mono de silencio a 16 kHz.
-    fn wav_bytes_silence_16k(duration_secs: u64) -> Vec<u8> {
-        let sample_rate: u32 = 16_000;
-        let block_align: u16 = 2;
-        let data_len = (duration_secs as u32) * sample_rate * block_align as u32;
-        let chunk_size = 36 + data_len;
-        let mut wav = Vec::with_capacity(4 + 4 + 4 + 8 + 16 + 8 + data_len as usize);
+    /// Construye un WAV PCM16 de silencio con la duración y el formato indicados.
+    fn silence_wav(duration_secs: u32, sample_rate: u32, channels: u16) -> Vec<u8> {
+        let block_align = channels * 2;
+        let data_len = duration_secs * sample_rate * u32::from(block_align);
+        let mut wav = Vec::with_capacity(44 + data_len as usize);
         wav.extend_from_slice(b"RIFF");
-        wav.extend_from_slice(&chunk_size.to_le_bytes());
-        wav.extend_from_slice(b"WAVE");
-        wav.extend_from_slice(b"fmt ");
+        wav.extend_from_slice(&(36 + data_len).to_le_bytes());
+        wav.extend_from_slice(b"WAVEfmt ");
         wav.extend_from_slice(&16u32.to_le_bytes());
-        wav.extend_from_slice(&1u16.to_le_bytes()); // audio_format PCM
-        wav.extend_from_slice(&1u16.to_le_bytes()); // channels mono
+        wav.extend_from_slice(&1u16.to_le_bytes()); // Formato PCM.
+        wav.extend_from_slice(&channels.to_le_bytes());
         wav.extend_from_slice(&sample_rate.to_le_bytes());
-        wav.extend_from_slice(&(sample_rate * block_align as u32).to_le_bytes()); // byte_rate
+        wav.extend_from_slice(&(sample_rate * u32::from(block_align)).to_le_bytes());
         wav.extend_from_slice(&block_align.to_le_bytes());
-        wav.extend_from_slice(&16u16.to_le_bytes()); // bits_per_sample
+        wav.extend_from_slice(&16u16.to_le_bytes()); // Bits por muestra.
         wav.extend_from_slice(b"data");
         wav.extend_from_slice(&data_len.to_le_bytes());
-        wav.resize(wav.len() + data_len as usize, 0);
+        wav.resize(44 + data_len as usize, 0);
         wav
     }
 
@@ -5163,7 +5133,7 @@ mod tests {
     #[tokio::test]
     async fn clone_rejects_reference_over_30s() {
         use base64::Engine;
-        let wav = wav_bytes_silence_16k(31);
+        let wav = silence_wav(31, 16_000, 1);
         let audio_b64 = base64::engine::general_purpose::STANDARD.encode(&wav);
         let (status, body) = post_json(
             "/voices/clone",
@@ -5179,7 +5149,7 @@ mod tests {
     #[tokio::test]
     async fn clone_accepts_valid_reference_under_limit() {
         use base64::Engine;
-        let wav = wav_bytes_silence_16k(10);
+        let wav = silence_wav(10, 16_000, 1);
         let audio_b64 = base64::engine::general_purpose::STANDARD.encode(&wav);
         let (status, _) = post_json(
             "/voices/clone",
@@ -5235,7 +5205,7 @@ mod tests {
     /// (1500 ms).
     #[test]
     fn clone_reference_validation_within_header_deadline() {
-        let wav = wav_bytes_silence_stereo_48k(30);
+        let wav = silence_wav(30, 48_000, 2);
         let started = std::time::Instant::now();
         let decoded = avi_audio::reference::decode_reference(&wav)
             .expect("la referencia de 30 s debe decodificarse");
@@ -5249,30 +5219,5 @@ mod tests {
             elapsed < std::time::Duration::from_millis(1500),
             "la validación tardó {elapsed:?}; el plazo de cabeceras es 1500 ms"
         );
-    }
-
-    /// WAV PCM16 estéreo a 48 kHz de silencio con la duración indicada.
-    fn wav_bytes_silence_stereo_48k(duration_secs: u64) -> Vec<u8> {
-        let sample_rate: u32 = 48_000;
-        let channels: u16 = 2;
-        let block_align: u16 = channels * 2;
-        let data_len = (duration_secs as u32) * sample_rate * block_align as u32;
-        let chunk_size = 36 + data_len;
-        let mut wav = Vec::with_capacity(44 + data_len as usize);
-        wav.extend_from_slice(b"RIFF");
-        wav.extend_from_slice(&chunk_size.to_le_bytes());
-        wav.extend_from_slice(b"WAVE");
-        wav.extend_from_slice(b"fmt ");
-        wav.extend_from_slice(&16u32.to_le_bytes());
-        wav.extend_from_slice(&1u16.to_le_bytes()); // audio_format PCM
-        wav.extend_from_slice(&channels.to_le_bytes());
-        wav.extend_from_slice(&sample_rate.to_le_bytes());
-        wav.extend_from_slice(&(sample_rate * block_align as u32).to_le_bytes()); // byte_rate
-        wav.extend_from_slice(&block_align.to_le_bytes());
-        wav.extend_from_slice(&16u16.to_le_bytes()); // bits_per_sample
-        wav.extend_from_slice(b"data");
-        wav.extend_from_slice(&data_len.to_le_bytes());
-        wav.resize(wav.len() + data_len as usize, 0);
-        wav
     }
 }

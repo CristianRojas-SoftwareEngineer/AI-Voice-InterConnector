@@ -481,7 +481,7 @@ async fn start_with_engines_reserved_is_rejected() {
         "engines_reserved"
     );
     assert!(matches!(next_frame(&mut client).await, Frame::Closed));
-    assert!(h.state.session_store().list().expect("lista").is_empty());
+    assert!(h.state.session_store().list().is_empty());
     drop(lease);
     // Liberada la reserva, la misma petición arranca.
     let mut client = h.connect().await;

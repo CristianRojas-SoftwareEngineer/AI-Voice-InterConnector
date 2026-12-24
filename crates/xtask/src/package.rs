@@ -931,34 +931,36 @@ pub(crate) fn ensure_ort_bundle(root: &Path, triple: &str, pins: &Pins) -> Resul
     Ok(bundle)
 }
 
-/// `true` si `ffmpeg-bundle/` ya sirve para el triple: el ejecutable presente
-/// con tamaño mayor que cero y el marcador con el SHA-256 del artefacto fijado.
+/// `true` si `ffmpeg-bundle/` ya sirve para el triple.
 pub(crate) fn ffmpeg_bundle_is_fresh(
     bundle: &Path,
     triple: &str,
     expected_sha256: &str,
 ) -> Result<bool> {
-    let binary = bundle.join(ffmpeg_binary_name(triple)?);
-    let marker = bundle.join(FFMPEG_MARKER);
-    if !binary.is_file() || !marker.is_file() {
-        return Ok(false);
-    }
-    let size = std::fs::metadata(&binary)?.len();
-    if size == 0 {
-        return Ok(false);
-    }
-    Ok(std::fs::read_to_string(marker)?.trim() == expected_sha256)
+    let binary = ffmpeg_binary_name(triple)?;
+    binary_bundle_is_fresh(bundle, binary, FFMPEG_MARKER, expected_sha256)
 }
 
-/// `true` si `engine-bundle/` ya sirve para el triple: el ejecutable presente
-/// con tamaño mayor que cero y el marcador con el SHA-256 del paquete fijado.
+/// `true` si `engine-bundle/` ya sirve para el triple.
 pub(crate) fn engine_bundle_is_fresh(
     bundle: &Path,
     triple: &str,
     expected_sha256: &str,
 ) -> Result<bool> {
-    let binary = bundle.join(engine_binary_name(triple)?);
-    let marker = bundle.join(ENGINE_MARKER);
+    let binary = engine_binary_name(triple)?;
+    binary_bundle_is_fresh(bundle, binary, ENGINE_MARKER, expected_sha256)
+}
+
+/// `true` si `bundle` tiene el ejecutable con tamaño mayor que cero y el
+/// marcador con el SHA-256 del artefacto fijado.
+fn binary_bundle_is_fresh(
+    bundle: &Path,
+    binary: &str,
+    marker: &str,
+    expected_sha256: &str,
+) -> Result<bool> {
+    let binary = bundle.join(binary);
+    let marker = bundle.join(marker);
     if !binary.is_file() || !marker.is_file() {
         return Ok(false);
     }

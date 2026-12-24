@@ -41,7 +41,7 @@
 
 use crate::channel::Channel;
 use crate::cleanup::{self, Category, DeletionPlan, Roots};
-use crate::confirm::{self, Confirmation, Decision, Kind, PlanEntry};
+use crate::confirm::{self, Decision, Kind, PlanEntry};
 use crate::daemon_stop::{self, ProcessControl};
 use crate::ownership;
 use crate::path_unix;
@@ -370,7 +370,18 @@ pub async fn run(
 
     // ── Confirmación destructiva, fuera del reloj del comando ────────────
     let summary = plan_lines(&plan, options, None);
-    let decision = confirm(&summary, options)?;
+    let question = if options.keep_data {
+        "¿Desinstalar el programa y borrar lo indicado, conservando tus datos?"
+    } else {
+        "¿Desinstalar el programa y borrar lo indicado?"
+    };
+    let decision = confirm::ask(
+        Kind::Destructive,
+        question,
+        &summary,
+        &[],
+        options.assume_yes,
+    )?;
     if decision == Decision::Cancelled {
         avi_term::line::special_closing(Kind::Destructive.cancelled_closing());
         return Ok(Outcome {
@@ -930,29 +941,6 @@ fn plan_lines(plan: &Plan, options: &Options, preview: Option<&SweepPreview>) ->
         ));
     }
     out
-}
-
-/// Aplica la confirmación destructiva.
-fn confirm(summary: &[String], options: &Options) -> anyhow::Result<Decision> {
-    let stdin = std::io::stdin();
-    let mut entry = stdin.lock();
-    let question = if options.keep_data {
-        "¿Desinstalar el programa y borrar lo indicado, conservando tus datos?"
-    } else {
-        "¿Desinstalar el programa y borrar lo indicado?"
-    };
-    confirm::ask(
-        &Confirmation {
-            kind: Kind::Destructive,
-            question,
-            summary,
-            entries: &[],
-            assume_yes: options.assume_yes,
-            stdin_is_terminal: std::io::IsTerminal::is_terminal(&stdin),
-        },
-        &mut entry,
-        &mut std::io::stderr(),
-    )
 }
 
 /// ¿Revertiría algo la reversión del `PATH`?

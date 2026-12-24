@@ -36,13 +36,14 @@ mod support;
 
 use avi_lifecycle::install;
 use avi_lifecycle::path_windows::{
-    create_key_for_test, delete_key, integrate, plan_integrate, plan_revert, read_path, revert,
-    RawPath,
+    integrate, plan_integrate, plan_revert, read_path, revert, RawPath, PATH_VALUE,
 };
 use inert::Inert;
 use std::path::PathBuf;
-use support::Sandbox;
-use windows_sys::Win32::System::Registry::{REG_EXPAND_SZ, REG_SZ};
+use support::{create_registry_key, delete_registry_key, registry_result, Sandbox};
+use windows_sys::Win32::System::Registry::{
+    RegSetKeyValueW, HKEY_CURRENT_USER, REG_EXPAND_SZ, REG_SZ,
+};
 
 /// Subclave propia de esta ejecución. El PID y la etiqueta evitan que dos ejecuciones
 /// simultáneas —o dos pruebas del mismo binario— se pisen. Cuelga directamente de `Software`,
@@ -53,6 +54,27 @@ fn test_key(tag: &str) -> String {
         avi_shared::paths::LIFECYCLE_TEST_KEY_PREFIX,
         std::process::id()
     )
+}
+
+/// Crea una clave de prueba con un `Path` de partida, para probar la conservación del
+/// tipo y de las entradas `%VAR%`.
+fn create_key_with_path(subkey: &str, value: &str, kind: u32) {
+    create_registry_key(subkey).expect("se crea la clave de prueba");
+    let wide = |text: &str| -> Vec<u16> { text.encode_utf16().chain(Some(0)).collect() };
+    let (subkey, name, data) = (wide(subkey), wide(PATH_VALUE), wide(value));
+    // SAFETY: los tres punteros son a `Vec<u16>` terminados en NUL que viven hasta el
+    // final de la llamada, y el último argumento es la longitud real en bytes.
+    let code = unsafe {
+        RegSetKeyValueW(
+            HKEY_CURRENT_USER,
+            subkey.as_ptr(),
+            name.as_ptr(),
+            kind,
+            data.as_ptr().cast(),
+            (data.len() * std::mem::size_of::<u16>()) as u32,
+        )
+    };
+    registry_result(code).expect("se escribe el `Path` de partida");
 }
 
 /// Valor de partida: un `Path` real de Windows, con las dos formas con variable
@@ -107,7 +129,7 @@ fn windows_install_uninstall_preserves_path_type_and_vars() {
 
     // Punto de partida: un `Path` de usuario con las dos formas con variable y una
     // absoluta, de tipo `REG_EXPAND_SZ`.
-    create_key_for_test(&key, INITIAL_VALUE, REG_EXPAND_SZ).expect("se crea la clave de prueba");
+    create_key_with_path(&key, INITIAL_VALUE, REG_EXPAND_SZ);
     assert_eq!(
         read_path(&key).unwrap().unwrap().kind,
         REG_EXPAND_SZ,
@@ -126,7 +148,7 @@ fn windows_install_uninstall_preserves_path_type_and_vars() {
         ))
         .expect("la instalación se completa");
     assert!(outcome.path_integrated(), "el `PATH` quedó integrado");
-    assert!(outcome.path_changed(), "y esta pasada lo escribió");
+    assert!(outcome.path_rewritten, "y esta pasada lo escribió");
     let entry = outcome
         .path_integration
         .registry_entry
@@ -213,7 +235,7 @@ fn windows_user_path_type_and_vars_survive() {
     let key = test_key("type");
     let entry = entry();
 
-    create_key_for_test(&key, INITIAL_VALUE, REG_EXPAND_SZ).expect("se crea la clave de prueba");
+    create_key_with_path(&key, INITIAL_VALUE, REG_EXPAND_SZ);
 
     let clean = || -> String {
         read_path(&key)
@@ -231,7 +253,7 @@ fn windows_user_path_type_and_vars_survive() {
     );
     assert_eq!(clean(), INITIAL_VALUE);
 
-    // Instalar: la entrada se añade y se diffuse el cambio.
+    // Instalar: la entrada se añade y se difunde el cambio.
     let installation = integrate(&key, &entry).expect("la integración se aplica");
     assert!(installation.changed, "la entrada no estaba: se escribe");
     assert!(installation.broadcast, "se difunde `WM_SETTINGCHANGE`");
@@ -300,7 +322,7 @@ fn windows_user_path_type_and_vars_survive() {
         "la entrada ya estaba quitada: no hay nada que revertir"
     );
 
-    delete_key(&key).expect("se borra la clave de prueba");
+    delete_registry_key(&key).expect("se borra la clave de prueba");
 }
 
 /// Un `Path` que el usuario escribió como `REG_SZ` sigue siendo `REG_SZ`: la
@@ -309,7 +331,7 @@ fn windows_user_path_type_and_vars_survive() {
 fn windows_user_path_keeps_reg_sz_type() {
     let key = test_key("regsz");
     let entry = entry();
-    create_key_for_test(&key, r"C:\Windows;C:\tools", REG_SZ).expect("se crea la clave");
+    create_key_with_path(&key, r"C:\Windows;C:\tools", REG_SZ);
 
     assert_eq!(read_path(&key).unwrap().unwrap().kind, REG_SZ);
     integrate(&key, &entry).expect("se integra");
@@ -320,7 +342,7 @@ fn windows_user_path_keeps_reg_sz_type() {
     );
     revert(&key, &entry).expect("se revierte");
     assert_eq!(read_path(&key).unwrap().unwrap().kind, REG_SZ);
-    delete_key(&key).expect("se borra la clave de prueba");
+    delete_registry_key(&key).expect("se borra la clave de prueba");
 }
 
 /// Un `Path` que no existe se crea con `REG_EXPAND_SZ`, que es lo que fija la regla, y
@@ -330,7 +352,7 @@ fn windows_user_path_absent_value_is_created_expandable() {
     let entry = entry();
     let key = test_key("absent");
     // Clave **sin** valor: es el caso real de "el valor no existía".
-    avi_lifecycle::path_windows::create_key(&key).expect("se crea la clave de prueba");
+    create_registry_key(&key).expect("se crea la clave de prueba");
     assert!(
         read_path(&key).unwrap().is_none(),
         "una clave sin valor se lee como ausente"
@@ -351,7 +373,7 @@ fn windows_user_path_absent_value_is_created_expandable() {
     // Un valor presente pero vacío **no** es un valor ausente: se distingue, porque
     // "vacío" puede querer decir que el usuario lo vació y eso hay que conservarlo.
     let empty = test_key("empty");
-    create_key_for_test(&empty, "", REG_EXPAND_SZ).expect("se crea la clave con valor vacío");
+    create_key_with_path(&empty, "", REG_EXPAND_SZ);
     let loaded = read_path(&empty)
         .unwrap()
         .expect("el valor existe, aunque esté vacío");
@@ -365,7 +387,7 @@ fn windows_user_path_absent_value_is_created_expandable() {
         "y la integración no antepone un `;` a un valor vacío"
     );
     assert_eq!(plan.kind, REG_EXPAND_SZ, "conservando el tipo leído");
-    delete_key(&empty).expect("se borra la clave de prueba");
+    delete_registry_key(&empty).expect("se borra la clave de prueba");
 
     // Y una clave que no existe, directamente: leerla da `None`, no un error.
     let missing = test_key("nonexistent");
@@ -373,7 +395,7 @@ fn windows_user_path_absent_value_is_created_expandable() {
         read_path(&missing).unwrap().is_none(),
         "una clave ausente no es un error de lectura"
     );
-    delete_key(&key).expect("se borra la clave de prueba");
+    delete_registry_key(&key).expect("se borra la clave de prueba");
 }
 
 /// La comparación canónica se apoya en `avi-store`, así que la misma ruta escrita

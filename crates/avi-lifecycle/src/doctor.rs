@@ -27,8 +27,7 @@
 //! son `checks` y `failed`.
 //!
 //! **Recuperación en modo informe.** La regla dice que `doctor` ejecuta la recuperación
-//! al
-//! empezar "en modo informe". Eso significa que **calcula** lo que la recuperación
+//! al empezar "en modo informe". Eso significa que **calcula** lo que la recuperación
 //! haría —con [`crate::recovery::preview`], la misma decisión que usa el barrido real— y
 //! lo publica en `pending`, **sin tocar nada**: sin tomar el bloqueo y sin modificar el
 //! programa. Barrer de verdad desde un diagnóstico convertiría el comando más inocuo del
@@ -42,12 +41,10 @@ use serde::Serialize;
 use std::path::{Path, PathBuf};
 
 /// Entorno que informa `doctor`: las raíces del producto y lo que hace falta para juzgar
-/// la
-/// integración de `PATH`.
+/// la integración de `PATH`.
 ///
 /// Reutiliza [`cleanup::Roots`] en vez de declarar otro juego de raíces: la regla exige
-/// una
-/// sola fuente, y duplicar la estructura es el primer paso de duplicar la resolución.
+/// una sola fuente, y duplicar la estructura es el primer paso de duplicar la resolución.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Env {
     pub roots: cleanup::Roots,
@@ -78,7 +75,7 @@ impl Env {
         Ok(Self {
             roots,
             path_env: std::env::var("PATH").unwrap_or_default(),
-            registry_subkey: registry_subkey_default(),
+            registry_subkey: crate::install::registry_subkey_default(),
             bin_dir: crate::bin_dir()?,
         })
     }
@@ -88,19 +85,8 @@ impl Env {
     }
 }
 
-#[cfg(windows)]
-fn registry_subkey_default() -> String {
-    crate::path_windows::ENV_SUBKEY.to_string()
-}
-
-#[cfg(not(windows))]
-fn registry_subkey_default() -> String {
-    String::new()
-}
-
 /// Fila `install` del reporte: directorio de programa, raíz de datos efectiva y estado
-/// del
-/// recibo.
+/// del recibo.
 ///
 /// La raíz de datos vive **aquí** y no como clave de primer nivel: es el sitio donde el
 /// contrato la coloca.
@@ -709,6 +695,7 @@ fn display_all(paths: &[PathBuf]) -> Vec<String> {
 mod tests {
     use super::*;
     use crate::test_support::{scratch, write_file, Scratch};
+    use avi_store::test_support::seed_model;
 
     /// Sandbox con dueño: el `Scratch` devuelto se borra al soltarse, también si la prueba falla.
     fn env(tag: &str) -> (Scratch, Env) {
@@ -934,7 +921,7 @@ mod tests {
         // El snapshot se escribe con el contrato completo del pin: solo con el peso
         // del modelo no acreditaría provisión, porque el contrato incluye también
         // el codificador de habla.
-        write_pinned_snapshot(&env.roots.models_dir, avi_shared::paths::CLONING_MODEL);
+        seed_model(&env.roots.models_dir, avi_shared::paths::CLONING_MODEL);
 
         let report = report(&env, &env.roots.program_dir.join(exe_name()), "0.24.0");
 
@@ -947,27 +934,9 @@ mod tests {
         );
     }
 
-    /// Siembra en la raíz de modelos `models_dir` los ficheros que el contrato
-    /// del pin `name` exige, con la estructura real de la caché HF (blob más
-    /// fichero del snapshot).
-    fn write_pinned_snapshot(models_dir: &std::path::Path, name: &str) {
-        let pin = avi_shared::paths::MODEL_REVISIONS
-            .iter()
-            .find(|pin| pin.name == name)
-            .expect("el modelo está pinneado");
-        for file in pin.files {
-            avi_store::test_support::seed_model_file(
-                models_dir,
-                name,
-                file,
-                format!("fixture {name} {file}").as_bytes(),
-            );
-        }
-    }
-
     fn set_all_models(env: &Env) {
         for pin in avi_shared::paths::MODEL_REVISIONS {
-            write_pinned_snapshot(&env.roots.models_dir, pin.name);
+            seed_model(&env.roots.models_dir, pin.name);
         }
     }
 
@@ -1007,13 +976,9 @@ mod tests {
         let (_scratch, mut env) = env("models-cloning");
         env.roots.models_dir = env.roots.cache_container.join(crate::MODELS_SUBDIR);
         set_all_models(&env);
-        let (base_repo, _) = avi_store::ModelStore::revision_of(avi_shared::paths::CLONING_MODEL)
+        let base = avi_shared::paths::ModelPin::named(avi_shared::paths::CLONING_MODEL)
             .expect("el modelo Base tiene pin");
-        let base_repo = env
-            .roots
-            .models_dir
-            .join(format!("models--{}", base_repo.replace('/', "--")));
-        std::fs::remove_dir_all(base_repo).unwrap();
+        std::fs::remove_dir_all(env.roots.models_dir.join(base.repo_dir_name())).unwrap();
         let report = report(&env, &env.roots.program_dir.join(exe_name()), "0.24.0");
         assert!(!models_check(&report).ok);
         assert!(report
@@ -1029,11 +994,8 @@ mod tests {
     fn corrupt_model_is_reported_apart_from_missing() {
         let (_scratch, env) = env("bad-pinned-model");
         set_all_models(&env);
-        let store = avi_store::ModelStore::at(env.roots.effective_models_dir().to_path_buf());
-        let snapshot = store
-            .model_snapshot_status(avi_shared::paths::DPDFNET_MODEL)
-            .unwrap()
-            .expect("snapshot sembrado");
+        let snapshot = avi_store::ModelStore::at(env.roots.effective_models_dir().to_path_buf())
+            .model_dir(avi_shared::paths::DPDFNET_MODEL);
         write_file(
             &snapshot.join(avi_shared::paths::DPDFNET_MODEL_FILE),
             "corrupto",

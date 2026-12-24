@@ -256,22 +256,8 @@ struct PhasedTranslator {
 
 impl TranslationEngine for PhasedTranslator {
     fn translate(&self, text: &str) -> anyhow::Result<String> {
-        let inner = self.inner.clone();
         let text = text.to_string();
-        let work = self
-            .phases
-            .runtime
-            .spawn_blocking(move || inner.translate(&text));
-        let joined = self.phases.runtime.block_on(crate::with_heartbeats(
-            &self.phases.tx,
-            "translate",
-            work,
-        ));
-        match joined {
-            None => anyhow::bail!("El cliente se desconectó; se cancela la traducción."),
-            Some(Ok(result)) => result,
-            Some(Err(join_err)) => anyhow::bail!("El hilo de traducción falló: {join_err}"),
-        }
+        self.run(move |engine| engine.translate(&text))
     }
 
     fn translate_continuation(
@@ -279,13 +265,24 @@ impl TranslationEngine for PhasedTranslator {
         previous: &[(String, String)],
         current: &str,
     ) -> anyhow::Result<String> {
-        let inner = self.inner.clone();
         let previous = previous.to_vec();
         let current = current.to_string();
+        self.run(move |engine| engine.translate_continuation(&previous, &current))
+    }
+}
+
+impl PhasedTranslator {
+    /// Ejecuta `translate` en un hilo bloqueante con los latidos de la fase
+    /// `translate`, y lo cancela si el cliente se desconecta.
+    fn run(
+        &self,
+        translate: impl FnOnce(&dyn TranslationEngine) -> anyhow::Result<String> + Send + 'static,
+    ) -> anyhow::Result<String> {
+        let inner = self.inner.clone();
         let work = self
             .phases
             .runtime
-            .spawn_blocking(move || inner.translate_continuation(&previous, &current));
+            .spawn_blocking(move || translate(inner.as_ref()));
         let joined = self.phases.runtime.block_on(crate::with_heartbeats(
             &self.phases.tx,
             "translate",

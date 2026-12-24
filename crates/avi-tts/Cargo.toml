@@ -22,3 +22,7 @@ avi-shared = { path = "../avi-shared" }
 avi-process = { path = "../avi-process" }
 avi-audio = { path = "../avi-audio" }
 tempfile = "3"
+
+[dev-dependencies]
+# Solo para los tests: siembra modelos completos sin descargar nada.
+avi-store = { path = "../avi-store", features = ["test-support"] }

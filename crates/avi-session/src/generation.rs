@@ -185,12 +185,12 @@ fn to_version(session_id: &SessionId, version: &SessionVersion) -> GenerationVer
 }
 
 impl GenerationQueue {
-    /// Abre la cola sobre el almacén: reconcilia lo `queued`/`running`
-    /// heredado como `failed`/`interrupted` y siembra el contador de `gid`
-    /// desde el mayor sufijo persistido.
+    /// Abre la cola sobre el almacén: lo que un proceso anterior dejó `queued` o
+    /// `running` pasa a `failed`/`interrupted`, y el contador de `gid` parte del
+    /// mayor sufijo persistido.
     pub fn open(store: SessionStore) -> Result<Self, String> {
         let mut next_gid = 1u64;
-        for meta in store.list_tolerant() {
+        for meta in store.list() {
             for version in &meta.versions {
                 next_gid = next_gid.max(gid_number(&version.gid) + 1);
             }
@@ -315,7 +315,7 @@ impl GenerationQueue {
     }
 
     fn find(&self, gid: &str) -> Option<GenerationVersion> {
-        self.store.list_tolerant().iter().find_map(|meta| {
+        self.store.list().iter().find_map(|meta| {
             meta.versions
                 .iter()
                 .find(|v| v.gid == gid)
@@ -333,7 +333,7 @@ impl GenerationQueue {
     pub fn versions(&self) -> Vec<GenerationVersion> {
         let mut versions: Vec<GenerationVersion> = self
             .store
-            .list_tolerant()
+            .list()
             .iter()
             .flat_map(|meta| meta.versions.iter().map(move |v| to_version(&meta.id, v)))
             .collect();

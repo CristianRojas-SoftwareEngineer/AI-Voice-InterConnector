@@ -17,6 +17,7 @@ use regex::Regex;
 use serde_json::Value;
 use std::path::{Path, PathBuf};
 
+use crate::publish::git;
 use crate::{
     last_tag, promote_changelog_text, render_source_offer, source_offer_inputs_at, today_iso,
     validate_changelog_text,
@@ -285,17 +286,8 @@ pub(crate) fn validate_plan(plan: &CutPlan) -> Result<()> {
 /// Directorio del registro de corte dentro del directorio git del worktree, de
 /// modo que sobreviva a `clean` y no aparezca nunca en `git status`.
 fn registry_dir() -> Result<PathBuf> {
-    let out = std::process::Command::new("git")
-        .args(["rev-parse", "--absolute-git-dir"])
-        .output()?;
-    if !out.status.success() {
-        bail!(
-            "no se pudo resolver el directorio git: {}",
-            String::from_utf8_lossy(&out.stderr).trim()
-        );
-    }
-    let dir = String::from_utf8(out.stdout)?.trim().to_string();
-    Ok(PathBuf::from(dir).join("avi-cut"))
+    let dir = git(Path::new("."), &["rev-parse", "--absolute-git-dir"])?;
+    Ok(PathBuf::from(dir.trim()).join("avi-cut"))
 }
 
 /// Clave estable para guardar las copias dentro del registro: la ruta
@@ -479,8 +471,8 @@ pub(crate) fn recover_at(reg: &Path) -> Result<ResumeOutcome> {
 /// Resuelve la foto del repositorio que la prevalidación y el cálculo comparten.
 fn load_state(root: &Path) -> Result<RepoState> {
     let last = last_tag()?;
-    let porcelain = git_capture(&["status", "--porcelain"])?;
-    let commits = git_capture(&["rev-list", "--count", &format!("v{}..HEAD", last)])?;
+    let porcelain = git(root, &["status", "--porcelain"])?;
+    let commits = git(root, &["rev-list", "--count", &format!("v{last}..HEAD")])?;
     let commits_since_tag = commits.trim().parse().unwrap_or(0);
     let changelog = std::fs::read_to_string(root.join("CHANGELOG.md"))?;
     let date = today_iso()?;
@@ -491,18 +483,6 @@ fn load_state(root: &Path) -> Result<RepoState> {
         changelog,
         date,
     })
-}
-
-fn git_capture(args: &[&str]) -> Result<String> {
-    let out = std::process::Command::new("git").args(args).output()?;
-    if !out.status.success() {
-        bail!(
-            "git {} falló: {}",
-            args.join(" "),
-            String::from_utf8_lossy(&out.stderr).trim()
-        );
-    }
-    Ok(String::from_utf8(out.stdout)?)
 }
 
 /// Prevalidación, plan y validación en memoria. No ejecuta puertas ni escribe.
@@ -633,12 +613,64 @@ mod tests {
         }
     }
 
-    fn git(args: &[&str]) -> String {
-        let out = std::process::Command::new("git")
-            .args(args)
-            .output()
-            .unwrap();
-        String::from_utf8(out.stdout).unwrap()
+    fn git(root: &Path, args: &[&str]) -> String {
+        crate::publish::git(root, args).unwrap()
+    }
+
+    /// Crea un repositorio temporal con versiones reales en los seis portadores.
+    fn isolated_cut_repo() -> (tempfile::TempDir, PathBuf, String, String) {
+        let work = tempfile::TempDir::new().unwrap();
+        let root = work.path().to_path_buf();
+        git(&root, &["init", "-b", "main"]).to_string();
+        git(&root, &["config", "user.email", "prueba@ejemplo.invalid"]);
+        git(&root, &["config", "user.name", "Prueba"]);
+        git(&root, &["config", "commit.gpgsign", "false"]);
+        write_probe_holders(&root);
+        git(&root, &["add", "-A"]);
+        git(&root, &["commit", "-m", "base"]);
+        git(&root, &["tag", "-a", "v0.50.0", "-m", "base"]);
+        let head = git(&root, &["rev-parse", "HEAD"]).trim().to_string();
+        let tags = git(&root, &["tag", "--list"]);
+        (work, root, head, tags)
+    }
+
+    fn write_probe_holders(root: &Path) {
+        let current = probe_version(&repo_root());
+        let (major, minor, _) = parse_version(&current).unwrap();
+        let probe = format!("{major}.{}.0", minor - 1);
+        for rel_path in VERSION_HOLDERS {
+            let content = match rel_path {
+                "src/main.rs" => format!(
+                    "const VERSION: &str = \"{probe}\";\n"
+                ),
+                "Cargo.toml" => format!(
+                    "[package]\nname = \"ai-voice-interconnector\"\nversion = \"{probe}\"\n\n[workspace]\n\n[features]\nfull = []\n"
+                ),
+                "Cargo.lock" => format!(
+                    "[[package]]\nname = \"ai-voice-interconnector\"\nversion = \"{probe}\"\n"
+                ),
+                "tests/golden/cli_version.json" => {
+                    format!("{{\"version\": \"{probe}\"}}\n")
+                }
+                "SOURCE-OFFER.md" => {
+                    std::fs::read_to_string(repo_root().join("SOURCE-OFFER.md")).unwrap()
+                }
+                "CHANGELOG.md" => curated_changelog(),
+                _ => unreachable!(),
+            };
+            let path = root.join(rel_path);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, content).unwrap();
+        }
+        let pins = repo_root().join("packaging").join("pins.json");
+        let bundle_manifest = repo_root().join("packaging").join("bundle-manifest.json");
+        let manifest = repo_root().join("crates").join("xtask").join("Cargo.toml");
+        for source in [pins, bundle_manifest, manifest] {
+            let rel = source.strip_prefix(repo_root()).unwrap();
+            let path = root.join(rel);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::copy(source, path).unwrap();
+        }
     }
 
     fn temp_dir(name: &str) -> PathBuf {
@@ -796,8 +828,7 @@ mod tests {
 
     #[test]
     fn cut_preserves_portadores_and_index_on_validation_failure() {
-        let root = repo_root();
-        let head = git(&["rev-parse", "HEAD"]);
+        let (_work, root, head, _tags) = isolated_cut_repo();
         let before: Vec<String> = VERSION_HOLDERS
             .iter()
             .map(|p| std::fs::read_to_string(root.join(p)).unwrap_or_default())
@@ -820,8 +851,10 @@ mod tests {
             before, after,
             "un fallo de validación no debe tocar los portadores"
         );
-        assert_eq!(git(&["rev-parse", "HEAD"]), head);
-        assert!(git(&["diff", "--cached", "--name-only"]).trim().is_empty());
+        assert_eq!(git(&root, &["rev-parse", "HEAD"]).trim(), head.trim());
+        assert!(git(&root, &["diff", "--cached", "--name-only"])
+            .trim()
+            .is_empty());
     }
 
     #[test]
@@ -848,12 +881,10 @@ mod tests {
 
     #[test]
     fn cut_changes_exactly_six_paths_without_git_side_effects() {
-        let head = git(&["rev-parse", "HEAD"]);
-        let tags = git(&["tag", "--list"]);
-        let status = git(&["status", "--porcelain"]);
+        let (_work, root, head, tags) = isolated_cut_repo();
 
         let plan = up_to_gates(
-            &repo_root(),
+            &root,
             &probe_version(&repo_root()),
             &state("0.50.0", curated_changelog()),
             &|| Ok(()),
@@ -861,11 +892,15 @@ mod tests {
         .unwrap();
         assert_eq!(plan.files.len(), 6);
 
-        assert_eq!(git(&["rev-parse", "HEAD"]), head, "sin commits nuevos");
-        assert_eq!(git(&["tag", "--list"]), tags, "sin tags nuevos");
         assert_eq!(
-            git(&["status", "--porcelain"]),
-            status,
+            git(&root, &["rev-parse", "HEAD"]).trim(),
+            head.trim(),
+            "sin commits nuevos"
+        );
+        assert_eq!(git(&root, &["tag", "--list"]), tags, "sin tags nuevos");
+        assert_eq!(
+            git(&root, &["status", "--porcelain"]),
+            "",
             "sin efectos en el árbol"
         );
     }

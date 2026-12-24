@@ -134,10 +134,7 @@ mod tests {
 
     /// Carga el modelo desde la raíz de modelos que provisiona `setup`.
     fn load_model() -> SileroVadModel {
-        let dir = avi_store::ModelStore::new()
-            .expect("la raíz de modelos debe resolverse")
-            .model_snapshot_path(avi_shared::paths::SILERO_VAD_MODEL)
-            .expect("Silero VAD debe tener un pin");
+        let dir = avi_store::test_support::require_model(avi_shared::paths::SILERO_VAD_MODEL);
         SileroVadModel::new(dir.join(avi_shared::paths::SILERO_VAD_MODEL_FILE))
             .expect("el modelo Silero VAD debe cargar")
     }

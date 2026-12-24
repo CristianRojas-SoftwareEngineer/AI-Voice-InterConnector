@@ -496,6 +496,14 @@ pub struct DefaultDevice {
     pub name: Option<String>,
 }
 
+impl From<cpal::Device> for DefaultDevice {
+    fn from(device: cpal::Device) -> Self {
+        Self {
+            name: device_name(&device),
+        }
+    }
+}
+
 /// Nombre legible de un dispositivo, o `None` si el backend no lo expone.
 fn device_name(device: &cpal::Device) -> Option<String> {
     device.description().ok().map(|d| d.name().to_owned())
@@ -869,16 +877,14 @@ impl AudioService {
         self.host.as_ref().map_err(|e| e.clone().into())
     }
 
-    /// Dispositivo de entrada predeterminado; la captura y el informe de
-    /// `devices` lo resuelven aquí para que no puedan divergir.
+    /// Dispositivo de entrada predeterminado con el que graba la captura.
     fn default_input_device(&self) -> Result<cpal::Device> {
         self.host()?
             .default_input_device()
             .ok_or_else(|| NoInputDevice.into())
     }
 
-    /// Dispositivo de salida predeterminado; la reproducción y el informe de
-    /// `devices` lo resuelven aquí para que no puedan divergir.
+    /// Dispositivo de salida predeterminado con el que suena la reproducción.
     fn default_output_device(&self) -> Result<cpal::Device> {
         self.host()?
             .default_output_device()
@@ -888,25 +894,16 @@ impl AudioService {
     /// Entrada predeterminada que usaría la captura: `Ok(None)` si el sistema no
     /// tiene ninguna; solo falla si falta el backend de audio.
     pub fn default_input(&self) -> Result<Option<DefaultDevice>> {
-        match self.default_input_device() {
-            Ok(device) => Ok(Some(DefaultDevice {
-                name: device_name(&device),
-            })),
-            Err(e) if e.downcast_ref::<NoInputDevice>().is_some() => Ok(None),
-            Err(e) => Err(e),
-        }
+        Ok(self.host()?.default_input_device().map(DefaultDevice::from))
     }
 
     /// Salida predeterminada que usaría la reproducción: `Ok(None)` si el sistema
     /// no tiene ninguna; solo falla si falta el backend de audio.
     pub fn default_output(&self) -> Result<Option<DefaultDevice>> {
-        match self.default_output_device() {
-            Ok(device) => Ok(Some(DefaultDevice {
-                name: device_name(&device),
-            })),
-            Err(e) if e.downcast_ref::<NoOutputDevice>().is_some() => Ok(None),
-            Err(e) => Err(e),
-        }
+        Ok(self
+            .host()?
+            .default_output_device()
+            .map(DefaultDevice::from))
     }
 
     /// Listar dispositivos de salida de audio con estimación de latencia. Un fallo

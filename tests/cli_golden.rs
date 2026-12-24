@@ -47,6 +47,10 @@ use std::time::{Duration, Instant};
 mod release_server;
 use release_server::FakeReleaseServer;
 
+#[path = "support/decoy_daemon.rs"]
+mod decoy_daemon;
+use decoy_daemon::{seed_decoy_daemon_pidfile, DecoyPort};
+
 use base64::Engine as _;
 use serde_json::Value;
 use tempfile::TempDir;
@@ -704,55 +708,27 @@ fn assert_cli_trace(path: &Path, tag: &str, pid: u32) -> Vec<String> {
 /// queda nada a lo que pegarse. Comprobarlo exige una terminal real (PTY o
 /// doble TTY), que es una comprobación manual de `docs/MANUAL-VALIDATION.md`.
 fn run_capture(args: &[&str], envs: &[(&str, &str)]) -> (i32, String, String) {
-    let mut out_file = tempfile::tempfile().expect("crear el archivo anónimo de stdout");
-    let mut err_file = tempfile::tempfile().expect("crear el archivo anónimo de stderr");
     let mut cmd = bin_command();
-    cmd.args(args)
-        .stdin(std::process::Stdio::null())
-        .stdout(
-            out_file
-                .try_clone()
-                .expect("duplicar el handle de stdout para el hijo"),
-        )
-        .stderr(
-            err_file
-                .try_clone()
-                .expect("duplicar el handle de stderr para el hijo"),
-        );
-    for (k, v) in envs {
-        cmd.env(k, v);
-    }
-    let mut child = cmd.spawn().expect("el binario debe ejecutarse");
-    let status = child.wait().expect("el proceso debe terminar");
-    let mut stdout = String::new();
-    out_file
-        .seek(SeekFrom::Start(0))
-        .and_then(|_| out_file.read_to_string(&mut stdout))
-        .unwrap_or_else(|e| panic!("no se pudo leer el stdout capturado: {e}"));
-    let mut stderr = String::new();
-    err_file
-        .seek(SeekFrom::Start(0))
-        .and_then(|_| err_file.read_to_string(&mut stderr))
-        .unwrap_or_else(|e| panic!("no se pudo leer el stderr capturado: {e}"));
-    let code = status
-        .code()
-        .expect("el proceso debe terminar con un código");
-    drop_administrator_warning_lines(&mut stderr);
-    (code, stdout, stderr)
+    cmd.args(args).envs(envs.iter().copied());
+    capture(cmd)
 }
 
 /// Variante de [`run_capture`] que acepta argumentos y valores de entorno que
-/// no son UTF-8 válido, construidos con [`non_utf8_os`]. Misma captura por
-/// separado de `stdout` y `stderr`.
+/// no son UTF-8 válido, construidos con [`non_utf8_os`].
 fn run_capture_os(
     args: &[std::ffi::OsString],
     envs: &[(std::ffi::OsString, std::ffi::OsString)],
 ) -> (i32, String, String) {
+    let mut cmd = bin_command();
+    cmd.args(args).envs(envs.iter().map(|(k, v)| (k, v)));
+    capture(cmd)
+}
+
+/// Ejecuta `cmd` sin entrada y devuelve su código, `stdout` y `stderr`.
+fn capture(mut cmd: Command) -> (i32, String, String) {
     let mut out_file = tempfile::tempfile().expect("crear el archivo anónimo de stdout");
     let mut err_file = tempfile::tempfile().expect("crear el archivo anónimo de stderr");
-    let mut cmd = bin_command();
-    cmd.args(args)
-        .stdin(std::process::Stdio::null())
+    cmd.stdin(std::process::Stdio::null())
         .stdout(
             out_file
                 .try_clone()
@@ -763,9 +739,6 @@ fn run_capture_os(
                 .try_clone()
                 .expect("duplicar el handle de stderr para el hijo"),
         );
-    for (k, v) in envs {
-        cmd.env(k, v);
-    }
     let mut child = cmd.spawn().expect("el binario debe ejecutarse");
     let status = child.wait().expect("el proceso debe terminar");
     let mut stdout = String::new();
@@ -959,38 +932,14 @@ fn sandbox_unique_state(tag: &str) -> (TempDir, Vec<(String, String)>) {
     (sandbox, envs)
 }
 
-// ─── Fichero ready (transporte del evento de readiness por instancia) ──
-// El hijo publica `addr=<real>` tras enlazar el puerto y cargar su estado, y
-// `warm=<estado>` tras el warmup, en el fichero designado por `--ready-file`
-// (escritura atómica: temporal hermano + rename). Si el arranque falla antes
-// de estar listo, el hijo publica en su lugar un registro de fallo sin
-// `addr=`, que `read_ready_file` trata como aún-no-listo. La lectura es tolerante a fichero a medio
-// escribir: contenido ausente o incompleto equivale a aún-no-listo (None),
-// nunca a error fatal. La ruta es absoluta dentro del sandbox (`AVI_DATA_DIR`)
-// para no depender de la unidad del proceso en Windows.
-
-/// Lee el fichero ready de forma tolerante: ausente o a medio escribir =
-/// aún-no-listo (`None`), nunca error fatal. Retorna `(addr, warm)`; sin
-/// campo `warm` se asume `warming` (bind ya publicado, warm aún en curso).
-fn read_ready_file(path: &std::path::Path) -> Option<(String, String)> {
+/// El hijo publica `addr` y `warm` juntos al enlazar y actualiza `warm` al terminar
+/// el calentamiento. Sin ambos campos, todavía no hay un registro de éxito.
+fn read_ready_file(path: &Path) -> Option<(String, String)> {
     let content = std::fs::read_to_string(path).ok()?;
-    let mut addr: Option<String> = None;
-    let mut warm: Option<String> = None;
-    for line in content.lines() {
-        let line = line.trim();
-        if let Some(v) = line.strip_prefix("addr=") {
-            let v = v.trim();
-            if !v.is_empty() {
-                addr = Some(v.to_string());
-            }
-        } else if let Some(v) = line.strip_prefix("warm=") {
-            let v = v.trim();
-            if !v.is_empty() {
-                warm = Some(v.to_string());
-            }
-        }
-    }
-    Some((addr?, warm.unwrap_or_else(|| "warming".to_string())))
+    let ready = avi_process::registry::parse_ready_record(&content)?;
+    let warm =
+        avi_process::registry::ready_field(&content, "warm").filter(|value| !value.is_empty())?;
+    Some((ready.addr, warm))
 }
 
 /// Espera acotada del fichero ready de la instancia (poll 15 ms): retorna
@@ -1300,38 +1249,23 @@ impl Drop for IsolatedInstance {
 /// espera `running+warm` por evento. La instancia es dueña de lo que arranca:
 /// ante un fallo hace `panic!` y su `Drop` cosecha el daemon y el residente.
 fn start_instance(inst: &IsolatedInstance, extra: &[&str]) -> Value {
-    let a = inst.args();
-    let mut cmd: Vec<&str> = vec!["--json", "daemon", "start"];
-    cmd.extend(extra);
-    let (code, actual) = run_json_env(&cmd, &a);
-    assert_eq!(
-        code, 0,
-        "daemon start de la instancia debe salir 0 (fue {}): {}",
-        code, actual
-    );
-    assert!(
-        actual["daemon"] == Value::String("running".to_string())
-            && actual["status"] == Value::String("started".to_string()),
-        "tras start la instancia debe estar running+started: {}",
-        actual
-    );
-    let pid = inst.read_daemon_pid();
-    assert!(
-        pid.map(avi_daemon::pid_alive).unwrap_or(false),
-        "la instancia recién arrancada debe estar viva a nivel SO (pid {:?})",
-        pid
-    );
+    let actual = launch_instance(inst, extra);
     wait_for_daemon_state_env(inst, "running", WARM_FAILSAFE_RETRIES);
     actual
 }
 
-/// Hermana de `start_instance`: arranca la instancia aislada (`daemon start`
-/// con sus envs más `extra`) y espera SOLO `running` (bind-ready) por evento,
-/// SIN exigir `warm == "warm"`. Mismas aserciones de arranque (exit 0,
-/// running+started, PID vivo a nivel SO) que `start_instance`; la usan los
-/// tests de solo ciclo de vida que no necesitan síntesis real, para no pagar
-/// el warmup TTS en segundo plano.
+/// Como [`start_instance`], pero espera solo `running` (bind-ready), sin exigir
+/// `warm`: es para las pruebas de ciclo de vida que no sintetizan, que así no
+/// pagan el calentamiento del motor de voz.
 fn start_instance_running_only(inst: &IsolatedInstance, extra: &[&str]) -> Value {
+    let actual = launch_instance(inst, extra);
+    wait_for_running_without_warm(inst, WARM_FAILSAFE_RETRIES);
+    actual
+}
+
+/// Lanza `daemon start` en la instancia y comprueba la respuesta y que el
+/// proceso está vivo.
+fn launch_instance(inst: &IsolatedInstance, extra: &[&str]) -> Value {
     let a = inst.args();
     let mut cmd: Vec<&str> = vec!["--json", "daemon", "start"];
     cmd.extend(extra);
@@ -1353,7 +1287,6 @@ fn start_instance_running_only(inst: &IsolatedInstance, extra: &[&str]) -> Value
         "la instancia recién arrancada debe estar viva a nivel SO (pid {:?})",
         pid
     );
-    wait_for_running_without_warm(inst, WARM_FAILSAFE_RETRIES);
     actual
 }
 
@@ -1411,114 +1344,27 @@ fn verify_zero_orphans_instance(
     ));
 }
 
-/// Exige el modelo Parakeet TDT v3 en la raíz de modelos vigente: falla con un
-/// mensaje accionable si falta `nemo128.onnx`, el archivo que usa la
-/// transcripción. Las pruebas que lo llaman son de la clase recursos y van
-/// marcadas `#[ignore]`. Solo se compila con `native-stt`: sin el feature el
-/// binario no transcribe.
+/// Exige el modelo de transcripción real. Solo se compila con `native-stt`: sin
+/// el feature el binario no transcribe.
 #[cfg(feature = "native-stt")]
 fn require_parakeet() {
-    let file = avi_store::ModelStore::new()
-        .expect("la raíz de modelos debe resolverse")
-        .model_snapshot_path("parakeet-tdt-v3")
-        .expect("el pin de parakeet-tdt-v3 debe existir en MODEL_REVISIONS")
-        .join("nemo128.onnx");
-    assert!(
-        file.is_file(),
-        "falta {}: aprovisiona Parakeet con `ai-voice-interconnector setup`",
-        file.display()
-    );
+    avi_store::test_support::require_model(avi_shared::paths::TRANSCRIPTION_MODEL);
 }
 
-/// Exige los modelos OPUS-MT tc-big es-en y en-es: falla con un mensaje accionable si
-/// falta el `model.bin` de alguno de los dos pares. Solo se compila con
+/// Exige los dos modelos de traducción reales. Solo se compila con
 /// `native-translation`: sin el feature el binario no traduce.
 #[cfg(feature = "native-translation")]
 fn require_ct2() {
     for pair in ["es-en", "en-es"] {
-        let file = avi_store::ModelStore::new()
-            .expect("la raíz de modelos debe resolverse")
-            .model_dir(&avi_shared::paths::translation_model_name(pair))
-            .join("model.bin");
-        assert!(
-            file.is_file(),
-            "falta {}: aprovisiona los modelos de traducción con `ai-voice-interconnector setup`",
-            file.display()
-        );
+        avi_store::test_support::require_model(&avi_shared::paths::translation_model_name(pair));
     }
 }
 
-/// Siembra en `models_root` un snapshot por cada modelo de `names`, en la
-/// revisión fijada del pin real. Cada snapshot lleva los ficheros del pin con la
-/// estructura real de la caché HF, de modo que `is_provisioned` y la
-/// verificación de integridad los dan por buenos sin descargar nada.
+/// Siembra en `models_root` los modelos de `names`, íntegros y sin descargar nada.
 fn seed_pinned_models(models_root: &std::path::Path, names: &[&str]) {
-    for pin in avi_shared::paths::MODEL_REVISIONS
-        .iter()
-        .filter(|pin| names.contains(&pin.name))
-    {
-        for file in pin.files {
-            avi_store::test_support::seed_model_file(models_root, pin.name, file, b"marker");
-        }
+    for name in names {
+        avi_store::test_support::seed_model(models_root, name);
     }
-}
-
-/// Puerto TCP de `127.0.0.1` reservado sin oyente: un socket enlazado sobre el
-/// que nunca se llama a `listen`. Mientras la guarda viva, el SO no puede
-/// asignar el puerto a otro proceso ni a otra prueba, y toda conexión a él se
-/// rechaza.
-struct DecoyPort {
-    port: u16,
-    _socket: tokio::net::TcpSocket,
-}
-
-impl DecoyPort {
-    fn reserve() -> Self {
-        let socket = tokio::net::TcpSocket::new_v4().expect("crear el socket del puerto señuelo");
-        socket
-            .bind(std::net::SocketAddr::from(([127, 0, 0, 1], 0)))
-            .expect("reservar el puerto señuelo");
-        let port = socket
-            .local_addr()
-            .expect("dirección del puerto señuelo")
-            .port();
-        DecoyPort {
-            port,
-            _socket: socket,
-        }
-    }
-}
-
-/// Siembra en `data_dir` un `daemon.pid` señuelo: su dirección apunta a un
-/// puerto reservado sin oyente durante toda la prueba y sus PID están fuera de
-/// rango. Así una orden que consulte o detenga el daemon recibe un rechazo de
-/// conexión, no cae a 127.0.0.1:8765 (el del usuario) ni barre por imagen los
-/// `qwen_tts` de la máquina, porque el `resident_pid` registrado no es 0.
-///
-/// Devuelve la guarda del puerto: el llamante la conserva mientras la prueba
-/// use el señuelo, porque al soltarla el puerto queda libre para cualquiera.
-///
-/// Las claves `identity`/`resident_identity` van presentes porque el esquema las
-/// exige: sin ellas el fichero es ilegible y se descarta, así que la dirección
-/// señuela no desviaría nada y la orden caería al puerto por defecto.
-fn seed_decoy_daemon_pidfile(data_dir: &std::path::Path) -> DecoyPort {
-    let decoy = DecoyPort::reserve();
-    let port = decoy.port;
-    let dead_pid = u32::MAX - 1;
-    let fake = serde_json::json!({ "start": "0", "image": "fake-identity.exe" });
-    let content = serde_json::json!({
-        "pid": dead_pid,
-        "addr": format!("127.0.0.1:{port}"),
-        "started_at": null,
-        "resident_pid": dead_pid,
-        "identity": fake,
-        "resident_identity": fake,
-        "resident_port": null,
-    });
-    std::fs::create_dir_all(data_dir).expect("crear directorio de datos");
-    std::fs::write(data_dir.join("daemon.pid"), content.to_string())
-        .expect("sembrar daemon.pid señuelo");
-    decoy
 }
 
 #[test]
@@ -3431,15 +3277,7 @@ fn cleanup_model_real_run_reports_paths() {
 
     // ── Caso compartido: `HF_HUB_CACHE` elige la raíz y solo se borran los repos propios ──
     let shared = sandbox.join("hub-shared");
-    seed_models(&shared);
-    std::fs::create_dir_all(shared.join("models--Qwen--Qwen3-TTS-0.6B")).unwrap();
-    std::fs::write(
-        shared
-            .join("models--Qwen--Qwen3-TTS-0.6B")
-            .join("config.json"),
-        b"{}",
-    )
-    .unwrap();
+    let own_repo = seed_models(&shared);
     let foreign = shared.join("models--other--tool");
     // Con la raíz HF compartida `AVI_CACHE_DIR` no puede fijarse (mandaría sobre
     // `HF_HUB_CACHE` y volvería exclusiva la raíz), así que el contenedor de caché y el
@@ -3470,12 +3308,7 @@ fn cleanup_model_real_run_reports_paths() {
     let removed = as_set(&really_shared, "removed");
 
     assert!(
-        removed.contains(
-            &shared
-                .join("models--CristianRojaas--opus-mt-tc-big-es-en-ct2-int8")
-                .display()
-                .to_string()
-        ),
+        removed.contains(&own_repo.display().to_string()),
         "el repo propio sí se borra: {removed:?}"
     );
     // Nada de esto se toca.
@@ -3504,27 +3337,19 @@ fn cleanup_model_real_run_reports_paths() {
         "los modelos de otra herramienta sobreviven"
     );
     assert!(shared.exists(), "y la raíz compartida no se borra entera");
-    assert!(
-        !shared
-            .join("models--CristianRojaas--opus-mt-tc-big-es-en-ct2-int8")
-            .exists(),
-        "mientras el repo propio sí desaparece"
-    );
+    assert!(!own_repo.exists(), "mientras el repo propio sí desaparece");
 }
 
-/// Crea el layout de modelos vigente: un repo fijado, los locks y `xet` colgando
-/// de la raíz, más un repo de otra herramienta.
-fn seed_models(root: &std::path::Path) {
-    let repo = root.join("models--CristianRojaas--opus-mt-tc-big-es-en-ct2-int8");
-    std::fs::create_dir_all(repo.join("snapshots").join("abc")).unwrap();
-    std::fs::write(
-        repo.join("snapshots").join("abc").join("config.json"),
-        b"{}",
-    )
-    .unwrap();
+/// Siembra un repositorio fijado y recursos compartidos; devuelve la ruta del repositorio.
+fn seed_models(root: &std::path::Path) -> std::path::PathBuf {
+    let pin = avi_shared::paths::ModelPin::named("opus-mt-tc-big-es-en").unwrap();
+    let snapshot = pin.snapshot_dir(root);
+    std::fs::create_dir_all(&snapshot).unwrap();
+    std::fs::write(snapshot.join("config.json"), b"{}").unwrap();
     std::fs::create_dir_all(root.join(".locks").join("models--x--y")).unwrap();
     std::fs::create_dir_all(root.join("xet")).unwrap();
     std::fs::create_dir_all(root.join("models--other--tool")).unwrap();
+    root.join(pin.repo_dir_name())
 }
 /// `doctor --json` emite **un solo objeto** también cuando falla, con el veredicto
 /// dentro y la salida 1.
@@ -3655,11 +3480,7 @@ fn doctor_reports_corrupt_models_and_hints_force_update() {
     assert_eq!(value["models"]["corrupt"], serde_json::json!([]));
 
     let pin = &avi_shared::paths::MODEL_REVISIONS[0];
-    let file = models_root
-        .join(format!("models--{}", pin.repo.replace('/', "--")))
-        .join("snapshots")
-        .join(pin.revision)
-        .join(pin.files[0]);
+    let file = pin.snapshot_dir(&models_root).join(pin.files[0]);
     std::fs::write(&file, b"alterado").expect("alterar el fichero del modelo");
 
     let (_, value) = run_json_env(&["--json", "doctor"], &envs);
@@ -4082,19 +3903,9 @@ mod tts {
         .find(|path| path.is_file())
     }
 
-    /// Exige el modelo Base `qwen3-tts-0.6b-base` que necesita la síntesis y el
-    /// clonado: su snapshot (`config.json`) en la raíz de modelos de AVI.
+    /// Exige el modelo Base real que necesitan la síntesis y el clonado.
     fn require_tts_base_model() {
-        let snapshot = avi_store::ModelStore::new()
-            .expect("la raíz de modelos debe resolverse")
-            .model_snapshot_path("qwen3-tts-0.6b-base")
-            .expect("el pin de qwen3-tts-0.6b-base debe existir en MODEL_REVISIONS")
-            .join("config.json");
-        assert!(
-            snapshot.is_file(),
-            "falta {}: aprovisiona el modelo Base con `ai-voice-interconnector setup`",
-            snapshot.display()
-        );
+        avi_store::test_support::require_model(avi_shared::paths::CLONING_MODEL);
     }
 
     /// Exige el binario del motor (`QWEN3_TTS_BIN` o el de
@@ -4289,10 +4100,8 @@ mod tts {
             avi_core::engine::InputLanguage::from_code(language).expect("idioma del audio");
         let pcm = avi_audio::load_wav_16k_mono_pcm(path.to_string_lossy().as_ref())
             .unwrap_or_else(|e| panic!("no se pudo cargar {} a 16k: {}", path.display(), e));
-        let snapshot = avi_store::ModelStore::new()
-            .expect("la raíz de modelos debe resolverse")
-            .model_snapshot_path("parakeet-tdt-v3")
-            .expect("el modelo parakeet-tdt-v3 debe tener un pin de revisión");
+        let snapshot =
+            avi_store::test_support::require_model(avi_shared::paths::TRANSCRIPTION_MODEL);
         let engine = STT_HOLDER
             .get_or_try_init(&snapshot)
             .expect("el modelo Parakeet TDT v3 debe existir");
@@ -5561,27 +5370,6 @@ mod tts {
         }
     }
 
-    /// Rutas relativas de todo lo que cuelga de `root`, con el contenido de cada
-    /// archivo: dos instantáneas iguales prueban que no se tocó nada.
-    fn data_snapshot(root: &Path) -> Vec<(PathBuf, Option<Vec<u8>>)> {
-        let mut out = Vec::new();
-        let mut pending = vec![root.to_path_buf()];
-        while let Some(dir) = pending.pop() {
-            for entry in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
-                let path = entry.path();
-                let rel = path.strip_prefix(root).unwrap().to_path_buf();
-                if path.is_dir() {
-                    out.push((rel, None));
-                    pending.push(path);
-                } else {
-                    out.push((rel, std::fs::read(&path).ok()));
-                }
-            }
-        }
-        out.sort();
-        out
-    }
-
     /// Los ocho comandos que reciben un nombre de voz rechazan `.`, `..` y
     /// `../voices/default` con exit 2 `invalid_voice_name`, por la ruta directa y
     /// por la del daemon, sin tocar el directorio de datos.
@@ -5593,7 +5381,7 @@ mod tts {
             .ensure_initialized()
             .expect("voces de fábrica inicializadas");
         create_utterance(&inst, "default", "canary");
-        let before = data_snapshot(&inst.dir);
+        let before = filesystem_snapshot(&inst.dir);
         let wav = "crates/avi-stt/tests/assets/parakeet_sample_16k.wav";
         for name in [".", "..", "../voices/default"] {
             let mut cases: Vec<Vec<&str>> = vec![
@@ -5647,7 +5435,7 @@ mod tts {
             }
         }
         assert_eq!(
-            data_snapshot(&inst.dir),
+            filesystem_snapshot(&inst.dir),
             before,
             "el directorio de datos cambió"
         );
@@ -5971,11 +5759,7 @@ mod tts {
     #[ignore = "requiere Parakeet, DPDFNet y modelos/motor Qwen3-TTS"]
     fn dub_audio_with_local_denoise_completes() {
         require_parakeet();
-        let store = avi_store::ModelStore::new().expect("la raíz de modelos debe resolverse");
-        assert!(
-            store.is_provisioned(avi_shared::paths::DPDFNET_MODEL),
-            "falta DPDFNet: aprovisiona con setup"
-        );
+        avi_store::test_support::require_model(avi_shared::paths::DPDFNET_MODEL);
         require_tts_base_model();
         require_tts_binary();
         require_audio_device();
@@ -6507,12 +6291,7 @@ mod tts {
     fn voice_clone_with_denoise_ok() {
         require_tts_base_model();
         require_tts_binary();
-        let store = avi_store::ModelStore::new().expect("la raíz de modelos debe resolverse");
-        assert!(
-            store.is_provisioned(avi_shared::paths::DPDFNET_MODEL),
-            "falta {}: aprovisiona el modelo de limpieza con `setup`",
-            avi_shared::paths::DPDFNET_MODEL
-        );
+        avi_store::test_support::require_model(avi_shared::paths::DPDFNET_MODEL);
         let _guard = lock_tts();
         let name = unique_label("clone_denoise");
         let inst = IsolatedInstance::new("clone_denoise");
@@ -9786,6 +9565,34 @@ fn speech_denoise_dry_run_emits_a_single_envelope_without_model() {
         "{text_stderr}"
     );
     assert!(text_stdout.contains("se procesaría"), "{text_stdout}");
+
+    // Con la salida ya en disco, la simulación anuncia lo que haría cada opción
+    // y no toca el archivo.
+    let existing = sandbox.path().join("voz_denoised.wav");
+    std::fs::write(&existing, b"salida previa").expect("crear la salida previa");
+    for (option, message, counter) in [
+        (None, "would fail: E_OUTPUT_EXISTS", "failed"),
+        (Some("--overwrite"), "would overwrite", "ok"),
+        (Some("--skip-existing"), "would skip", "skipped"),
+    ] {
+        let mut args = vec!["--json", "speech", "denoise", input.as_str(), "--dry-run"];
+        args.extend(option);
+        let (code, stdout, stderr) = run_capture(&args, &envs);
+        assert_eq!(code, 0, "{option:?}: {stderr}");
+        let envelope: Value = serde_json::from_str(stdout.trim()).expect("un único documento JSON");
+        assert_eq!(envelope["files"][0]["message"], message, "{envelope}");
+        for key in ["ok", "skipped", "failed"] {
+            assert_eq!(
+                envelope["summary"][key],
+                u64::from(key == counter),
+                "{option:?} · {key}: {envelope}"
+            );
+        }
+        assert_eq!(
+            std::fs::read(&existing).expect("la salida previa sigue ahí"),
+            b"salida previa"
+        );
+    }
 }
 
 /// Un error de validación previo al lote de `speech denoise` sale con `--json` como un único
@@ -9838,12 +9645,7 @@ fn speech_denoise_rejects_version_flag() {
 #[test]
 #[ignore = "requiere DPDFNet provisionado y FFmpeg incluido junto al binario"]
 fn speech_denoise_processes_real_wav_and_writes_output() {
-    let store = avi_store::ModelStore::new().expect("la raíz de modelos debe resolverse");
-    assert!(
-        store.is_provisioned(avi_shared::paths::DPDFNET_MODEL),
-        "falta {}: aprovisiona con `ai-voice-interconnector setup`",
-        avi_shared::paths::DPDFNET_MODEL
-    );
+    avi_store::test_support::require_model(avi_shared::paths::DPDFNET_MODEL);
     let bundled_ffmpeg =
         std::path::Path::new(BIN).with_file_name(format!("ffmpeg{}", std::env::consts::EXE_SUFFIX));
     assert!(
@@ -11171,24 +10973,22 @@ fn uninstall_dry_run_without_receipt_is_not_installed() {
     );
 }
 
-/// Lista recursivamente rutas relativas y longitudes para comprobar que un estado ajeno no cambia.
-fn filesystem_snapshot(root: &std::path::Path) -> Vec<(String, u64)> {
+/// Registra directorios y contenido de archivos para detectar también cambios del mismo tamaño.
+fn filesystem_snapshot(root: &Path) -> Vec<(PathBuf, Option<Vec<u8>>)> {
     let mut entries = Vec::new();
     let mut stack = vec![root.to_path_buf()];
     while let Some(dir) = stack.pop() {
         for entry in std::fs::read_dir(&dir).unwrap() {
             let entry = entry.unwrap();
             let path = entry.path();
-            let relative = path
-                .strip_prefix(root)
-                .unwrap()
-                .to_string_lossy()
-                .into_owned();
-            if entry.file_type().unwrap().is_dir() {
+            let relative = path.strip_prefix(root).unwrap().to_path_buf();
+            let contents = if entry.file_type().unwrap().is_dir() {
                 stack.push(path);
+                None
             } else {
-                entries.push((relative, entry.metadata().unwrap().len()));
-            }
+                Some(std::fs::read(path).unwrap())
+            };
+            entries.push((relative, contents));
         }
     }
     entries.sort();

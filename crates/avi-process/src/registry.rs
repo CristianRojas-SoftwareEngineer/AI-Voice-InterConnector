@@ -49,8 +49,8 @@ pub struct PidFile {
     pub resident_port: Option<u16>,
 }
 
-/// Escribe el pidfile completo de forma atómica: temporal hermano y renombrado,
-/// de modo que un lector nunca ve medio JSON.
+/// Escribe el pidfile completo de forma atómica, de modo que un lector nunca ve
+/// medio JSON.
 pub fn write_pid_file(data_dir: &Path, file: &PidFile) -> anyhow::Result<()> {
     std::fs::create_dir_all(data_dir)?;
     crate::write_atomically(&pid_path(data_dir), &serde_json::to_vec_pretty(file)?)

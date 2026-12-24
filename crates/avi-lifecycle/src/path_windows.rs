@@ -45,8 +45,7 @@ pub const PATH_VALUE: &str = "Path";
 /// `SMTO_ABORTIFHUNG`: no esperar a una ventana colgada.
 const SMTO_ABORTIFHUNG: u32 = 0x0002;
 
-/// Tiempo límite de `WM_SETTINGCHANGE`, en milisegundos. El valor anterior usaba
-/// 5000 y se conserva.
+/// Tiempo límite de `WM_SETTINGCHANGE`, en milisegundos.
 const BROADCAST_TIMEOUT_MS: u32 = 5000;
 
 /// El valor `Path` tal como está en el registro: el texto **sin expandir** y su
@@ -232,14 +231,7 @@ pub struct Outcome {
 /// el tipo y las entradas `%VAR%` intactas, y difunde `WM_SETTINGCHANGE` cuando
 /// escribe.
 pub fn integrate(subkey: &str, entry: &Path) -> anyhow::Result<Outcome> {
-    let plan = plan_integrate(read_path(subkey)?.as_ref(), entry);
-    if plan.changed {
-        write_path(subkey, &plan.value, plan.kind)?;
-    }
-    Ok(Outcome {
-        changed: plan.changed,
-        broadcast: plan.changed && broadcast_setting_change(),
-    })
+    apply(subkey, plan_integrate(read_path(subkey)?.as_ref(), entry))
 }
 
 /// Elimina la entrada del directorio de programa con la misma comparación
@@ -277,81 +269,6 @@ fn write_path(subkey: &str, value: &str, kind: u32) -> anyhow::Result<()> {
         )
     };
     check(code, "escribir")
-}
-
-/// Crea una clave propia del llamante, para pruebas, **sin ningún valor `Path`**, de
-/// modo que la integración tenga que crearlo desde cero: es el caso de "el valor no
-/// existía", con su `REG_EXPAND_SZ` de serie.
-///
-/// Devuelve la ruta de subclave bajo `HKCU`, que hay que borrar con [`delete_key`].
-pub fn create_key(subkey: &str) -> anyhow::Result<()> {
-    use windows_sys::Win32::System::Registry::{RegCreateKeyExW, HKEY, REG_OPTION_NON_VOLATILE};
-    let mut handle: HKEY = 0;
-    // SAFETY: el handle devuelto se cierra antes de salir. `lpclass` y
-    // `lpdwdisposition` nulos son valores documentados.
-    let code = unsafe {
-        RegCreateKeyExW(
-            windows_sys::Win32::System::Registry::HKEY_CURRENT_USER,
-            wide(subkey).as_ptr(),
-            0,
-            std::ptr::null(),
-            REG_OPTION_NON_VOLATILE,
-            windows_sys::Win32::System::Registry::KEY_READ
-                | windows_sys::Win32::System::Registry::KEY_WRITE,
-            std::ptr::null(),
-            &mut handle,
-            std::ptr::null_mut(),
-        )
-    };
-    check(code, "crear la clave de prueba")?;
-    // SAFETY: `handle` es un valor devuelto válido y no se usa después de esto.
-    unsafe { windows_sys::Win32::Foundation::CloseHandle(handle) };
-    Ok(())
-}
-
-/// Crea una clave propia del llamante con un `Path` de partida, para probar la
-/// conservación del tipo y de las entradas `%VAR%`.
-pub fn create_key_for_test(subkey: &str, value: &str, kind: u32) -> anyhow::Result<()> {
-    create_key(subkey)?;
-    write_path(subkey, value, kind)
-}
-
-/// Borra una clave creada por [`create_key_for_test`].
-///
-    #[test]
-    fn path_windows_revert_preserves_empty_entries() {
-        let entry = Path::new(r"C:\AVI");
-        let untouched = r"C:\Windows;;%USERPROFILE%\bin;";
-        for (value, changed) in [
-            (untouched, false),
-            (r"C:\Windows;;C:\AVI;%USERPROFILE%\bin;", true),
-        ] {
-            let actual = RawPath {
-                value: value.to_string(),
-                kind: REG_EXPAND_SZ,
-            };
-            let plan = plan_revert(Some(&actual), entry);
-            assert_eq!(plan.value, untouched);
-            assert_eq!(plan.changed, changed);
-            assert_eq!(plan.kind, actual.kind);
-        }
-    }
-
-/// El registro de Windows no tiene borrado recursivo, así que la clave de prueba
-/// tiene que quedar vacía de subclaves antes; el módulo no ofrece borrar en
-/// cascada porque no necesita esa capacidad para nada y sería un poder que el
-/// motor no tiene por qué tener.
-pub fn delete_key(subkey: &str) -> anyhow::Result<()> {
-    use windows_sys::Win32::System::Registry::RegDeleteKeyW;
-    // SAFETY: el puntero es a un `Vec<u16>` terminado en NUL vivo durante la
-    // llamada.
-    let code = unsafe {
-        RegDeleteKeyW(
-            windows_sys::Win32::System::Registry::HKEY_CURRENT_USER,
-            wide(subkey).as_ptr(),
-        )
-    };
-    check(code, "borrar la clave de prueba")
 }
 
 /// Difunde `WM_SETTINGCHANGE` ("Environment") al escritorio entero con tiempo
@@ -400,6 +317,25 @@ mod tests {
     use super::*;
     use std::path::PathBuf;
     use windows_sys::Win32::System::Registry::{REG_EXPAND_SZ, REG_SZ};
+
+    #[test]
+    fn path_windows_revert_preserves_empty_entries() {
+        let entry = Path::new(r"C:\AVI");
+        let untouched = r"C:\Windows;;%USERPROFILE%\bin;";
+        for (value, changed) in [
+            (untouched, false),
+            (r"C:\Windows;;C:\AVI;%USERPROFILE%\bin;", true),
+        ] {
+            let actual = RawPath {
+                value: value.to_string(),
+                kind: REG_EXPAND_SZ,
+            };
+            let plan = plan_revert(Some(&actual), entry);
+            assert_eq!(plan.value, untouched);
+            assert_eq!(plan.changed, changed);
+            assert_eq!(plan.kind, actual.kind);
+        }
+    }
 
     /// La regla de idempotencia sobre el lado de Windows, sin
     /// escribir en el registro: con la entrada ya presente, nada cambia.

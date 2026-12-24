@@ -9,6 +9,7 @@
 use anyhow::{anyhow, Result};
 use avi_shared::pins::Pins;
 use avi_shared::target::GITHUB_REPO;
+use avi_term::cli_spanish;
 use clap::{CommandFactory, FromArgMatches, Parser, Subcommand};
 use regex::Regex;
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -148,194 +149,18 @@ struct Cli {
     command: Commands,
 }
 
-/// Localiza el árbol de comandos de clap al español (réplica de la localización
-/// del binario del producto, sin acoplamiento entre crates): plantilla con `Uso:`,
-/// encabezados `Opciones`/`Argumentos`/`Comandos`, flag propio `-h/--help`
-/// en español, subcomando `help` deshabilitado y anotaciones
-/// `[por defecto: …]`/`[valores posibles: …]` derivadas de los valores
-/// reales. Se aplica recursivamente a cada subcomando. `xtask` no tiene
-/// flag de versión, así que no hay nada que deshabilitar ni replicar ahí.
-fn localize_command(cmd: clap::Command) -> clap::Command {
-    cmd.help_template("{before-help}{about-with-newline}\nUso: {usage}\n\n{all-args}{after-help}")
-        .subcommand_help_heading("Comandos")
-        .subcommand_value_name("COMANDO")
-        .disable_help_subcommand(true)
-        .disable_help_flag(true)
-        .arg(
-            clap::Arg::new("help")
-                .short('h')
-                .long("help")
-                .action(clap::ArgAction::Help)
-                .help("Muestra la ayuda"),
-        )
-        .mut_args(localize_arg)
-        .mut_subcommands(localize_command)
-}
-
-/// Localiza un argumento de clap: encabezado `Argumentos`/`Opciones` salvo
-/// encabezado propio, y anotaciones en español derivadas de los valores
-/// reales (solo si recibe valor y no las ocultaba ya).
-fn localize_arg(arg: clap::Arg) -> clap::Arg {
-    let mut arg = arg;
-    if arg.get_help_heading().is_none() {
-        if arg.is_positional() {
-            arg = arg.help_heading("Argumentos");
-        } else {
-            arg = arg.help_heading("Opciones");
-        }
-    }
-    if arg.get_action().takes_values()
-        && !arg.is_hide_default_value_set()
-        && !arg.is_hide_possible_values_set()
-    {
-        let defaults: Vec<String> = arg
-            .get_default_values()
-            .iter()
-            .map(|v| v.to_string_lossy().into_owned())
-            .collect();
-        let possible: Vec<String> = arg
-            .get_possible_values()
-            .iter()
-            .filter(|pv| !pv.is_hide_set())
-            .map(|pv| pv.get_name().to_string())
-            .collect();
-        if !defaults.is_empty() || !possible.is_empty() {
-            let mut help = arg.get_help().map(|h| h.to_string()).unwrap_or_default();
-            if !defaults.is_empty() {
-                if !help.is_empty() {
-                    help.push(' ');
-                }
-                help.push_str(&format!("[por defecto: {}]", defaults.join(", ")));
-            }
-            if !possible.is_empty() {
-                if !help.is_empty() {
-                    help.push(' ');
-                }
-                help.push_str(&format!("[valores posibles: {}]", possible.join(", ")));
-            }
-            arg = arg
-                .hide_default_value(true)
-                .hide_possible_values(true)
-                .help(help);
-        }
-    }
-    arg
-}
-
-/// Traduce los errores comunes de parseo de clap al español conservando el
-/// exit code. Ayuda y los tipos sin mapear conservan el render original.
+/// Muestra en español los rechazos de clap y sale con su código. La ayuda no es
+/// un rechazo: conserva el render de clap y su canal.
 fn render_clap_error(err: clap::Error) -> ! {
-    use clap::error::{ContextKind, ErrorKind};
-    let kind = err.kind();
-    let mapped = matches!(
-        kind,
-        ErrorKind::UnknownArgument
-            | ErrorKind::InvalidValue
-            | ErrorKind::ValueValidation
-            | ErrorKind::MissingRequiredArgument
-            | ErrorKind::InvalidSubcommand
-            | ErrorKind::MissingSubcommand
-            | ErrorKind::ArgumentConflict
-            | ErrorKind::TooManyValues
-            | ErrorKind::WrongNumberOfValues
-            | ErrorKind::NoEquals
-    );
-    if !mapped {
+    use clap::error::ErrorKind;
+    if matches!(
+        err.kind(),
+        ErrorKind::DisplayHelp | ErrorKind::DisplayHelpOnMissingArgumentOrSubcommand
+    ) {
         err.exit();
     }
-    let param = |k: ContextKind| err.get(k).map(|v| v.to_string()).unwrap_or_default();
-    let message = match kind {
-        ErrorKind::UnknownArgument => {
-            format!("argumento inesperado '{}'", param(ContextKind::InvalidArg))
-        }
-        ErrorKind::InvalidValue => {
-            let base = format!(
-                "valor inválido '{}' para '{}'",
-                param(ContextKind::InvalidValue),
-                param(ContextKind::InvalidArg)
-            );
-            let valid = param(ContextKind::ValidValue);
-            if valid.is_empty() {
-                base
-            } else {
-                format!("{base}, valores posibles: {valid}")
-            }
-        }
-        ErrorKind::ValueValidation => {
-            let cause = std::error::Error::source(&err)
-                .map(|s| s.to_string())
-                .unwrap_or_default();
-            if cause.is_empty() {
-                format!(
-                    "valor inválido '{}' para '{}'",
-                    param(ContextKind::InvalidValue),
-                    param(ContextKind::InvalidArg)
-                )
-            } else {
-                format!(
-                    "valor inválido '{}' para '{}': {cause}",
-                    param(ContextKind::InvalidValue),
-                    param(ContextKind::InvalidArg)
-                )
-            }
-        }
-        ErrorKind::MissingRequiredArgument => {
-            format!(
-                "faltan argumentos obligatorios: {}",
-                param(ContextKind::InvalidArg)
-            )
-        }
-        ErrorKind::InvalidSubcommand => {
-            format!(
-                "subcomando no reconocido '{}'",
-                param(ContextKind::InvalidSubcommand)
-            )
-        }
-        ErrorKind::MissingSubcommand => "falta un subcomando".to_string(),
-        ErrorKind::ArgumentConflict => {
-            format!(
-                "el argumento '{}' no se puede usar junto con '{}'",
-                param(ContextKind::InvalidArg),
-                param(ContextKind::PriorArg)
-            )
-        }
-        ErrorKind::TooManyValues | ErrorKind::WrongNumberOfValues => {
-            format!(
-                "cantidad de valores incorrecta para '{}'",
-                param(ContextKind::InvalidArg)
-            )
-        }
-        ErrorKind::NoEquals => {
-            format!(
-                "'{}' requiere '=' para asignar su valor",
-                param(ContextKind::InvalidArg)
-            )
-        }
-        _ => unreachable!("tipos sin mapear delegan en err.exit()"),
-    };
-    let mut lines = vec![format!("Error: {message}")];
-    for k in [
-        ContextKind::SuggestedArg,
-        ContextKind::SuggestedSubcommand,
-        ContextKind::SuggestedValue,
-    ] {
-        if let Some(s) = err.get(k) {
-            lines.push(format!("sugerencia: {s}"));
-        }
-    }
-    if let Some(usage) = err.get(ContextKind::Usage) {
-        let text = usage.to_string();
-        let text = text.strip_prefix("Usage: ").unwrap_or(&text);
-        lines.push(format!("Uso: {text}"));
-    } else {
-        // Sin uso del subcomando que falló: uso de la raíz como orientación
-        // mínima, para que todo error en español incluya su línea `Uso:`.
-        let mut root = localize_command(Cli::command());
-        let text = root.render_usage().to_string();
-        let text = text.strip_prefix("Usage: ").unwrap_or(&text);
-        lines.push(format!("Uso: {text}"));
-    }
-    lines.push("Para más información, ejecuta '--help'.".to_string());
+    let mut lines = vec![format!("Error: {}", cli_spanish::rejection_message(&err))];
+    lines.extend(cli_spanish::rejection_guidance(&err, Cli::command()));
     eprintln!("{}", lines.join("\n"));
     // Herramienta de desarrollo sin scratch: no hay nada que liberar antes de salir.
     #[allow(clippy::disallowed_methods)]
@@ -561,7 +386,7 @@ enum Commands {
 fn main() -> Result<()> {
     // Bootstrap: consola antes de cualquier salida.
     avi_term::line::init_console();
-    let cmd = localize_command(Cli::command());
+    let cmd = cli_spanish::localize_command(Cli::command());
     let matches = cmd
         .try_get_matches()
         .unwrap_or_else(|e| render_clap_error(e));
@@ -1310,10 +1135,7 @@ fn cask_zap_entries() -> Vec<String> {
         ),
     ];
     for pin in avi_shared::paths::MODEL_REVISIONS {
-        entries.push(format!(
-            "~/.cache/huggingface/hub/models--{}",
-            pin.repo.replace('/', "--")
-        ));
+        entries.push(format!("~/.cache/huggingface/hub/{}", pin.repo_dir_name()));
     }
     entries
 }
@@ -1762,18 +1584,6 @@ mod tests {
         assert!(!c.contains("\n  app "));
         assert!(c.contains("releases/download/v#{version}/"));
         assert!(c.contains("zap trash:"));
-        // El `zap` deriva de las canónicas: un snapshot por modelo pineado.
-        for pin in avi_shared::paths::MODEL_REVISIONS {
-            let snapshot = format!("models--{}", pin.repo.replace('/', "--"));
-            assert!(
-                c.contains(&snapshot),
-                "el zap debe derivar el snapshot canónico {snapshot}"
-            );
-        }
-        // Los recursos globales de la caché HF compartida no son de la aplicación:
-        // el zap no los nombra.
-        assert!(!c.contains("~/.cache/huggingface/xet"));
-        assert!(!c.contains("~/.cache/huggingface/hub/.locks"));
         assert!(c.contains("MPL-2.0"));
         // El mínimo del Cask es el que el job de macOS fija con
         // MACOSX_DEPLOYMENT_TARGET (macOS 26, Tahoe): Homebrew no debe
@@ -1889,12 +1699,11 @@ mod tests {
             "~/Library/Application Support/{}",
             avi_shared::paths::APP_NAME
         )));
-        // Un snapshot por modelo pineado, sin réplica literal.
         for pin in avi_shared::paths::MODEL_REVISIONS {
-            let snapshot = format!("models--{}", pin.repo.replace('/', "--"));
+            let repo = pin.repo_dir_name();
             assert!(
-                c.contains(&snapshot),
-                "el zap debe derivar el snapshot canónico {snapshot}"
+                c.contains(&format!(r#""~/.cache/huggingface/hub/{repo}""#)),
+                "el zap debe incluir el repositorio fijado {repo}"
             );
         }
         // Los recursos globales de la caché HF compartida no son de la aplicación:
@@ -4026,7 +3835,7 @@ mod tests {
     fn help_text(node: &[&str]) -> String {
         let mut args = node.to_vec();
         args.push("--help");
-        let err = localize_command(Cli::command())
+        let err = cli_spanish::localize_command(Cli::command())
             .try_get_matches_from(&args)
             .expect_err("--help debe salir como DisplayHelp");
         err.render().to_string()
@@ -4080,7 +3889,7 @@ mod tests {
     /// El subcomando automático `help` está deshabilitado.
     #[test]
     fn help_subcommand_is_disabled() {
-        let err = localize_command(Cli::command())
+        let err = cli_spanish::localize_command(Cli::command())
             .try_get_matches_from(["xtask", "help"])
             .expect_err("help debe fallar");
         assert_eq!(err.kind(), clap::error::ErrorKind::InvalidSubcommand);

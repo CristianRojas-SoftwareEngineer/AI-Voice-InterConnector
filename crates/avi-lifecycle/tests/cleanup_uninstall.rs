@@ -22,8 +22,6 @@ mod inert;
 mod inspect;
 #[path = "support/registered.rs"]
 mod registered;
-#[path = "support/repo.rs"]
-mod repo;
 #[path = "support/runtime.rs"]
 mod runtime;
 #[path = "support/shared.rs"]
@@ -421,12 +419,11 @@ fn shared_hf_cache_keeps_foreign_entries() {
     sandbox.seed_state();
     let hub = sandbox.models_dir.clone();
     let foreign = hub.join("models--other--tool");
-    write(
-        &hub.join("models--CristianRojaas--opus-mt-tc-big-es-en-ct2-int8")
-            .join("snapshots")
-            .join("abc")
-            .join("config.json"),
-        "{}",
+    let pin = avi_shared::paths::ModelPin::named("opus-mt-tc-big-es-en").unwrap();
+    let own_repo = hub.join(pin.repo_dir_name());
+    assert!(
+        exists(&own_repo),
+        "el sandbox siembra el repositorio fijado"
     );
 
     let roots = sandbox.roots();
@@ -451,11 +448,7 @@ fn shared_hf_cache_keeps_foreign_entries() {
         );
     }
     assert!(
-        planned_removed.contains(
-            &hub.join("models--CristianRojaas--opus-mt-tc-big-es-en-ct2-int8")
-                .display()
-                .to_string()
-        ),
+        planned_removed.contains(&own_repo.display().to_string()),
         "el repo propio sí está: {planned_removed:?}"
     );
 
@@ -491,9 +484,7 @@ fn shared_hf_cache_keeps_foreign_entries() {
         "el plan y la ejecución coinciden bajo raíz compartida"
     );
 
-    assert!(!exists(
-        &hub.join("models--CristianRojaas--opus-mt-tc-big-es-en-ct2-int8")
-    ));
+    assert!(!exists(&own_repo));
     assert!(exists(&hub.join("xet")), "`xet` sobrevive");
     assert!(
         exists(&hub.join(".locks")),
@@ -1521,6 +1512,12 @@ fn shared_hf_root_is_never_pruned() {
         sandbox.seed_state();
         let hub = sandbox.shared_hub.clone().expect("modo compartido");
         let foreign = hub.join("models--other--tool");
+        let pin = avi_shared::paths::ModelPin::named("opus-mt-tc-big-es-en").unwrap();
+        let own_repo = hub.join(pin.repo_dir_name());
+        assert!(
+            exists(&own_repo),
+            "el sandbox siembra el repositorio fijado"
+        );
 
         if uninstalling {
             let plan = uninstall::compose_plan(
@@ -1550,10 +1547,7 @@ fn shared_hf_root_is_never_pruned() {
         assert!(exists(&hub), "la raíz compartida no se borra entera");
         assert!(exists(&hub.join("xet")), "`xet` sobrevive");
         assert!(exists(&foreign), "lo de otra herramienta sobrevive");
-        assert!(
-            !exists(&hub.join("models--CristianRojaas--opus-mt-tc-big-es-en-ct2-int8")),
-            "el repo propio sí se borra"
-        );
+        assert!(!exists(&own_repo), "el repo propio sí se borra");
     }
 }
 

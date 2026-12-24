@@ -781,8 +781,8 @@ Public License instead of this License.  But first, please read
 ## Inventario de las dependencias distribuidas
 
 <!-- inventario:inicio -->
-Generado desde el grafo de dependencias distribuidas (428 paquetes resueltos, 398 crates únicos): dependencias normales de `ai-voice-interconnector` con `--features full`, para los triples de `packaging/bundle-manifest.json`, sin dependencias de desarrollo ni de compilación.
-Resumen por familia (paquetes resueltos): Apache-2.0 21, BSD 3, CDLA-Permissive-2.0 1, ISC 3, MIT 360, MPL-2.0 16, Unicode-3.0 18, Zlib 6.
+Generado desde el grafo de dependencias distribuidas (423 paquetes resueltos, 396 crates únicos): dependencias normales de `ai-voice-interconnector` con `--features full`, para los triples de `packaging/bundle-manifest.json`, sin dependencias de desarrollo ni de compilación.
+Resumen por familia (paquetes resueltos): Apache-2.0 21, BSD 3, CDLA-Permissive-2.0 1, ISC 3, MIT 355, MPL-2.0 16, Unicode-3.0 18, Zlib 6.
 
 | Paquete | Versión | Licencia (metadato) | Familia |
 |---------|---------|---------------------|--------|
@@ -914,7 +914,6 @@ Resumen por familia (paquetes resueltos): Apache-2.0 21, BSD 3, CDLA-Permissive-
 | `heck` | 0.5.0 | MIT OR Apache-2.0 | MIT |
 | `hf-hub` | 1.0.0 | Apache-2.0 | Apache-2.0 |
 | `hf-xet` | 1.6.0 | Apache-2.0 | Apache-2.0 |
-| `home` | 0.5.12 | MIT OR Apache-2.0 | MIT |
 | `hound` | 3.5.1 | Apache-2.0 | Apache-2.0 |
 | `http` | 1.5.0 | MIT OR Apache-2.0 | MIT |
 | `http-body` | 1.1.0 | MIT | MIT |
@@ -952,7 +951,6 @@ Resumen por familia (paquetes resueltos): Apache-2.0 21, BSD 3, CDLA-Permissive-
 | `link-section` | 0.19.3 | Apache-2.0 OR MIT | MIT |
 | `linktime-proc-macro` | 0.2.3 | Apache-2.0 OR MIT | MIT |
 | `linux-raw-sys` | 0.12.1 | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT | MIT |
-| `linux-raw-sys` | 0.4.15 | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT | MIT |
 | `litemap` | 0.8.3 | Unicode-3.0 | Unicode-3.0 |
 | `lock_api` | 0.4.14 | MIT OR Apache-2.0 | MIT |
 | `log` | 0.4.33 | MIT OR Apache-2.0 | MIT |
@@ -1055,7 +1053,6 @@ Resumen por familia (paquetes resueltos): Apache-2.0 21, BSD 3, CDLA-Permissive-
 | `rust-embed-utils` | 8.14.0 | MIT | MIT |
 | `rustc-hash` | 2.1.3 | Apache-2.0 OR MIT | MIT |
 | `rustfft` | 6.4.1 | MIT OR Apache-2.0 | MIT |
-| `rustix` | 0.38.44 | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT | MIT |
 | `rustix` | 1.1.4 | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT | MIT |
 | `rustls` | 0.23.46 | Apache-2.0 OR ISC OR MIT | MIT |
 | `rustls-native-certs` | 0.8.4 | Apache-2.0 OR ISC OR MIT | MIT |
@@ -1171,7 +1168,6 @@ Resumen por familia (paquetes resueltos): Apache-2.0 21, BSD 3, CDLA-Permissive-
 | `walkdir` | 2.5.0 | Unlicense/MIT | MIT |
 | `want` | 0.3.1 | MIT | MIT |
 | `webpki-roots` | 1.0.11 | CDLA-Permissive-2.0 | CDLA-Permissive-2.0 |
-| `which` | 4.4.2 | MIT | MIT |
 | `whoami` | 2.1.3 | Apache-2.0 OR BSL-1.0 OR MIT | MIT |
 | `winapi` | 0.3.9 | MIT/Apache-2.0 | MIT |
 | `winapi-util` | 0.1.11 | Unlicense OR MIT | MIT |
@@ -1188,7 +1184,6 @@ Resumen por familia (paquetes resueltos): Apache-2.0 21, BSD 3, CDLA-Permissive-
 | `windows-strings` | 0.5.1 | MIT OR Apache-2.0 | MIT |
 | `windows-sys` | 0.48.0 | MIT OR Apache-2.0 | MIT |
 | `windows-sys` | 0.52.0 | MIT OR Apache-2.0 | MIT |
-| `windows-sys` | 0.59.0 | MIT OR Apache-2.0 | MIT |
 | `windows-sys` | 0.61.2 | MIT OR Apache-2.0 | MIT |
 | `windows-targets` | 0.48.5 | MIT OR Apache-2.0 | MIT |
 | `windows-targets` | 0.52.6 | MIT OR Apache-2.0 | MIT |
@@ -1223,7 +1218,7 @@ Resumen por familia (paquetes resueltos): Apache-2.0 21, BSD 3, CDLA-Permissive-
 ## Avisos de licencia
 
 <!-- avisos:inicio -->
-Generado desde los archivos de licencia de los crates distribuidos y de los componentes de la tabla siguiente: 53 textos distintos para 428 crates y 13 componentes.
+Generado desde los archivos de licencia de los crates distribuidos y de los componentes de la tabla siguiente: 53 textos distintos para 423 crates y 13 componentes.
 
 ### Componentes que no vienen de Cargo
 
@@ -4034,7 +4029,6 @@ Titulares:
 - Copyright (c) 2015 The Rust Project Developers
 - Copyright (c) 2015 The RustFFT Developers
 - Copyright (c) 2015 The unicode-categories Developers
-- Copyright (c) 2015 fangyuanziti
 - Copyright (c) 2015-2018 The winapi-rs Developers
 - Copyright (c) 2015-2025 Sean McArthur
 - Copyright (c) 2016 Alex Crichton
@@ -4124,7 +4118,7 @@ Titulares:
 - © 2016 Bertram Truong
 - © 2021 Kornel Lesiński
 
-Aplica a: `adler2` 2.0.1, `ahash` 0.8.12, `anstream` 1.0.0, `anstyle-parse` 1.0.0, `anstyle-query` 1.1.5, `anstyle-wincon` 3.0.11, `anstyle` 1.0.14, `anyhow` 1.0.104, `arrayvec` 0.7.8, `async-trait` 0.1.92, `atomic-waker` 1.1.2, `axum-core` 0.4.5, `axum` 0.7.9, `bitflags` 2.13.1, `block-buffer` 0.10.4, `block-buffer` 0.12.1, `block2` 0.6.2, `bumpalo` 3.20.3, `bytes` 1.12.1, `cfg-if` 0.1.10, `cfg-if` 1.0.4, `chacha20` 0.10.1, `clap_builder` 4.6.6, `clap_derive` 4.6.4, `clap_lex` 1.1.0, `clap` 4.6.6, `colorchoice` 1.0.5, `const-oid` 0.10.2, `core-foundation-sys` 0.8.7, `core-foundation` 0.10.1, `core-foundation` 0.9.4, `coreaudio-rs` 0.14.2, `cpufeatures` 0.2.17, `cpufeatures` 0.3.0, `crypto-common` 0.1.7, `crypto-common` 0.2.2, `ctor` 1.0.13, `ctrlc` 3.5.2, `cxx` 1.0.199, `cxxbridge-macro` 1.0.199, `dary_heap` 0.3.9, `deranged` 0.5.8, `digest` 0.10.7, `digest` 0.11.3, `directories` 5.0.1, `dirs-sys` 0.4.1, `dirs-sys` 0.5.0, `dirs` 6.0.0, `dispatch2` 0.3.1, `displaydoc` 0.2.7, `either` 1.17.0, `encoding_rs` 0.8.35, `equivalent` 1.0.2, `errno` 0.3.14, `extended` 0.1.0, `fastrand` 2.5.0, `filetime` 0.2.29, `flate2` 1.1.10, `fnv` 1.0.7, `form_urlencoded` 1.2.2, `futures-channel` 0.3.34, `futures-core` 0.3.34, `futures-executor` 0.3.34, `futures-io` 0.3.34, `futures-macro` 0.3.34, `futures-sink` 0.3.34, `futures-task` 0.3.34, `futures-util` 0.3.34, `futures` 0.3.34, `getrandom` 0.2.17, `getrandom` 0.3.4, `getrandom` 0.4.3, `h2` 0.4.19, `hashbrown` 0.17.1, `heck` 0.5.0, `home` 0.5.12, `http-body-util` 0.1.4, `http-body` 1.1.0, `http` 1.5.0, `httparse` 1.10.1, `httpdate` 1.0.3, `hybrid-array` 0.4.14, `hyper-rustls` 0.27.9, `hyper-util` 0.1.20, `hyper` 1.11.0, `iana-time-zone` 0.1.65, `idna_adapter` 1.2.2, `idna` 1.1.0, `indexmap` 2.14.0, `ipnet` 2.12.1, `is_terminal_polyfill` 1.70.2, `itertools` 0.14.0, `itoa` 1.0.18, `lazy_static` 1.5.0, `libc` 0.2.189, `link-cplusplus` 1.0.12, `link-section` 0.19.3, `linktime-proc-macro` 0.2.3, `linux-raw-sys` 0.12.1, `linux-raw-sys` 0.4.15, `lock_api` 0.4.14, `log` 0.4.33, `lru-slab` 0.1.2, `mach2` 0.6.0, `matchers` 0.2.0, `mime` 0.3.17, `minimal-lexical` 0.2.1, `mio` 1.2.2, `monostate-impl` 0.1.18, `monostate` 0.1.18, `more-asserts` 0.3.1, `nom` 7.1.3, `num-complex` 0.4.6, `num-conv` 0.2.2, `num-derive` 0.4.2, `num-integer` 0.1.46, `num-traits` 0.2.19, `num_cpus` 1.17.0, `objc2-audio-toolbox` 0.3.2, `objc2-core-audio-types` 0.3.2, `objc2-core-audio` 0.3.2, `objc2-core-foundation` 0.3.2, `objc2-encode` 4.1.0, `objc2-foundation` 0.3.2, `objc2-io-kit` 0.3.2, `objc2-system-configuration` 0.3.2, `objc2` 0.6.4, `once_cell_polyfill` 1.70.2, `once_cell` 1.21.4, `oneshot` 0.1.13, `openssl-probe` 0.2.1, `parking_lot_core` 0.9.12, `parking_lot` 0.12.5, `paste` 1.0.15, `pastey` 0.2.3, `pathdiff` 0.2.3, `percent-encoding` 2.3.2, `pin-project-internal` 1.1.13, `pin-project-lite` 0.2.17, `pin-project` 1.1.13, `portable-atomic` 1.15.0, `powerfmt` 0.2.0, `ppv-lite86` 0.2.21, `prettyplease` 0.3.0, `primal-check` 0.3.4, `proc-macro2` 1.0.107, `quinn-proto` 0.11.17, `quinn-udp` 0.5.15, `quinn` 0.11.11, `quote` 1.0.47, `rand_chacha` 0.3.1, `rand_chacha` 0.9.0, `rand_core` 0.10.1, `rand_core` 0.6.4, `rand_core` 0.9.5, `rand_pcg` 0.10.2, `rand` 0.10.2, `rand` 0.8.8, `rand` 0.9.5, `rawpointer` 0.2.1, `rayon-cond` 0.4.0, `rayon-core` 1.13.0, `rayon` 1.12.0, `redb` 3.1.3, `regex-automata` 0.4.18, `regex-lite` 0.1.9, `regex-syntax` 0.8.11, `regex` 1.13.1, `reqwest` 0.12.28, `reqwest` 0.13.4, `rubato` 0.16.2, `rustc-hash` 2.1.3, `rustfft` 6.4.1, `rustix` 0.38.44, `rustix` 1.1.4, `rustls-native-certs` 0.8.4, `rustls-pki-types` 1.15.1, `rustls` 0.23.46, `rustversion` 1.0.23, `scopeguard` 1.2.0, `sentencepiece` 0.13.2, `serde_core` 1.0.229, `serde_derive` 1.0.229, `serde_json` 1.0.151, `serde_path_to_error` 0.1.20, `serde_repr` 0.1.21, `serde_urlencoded` 0.7.1, `serde` 1.0.229, `sha1` 0.10.7, `sha2` 0.10.9, `sha2` 0.11.0, `sharded-slab` 0.1.7, `signal-hook-registry` 1.4.8, `slab` 0.4.12, `smallvec` 1.15.2, `socket2` 0.6.5, `stable_deref_trait` 1.2.1, `strength_reduce` 0.2.4, `symlink` 0.1.0, `syn` 2.0.119, `syn` 3.0.3, `synstructure` 0.13.2, `system-configuration-sys` 0.6.0, `system-configuration` 0.7.0, `tar` 0.4.46, `tempfile` 3.27.0, `thiserror-impl` 1.0.69, `thiserror-impl` 2.0.20, `thiserror` 1.0.69, `thiserror` 2.0.20, `thread_local` 1.1.10, `time-core` 0.1.9, `time-macros` 0.2.32, `time` 0.3.55, `tinyvec` 1.12.0, `tokio-rustls` 0.26.4, `tokio-tungstenite` 0.24.0, `tower-http` 0.6.11, `tower-layer` 0.3.3, `tower-service` 0.3.3, `tower` 0.5.3, `tracing-appender` 0.2.5, `tracing-attributes` 0.1.31, `tracing-core` 0.1.36, `tracing-log` 0.2.0, `tracing-serde` 0.2.0, `tracing-subscriber` 0.3.23, `tracing` 0.1.44, `transpose` 0.2.3, `try-lock` 0.2.5, `tungstenite` 0.24.0, `unicase` 2.9.0, `unicode-ident` 1.0.24, `unicode-normalization-alignments` 0.1.12, `unicode-segmentation` 1.13.3, `unicode-width` 0.2.2, `unicode_categories` 0.1.1, `url` 2.5.8, `urlencoding` 2.1.3, `utf-8` 0.7.6, `utf8_iter` 1.0.4, `utf8parse` 0.2.2, `uuid` 1.25.0, `want` 0.3.1, `which` 4.4.2, `winapi` 0.3.9, `xattr` 1.6.1, `zerocopy` 0.8.56, `zeroize` 1.9.0, `zmij` 1.0.23.
+Aplica a: `adler2` 2.0.1, `ahash` 0.8.12, `anstream` 1.0.0, `anstyle-parse` 1.0.0, `anstyle-query` 1.1.5, `anstyle-wincon` 3.0.11, `anstyle` 1.0.14, `anyhow` 1.0.104, `arrayvec` 0.7.8, `async-trait` 0.1.92, `atomic-waker` 1.1.2, `axum-core` 0.4.5, `axum` 0.7.9, `bitflags` 2.13.1, `block-buffer` 0.10.4, `block-buffer` 0.12.1, `block2` 0.6.2, `bumpalo` 3.20.3, `bytes` 1.12.1, `cfg-if` 0.1.10, `cfg-if` 1.0.4, `chacha20` 0.10.1, `clap_builder` 4.6.6, `clap_derive` 4.6.4, `clap_lex` 1.1.0, `clap` 4.6.6, `colorchoice` 1.0.5, `const-oid` 0.10.2, `core-foundation-sys` 0.8.7, `core-foundation` 0.10.1, `core-foundation` 0.9.4, `coreaudio-rs` 0.14.2, `cpufeatures` 0.2.17, `cpufeatures` 0.3.0, `crypto-common` 0.1.7, `crypto-common` 0.2.2, `ctor` 1.0.13, `ctrlc` 3.5.2, `cxx` 1.0.199, `cxxbridge-macro` 1.0.199, `dary_heap` 0.3.9, `deranged` 0.5.8, `digest` 0.10.7, `digest` 0.11.3, `directories` 5.0.1, `dirs-sys` 0.4.1, `dirs-sys` 0.5.0, `dirs` 6.0.0, `dispatch2` 0.3.1, `displaydoc` 0.2.7, `either` 1.17.0, `encoding_rs` 0.8.35, `equivalent` 1.0.2, `errno` 0.3.14, `extended` 0.1.0, `fastrand` 2.5.0, `filetime` 0.2.29, `flate2` 1.1.10, `fnv` 1.0.7, `form_urlencoded` 1.2.2, `futures-channel` 0.3.34, `futures-core` 0.3.34, `futures-executor` 0.3.34, `futures-io` 0.3.34, `futures-macro` 0.3.34, `futures-sink` 0.3.34, `futures-task` 0.3.34, `futures-util` 0.3.34, `futures` 0.3.34, `getrandom` 0.2.17, `getrandom` 0.3.4, `getrandom` 0.4.3, `h2` 0.4.19, `hashbrown` 0.17.1, `heck` 0.5.0, `http-body-util` 0.1.4, `http-body` 1.1.0, `http` 1.5.0, `httparse` 1.10.1, `httpdate` 1.0.3, `hybrid-array` 0.4.14, `hyper-rustls` 0.27.9, `hyper-util` 0.1.20, `hyper` 1.11.0, `iana-time-zone` 0.1.65, `idna_adapter` 1.2.2, `idna` 1.1.0, `indexmap` 2.14.0, `ipnet` 2.12.1, `is_terminal_polyfill` 1.70.2, `itertools` 0.14.0, `itoa` 1.0.18, `lazy_static` 1.5.0, `libc` 0.2.189, `link-cplusplus` 1.0.12, `link-section` 0.19.3, `linktime-proc-macro` 0.2.3, `linux-raw-sys` 0.12.1, `lock_api` 0.4.14, `log` 0.4.33, `lru-slab` 0.1.2, `mach2` 0.6.0, `matchers` 0.2.0, `mime` 0.3.17, `minimal-lexical` 0.2.1, `mio` 1.2.2, `monostate-impl` 0.1.18, `monostate` 0.1.18, `more-asserts` 0.3.1, `nom` 7.1.3, `num-complex` 0.4.6, `num-conv` 0.2.2, `num-derive` 0.4.2, `num-integer` 0.1.46, `num-traits` 0.2.19, `num_cpus` 1.17.0, `objc2-audio-toolbox` 0.3.2, `objc2-core-audio-types` 0.3.2, `objc2-core-audio` 0.3.2, `objc2-core-foundation` 0.3.2, `objc2-encode` 4.1.0, `objc2-foundation` 0.3.2, `objc2-io-kit` 0.3.2, `objc2-system-configuration` 0.3.2, `objc2` 0.6.4, `once_cell_polyfill` 1.70.2, `once_cell` 1.21.4, `oneshot` 0.1.13, `openssl-probe` 0.2.1, `parking_lot_core` 0.9.12, `parking_lot` 0.12.5, `paste` 1.0.15, `pastey` 0.2.3, `pathdiff` 0.2.3, `percent-encoding` 2.3.2, `pin-project-internal` 1.1.13, `pin-project-lite` 0.2.17, `pin-project` 1.1.13, `portable-atomic` 1.15.0, `powerfmt` 0.2.0, `ppv-lite86` 0.2.21, `prettyplease` 0.3.0, `primal-check` 0.3.4, `proc-macro2` 1.0.107, `quinn-proto` 0.11.17, `quinn-udp` 0.5.15, `quinn` 0.11.11, `quote` 1.0.47, `rand_chacha` 0.3.1, `rand_chacha` 0.9.0, `rand_core` 0.10.1, `rand_core` 0.6.4, `rand_core` 0.9.5, `rand_pcg` 0.10.2, `rand` 0.10.2, `rand` 0.8.8, `rand` 0.9.5, `rawpointer` 0.2.1, `rayon-cond` 0.4.0, `rayon-core` 1.13.0, `rayon` 1.12.0, `redb` 3.1.3, `regex-automata` 0.4.18, `regex-lite` 0.1.9, `regex-syntax` 0.8.11, `regex` 1.13.1, `reqwest` 0.12.28, `reqwest` 0.13.4, `rubato` 0.16.2, `rustc-hash` 2.1.3, `rustfft` 6.4.1, `rustix` 1.1.4, `rustls-native-certs` 0.8.4, `rustls-pki-types` 1.15.1, `rustls` 0.23.46, `rustversion` 1.0.23, `scopeguard` 1.2.0, `sentencepiece` 0.13.2, `serde_core` 1.0.229, `serde_derive` 1.0.229, `serde_json` 1.0.151, `serde_path_to_error` 0.1.20, `serde_repr` 0.1.21, `serde_urlencoded` 0.7.1, `serde` 1.0.229, `sha1` 0.10.7, `sha2` 0.10.9, `sha2` 0.11.0, `sharded-slab` 0.1.7, `signal-hook-registry` 1.4.8, `slab` 0.4.12, `smallvec` 1.15.2, `socket2` 0.6.5, `stable_deref_trait` 1.2.1, `strength_reduce` 0.2.4, `symlink` 0.1.0, `syn` 2.0.119, `syn` 3.0.3, `synstructure` 0.13.2, `system-configuration-sys` 0.6.0, `system-configuration` 0.7.0, `tar` 0.4.46, `tempfile` 3.27.0, `thiserror-impl` 1.0.69, `thiserror-impl` 2.0.20, `thiserror` 1.0.69, `thiserror` 2.0.20, `thread_local` 1.1.10, `time-core` 0.1.9, `time-macros` 0.2.32, `time` 0.3.55, `tinyvec` 1.12.0, `tokio-rustls` 0.26.4, `tokio-tungstenite` 0.24.0, `tower-http` 0.6.11, `tower-layer` 0.3.3, `tower-service` 0.3.3, `tower` 0.5.3, `tracing-appender` 0.2.5, `tracing-attributes` 0.1.31, `tracing-core` 0.1.36, `tracing-log` 0.2.0, `tracing-serde` 0.2.0, `tracing-subscriber` 0.3.23, `tracing` 0.1.44, `transpose` 0.2.3, `try-lock` 0.2.5, `tungstenite` 0.24.0, `unicase` 2.9.0, `unicode-ident` 1.0.24, `unicode-normalization-alignments` 0.1.12, `unicode-segmentation` 1.13.3, `unicode-width` 0.2.2, `unicode_categories` 0.1.1, `url` 2.5.8, `urlencoding` 2.1.3, `utf-8` 0.7.6, `utf8_iter` 1.0.4, `utf8parse` 0.2.2, `uuid` 1.25.0, `want` 0.3.1, `winapi` 0.3.9, `xattr` 1.6.1, `zerocopy` 0.8.56, `zeroize` 1.9.0, `zmij` 1.0.23.
 
 ```text
 Permission is hereby granted, free of charge, to any
@@ -5333,7 +5327,7 @@ Titulares:
 
 - Copyright (c) Microsoft Corporation.
 
-Aplica a: `windows-collections` 0.3.2, `windows-core` 0.62.2, `windows-future` 0.3.2, `windows-implement` 0.60.2, `windows-interface` 0.59.3, `windows-link` 0.2.1, `windows-numerics` 0.3.1, `windows-registry` 0.6.1, `windows-result` 0.4.1, `windows-strings` 0.5.1, `windows-sys` 0.48.0, `windows-sys` 0.52.0, `windows-sys` 0.59.0, `windows-sys` 0.61.2, `windows-targets` 0.48.5, `windows-targets` 0.52.6, `windows-threading` 0.2.1, `windows_x86_64_msvc` 0.48.5, `windows_x86_64_msvc` 0.52.6, `windows` 0.62.2.
+Aplica a: `windows-collections` 0.3.2, `windows-core` 0.62.2, `windows-future` 0.3.2, `windows-implement` 0.60.2, `windows-interface` 0.59.3, `windows-link` 0.2.1, `windows-numerics` 0.3.1, `windows-registry` 0.6.1, `windows-result` 0.4.1, `windows-strings` 0.5.1, `windows-sys` 0.48.0, `windows-sys` 0.52.0, `windows-sys` 0.61.2, `windows-targets` 0.48.5, `windows-targets` 0.52.6, `windows-threading` 0.2.1, `windows_x86_64_msvc` 0.48.5, `windows_x86_64_msvc` 0.52.6, `windows` 0.62.2.
 
 ```text
     MIT License

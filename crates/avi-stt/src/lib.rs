@@ -44,21 +44,9 @@ mod tests {
         assert_eq!(*crate::parakeet::lock_session(&lock), 7);
     }
 
-    /// Directorio del snapshot de Parakeet, exigiendo `nemo128.onnx`: la raíz de
-    /// modelos vive fuera del repo y la provisiona `ai-voice-interconnector setup`.
+    /// Carpeta del modelo Parakeet real.
     fn require_parakeet() -> std::path::PathBuf {
-        let model_dir = avi_store::ModelStore::new()
-            .expect("la raíz de modelos debe resolverse")
-            .model_snapshot_path("parakeet-tdt-v3")
-            .expect("el modelo parakeet-tdt-v3 debe tener un pin de revisión");
-        let preprocessor = model_dir.join("nemo128.onnx");
-        std::fs::metadata(&preprocessor).unwrap_or_else(|e| {
-            panic!(
-                "falta {} ({e}): provisiona Parakeet con `ai-voice-interconnector setup`",
-                preprocessor.display()
-            )
-        });
-        model_dir
+        avi_store::test_support::require_model("parakeet-tdt-v3")
     }
 
     /// Carga el modelo Parakeet (raíz de modelos `avi_shared::paths::models_cache_dir()` vía

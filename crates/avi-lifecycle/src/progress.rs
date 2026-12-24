@@ -29,13 +29,6 @@ use std::time::{Duration, Instant};
 use avi_store::TransferObserver;
 use avi_term::fmt::bytes as human_bytes;
 
-/// Lo descargado en toda la provisión y cuánto tardó.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct ProvisionStats {
-    pub bytes: u64,
-    pub elapsed: Duration,
-}
-
 /// Cadencia del latido interno para que el padre vigile descargas largas.
 const WATCHDOG_HEARTBEAT: Duration = Duration::from_secs(5);
 

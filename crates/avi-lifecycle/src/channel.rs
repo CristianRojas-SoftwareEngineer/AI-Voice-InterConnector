@@ -54,16 +54,6 @@ impl Channel {
             Self::Unmanaged => "unmanaged",
         }
     }
-
-    /// Lee el nombre de un canal; `None` si no es ninguno de los tres.
-    pub fn from_name(name: &str) -> Option<Self> {
-        match name {
-            "script" => Some(Self::Script),
-            "homebrew" => Some(Self::Homebrew),
-            "unmanaged" => Some(Self::Unmanaged),
-            _ => None,
-        }
-    }
 }
 
 impl std::fmt::Display for Channel {
@@ -224,13 +214,11 @@ mod tests {
             Channel::Unmanaged
         );
 
-        // Nombres de contrato y su ida y vuelta.
+        // Nombres de contrato: el mismo en el sobre y en el recibo.
         for channel in [Channel::Script, Channel::Homebrew, Channel::Unmanaged] {
-            assert_eq!(Channel::from_name(channel.as_str()), Some(channel));
             assert_eq!(channel.to_string(), channel.as_str());
+            assert_eq!(serde_json::to_value(channel).unwrap(), channel.as_str());
         }
-        assert_eq!(Channel::from_name("snap"), None, "canal desconocido");
-        assert_eq!(Channel::from_name("dev"), None, "`dev` no es un canal");
 
         // Precedencia entre canal e instalación registrada: un binario `unmanaged`
         // sigue operando sobre la instalación que declara el recibo.

@@ -246,22 +246,10 @@ mod tests {
     use avi_core::engine::{levenshtein_words, TranslationEngine};
     use avi_core::engine::{HierarchicalSegmenter, Segmenter};
 
-    /// Directorio del snapshot del modelo de traducción del par, exigiendo
-    /// `model.bin`. La caché de modelos vive fuera del repo y la provisiona
-    /// `ai-voice-interconnector setup`.
+    /// Carpeta del modelo de traducción real del par.
     #[cfg(feature = "native-translation")]
     fn require_ct2(pair: &str) -> std::path::PathBuf {
-        let model_dir = avi_store::ModelStore::new()
-            .expect("la raíz de modelos debe resolverse")
-            .model_dir(&avi_shared::paths::translation_model_name(pair));
-        let weights = model_dir.join("model.bin");
-        std::fs::metadata(&weights).unwrap_or_else(|e| {
-            panic!(
-                "falta {} ({e}): provisiona el modelo CT2 con `ai-voice-interconnector setup`",
-                weights.display()
-            )
-        });
-        model_dir
+        avi_store::test_support::require_model(&avi_shared::paths::translation_model_name(pair))
     }
 
     /// Carga el modelo OPUS-MT tc-big es→en real (ya convertido a CT2 y
@@ -494,29 +482,15 @@ mod tests {
     fn ct2translationengine_matches_reference() {
         use crate::Ct2TranslationEngine;
 
-        require_ct2("es-en");
-        require_ct2("en-es");
-
-        // Pares (nombre de modelo, fixture del corpus de referencia),
-        // ambos dentro de la raíz del crate.
-        let corpus: [(String, &str); 2] = [
-            (
-                avi_shared::paths::translation_model_name("es-en"),
-                "translate_es_en.reference.json",
-            ),
-            (
-                avi_shared::paths::translation_model_name("en-es"),
-                "translate_en_es.reference.json",
-            ),
-        ];
-
         let mut word_error_rate_total = 0.0;
         let mut n_items = 0usize;
 
-        for (model, fixture) in corpus {
-            let model_dir = avi_store::ModelStore::new()
-                .expect("la raíz de modelos debe resolverse")
-                .model_dir(&model);
+        // Par y fixture de su corpus de referencia.
+        for (model, fixture) in [
+            ("es-en", "translate_es_en.reference.json"),
+            ("en-es", "translate_en_es.reference.json"),
+        ] {
+            let model_dir = require_ct2(model);
             let fixture_path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
                 .join("tests/assets")
                 .join(fixture);

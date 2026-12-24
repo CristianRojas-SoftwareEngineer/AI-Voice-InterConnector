@@ -9,7 +9,6 @@
 //! `#[path = "support/registered.rs"] mod registered;`; necesita también el módulo
 //! `repo`.
 
-use crate::repo::repo_dir;
 use crate::support::{write, Sandbox};
 use avi_lifecycle::channel::Channel;
 use avi_lifecycle::cleanup;
@@ -88,15 +87,10 @@ impl Sandbox {
     pub fn seed_state(&self) {
         let hub = &self.models_dir;
         for pin in avi_shared::paths::MODEL_REVISIONS {
-            // Snapshot propio, con el layout que `avi-store` resuelve.
-            for file in pin.files {
-                avi_store::test_support::seed_model_file(hub, pin.name, file, b"pesos");
-            }
+            avi_store::test_support::seed_model(hub, pin.name);
             // Y su lock, atribuible a la aplicación.
-            write(
-                &hub.join(".locks").join(repo_dir(pin.repo)).join("lock"),
-                "",
-            );
+            let lock = hub.join(".locks").join(pin.repo_dir_name()).join("lock");
+            write(&lock, "");
         }
         // `xet` y el `.locks` completo: globales de la caché, nunca nuestros.
         write(&hub.join("xet").join("shard"), "xet");

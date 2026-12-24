@@ -132,11 +132,9 @@ fn cargo_target_dir() -> Result<PathBuf> {
         .ok_or_else(|| anyhow!("cargo metadata no devolvió `target_directory`"))
 }
 
-/// Gate de pruebas: ejecuta la suite del workspace en dos fases, primero lo que
-/// no necesita recursos y después las pruebas marcadas como `#[ignore]`
-/// (modelos, daemon, instalación real), con el entorno y la salida heredados. No
-/// tiene modo de omisión y ninguna prueba se ejecuta dos veces: la primera fase
-/// excluye las ignoradas, la segunda ejecuta solo las ignoradas.
+/// Ejecuta las pruebas ordinarias con FFmpeg fijado en el PATH, luego las
+/// ignoradas que usan los recursos del producto y, en Windows, la E2E web.
+/// Las dos fases de Rust son disjuntas y excluyen las mediciones de rendimiento.
 ///
 /// La gate asegura los recursos fijados (ONNX Runtime en `ort-bundle/`, FFmpeg
 /// en `ffmpeg-bundle/` y el motor TTS en `engine-bundle/`) con
@@ -157,16 +155,16 @@ fn cargo_target_dir() -> Result<PathBuf> {
 /// del bundle al `PATH` del proceso de pruebas, igual que la CI. Ni una ni otra
 /// vía depende del FFmpeg del sistema.
 pub(crate) fn check_resource_tests_gate() -> Result<()> {
-    let ordinary = ordinary_gate_command()?.status()?;
+    let root = std::env::current_dir()?;
+    let pins = doctor::load_pins(&root)?;
+    let triple = package::host_triple()?;
+    let bundles = package::ensure_pinned_bundles(&root, triple, &pins)?;
+    let ordinary = ordinary_gate_command(&bundles.ffmpeg)?.status()?;
     if !ordinary.success() {
         anyhow::bail!(
             "las pruebas ordinarias fallaron y no se ha modificado nada: corrígelas antes de cortar (reprodúcelo con `cargo xtask resource-gate`)"
         );
     }
-    let root = std::env::current_dir()?;
-    let pins = doctor::load_pins(&root)?;
-    let triple = package::host_triple()?;
-    let bundles = package::ensure_pinned_bundles(&root, triple, &pins)?;
     let ort_dylib = package::ort_dylib_path(&bundles.ort, triple)?;
     let engine_bin = bundles.engine.join(package::engine_binary_name(triple)?);
     package::stage_ffmpeg_beside(&bundles.ffmpeg, &staged_binaries_dir()?, triple)?;
@@ -223,10 +221,8 @@ pub(crate) fn web_e2e_command(
     Ok(command)
 }
 
-/// Programa y argumentos de la primera fase: las pruebas ordinarias, que no
-/// necesitan modelos, motor ni FFmpeg. `nextest` las ejecuta en paralelo, y esa
-/// concurrencia no agota ningún presupuesto de síntesis porque ninguna prueba de
-/// esta fase sintetiza voz.
+/// Argumentos de las pruebas ordinarias. `nextest` las ejecuta en paralelo:
+/// algunas usan FFmpeg, pero ninguna necesita modelos ni el motor de síntesis.
 pub(crate) fn ordinary_harness_args() -> [&'static str; 6] {
     [
         "nextest",
@@ -266,14 +262,17 @@ pub(crate) fn resource_harness_args() -> [&'static str; 11] {
     ]
 }
 
-/// Construye el proceso hijo de la fase ordinaria retirando las variables de
-/// recursos: si alguna quedara en el entorno heredado, una prueba que las
-/// resolviera por accidente pasaría por la razón equivocada.
-pub(crate) fn ordinary_gate_command() -> Result<std::process::Command> {
+/// Anteponer el FFmpeg fijado evita ejercitar el binario del sistema. Las
+/// variables del motor y de ONNX Runtime no se heredan en esta fase.
+pub(crate) fn ordinary_gate_command(ffmpeg_dir: &std::path::Path) -> Result<std::process::Command> {
     let mut command = std::process::Command::new("cargo");
     command
         .env_remove("ORT_DYLIB_PATH")
         .env_remove("QWEN3_TTS_BIN")
+        .env(
+            "PATH",
+            package::path_with_prepended(ffmpeg_dir, std::env::var_os("PATH").as_deref())?,
+        )
         .args(ordinary_harness_args());
     Ok(command)
 }
@@ -439,11 +438,19 @@ mod tests {
         );
     }
 
-    /// La fase ordinaria no hereda las variables de recursos: si quedaran, una
-    /// prueba que las resolviera por accidente pasaría por la razón equivocada.
+    /// La fase ordinaria usa FFmpeg del bundle y no hereda las variables del motor.
     #[test]
-    fn resource_gate_ordinary_phase_strips_resource_env() {
-        let command = ordinary_gate_command().expect("el comando debe construirse");
+    fn resource_gate_ordinary_phase_uses_pinned_ffmpeg_without_engine_env() {
+        let ffmpeg_dir = std::path::Path::new("/bundles/ffmpeg");
+        let command = ordinary_gate_command(ffmpeg_dir).expect("el comando debe construirse");
+        let path = command
+            .get_envs()
+            .find_map(|(key, value)| (key == "PATH").then_some(value).flatten())
+            .expect("PATH debe estar presente");
+        assert_eq!(
+            std::env::split_paths(path).next().as_deref(),
+            Some(ffmpeg_dir)
+        );
         let envs: Vec<(String, bool)> = command
             .get_envs()
             .map(|(key, value)| (key.to_string_lossy().into_owned(), value.is_none()))

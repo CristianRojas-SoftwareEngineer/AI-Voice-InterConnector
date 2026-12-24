@@ -13,6 +13,7 @@ use sha2::{Digest, Sha256};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
+use avi_process::owned_temp_path;
 use avi_shared::paths::{
     data_dir, models_cache_dir, models_root_is_shared, ModelPin, MODELS_XET_SUBDIR,
 };
@@ -67,14 +68,6 @@ pub const FACTORY_VOICES: &[&str] = &["default"];
 /// --speech-reference "assets/audios/Speech Sampler.wav"`, sin limpiar el
 /// ruido de la referencia; `default` no se puede clonar.
 const FACTORY_DEFAULT_QVOICE: &[u8] = include_bytes!("../assets/default/reference.qvoice");
-
-/// Temporal hermano de `dest` con el token de este proceso en el nombre: dos
-/// procesos que escriben el mismo destino nunca comparten temporal.
-fn owned_temp_path(dest: &Path) -> Result<PathBuf> {
-    let owner = avi_process::current_owner_token()?;
-    avi_shared::staging_names::temp_file::sibling(dest, &owner)
-        .ok_or_else(|| anyhow::anyhow!("{} no tiene un nombre de fichero UTF-8", dest.display()))
-}
 
 pub fn is_factory_name(name: &str) -> bool {
     FACTORY_VOICES.contains(&name.to_lowercase().as_str())
@@ -1331,80 +1324,29 @@ impl ModelStore {
         Self { base_dir }
     }
 
-    /// Resolución del repo HF y revisión pinneada de un modelo lógico.
-    pub fn revision_of(model_name: &str) -> Option<(&'static str, &'static str)> {
-        MODEL_REVISIONS
-            .iter()
-            .find(|pin| pin.name == model_name)
-            .map(|pin| (pin.repo, pin.revision))
-    }
-
-    /// Ruta del snapshot HF de un modelo.
+    /// Carpeta de la revisión fijada de un modelo, esté o no en disco.
     ///
-    /// La revisión pinneada puede ser un ref (`main`) o un commit hash. hf-hub
-    /// materializa el snapshot bajo `snapshots/<commit-hash>` y deja la
-    /// resolución del ref en `refs/<revision>` (archivo con el hash).
-    pub fn model_snapshot_path(&self, model_name: &str) -> Option<PathBuf> {
-        self.model_snapshot_status(model_name).unwrap_or(None)
+    /// Los nombres salen de `MODEL_REVISIONS`: pedir otro es un error de
+    /// programación.
+    pub fn model_dir(&self, model_name: &str) -> PathBuf {
+        ModelPin::named(model_name)
+            .unwrap_or_else(|| panic!("el modelo '{model_name}' no está en MODEL_REVISIONS"))
+            .snapshot_dir(&self.base_dir)
     }
 
-    /// Resuelve el snapshot HF y propaga errores al leer el ref.
-    pub fn model_snapshot_status(&self, model_name: &str) -> Result<Option<PathBuf>> {
-        let Some((repo, rev)) = ModelStore::revision_of(model_name) else {
-            return Ok(None);
-        };
-        let repo_dir = self
-            .base_dir
-            .join(format!("models--{}", repo.replace('/', "--")));
-        let direct = repo_dir.join("snapshots").join(rev);
-        match std::fs::metadata(&direct) {
-            Ok(metadata) if metadata.is_dir() => return Ok(Some(direct)),
-            Ok(_) => return Ok(None),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-            Err(error) => return Err(error.into()),
-        }
-        let ref_file = repo_dir.join("refs").join(rev);
-        let hash = match std::fs::read_to_string(&ref_file) {
-            Ok(hash) => hash,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Some(direct)),
-            Err(error) => return Err(error.into()),
-        };
-        let hash = hash.trim();
-        if hash.is_empty() {
-            return Ok(Some(direct));
-        }
-        let resolved = repo_dir.join("snapshots").join(hash);
-        match std::fs::metadata(&resolved) {
-            Ok(metadata) if metadata.is_dir() => Ok(Some(resolved)),
-            Ok(_) => Ok(Some(direct)),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(Some(direct)),
-            Err(error) => Err(error.into()),
-        }
-    }
-
-    /// Verificar si un modelo está provisionado: snapshot HF presente con
-    /// integridad mínima (ficheros críticos con `size>0`). Sin pin en
-    /// `MODEL_REVISIONS` no hay snapshot resoluble → no provisionado.
+    /// Verificar si un modelo está provisionado: snapshot presente con
+    /// integridad mínima (ficheros críticos con `size>0`). Un modelo sin pin en
+    /// `MODEL_REVISIONS` no lo está.
     pub fn is_provisioned(&self, model_name: &str) -> bool {
         self.provisioning_status(model_name).unwrap_or(false)
     }
 
     /// Comprueba la integridad mínima del snapshot y propaga errores de lectura.
     pub fn provisioning_status(&self, model_name: &str) -> Result<bool> {
-        let Some(snapshot) = self.model_snapshot_status(model_name)? else {
+        let Some(pin) = ModelPin::named(model_name) else {
             return Ok(false);
         };
-        let metadata = match std::fs::metadata(&snapshot) {
-            Ok(metadata) => metadata,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(false),
-            Err(error) => return Err(error.into()),
-        };
-        if !metadata.is_dir() {
-            return Ok(false);
-        }
-        let Some(pin) = MODEL_REVISIONS.iter().find(|pin| pin.name == model_name) else {
-            return Ok(false);
-        };
+        let snapshot = pin.snapshot_dir(&self.base_dir);
         for file in pin.files {
             let metadata = match std::fs::metadata(snapshot.join(file)) {
                 Ok(metadata) => metadata,
@@ -1416,13 +1358,6 @@ impl ModelStore {
             }
         }
         Ok(true)
-    }
-
-    /// Directorio de un modelo: snapshot HF pinneado; si no resuelve, cae al
-    /// directorio nominal bajo la raíz de modelos.
-    pub fn model_dir(&self, model_name: &str) -> PathBuf {
-        self.model_snapshot_path(model_name)
-            .unwrap_or_else(|| self.base_dir.join(model_name))
     }
 
     /// Verifica que cada fichero del modelo coincida con un blob de su repo.
@@ -1439,22 +1374,12 @@ impl ModelStore {
     /// lectura, no un contenido distinto. El llamador decide antes si el modelo
     /// está provisionado.
     pub fn verify_integrity(&self, model_name: &str) -> Result<()> {
-        let pin = MODEL_REVISIONS
-            .iter()
-            .find(|pin| pin.name == model_name)
-            .ok_or_else(|| {
-                anyhow::anyhow!(
-                    "Modelo desconocido (sin pin en MODEL_REVISIONS): {}",
-                    model_name
-                )
-            })?;
-        let repo_dir = self
-            .base_dir
-            .join(format!("models--{}", pin.repo.replace('/', "--")));
-        let snapshot = self.model_snapshot_path(model_name).ok_or_else(|| {
-            anyhow::anyhow!("El modelo {} no tiene snapshot resoluble", model_name)
-        })?;
-        verify_files_against_blobs(&repo_dir, &snapshot, pin.files)
+        let pin = pin_of(model_name)?;
+        verify_files_against_blobs(
+            &self.base_dir.join(pin.repo_dir_name()),
+            &pin.snapshot_dir(&self.base_dir),
+            pin.files,
+        )
     }
 
     /// Descarga nativa de un modelo pinneado vía HuggingFace Hub.
@@ -1481,16 +1406,10 @@ impl ModelStore {
         force: bool,
         observer: Arc<dyn TransferObserver>,
     ) -> Result<PathBuf> {
-        let pin = MODEL_REVISIONS
-            .iter()
-            .find(|pin| pin.name == model_name)
-            .ok_or_else(|| {
-                anyhow::anyhow!(
-                    "Modelo desconocido (sin pin en MODEL_REVISIONS): {}",
-                    model_name
-                )
-            })?;
+        let pin = pin_of(model_name)?;
         let (repo_id, revision) = (pin.repo, pin.revision);
+        let models_root = models_cache_dir()?;
+        let repo_dir = models_root.join(pin.repo_dir_name());
         let progress = hf_hub::progress::Progress::new(TrackerHandler {
             tracker: std::sync::Mutex::new(TransferTracker::default()),
             observer,
@@ -1501,9 +1420,7 @@ impl ModelStore {
         // acotados— lo construye `download_http_client`, y `hub_client_builder`
         // lo deja sin token: los modelos fijados se descargan de forma anónima.
         let http = download_http_client()?;
-        let client = hub_client_builder(http)
-            .cache_dir(models_cache_dir()?)
-            .build()?;
+        let client = hub_client_builder(http).cache_dir(models_root).build()?;
         let (owner, name) = hf_hub::split_id(repo_id);
         let repo = client.model(owner, name);
         // allow_patterns acota la descarga a los ficheros que el motor usa
@@ -1546,8 +1463,6 @@ impl ModelStore {
                 )
             })?;
             // Limpiar blobs incompletos del repo si existen
-            let repo_dir =
-                models_cache_dir()?.join(format!("models--{}", repo_id.replace('/', "--")));
             let blobs = repo_dir.join("blobs");
             if blobs.is_dir() {
                 for entry in std::fs::read_dir(&blobs)
@@ -1574,7 +1489,6 @@ impl ModelStore {
         // siguiente intento descargue de nuevo en vez de reutilizar la
         // corrupción. Con `force`, lo descartado ya había sustituido a la copia
         // previa.
-        let repo_dir = models_cache_dir()?.join(format!("models--{}", repo_id.replace('/', "--")));
         if let Err(cause) = verify_files_against_blobs(&repo_dir, &snapshot, pin.files) {
             if repo_dir.is_dir() {
                 std::fs::remove_dir_all(&repo_dir).with_context(|| {
@@ -1681,6 +1595,12 @@ fn blob_names_of(path: &Path) -> Result<(String, String)> {
         format!("{:x}", sha256.finalize()),
         format!("{:x}", sha1.finalize()),
     ))
+}
+
+/// Pin de un modelo, o el error que nombra el modelo desconocido.
+fn pin_of(model_name: &str) -> Result<&'static ModelPin> {
+    ModelPin::named(model_name)
+        .with_context(|| format!("Modelo desconocido (sin pin en MODEL_REVISIONS): {model_name}"))
 }
 
 /// Exige que cada fichero del snapshot coincida con el nombre de un blob de
@@ -1885,19 +1805,15 @@ pub enum SessionStatus {
 pub struct SessionVersion {
     /// Identificador estable de la versión (`gen-<n>`), asignado una sola vez
     /// al encolar y conservado en los reintentos.
-    #[serde(default)]
     pub gid: String,
     pub variant: String,
     pub selection: String,
     pub status: String,
-    /// Motivo del último fallo, o vacío mientras no lo haya fallado.
-    #[serde(default)]
+    /// Motivo del último fallo, o vacío si no hay ninguno.
     pub reason: String,
     pub path: PathBuf,
     /// Límites finales ya decididos, en muestras de entrada de la sesión.
-    #[serde(default)]
     pub start_sample: u64,
-    #[serde(default)]
     pub end_sample: u64,
 }
 
@@ -1907,16 +1823,13 @@ pub struct SessionMeta {
     pub id: SessionId,
     pub input_language: String,
     pub voice: String,
-    /// Huella del `reference.qvoice` al crear la sesión; vacía en las
-    /// sesiones anteriores a este campo.
-    #[serde(default)]
+    /// Huella del `reference.qvoice` al crear la sesión.
     pub voice_sha256: String,
     pub status: SessionStatus,
     pub sample_rate: u32,
     pub video_mime: String,
     pub created_at: String,
     /// Conservación pedida por la persona tras terminar la grabación.
-    #[serde(default)]
     pub keep: bool,
     pub versions: Vec<SessionVersion>,
 }
@@ -2023,7 +1936,7 @@ impl SessionStore {
                 .with_context(|| format!("no se pudo crear {name} de la sesión"))
         };
         let original = open(ORIGINAL_FILE)?;
-        let video = open(&video_name)?;
+        open(&video_name)?;
         let live_output = open(LIVE_OUTPUT_FILE)?;
         let events = open(EVENTS_FILE)?;
         publish_session_meta(&dir, &meta)?;
@@ -2031,10 +1944,8 @@ impl SessionStore {
             dir,
             meta,
             original,
-            video,
             live_output,
             events,
-            video_bytes: 0,
             live_output_bytes: 0,
         })
     }
@@ -2056,28 +1967,12 @@ impl SessionStore {
         Ok(meta)
     }
 
-    /// Fichas de todas las sesiones, ordenadas por identificador (cronológico).
-    /// Un directorio cuyo nombre no es un identificador válido no es una sesión.
-    pub fn list(&self) -> Result<Vec<SessionMeta>> {
-        self.ensure_initialized()?;
-        let mut metas = Vec::new();
-        for entry in std::fs::read_dir(&self.base_dir)? {
-            let entry = entry?;
-            if !entry.file_type()?.is_dir() {
-                continue;
-            }
-            if let Ok(id) = SessionId::parse(&entry.file_name().to_string_lossy()) {
-                metas.push(self.load(&id)?);
-            }
-        }
-        metas.sort_by(|a, b| a.id.cmp(&b.id));
-        Ok(metas)
-    }
-
-    /// Fichas legibles de todas las sesiones: omite con aviso en el registro
-    /// de errores las carpetas cuya ficha no se puede leer, en lugar de
-    /// fallar el listado entero por una carpeta huérfana.
-    pub fn list_tolerant(&self) -> Vec<SessionMeta> {
+    /// Fichas legibles de todas las sesiones, ordenadas por identificador
+    /// (cronológico). Un directorio cuyo nombre no es un identificador válido no
+    /// es una sesión; una carpeta cuya ficha no se puede leer se omite con aviso
+    /// en el registro de errores, para que una carpeta huérfana no impida ver el
+    /// resto.
+    pub fn list(&self) -> Vec<SessionMeta> {
         if let Err(error) = self.ensure_initialized() {
             eprintln!("No se pudo preparar el almacén de sesiones: {error}");
             return Vec::new();
@@ -2245,7 +2140,7 @@ impl SessionStore {
     /// identificadores recuperados.
     pub fn recover_unfinished(&self) -> Result<Vec<SessionId>> {
         let mut recovered = Vec::new();
-        for meta in self.list_tolerant() {
+        for meta in self.list() {
             if !matches!(
                 meta.status,
                 SessionStatus::Recording | SessionStatus::Draining
@@ -2334,16 +2229,15 @@ impl SessionStore {
     }
 }
 
-/// Escritor de una sesión en curso: cada escritura se vuelca a disco antes de
-/// volver, de modo que un cierre inesperado solo pierde lo que no se confirmó.
+/// Escritor del audio y los eventos de una sesión en curso; el video lo escribe
+/// [`VideoAppender`]. Cada escritura se vuelca a disco antes de volver, de modo
+/// que un cierre inesperado solo pierde lo que no se confirmó.
 pub struct SessionWriter {
     dir: PathBuf,
     meta: SessionMeta,
     original: std::fs::File,
-    video: std::fs::File,
     live_output: std::fs::File,
     events: std::fs::File,
-    video_bytes: u64,
     live_output_bytes: u64,
 }
 
@@ -2364,26 +2258,9 @@ impl SessionWriter {
         Ok(self.live_output_bytes)
     }
 
-    /// Añade un fragmento de video, lo vuelca a disco y anota después el evento
-    /// `video.chunk_written` con el tamaño acumulado: el evento nunca promete más
-    /// bytes de los que hay en el archivo. Devuelve el tamaño acumulado.
-    pub fn append_video(&mut self, seq: u64, chunk: &[u8]) -> Result<u64> {
-        append_synced(&mut self.video, chunk).context("no se pudo escribir el video")?;
-        self.video_bytes += chunk.len() as u64;
-        self.log(&serde_json::json!({
-            "type": "video.chunk_written",
-            "seq": seq,
-            "cumulative_bytes": self.video_bytes,
-        }))?;
-        Ok(self.video_bytes)
-    }
-
-    /// Anota un evento como una línea de `events.jsonl`, escrita de una vez y
-    /// terminada en `\n`.
+    /// Anota un evento en `events.jsonl`.
     pub fn log(&mut self, event: &serde_json::Value) -> Result<()> {
-        let mut line = serde_json::to_vec(event)?;
-        line.push(b'\n');
-        append_synced(&mut self.events, &line).context("no se pudo escribir events.jsonl")
+        append_event(&mut self.events, event)
     }
 
     /// Cierra la sesión publicando su estado final.
@@ -2391,6 +2268,14 @@ impl SessionWriter {
         self.meta.status = status;
         publish_session_meta(&self.dir, &self.meta)
     }
+}
+
+/// Añade `event` a `events.jsonl` como una línea terminada en `\n` y escrita de
+/// una vez.
+fn append_event(events: &mut std::fs::File, event: &serde_json::Value) -> Result<()> {
+    let mut line = serde_json::to_vec(event)?;
+    line.push(b'\n');
+    append_synced(events, &line).context("no se pudo escribir events.jsonl")
 }
 
 /// ¿Informan los dos tipos MIME el mismo contenedor de video? Se compara la
@@ -2422,8 +2307,9 @@ impl VideoAppender {
     }
 
     /// Añade un trozo de video, lo vuelca a disco y anota después
-    /// `video.chunk_written` con el tamaño acumulado. Devuelve ese tamaño. Solo
-    /// admite el siguiente número de secuencia esperado.
+    /// `video.chunk_written` con el tamaño acumulado: el evento nunca promete más
+    /// bytes de los que hay en el archivo. Devuelve ese tamaño. Solo admite el
+    /// siguiente número de secuencia esperado.
     pub fn append(&mut self, seq: u64, chunk: &[u8]) -> Result<u64> {
         anyhow::ensure!(
             seq == self.next_seq,
@@ -2432,13 +2318,14 @@ impl VideoAppender {
         );
         append_synced(&mut self.video, chunk).context("no se pudo escribir el video")?;
         self.video_bytes += chunk.len() as u64;
-        let mut line = serde_json::to_vec(&serde_json::json!({
-            "type": "video.chunk_written",
-            "seq": seq,
-            "cumulative_bytes": self.video_bytes,
-        }))?;
-        line.push(b'\n');
-        append_synced(&mut self.events, &line).context("no se pudo escribir events.jsonl")?;
+        append_event(
+            &mut self.events,
+            &serde_json::json!({
+                "type": "video.chunk_written",
+                "seq": seq,
+                "cumulative_bytes": self.video_bytes,
+            }),
+        )?;
         self.next_seq = seq + 1;
         Ok(self.video_bytes)
     }
@@ -2475,29 +2362,39 @@ pub mod test_support {
         profile
     }
 
-    /// Escribe `relative` de `model_name` bajo `cache_root` con `contents`: el
-    /// blob con nombre sha256 y el fichero del snapshot como copia. Devuelve la
-    /// ruta del fichero del snapshot.
-    pub fn seed_model_file(
-        cache_root: &Path,
-        model_name: &str,
-        relative: &str,
-        contents: &[u8],
-    ) -> PathBuf {
-        let pin = MODEL_REVISIONS
-            .iter()
-            .find(|pin| pin.name == model_name)
-            .unwrap_or_else(|| panic!("el modelo {model_name} no tiene pin"));
-        let repo_dir = cache_root.join(format!("models--{}", pin.repo.replace('/', "--")));
-        let blobs = repo_dir.join("blobs");
+    /// Escribe bajo `cache_root` todos los ficheros del pin de `model_name` con la
+    /// estructura real de la caché: cada uno con contenido propio, su blob con el
+    /// sha256 como nombre y el fichero del snapshot como copia. El modelo cuenta
+    /// como provisionado e íntegro sin descargar nada. Devuelve la carpeta de su
+    /// revisión.
+    pub fn seed_model(cache_root: &Path, model_name: &str) -> PathBuf {
+        let pin = pin_of(model_name).expect("el modelo sembrado tiene pin");
+        let blobs = cache_root.join(pin.repo_dir_name()).join("blobs");
+        let snapshot = pin.snapshot_dir(cache_root);
         std::fs::create_dir_all(&blobs).expect("directorio de blobs");
-        let name = format!("{:x}", Sha256::digest(contents));
-        std::fs::write(blobs.join(name), contents).expect("blob sembrado");
-        let target = repo_dir.join("snapshots").join(pin.revision).join(relative);
-        std::fs::create_dir_all(target.parent().expect("el fichero tiene directorio"))
-            .expect("directorio del snapshot");
-        std::fs::write(&target, contents).expect("fichero del snapshot sembrado");
-        target
+        for file in pin.files {
+            let contents = format!("datos de {file}");
+            let blob = blobs.join(sha256_hex(contents.as_bytes()));
+            std::fs::write(blob, &contents).expect("blob sembrado");
+            let target = snapshot.join(file);
+            std::fs::create_dir_all(target.parent().expect("el fichero tiene directorio"))
+                .expect("directorio del snapshot");
+            std::fs::write(&target, &contents).expect("fichero del snapshot sembrado");
+        }
+        snapshot
+    }
+
+    /// Carpeta del modelo real `model_name`, para las pruebas `#[ignore]` que lo
+    /// cargan. Falla con el comando que lo provisiona si no está completo.
+    pub fn require_model(model_name: &str) -> PathBuf {
+        let store = ModelStore::new().expect("la raíz de modelos debe resolverse");
+        let dir = store.model_dir(model_name);
+        assert!(
+            store.is_provisioned(model_name),
+            "falta {model_name} en {}: provisiónalo con `ai-voice-interconnector setup`",
+            dir.display()
+        );
+        dir
     }
 }
 
@@ -3083,8 +2980,7 @@ mod tests {
     }
 
     /// Sin `HF_HUB_CACHE` ni `HF_HOME` la raíz de modelos es la **exclusiva de
-    /// la aplicación**: nunca la caché compartida de HuggingFace, y con
-    /// `xet` colgando de ella.
+    /// la aplicación**: nunca la caché compartida de HuggingFace.
     #[test]
     fn models_root_is_exclusive_by_default() {
         let _guard = ENV_LOCK.lock().unwrap();
@@ -4233,6 +4129,29 @@ mod tests {
         assert!(serde_json::from_str::<SessionId>("\"../x\"").is_err());
     }
 
+    #[test]
+    fn session_requires_all_metadata_fields() {
+        let current = serde_json::to_value(session_meta("s1")).unwrap();
+        assert!(serde_json::from_value::<SessionMeta>(current.clone()).is_ok());
+
+        for field in ["voice_sha256", "keep"] {
+            let mut incomplete = current.clone();
+            incomplete.as_object_mut().unwrap().remove(field).unwrap();
+            let error = serde_json::from_value::<SessionMeta>(incomplete).unwrap_err();
+            assert!(error.to_string().contains(field), "{error}");
+        }
+        for field in ["gid", "reason", "start_sample", "end_sample"] {
+            let mut incomplete = current.clone();
+            incomplete["versions"][0]
+                .as_object_mut()
+                .unwrap()
+                .remove(field)
+                .unwrap();
+            let error = serde_json::from_value::<SessionMeta>(incomplete).unwrap_err();
+            assert!(error.to_string().contains(field), "{error}");
+        }
+    }
+
     /// Crear una sesión deja la carpeta con sus cinco archivos, y cada
     /// escritura queda en disco con el formato esperado.
     #[test]
@@ -4256,8 +4175,9 @@ mod tests {
         writer.append_original(&[1, -2]).unwrap();
         assert_eq!(writer.append_live_output(&[3]).unwrap(), 2);
         assert_eq!(writer.append_live_output(&[4, 5]).unwrap(), 6);
-        assert_eq!(writer.append_video(0, b"abc").unwrap(), 3);
-        assert_eq!(writer.append_video(1, b"de").unwrap(), 5);
+        let mut video = store.open_video(&meta.id).unwrap();
+        assert_eq!(video.append(0, b"abc").unwrap(), 3);
+        assert_eq!(video.append(1, b"de").unwrap(), 5);
         writer.log(&serde_json::json!({"type": "x"})).unwrap();
         assert_eq!(
             std::fs::read(sdir.join("original.pcm")).unwrap(),
@@ -4292,8 +4212,9 @@ mod tests {
         let meta = session_meta("rec");
         let mut writer = store.create(meta.clone()).unwrap();
         writer.append_original(&[7, 8]).unwrap();
-        writer.append_video(0, b"abcd").unwrap();
-        drop(writer);
+        let mut video = store.open_video(&meta.id).unwrap();
+        video.append(0, b"abcd").unwrap();
+        drop((writer, video));
         let sdir = store.session_dir(&meta.id);
         let append = |name: &str, bytes: &[u8]| {
             let mut f = std::fs::OpenOptions::new()
@@ -4362,16 +4283,13 @@ mod tests {
     fn session_list_update_and_remove() {
         let dir = temp_dir("session_list");
         let store = SessionStore::at(dir.join("sessions"));
-        assert!(store.list().unwrap().is_empty());
+        assert!(store.list().is_empty());
         store.create(session_meta("b")).unwrap();
         store.create(session_meta("a")).unwrap();
+        // Ni un nombre inválido ni una carpeta sin ficha impiden listar el resto.
         std::fs::create_dir_all(store.root().join("no valido")).unwrap();
-        let ids: Vec<String> = store
-            .list()
-            .unwrap()
-            .iter()
-            .map(|m| m.id.to_string())
-            .collect();
+        std::fs::create_dir_all(store.root().join("c")).unwrap();
+        let ids: Vec<String> = store.list().iter().map(|m| m.id.to_string()).collect();
         assert_eq!(ids, ["a", "b"]);
 
         let id = SessionId::parse("a").unwrap();
@@ -4387,7 +4305,7 @@ mod tests {
         store.remove(&id).unwrap();
         assert!(!store.session_dir(&id).exists());
         assert!(store.remove(&id).is_err());
-        assert_eq!(store.list().unwrap().len(), 1);
+        assert_eq!(store.list().len(), 1);
     }
 
     /// Borrar o reemplazar una voz no toca `sessions/`.
@@ -4854,18 +4772,11 @@ mod tests {
         assert!(voices.find_reference(&v("default")).is_err());
     }
 
-    /// `revision_of("qwen3-tts-0.6b-base")` existe con repo público confirmado y hash
-    /// real (40 hex), y `model_snapshot_path` resuelve bajo la raíz de modelos
-    /// reubicada.
+    /// Un modelo está provisionado cuando su carpeta, bajo la raíz de modelos
+    /// reubicada, tiene todos los ficheros de su pin.
     #[test]
-    fn revision_of_base_exists_and_snapshot_resolves() {
+    fn model_is_provisioned_only_with_every_pinned_file() {
         let _guard = ENV_LOCK.lock().unwrap();
-        // Pin debe existir
-        let (repo, rev) = ModelStore::revision_of("qwen3-tts-0.6b-base")
-            .expect("qwen3-tts-0.6b-base debe estar en MODEL_REVISIONS");
-        assert_eq!(repo, "CristianRojaas/qwen3-tts-12hz-0.6b-base");
-        assert_eq!(rev.len(), 40, "commit hash debe ser 40 chars");
-        // Snapshot resuelve contra la raíz de modelos reubicada
         let saved = env_guard(&["AVI_CACHE_DIR", "HF_HUB_CACHE", "HF_HOME"]);
         let tmp = temp_dir("base_snapshot");
         std::env::set_var("AVI_CACHE_DIR", tmp.as_os_str());
@@ -4876,11 +4787,9 @@ mod tests {
         // Un snapshot con solo los configs —el estado que deja una descarga
         // interrumpida, con los ficheros pequeños escritos y los pesos ausentes—
         // no acredita provisión: el contrato del pin exige sus pesos.
-        let (repo2, rev2) = ModelStore::revision_of("qwen3-tts-0.6b-base").unwrap();
-        let repo_dir = models_cache_dir()
-            .unwrap()
-            .join(format!("models--{}", repo2.replace('/', "--")));
-        let snap = repo_dir.join("snapshots").join(rev2);
+        let pin = ModelPin::named("qwen3-tts-0.6b-base").unwrap();
+        let snap = store.model_dir(pin.name);
+        assert!(snap.starts_with(tmp.join("models")));
         std::fs::create_dir_all(&snap).unwrap();
         std::fs::write(snap.join("config.json"), br#"{"tts_model_type":"base"}"#).unwrap();
         assert!(
@@ -4889,10 +4798,6 @@ mod tests {
         );
         assert!(!store.provisioning_status("qwen3-tts-0.6b-base").unwrap());
         // Con todos los ficheros del contrato, sí lo está.
-        let pin = MODEL_REVISIONS
-            .iter()
-            .find(|p| p.name == "qwen3-tts-0.6b-base")
-            .expect("el pin Qwen declara su contrato de ficheros");
         for pattern in pin.files {
             let target = snap.join(pattern);
             if let Some(parent) = target.parent() {
@@ -4902,8 +4807,6 @@ mod tests {
         }
         assert!(store.is_provisioned("qwen3-tts-0.6b-base"));
         assert!(store.provisioning_status("qwen3-tts-0.6b-base").unwrap());
-        let resolved = store.model_snapshot_path("qwen3-tts-0.6b-base").unwrap();
-        assert!(resolved.is_dir());
         env_restore(saved);
     }
 
@@ -4919,28 +4822,12 @@ mod tests {
         );
     }
 
-    /// Siembra todos los ficheros de un modelo con contenido propio de cada uno.
-    fn seed_whole_model(root: &Path, model_name: &str) {
-        let pin = MODEL_REVISIONS
-            .iter()
-            .find(|pin| pin.name == model_name)
-            .unwrap();
-        for file in pin.files {
-            test_support::seed_model_file(
-                root,
-                model_name,
-                file,
-                format!("datos de {file}").as_bytes(),
-            );
-        }
-    }
-
     /// Un modelo sembrado con la estructura de la caché supera la verificación,
     /// y el snapshot puede ser una copia del blob.
     #[test]
     fn verify_integrity_accepts_a_seeded_model() {
         let dir = temp_dir("verify_ok");
-        seed_whole_model(&dir, "opus-mt-tc-big-es-en");
+        test_support::seed_model(&dir, "opus-mt-tc-big-es-en");
         ModelStore::at(dir.to_path_buf())
             .verify_integrity("opus-mt-tc-big-es-en")
             .unwrap();
@@ -4950,12 +4837,9 @@ mod tests {
     #[test]
     fn verify_integrity_detects_a_truncated_lfs_file() {
         let dir = temp_dir("verify_truncated");
-        seed_whole_model(&dir, "opus-mt-tc-big-es-en");
+        test_support::seed_model(&dir, "opus-mt-tc-big-es-en");
         let store = ModelStore::at(dir.to_path_buf());
-        let model = store
-            .model_snapshot_path("opus-mt-tc-big-es-en")
-            .unwrap()
-            .join("model.bin");
+        let model = store.model_dir("opus-mt-tc-big-es-en").join("model.bin");
         std::fs::write(&model, b"datos de").unwrap();
         let err = store.verify_integrity("opus-mt-tc-big-es-en").unwrap_err();
         assert_eq!(classify_download_failure(&err), DownloadFailure::Integrity);
@@ -4965,12 +4849,9 @@ mod tests {
     #[test]
     fn verify_integrity_detects_an_altered_small_file() {
         let dir = temp_dir("verify_altered");
-        seed_whole_model(&dir, "opus-mt-tc-big-es-en");
+        test_support::seed_model(&dir, "opus-mt-tc-big-es-en");
         let store = ModelStore::at(dir.to_path_buf());
-        let config = store
-            .model_snapshot_path("opus-mt-tc-big-es-en")
-            .unwrap()
-            .join("config.json");
+        let config = store.model_dir("opus-mt-tc-big-es-en").join("config.json");
         let mut bytes = std::fs::read(&config).unwrap();
         bytes[0] ^= 0xff;
         std::fs::write(&config, bytes).unwrap();
@@ -4983,9 +4864,10 @@ mod tests {
     #[test]
     fn verify_integrity_accepts_a_git_sha1_blob() {
         let dir = temp_dir("verify_sha1");
-        seed_whole_model(&dir, "opus-mt-tc-big-es-en");
+        test_support::seed_model(&dir, "opus-mt-tc-big-es-en");
         let contents = b"datos de config.json";
-        let repo_dir = dir.join("models--CristianRojaas--opus-mt-tc-big-es-en-ct2-int8");
+        let pin = ModelPin::named("opus-mt-tc-big-es-en").unwrap();
+        let repo_dir = dir.join(pin.repo_dir_name());
         let sha256_name = format!("{:x}", Sha256::digest(contents));
         let mut git = Sha1::new();
         git.update(format!("blob {}\0", contents.len()).as_bytes());

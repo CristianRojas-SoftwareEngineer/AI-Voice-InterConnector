@@ -189,10 +189,9 @@ impl Sandbox {
     /// temporales.
     ///
     /// El directorio de programa, la raíz de datos y la raíz de modelos **no** se crean,
-    /// y es deliberado: `uninstall::run` decide entre `not_installed` y una
-    /// desinstalación vacía mirando si el estado existe, y un sandbox que llegara con esas
-    /// raíces vacías afirmaría un caso que en producción no existe. Las pruebas que las
-    /// necesitan las crean al escribir el estado o al instalar.
+    /// y es deliberado: un sandbox que llegara con esas raíces vacías afirmaría un caso
+    /// que en producción no existe. Las pruebas que las necesitan las crean al escribir el
+    /// estado o al instalar.
     ///
     /// Fija también `AVI_DAEMON_PORT` a `0`: `cleanup::run` detiene el daemon en ese
     /// puerto, y el `0` no apunta a ningún daemon real, así que ninguna prueba conecta
@@ -211,8 +210,7 @@ impl Sandbox {
             std::fs::create_dir_all(dir).expect("se crea el sandbox");
         }
         #[cfg(windows)]
-        avi_lifecycle::path_windows::create_key(&self.registry_subkey)
-            .expect("se crea la clave de registro de prueba");
+        create_registry_key(&self.registry_subkey).expect("se crea la clave de registro de prueba");
     }
 
     /// Borra la clave de registro de prueba, restaura el entorno y elimina el árbol del
@@ -223,7 +221,7 @@ impl Sandbox {
     pub fn clear(&self) {
         #[cfg(windows)]
         {
-            if let Err(e) = avi_lifecycle::path_windows::delete_key(&self.registry_subkey) {
+            if let Err(e) = delete_registry_key(&self.registry_subkey) {
                 eprintln!(
                     "Aviso: sandbox {}: no se pudo borrar la clave de registro {}: {e}",
                     self.tag, self.registry_subkey
@@ -248,6 +246,56 @@ impl Sandbox {
 impl Drop for Sandbox {
     fn drop(&mut self) {
         self.clear();
+    }
+}
+
+/// Crea bajo `HKCU` una clave de prueba **sin ningún valor `Path`**, de modo que la
+/// integración tenga que crearlo desde cero. Hay que borrarla con
+/// [`delete_registry_key`].
+#[cfg(windows)]
+pub fn create_registry_key(subkey: &str) -> std::io::Result<()> {
+    use windows_sys::Win32::System::Registry::{
+        RegCloseKey, RegCreateKeyExW, HKEY, HKEY_CURRENT_USER, KEY_WRITE, REG_OPTION_NON_VOLATILE,
+    };
+    let subkey: Vec<u16> = subkey.encode_utf16().chain(Some(0)).collect();
+    let mut handle: HKEY = 0;
+    // SAFETY: `subkey` es un `Vec<u16>` terminado en NUL vivo durante la llamada, `handle`
+    // es una variable local que recibe la clave, y los punteros opcionales nulos están
+    // permitidos.
+    let code = unsafe {
+        RegCreateKeyExW(
+            HKEY_CURRENT_USER,
+            subkey.as_ptr(),
+            0,
+            std::ptr::null(),
+            REG_OPTION_NON_VOLATILE,
+            KEY_WRITE,
+            std::ptr::null(),
+            &mut handle,
+            std::ptr::null_mut(),
+        )
+    };
+    registry_result(code)?;
+    // SAFETY: `handle` es la clave recién abierta y no se usa después de esto.
+    registry_result(unsafe { RegCloseKey(handle) })
+}
+
+/// Borra una clave creada por [`create_registry_key`]. No borra en cascada: la clave no
+/// puede tener subclaves.
+#[cfg(windows)]
+pub fn delete_registry_key(subkey: &str) -> std::io::Result<()> {
+    use windows_sys::Win32::System::Registry::{RegDeleteKeyW, HKEY_CURRENT_USER};
+    let subkey: Vec<u16> = subkey.encode_utf16().chain(Some(0)).collect();
+    // SAFETY: `subkey` es un `Vec<u16>` terminado en NUL vivo durante la llamada.
+    registry_result(unsafe { RegDeleteKeyW(HKEY_CURRENT_USER, subkey.as_ptr()) })
+}
+
+/// Traduce el código que devuelven las funciones de registro a un resultado.
+#[cfg(windows)]
+pub fn registry_result(code: u32) -> std::io::Result<()> {
+    match code {
+        windows_sys::Win32::Foundation::ERROR_SUCCESS => Ok(()),
+        code => Err(std::io::Error::from_raw_os_error(code as i32)),
     }
 }
 

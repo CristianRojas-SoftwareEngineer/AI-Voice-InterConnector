@@ -513,6 +513,7 @@ pub fn normalize_text(text: &str) -> String {
 /// `hypothesis`: la entrada de la tasa de error de palabras con la que las
 /// pruebas de paridad de los motores miden la fidelidad de la transcripción
 /// y la traducción.
+#[cfg(any(test, feature = "test-support"))]
 pub fn levenshtein_words(reference: &[&str], hypothesis: &[&str]) -> usize {
     let n = reference.len();
     let m = hypothesis.len();

@@ -199,8 +199,8 @@ pub fn parse(text: &str) -> anyhow::Result<InstallReceipt> {
     serde_json::from_value(value).map_err(|e| anyhow::anyhow!("no cumple el esquema: {e}"))
 }
 
-/// Escribe el recibo de forma atómica: temporal hermano, escritura, renombrado
-/// sobre el destino. Un corte a mitad deja el recibo anterior intacto.
+/// Escribe el recibo de forma atómica: un corte a mitad deja el recibo anterior
+/// intacto.
 pub fn write_to(receipt: &InstallReceipt, program_dir: &Path) -> anyhow::Result<()> {
     avi_process::write_atomically(
         &receipt_path(program_dir),

@@ -14,14 +14,12 @@
 //! incluido el Base de clonado, forman parte de la instalación. No hay modelos
 //! opcionales, así que no existe una selección persistida que recordar.
 //!
-//! **Lo que `self update` necesita, y dónde.** La **poda de revisiones
-//! obsoletas** vive en este módulo: la necesita una actualización.
+//! **Poda de revisiones obsoletas.** Tras provisionar con éxito, se borran los
+//! modelos que la versión en curso no fija.
 //!
 //! **Dónde queda `HF_XET_CACHE`.** Toda la provisión pasa por
-//! `ModelStore::new()`, que ya la fija al subdirectorio `xet` de la raíz de modelos
-//! exclusiva antes de construir el cliente (`avi-store`). No
-//! hay nada que hacer aquí para cumplirlo, y no se toca: si se fijara también desde
-//! el motor, habría dos sitios decidiendo lo mismo.
+//! `ModelStore::new()`, que es quien la fija al subdirectorio `xet` de la raíz de
+//! modelos exclusiva antes de construir el cliente (`avi-store`).
 //!
 //! **`--force-update` repara sin borrar antes.** Vuelve a descargar cada modelo de
 //! la selección sobre la copia existente: cada fichero se escribe aparte y solo
@@ -31,10 +29,10 @@
 //! exclusivo y detiene el daemon antes de descargar, igual que `cleanup`.
 
 use crate::progress::{
-    bytes_per_second, download_detail, ModelTransfer, ProvisionStats, SpeedWindow,
-    DOWNLOAD_SPEED_WINDOW,
+    bytes_per_second, download_detail, ModelTransfer, SpeedWindow, DOWNLOAD_SPEED_WINDOW,
 };
 use crate::LifecycleError;
+use avi_shared::paths::ModelPin;
 use avi_store::TransferObserver;
 use avi_term::download::{DownloadModel, DownloadSample};
 use avi_term::progress::PhaseProgress;
@@ -82,11 +80,7 @@ impl Pending {
     pub fn estimated_bytes(&self) -> u64 {
         self.models
             .iter()
-            .filter_map(|name| {
-                avi_shared::paths::MODEL_REVISIONS
-                    .iter()
-                    .find(|pin| pin.name == name)
-            })
+            .filter_map(|name| ModelPin::named(name))
             .map(|pin| pin.approx_bytes)
             .sum()
     }
@@ -120,16 +114,9 @@ pub struct PruneOutcome {
     /// Revisiones obsoletas borradas, como `nombre/snapshots/<hash>`, y
     /// contenidos que ya no usa ninguna, como `nombre/blobs/<hash>`.
     pub removed: Vec<String>,
-    /// Lo que no se pudo borrar, con su motivo.
+    /// Lo que no se pudo borrar, con su motivo. No es un error de la operación
+    /// —lo provisionado queda igual—, pero sí se informa.
     pub failures: Vec<(String, String)>,
-}
-
-impl PruneOutcome {
-    /// `true` si no hubo ningún fallo. Una poda con fallos no es un error de
-    /// la operación —lo provisionado queda igual— pero sí se informa.
-    pub fn is_clean(&self) -> bool {
-        self.failures.is_empty()
-    }
 }
 
 /// Poda tras éxito: elimina las revisiones de los repos
@@ -163,10 +150,8 @@ pub fn prune_obsolete_at(models_root: &Path, exclusive: bool) -> PruneOutcome {
         prune_unpinned_repos(models_root, &mut outcome);
     }
     for pin in avi_shared::paths::MODEL_REVISIONS {
-        let repo_dir = models_root.join(format!("models--{}", pin.repo.replace('/', "--")));
-        let snapshots = repo_dir.join("snapshots");
-        let live = live_snapshot_name(&snapshots, pin.revision);
-        let entries = match std::fs::read_dir(&snapshots) {
+        let repo_dir = models_root.join(pin.repo_dir_name());
+        let entries = match std::fs::read_dir(repo_dir.join("snapshots")) {
             Ok(entries) => entries,
             Err(_) => continue,
         };
@@ -176,7 +161,7 @@ pub fn prune_obsolete_at(models_root: &Path, exclusive: bool) -> PruneOutcome {
                 continue;
             }
             let child = entry.file_name().to_string_lossy().to_string();
-            if live.as_deref() == Some(child.as_str()) {
+            if child == pin.revision {
                 continue;
             }
             let label = format!("{}/snapshots/{child}", pin.name);
@@ -246,7 +231,7 @@ fn files_under(dir: &Path) -> Vec<PathBuf> {
 fn prune_unpinned_repos(models_root: &Path, outcome: &mut PruneOutcome) {
     let pinned: Vec<String> = avi_shared::paths::MODEL_REVISIONS
         .iter()
-        .map(|pin| format!("models--{}", pin.repo.replace('/', "--")))
+        .map(|pin| pin.repo_dir_name())
         .collect();
     let Ok(entries) = std::fs::read_dir(models_root) else {
         return;
@@ -272,22 +257,6 @@ fn prune_unpinned_repos(models_root: &Path, outcome: &mut PruneOutcome) {
             outcome.removed.push(name);
         }
     }
-}
-
-/// Nombre del snapshot vivo de un repo: la revisión pinneada si está
-/// materializada, y si no la que resuelve el `refs/` (layout estándar de HF
-/// hub, el mismo que `ModelStore::model_snapshot_path` replica). `None` si el
-/// pin no está en disco: entonces toda revisión presente es obsoleta.
-fn live_snapshot_name(snapshots: &Path, revision: &str) -> Option<String> {
-    if snapshots.join(revision).is_dir() {
-        return Some(revision.to_string());
-    }
-    let hash = std::fs::read_to_string(snapshots.parent()?.join("refs").join(revision)).ok()?;
-    let hash = hash.trim();
-    if !hash.is_empty() && snapshots.join(hash).is_dir() {
-        return Some(hash.to_string());
-    }
-    None
 }
 
 /// Traduce un fallo de descarga de un modelo al `reason` de contrato que
@@ -363,17 +332,6 @@ impl Provisioner for HubProvisioner {
     }
 }
 
-/// Lo que hizo [`provision`].
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct Provisioned {
-    /// Repos de la selección, en el orden en que se procesaron.
-    pub provisioned: Vec<String>,
-    /// Repos que hubo que descargar en esta pasada.
-    pub downloaded: Vec<String>,
-    /// Bytes y duración de lo descargado; `None` si no hubo nada que descargar.
-    pub stats: Option<ProvisionStats>,
-}
-
 /// Fallo de [`provision`], sin traducir todavía al `reason` de contrato: cada
 /// llamador conserva su propio código de error.
 #[derive(Debug)]
@@ -419,20 +377,16 @@ fn required_bytes(store: &avi_store::ModelStore, pending: &[&str], force: bool) 
     let mut needed = 0u64;
     let mut largest_present = 0u64;
     for name in pending {
-        let Some(pin) = avi_shared::paths::MODEL_REVISIONS
-            .iter()
-            .find(|pin| pin.name == *name)
-        else {
+        let Some(pin) = ModelPin::named(name) else {
             continue;
         };
         if !store.is_provisioned(name) {
             needed += pin.approx_bytes;
         } else if force {
-            if let Some(snapshot) = store.model_snapshot_path(name) {
-                for file in pin.files {
-                    if let Ok(metadata) = std::fs::metadata(snapshot.join(file)) {
-                        largest_present = largest_present.max(metadata.len());
-                    }
+            let snapshot = store.model_dir(name);
+            for file in pin.files {
+                if let Ok(metadata) = std::fs::metadata(snapshot.join(file)) {
+                    largest_present = largest_present.max(metadata.len());
                 }
             }
         }
@@ -451,7 +405,7 @@ fn required_bytes(store: &avi_store::ModelStore, pending: &[&str], force: bool) 
 /// `downloading` anclada a su nombre, y su detalle con porcentaje y velocidad
 /// sirve a los modos de una línea. La nota de la línea terminada (tamaño y
 /// velocidad media) la produce `progress` a partir de la muestra final.
-/// Devuelve el total descargado y su duración. El llamador declaró en su
+/// Devuelve los modelos descargados en esta pasada. El llamador declaró en su
 /// recorrido una etapa `downloading` por cada modelo pendiente y sus nombres
 /// como elementos.
 pub async fn provision(
@@ -459,19 +413,13 @@ pub async fn provision(
     provisioner: &impl Provisioner,
     progress: &PhaseProgress,
     force: bool,
-) -> Result<Provisioned, ProvisionError> {
-    let names = selection();
-    let pending: Vec<&str> = names
-        .iter()
-        .copied()
+) -> Result<Vec<String>, ProvisionError> {
+    let pending: Vec<&str> = selection()
+        .into_iter()
         .filter(|name| force || !store.is_provisioned(name))
         .collect();
-    let mut out = Provisioned {
-        provisioned: names.iter().map(|name| name.to_string()).collect(),
-        ..Provisioned::default()
-    };
     if pending.is_empty() {
-        return Ok(out);
+        return Ok(Vec::new());
     }
 
     // Antes de transferir nada: lo que no cabe fallaría a mitad de la descarga.
@@ -497,16 +445,12 @@ pub async fn provision(
         .iter()
         .map(|name| DownloadModel {
             name,
-            expected_bytes: avi_shared::paths::MODEL_REVISIONS
-                .iter()
-                .find(|pin| pin.name == *name)
-                .map(|pin| pin.approx_bytes),
+            expected_bytes: ModelPin::named(name).map(|pin| pin.approx_bytes),
         })
         .collect();
     progress.download_block(&models);
 
-    let started = Instant::now();
-    let mut total_bytes = 0u64;
+    let mut downloaded = Vec::new();
     for name in &pending {
         crate::progress::beat_stage();
         // La fila nace activa para que el primer fotograma ya la muestre en curso.
@@ -554,7 +498,6 @@ pub async fn provision(
             });
         }
         let (bytes, total) = transfer.snapshot();
-        total_bytes += bytes;
         let elapsed = model_started.elapsed();
         progress.download_settled(
             name,
@@ -566,27 +509,18 @@ pub async fn provision(
             },
         );
         progress.end_stage();
-        out.downloaded.push(name.to_string());
+        downloaded.push(name.to_string());
     }
-    out.stats = Some(ProvisionStats {
-        bytes: total_bytes,
-        elapsed: started.elapsed(),
-    });
-    Ok(out)
+    Ok(downloaded)
 }
 
 /// Desenlace de `setup`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Outcome {
-    /// Revisiones obsoletas podadas tras el éxito. Vacío si no
-    /// había ninguna fuera del pin vigente.
-    pub pruned: PruneOutcome,
     /// Repos de la selección, en el orden en que se procesaron. Es lo que el resumen
     /// publica como `models_provisioned`, y no distingue los que se descargaron de los
     /// que ya estaban: el contrato solo promete el conjunto disponible.
     pub provisioned: Vec<String>,
-    /// Cuántos de esos repos hubo que descargar en esta pasada.
-    pub downloaded: usize,
     /// Estado del contrato: `completed` si descargó algo, `already_provisioned` si
     /// todo estaba ya descargado y `cancelled` si el usuario rechazó la
     /// confirmación (entonces no se tocó el disco).
@@ -596,9 +530,7 @@ pub struct Outcome {
 impl Default for Outcome {
     fn default() -> Self {
         Self {
-            pruned: PruneOutcome::default(),
             provisioned: Vec::new(),
-            downloaded: 0,
             status: "completed",
         }
     }
@@ -659,8 +591,7 @@ pub async fn run(
     // 3. Nada que descargar sin `--force-update`: no hay recorrido ni pregunta.
     if !options.force_update && plan.is_empty() {
         outcome.provisioned = selection().into_iter().map(String::from).collect();
-        outcome.pruned = prune_obsolete()?;
-        warn_prune_failures(&outcome.pruned);
+        warn_prune_failures(&prune_obsolete()?);
         for line in opening_paragraph() {
             eprintln!("{line}");
         }
@@ -747,8 +678,8 @@ pub async fn run(
     }
 
     // 7. Provisión compartida: lo pendiente o, con `--force-update`, todo.
-    let provisioned = match provision(store, provisioner, &progress, options.force_update).await {
-        Ok(provisioned) => provisioned,
+    let downloaded = match provision(store, provisioner, &progress, options.force_update).await {
+        Ok(downloaded) => downloaded,
         Err(ProvisionError::Download { name, cause }) => {
             progress.fail();
             return Err(anyhow::Error::from(map_download_failure(&name, &cause)));
@@ -760,25 +691,20 @@ pub async fn run(
             )));
         }
     };
-    outcome.provisioned = provisioned.provisioned;
-    outcome.downloaded = provisioned.downloaded.len();
+    outcome.provisioned = selection().into_iter().map(String::from).collect();
 
     // 8. Poda tras éxito: las revisiones fuera del pin vigente.
     //    Un fallo aquí no invalida lo provisionado: se informa y se sigue.
-    outcome.pruned = match prune_obsolete() {
-        Ok(pruned) => pruned,
+    match prune_obsolete() {
+        Ok(pruned) => warn_prune_failures(&pruned),
         Err(e) => {
             progress.fail();
             return Err(e.into());
         }
-    };
-    warn_prune_failures(&outcome.pruned);
+    }
 
     // 9. Cierre común.
-    progress.finish(
-        "Setup completado",
-        &[closing_detail(&provisioned.downloaded)],
-    );
+    progress.finish("Setup completado", &[closing_detail(&downloaded)]);
     Ok(outcome)
 }
 
@@ -897,18 +823,7 @@ fn confirm_plan(plan: &Pending, options: &Options) -> anyhow::Result<Option<crat
     } else {
         "¿Deseas continuar con la descarga?"
     };
-    let decision = crate::confirm::ask(
-        &crate::confirm::Confirmation {
-            kind,
-            question,
-            summary: &summary,
-            entries: &[],
-            assume_yes: options.assume_yes,
-            stdin_is_terminal: std::io::IsTerminal::is_terminal(&std::io::stdin()),
-        },
-        &mut std::io::stdin().lock(),
-        &mut std::io::stderr(),
-    )?;
+    let decision = crate::confirm::ask(kind, question, &summary, &[], options.assume_yes)?;
     Ok((decision == crate::confirm::Decision::Cancelled).then_some(kind))
 }
 
@@ -1067,12 +982,12 @@ pub(crate) mod tests {
         }
     }
 
-    /// La provisión devuelve el tamaño y la duración de lo descargado, y no
-    /// abre la vista ni devuelve estadísticas cuando todo estaba provisionado.
+    /// La provisión devuelve los modelos que descargó, y ninguno cuando todo
+    /// estaba provisionado.
     #[test]
-    fn provision_reports_stats_only_when_it_downloads() {
+    fn provision_returns_only_what_it_downloads() {
         let _registry = avi_term::report::test_guard();
-        let (_guard, _root) = cache_relocated("setup-provision-stats");
+        let (_guard, _root) = cache_relocated("setup-provision-downloaded");
         let store = avi_store::ModelStore::new().unwrap();
         let runtime = test_runtime();
 
@@ -1084,9 +999,7 @@ pub(crate) mod tests {
                 false,
             ))
             .expect("la provisión simulada se completa");
-        assert_eq!(first.downloaded.len(), selection().len());
-        let stats = first.stats.expect("hubo descarga, hay estadísticas");
-        assert!(stats.bytes > 0, "{stats:?}");
+        assert_eq!(first, selection());
 
         let second = runtime
             .block_on(provision(
@@ -1096,9 +1009,7 @@ pub(crate) mod tests {
                 false,
             ))
             .expect("la segunda pasada se completa");
-        assert!(second.downloaded.is_empty());
-        assert_eq!(second.provisioned.len(), selection().len());
-        assert_eq!(second.stats, None);
+        assert!(second.is_empty(), "{second:?}");
     }
 
     /// Runtime de las pruebas de provisión: la espera de cada descarga usa un
@@ -1258,22 +1169,12 @@ pub(crate) mod tests {
     /// almacén, de modo que el snapshot satisface el contrato del modelo y supera
     /// la verificación de integridad.
     pub(crate) fn fake_snapshot(name: &str) -> PathBuf {
-        let pin = MODEL_REVISIONS
-            .iter()
-            .find(|pin| pin.name == name)
-            .expect("el modelo simulado tiene pin");
-        let root = crate::models_cache_dir().unwrap();
-        for file in pin.files {
-            avi_store::test_support::seed_model_file(
-                &root,
-                pin.name,
-                file,
-                format!("fixture {} {file}", pin.name).as_bytes(),
-            );
-        }
-        avi_store::ModelStore::at(root)
-            .model_snapshot_path(name)
-            .expect("el modelo simulado tiene snapshot resoluble")
+        avi_store::test_support::seed_model(&crate::models_cache_dir().unwrap(), name)
+    }
+
+    /// Pin del modelo `name`.
+    fn pin(name: &str) -> &'static ModelPin {
+        ModelPin::named(name).expect("el modelo tiene pin")
     }
 
     /// Lo necesario suma los tamaños fijados de lo ausente y, solo con `force`,
@@ -1282,11 +1183,8 @@ pub(crate) mod tests {
     fn required_bytes_counts_missing_models_and_the_largest_present_file_on_force() {
         let (_guard, _root) = cache_relocated("setup-required-bytes");
         let store = avi_store::ModelStore::new().unwrap();
-        let seeded = MODEL_REVISIONS
-            .iter()
-            .find(|pin| pin.name == "opus-mt-tc-big-es-en")
-            .unwrap();
-        fake_snapshot(seeded.name);
+        let seeded = pin("opus-mt-tc-big-es-en");
+        let snapshot = fake_snapshot(seeded.name);
         let pending = selection();
         let absent: u64 = MODEL_REVISIONS
             .iter()
@@ -1296,7 +1194,7 @@ pub(crate) mod tests {
         let largest = seeded
             .files
             .iter()
-            .map(|file| format!("fixture {} {file}", seeded.name).len() as u64)
+            .map(|file| std::fs::metadata(snapshot.join(file)).unwrap().len())
             .max()
             .unwrap();
 
@@ -1784,59 +1682,31 @@ pub(crate) mod tests {
     }
 
     /// La poda elimina justo las revisiones fuera del pin: la pinneada se
-    /// queda, la obsoleta se va (incluso con el pin por `refs/`), los
-    /// ficheros sueltos se ignoran, y una segunda pasada no encuentra nada.
+    /// queda, la obsoleta se va aunque la fijada no esté en disco, los ficheros
+    /// sueltos se ignoran, y una segunda pasada no encuentra nada.
     #[test]
     fn prune_removes_only_obsolete_revisions() {
         let root = scratch("setup-prune");
-        let (repo, revision) = avi_store::ModelStore::revision_of("qwen3-tts-0.6b-base")
-            .expect("el modelo base tiene pin");
-        let snapshots = root
-            .join(format!("models--{}", repo.replace('/', "--")))
-            .join("snapshots");
+        let live = pin("qwen3-tts-0.6b-base").snapshot_dir(&root);
+        let snapshots = live.parent().unwrap();
         let old = "abc123abc123abc123abc123abc123abc123abcd";
-        assert_ne!(old, revision, "la fixture obsoleta no es el pin");
-        write_file(&snapshots.join(revision).join("config.json"), "{}");
+        write_file(&live.join("config.json"), "{}");
         write_file(&snapshots.join(old).join("config.json"), "{}");
         write_file(&snapshots.join("README.txt"), "no es un snapshot");
-
-        // Pin por `refs/`: el hash vivo se conserva y el resto se poda.
-        let (translation_repo, translation_rev) =
-            avi_store::ModelStore::revision_of("opus-mt-tc-big-es-en")
-                .expect("opus-mt-tc-big-es-en tiene pin");
-        let translation_snaps = root
-            .join(format!("models--{}", translation_repo.replace('/', "--")))
-            .join("snapshots");
-        let live_hash = "def456def456def456def456def456def456def4";
-        let stale_hash = "0011220011220011220011220011220011220011";
-        write_file(
-            &root
-                .join(format!("models--{}", translation_repo.replace('/', "--")))
-                .join("refs")
-                .join(translation_rev),
-            live_hash,
-        );
-        write_file(&translation_snaps.join(live_hash).join("config.json"), "{}");
-        write_file(
-            &translation_snaps.join(stale_hash).join("config.json"),
-            "{}",
-        );
+        let absent = pin("opus-mt-tc-big-es-en").snapshot_dir(&root);
+        write_file(&absent.with_file_name(old).join("config.json"), "{}");
 
         let outcome = prune_obsolete_at(&root, true);
         assert_eq!(
             outcome.removed,
             vec![
-                format!("opus-mt-tc-big-es-en/snapshots/{stale_hash}"),
+                format!("opus-mt-tc-big-es-en/snapshots/{old}"),
                 format!("qwen3-tts-0.6b-base/snapshots/{old}"),
             ],
             "poda exacta: solo lo obsoleto, en orden"
         );
-        assert!(outcome.is_clean(), "sin fallos: {:?}", outcome.failures);
-        assert!(snapshots.join(revision).is_dir(), "el pin se queda");
-        assert!(
-            translation_snaps.join(live_hash).is_dir(),
-            "el vivo por `refs/` se queda"
-        );
+        assert_eq!(outcome.failures, [], "sin fallos");
+        assert!(live.is_dir(), "el pin se queda");
         assert!(!snapshots.join(old).exists(), "lo obsoleto se va");
         assert!(
             snapshots.join("README.txt").is_file(),
@@ -1844,8 +1714,9 @@ pub(crate) mod tests {
         );
 
         let again = prune_obsolete_at(&root, true);
-        assert!(
-            again.removed.is_empty() && again.is_clean(),
+        assert_eq!(
+            again,
+            PruneOutcome::default(),
             "idempotente: la segunda pasada no encuentra nada"
         );
     }
@@ -1856,10 +1727,10 @@ pub(crate) mod tests {
     #[test]
     fn prune_removes_blobs_that_no_revision_uses() {
         let root = scratch("setup-prune-blobs");
-        let (repo, revision) =
-            avi_store::ModelStore::revision_of("parakeet-tdt-v3").expect("parakeet tiene pin");
-        let repo_dir = root.join(format!("models--{}", repo.replace('/', "--")));
-        let (blobs, snapshots) = (repo_dir.join("blobs"), repo_dir.join("snapshots"));
+        let live = pin("parakeet-tdt-v3").snapshot_dir(&root);
+        let blobs = root
+            .join(pin("parakeet-tdt-v3").repo_dir_name())
+            .join("blobs");
         for (name, contents) in [
             ("old", "pesos viejos"),
             ("shared", "vocabulario"),
@@ -1869,7 +1740,7 @@ pub(crate) mod tests {
         ] {
             write_file(&blobs.join(name), contents);
         }
-        let (old, live) = (snapshots.join("obsolete-0000"), snapshots.join(revision));
+        let old = live.with_file_name("obsolete-0000");
         std::fs::create_dir_all(&old).unwrap();
         std::fs::create_dir_all(&live).unwrap();
         for (blob, file) in [
@@ -1890,7 +1761,7 @@ pub(crate) mod tests {
                 "parakeet-tdt-v3/snapshots/obsolete-0000"
             ]
         );
-        assert!(outcome.is_clean(), "{:?}", outcome.failures);
+        assert_eq!(outcome.failures, []);
         for kept in ["shared", "new", "copied", "partial.incomplete"] {
             assert!(blobs.join(kept).is_file(), "{kept} se queda");
         }
@@ -1902,16 +1773,10 @@ pub(crate) mod tests {
     #[test]
     fn prune_shared_root_keeps_unattributable() {
         let root = scratch("setup-prune-shared");
-        let (repo, revision) =
-            avi_store::ModelStore::revision_of("parakeet-tdt-v3").expect("parakeet tiene pin");
-        let snapshots = root
-            .join(format!("models--{}", repo.replace('/', "--")))
-            .join("snapshots");
+        let live = pin("parakeet-tdt-v3").snapshot_dir(&root);
+        let snapshots = live.parent().unwrap();
         let old = "9998887776665554443332221110009998887776";
-        write_file(
-            &snapshots.join(revision).join("encoder-model.int8.onnx"),
-            "x",
-        );
+        write_file(&live.join("encoder-model.int8.onnx"), "x");
         write_file(&snapshots.join(old).join("encoder-model.int8.onnx"), "x");
         write_file(&root.join("xet").join("sentinel"), "caché global");
         write_file(&root.join(".locks").join("sentinel"), "locks globales");
@@ -1922,7 +1787,7 @@ pub(crate) mod tests {
             vec![format!("parakeet-tdt-v3/snapshots/{old}")],
             "solo el snapshot obsoleto propio"
         );
-        assert!(outcome.is_clean());
+        assert_eq!(outcome.failures, []);
         assert!(
             root.join("xet").join("sentinel").is_file(),
             "`xet` no se toca en raíz compartida"
@@ -1939,44 +1804,32 @@ pub(crate) mod tests {
     /// repo se conserva.
     #[test]
     fn prune_exclusive_root_removes_unpinned_repos() {
-        const RETIRED: &str = "models--Qwen--Qwen3-TTS-12Hz-0.6B-CustomVoice";
+        const UNPINNED: &str = "models--owner--unpinned";
         let root = scratch("setup-prune-unpinned");
-        let (repo, revision) = avi_store::ModelStore::revision_of("qwen3-tts-0.6b-base")
-            .expect("el modelo base tiene pin");
-        let pinned = format!("models--{}", repo.replace('/', "--"));
+        let live = pin("qwen3-tts-0.6b-base").snapshot_dir(&root);
         write_file(
-            &root.join(RETIRED).join("snapshots").join("x").join("f"),
-            "viejo",
+            &root.join(UNPINNED).join("snapshots").join("x").join("f"),
+            "ya no fijado",
         );
-        write_file(&root.join(".locks").join(RETIRED).join("l"), "");
-        write_file(
-            &root
-                .join(&pinned)
-                .join("snapshots")
-                .join(revision)
-                .join("config.json"),
-            "{}",
-        );
+        write_file(&root.join(".locks").join(UNPINNED).join("l"), "");
+        write_file(&live.join("config.json"), "{}");
         write_file(&root.join("xet").join("sentinel"), "caché global");
         write_file(&root.join(".locks").join("sentinel"), "locks globales");
 
         // Raíz no exclusiva: el repo no fijado se conserva.
         let shared = prune_obsolete_at(&root, false);
         assert!(shared.removed.is_empty(), "{:?}", shared.removed);
-        assert!(root.join(RETIRED).is_dir());
+        assert!(root.join(UNPINNED).is_dir());
 
         let outcome = prune_obsolete_at(&root, true);
-        assert_eq!(outcome.removed, vec![RETIRED.to_string()]);
-        assert!(outcome.is_clean(), "sin fallos: {:?}", outcome.failures);
-        assert!(!root.join(RETIRED).exists(), "el repo retirado se va");
+        assert_eq!(outcome.removed, vec![UNPINNED.to_string()]);
+        assert_eq!(outcome.failures, [], "sin fallos");
+        assert!(!root.join(UNPINNED).exists(), "el repo sin pin se va");
         assert!(
-            !root.join(".locks").join(RETIRED).exists(),
+            !root.join(".locks").join(UNPINNED).exists(),
             "y su carpeta de locks"
         );
-        assert!(
-            root.join(&pinned).join("snapshots").join(revision).is_dir(),
-            "el repo fijado vivo se queda"
-        );
+        assert!(live.is_dir(), "el repo fijado vivo se queda");
         assert!(
             root.join("xet").join("sentinel").is_file(),
             "`xet` se queda"
@@ -1987,6 +1840,6 @@ pub(crate) mod tests {
         );
 
         let again = prune_obsolete_at(&root, true);
-        assert!(again.removed.is_empty() && again.is_clean(), "idempotente");
+        assert_eq!(again, PruneOutcome::default(), "idempotente");
     }
 }

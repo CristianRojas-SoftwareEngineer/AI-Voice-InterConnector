@@ -24,13 +24,9 @@ use avi_shared::manifest::{parse_manifest_text, relative_path, BundleTarget};
 use std::collections::BTreeMap;
 use std::path::Path;
 
-fn raw() -> Result<BTreeMap<String, BundleTarget>, LifecycleError> {
-    parse_manifest_text(crate::BUNDLE_MANIFEST).map_err(LifecycleError::bundle_invalid)
-}
-
 /// Todas las secciones del manifiesto, indexadas por triple.
-pub fn targets() -> Result<BTreeMap<String, BundleTarget>, LifecycleError> {
-    raw()
+fn targets() -> Result<BTreeMap<String, BundleTarget>, LifecycleError> {
+    parse_manifest_text(crate::BUNDLE_MANIFEST).map_err(LifecycleError::bundle_invalid)
 }
 
 /// Sección de `triple`, exigiendo antes que el triple esté soportado. Un
@@ -38,25 +34,14 @@ pub fn targets() -> Result<BTreeMap<String, BundleTarget>, LifecycleError> {
 /// usuario, y se reporta como `bundle_invalid` nombrando el triple.
 pub fn target_section(triple: &str) -> Result<BundleTarget, LifecycleError> {
     target::ensure_supported(triple)?;
-    let parsed = raw()?;
-    let section = parsed.get(triple).ok_or_else(|| {
+    targets()?.remove(triple).ok_or_else(|| {
         LifecycleError::bundle_invalid(format!(
             "el manifiesto de bundle no tiene sección para el target {triple}"
         ))
-    })?;
-    Ok(section.clone())
+    })
 }
 
 /// Rutas obligatorias que faltan en `dir`, en el orden del manifiesto.
-///
-/// No falla por archivos ausentes: es el inspector que usa `validate_bundle`
-/// para componer su mensaje, y el que necesita el plan de un `cleanup`
-/// sin producir un error.
-pub fn missing_files(triple: &str, dir: &Path) -> Result<Vec<String>, LifecycleError> {
-    Ok(missing_in(&target_section(triple)?, dir))
-}
-
-/// Entradas de la sección que no están en `dir`.
 fn missing_in(section: &BundleTarget, dir: &Path) -> Vec<String> {
     section
         .required
@@ -235,7 +220,7 @@ mod tests {
             section.required,
             "un bundle completo se valida"
         );
-        assert!(missing_files(triple, &dir).unwrap().is_empty());
+        assert!(missing_in(&section, &dir).is_empty());
 
         // Cada entrada obligatoria es imprescindible: se quitan el ejecutable
         // y el motor, y la validación falla nombrándolos.
@@ -261,7 +246,7 @@ mod tests {
                 "el mensaje nombra la ruta ausente con `/`: {}",
                 err.message
             );
-            assert_eq!(missing_files(triple, &dir).unwrap(), vec![missing.clone()]);
+            assert_eq!(missing_in(&section, &dir), vec![missing.clone()]);
             // Restaurar para probar la siguiente entrada.
             write_file(&dir.join(relative_path(&missing)), "contenido");
             assert!(validate_bundle(triple, &dir).is_ok());
@@ -279,10 +264,7 @@ mod tests {
                 relative
             );
         }
-        assert_eq!(
-            missing_files(triple, &empty).unwrap().len(),
-            section.required.len()
-        );
+        assert_eq!(missing_in(&section, &empty), section.required);
 
         // Un triple no soportado se rechaza antes de mirar el manifiesto.
         assert_eq!(

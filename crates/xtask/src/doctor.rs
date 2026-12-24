@@ -559,37 +559,16 @@ fn check_onnx(root: &Path, pins: &Pins) -> Row {
 /// (ejecutable no vacío y marcador coincidente). Solo lectura: descargarlo es
 /// tarea de `bootstrap`.
 fn check_ffmpeg(root: &Path, pins: &Pins) -> Row {
-    let label = "FFmpeg (versión fijada)";
-    let want = Some(pins.ffmpeg.clone());
-    let bundle = super::package::ffmpeg_bundle_dir(root);
-    let row = |status: Status, found: Option<String>| Row {
-        id: "ffmpeg",
-        label,
-        mandatory: true,
-        hint: (status != Status::Ok).then(|| "cargo xtask bootstrap".to_string()),
-        status,
-        found,
-        want: want.clone(),
-    };
-    if !bundle.is_dir() {
-        return row(Status::Missing, None);
-    }
-    let fresh = super::package::host_triple().and_then(|triple| {
-        let sha = super::package::pinned_ffmpeg_sha256(pins, triple)?;
-        super::package::ffmpeg_bundle_is_fresh(&bundle, triple, sha)
-    });
-    let dir = super::package::FFMPEG_BUNDLE_REL;
-    match fresh {
-        Ok(true) => row(Status::Ok, Some(format!("{dir} {}", pins.ffmpeg))),
-        Ok(false) => row(
-            Status::Mismatch,
-            Some(format!(
-                "{dir} incompleto o de otro artefacto (fijado {})",
-                pins.ffmpeg
-            )),
-        ),
-        Err(e) => row(Status::Error, Some(e.to_string())),
-    }
+    check_pinned_bundle(
+        "ffmpeg",
+        "FFmpeg (versión fijada)",
+        &pins.ffmpeg,
+        &super::package::ffmpeg_bundle_dir(root),
+        |bundle, triple| {
+            let sha = super::package::pinned_ffmpeg_sha256(pins, triple)?;
+            super::package::ffmpeg_bundle_is_fresh(bundle, triple, sha)
+        },
+    )
 }
 
 /// Sonda del motor TTS: `engine-bundle/` fresco para el SHA-256 fijado del
@@ -598,33 +577,47 @@ fn check_ffmpeg(root: &Path, pins: &Pins) -> Row {
 /// marcador, nunca ejecutándolo. Solo lectura: descargarlo es tarea de
 /// `bootstrap`.
 fn check_engine_bundle(root: &Path, pins: &Pins) -> Row {
-    let label = "Motor TTS qwen-tts-engine (bundle fijado)";
-    let want = Some(pins.qwen_tts_engine.clone());
-    let bundle = super::package::engine_bundle_dir(root);
+    check_pinned_bundle(
+        "qwen-tts-engine",
+        "Motor TTS qwen-tts-engine (bundle fijado)",
+        &pins.qwen_tts_engine,
+        &super::package::engine_bundle_dir(root),
+        |bundle, triple| {
+            let sha = super::package::pinned_engine_sha256(pins, triple)?;
+            super::package::engine_bundle_is_fresh(bundle, triple, sha)
+        },
+    )
+}
+
+/// Fila de un bundle obligatorio con versión fijada: falta si no está el
+/// directorio, es de otra versión si `is_fresh` lo rechaza para el triple del
+/// host y es un error si no se puede contrastar.
+fn check_pinned_bundle(
+    id: &'static str,
+    label: &'static str,
+    version: &str,
+    bundle: &Path,
+    is_fresh: impl FnOnce(&Path, &str) -> Result<bool>,
+) -> Row {
     let row = |status: Status, found: Option<String>| Row {
-        id: "qwen-tts-engine",
+        id,
         label,
         mandatory: true,
         hint: (status != Status::Ok).then(|| "cargo xtask bootstrap".to_string()),
         status,
         found,
-        want: want.clone(),
+        want: Some(version.to_string()),
     };
     if !bundle.is_dir() {
         return row(Status::Missing, None);
     }
-    let fresh = super::package::host_triple().and_then(|triple| {
-        let sha = super::package::pinned_engine_sha256(pins, triple)?;
-        super::package::engine_bundle_is_fresh(&bundle, triple, sha)
-    });
-    let dir = super::package::ENGINE_BUNDLE_REL;
-    match fresh {
-        Ok(true) => row(Status::Ok, Some(format!("{dir} {}", pins.qwen_tts_engine))),
+    let dir = bundle.file_name().unwrap_or_default().to_string_lossy();
+    match super::package::host_triple().and_then(|triple| is_fresh(bundle, triple)) {
+        Ok(true) => row(Status::Ok, Some(format!("{dir} {version}"))),
         Ok(false) => row(
             Status::Mismatch,
             Some(format!(
-                "{dir} incompleto o de otro artefacto (fijado {})",
-                pins.qwen_tts_engine
+                "{dir} incompleto o de otro artefacto (fijado {version})"
             )),
         ),
         Err(e) => row(Status::Error, Some(e.to_string())),

@@ -17,6 +17,7 @@ use avi_store as store;
 use avi_store::{Label, ModelStore, SpeechStore, VoiceName, VoiceStore};
 #[cfg(feature = "native-stt")]
 use avi_stt::EngineHolder;
+use avi_term::cli_spanish;
 use avi_term::progress::PhaseProgress;
 use avi_term::report::{ContextValue, PhaseSpec, Pipeline};
 use avi_term::stage::{self, Stage};
@@ -1038,6 +1039,16 @@ impl avi_core::engine::SttEngine for UnsupportedDubStt {
     }
 }
 
+/// Detector de voz Silero de la vía local, o `None` si el modelo no está
+/// provisionado o no carga.
+#[cfg(feature = "native-stt")]
+fn local_vad_model() -> Option<avi_stt::SileroVadModel> {
+    let dir = ModelStore::new()
+        .ok()?
+        .model_dir(avi_shared::paths::SILERO_VAD_MODEL);
+    avi_stt::SileroVadModel::new(dir.join(avi_shared::paths::SILERO_VAD_MODEL_FILE)).ok()
+}
+
 /// Construye los motores locales del doblaje con los envoltorios tipados:
 /// el reconocedor del titular compartido, el traductor que exige el modelo
 /// aprovisionado y el sintetizador que inyecta temperatura y referencia.
@@ -1070,13 +1081,7 @@ fn local_dub_engines(
         temperature,
     });
     #[cfg(feature = "native-stt")]
-    let vad = avi_store::ModelStore::new()
-        .ok()
-        .and_then(|store| store.model_snapshot_path(avi_shared::paths::SILERO_VAD_MODEL))
-        .and_then(|dir| {
-            avi_stt::SileroVadModel::new(dir.join(avi_shared::paths::SILERO_VAD_MODEL_FILE)).ok()
-        })
-        .map(|model| Arc::new(model) as Arc<dyn avi_core::VadModel>);
+    let vad = local_vad_model().map(|model| Arc::new(model) as Arc<dyn avi_core::VadModel>);
     #[cfg(not(feature = "native-stt"))]
     let vad = None;
     Ok(avi_session::pipeline::SessionEngines {
@@ -1190,186 +1195,13 @@ struct Cli {
     command: Option<Commands>,
 }
 
-/// Localiza el árbol de comandos de clap al español: plantilla con `Uso:`,
-/// encabezados `Opciones`/`Argumentos`/`Comandos`, flags propios `-h/--help`
-/// y `-V/--version` en español, subcomando `help` deshabilitado y
-/// anotaciones `[por defecto: …]`/`[valores posibles: …]` derivadas de los
-/// valores reales. Se aplica recursivamente a cada subcomando.
-fn localize_command(cmd: clap::Command) -> clap::Command {
-    localize_command_node(cmd, true)
-}
-
-/// Nodo de `localize_command`: `is_root` solo agrega el flag propio de versión.
-fn localize_command_node(cmd: clap::Command, is_root: bool) -> clap::Command {
-    let mut cmd = cmd
-        .help_template("{before-help}{about-with-newline}\nUso: {usage}\n\n{all-args}{after-help}")
-        .subcommand_help_heading("Comandos")
-        .subcommand_value_name("COMANDO")
-        .disable_help_subcommand(true)
-        .disable_help_flag(true)
-        .arg(
-            clap::Arg::new("help")
-                .short('h')
-                .long("help")
-                .action(clap::ArgAction::Help)
-                .help("Muestra la ayuda"),
-        );
-    if is_root {
-        cmd = cmd.disable_version_flag(true).arg(
-            clap::Arg::new("version")
-                .short('V')
-                .long("version")
-                .action(clap::ArgAction::Version)
-                .help("Muestra la versión"),
-        );
-    }
-    cmd.mut_args(localize_arg)
-        .mut_subcommands(|sub| localize_command_node(sub, false))
-}
-
-/// Localiza un argumento de clap: encabezado `Argumentos`/`Opciones` salvo
-/// encabezado propio, y anotaciones en español derivadas de los valores
-/// reales (solo si recibe valor y no las ocultaba ya).
-fn localize_arg(arg: clap::Arg) -> clap::Arg {
-    let mut arg = arg;
-    if arg.get_help_heading().is_none() {
-        if arg.is_positional() {
-            arg = arg.help_heading("Argumentos");
-        } else {
-            arg = arg.help_heading("Opciones");
-        }
-    }
-    if arg.get_action().takes_values()
-        && !arg.is_hide_default_value_set()
-        && !arg.is_hide_possible_values_set()
-    {
-        let defaults: Vec<String> = arg
-            .get_default_values()
-            .iter()
-            .map(|v| v.to_string_lossy().into_owned())
-            .collect();
-        let possible: Vec<String> = arg
-            .get_possible_values()
-            .iter()
-            .filter(|pv| !pv.is_hide_set())
-            .map(|pv| pv.get_name().to_string())
-            .collect();
-        if !defaults.is_empty() || !possible.is_empty() {
-            let mut help = arg.get_help().map(|h| h.to_string()).unwrap_or_default();
-            if !defaults.is_empty() {
-                if !help.is_empty() {
-                    help.push(' ');
-                }
-                help.push_str(&format!("[por defecto: {}]", defaults.join(", ")));
-            }
-            if !possible.is_empty() {
-                if !help.is_empty() {
-                    help.push(' ');
-                }
-                help.push_str(&format!("[valores posibles: {}]", possible.join(", ")));
-            }
-            arg = arg
-                .hide_default_value(true)
-                .hide_possible_values(true)
-                .help(help);
-        }
-    }
-    arg
-}
-
-/// Desenlace de contrato de un rechazo de clap: el `reason` con el que sale y el
-/// texto en español que lo describe.
-struct ClapRejection {
-    reason: &'static str,
-    message: String,
-}
-
-/// Decide el `reason` y el texto en español de un rechazo de clap. Es una
-/// función pura sobre el error: no imprime ni termina el proceso. `Io` es
-/// `io_error`; el resto, incluidos los tipos que añada clap, `usage_error`.
-fn clap_rejection(err: &clap::Error) -> ClapRejection {
-    use clap::error::{ContextKind, ErrorKind};
-    let param = |k: ContextKind| err.get(k).map(|v| v.to_string()).unwrap_or_default();
-    let kind = err.kind();
-    let reason = match kind {
-        ErrorKind::Io => "io_error",
+/// `reason` de contrato de un rechazo de clap: `Io` es `io_error`; el resto,
+/// incluidos los tipos que añada clap, `usage_error`.
+fn clap_rejection_reason(kind: clap::error::ErrorKind) -> &'static str {
+    match kind {
+        clap::error::ErrorKind::Io => "io_error",
         _ => "usage_error",
-    };
-    let message = match kind {
-        ErrorKind::UnknownArgument => {
-            format!("argumento inesperado '{}'", param(ContextKind::InvalidArg))
-        }
-        ErrorKind::InvalidValue => {
-            let base = format!(
-                "valor inválido '{}' para '{}'",
-                param(ContextKind::InvalidValue),
-                param(ContextKind::InvalidArg)
-            );
-            let valid = param(ContextKind::ValidValue);
-            if valid.is_empty() {
-                base
-            } else {
-                format!("{base}, valores posibles: {valid}")
-            }
-        }
-        ErrorKind::ValueValidation => {
-            let cause = std::error::Error::source(err)
-                .map(|s| s.to_string())
-                .unwrap_or_default();
-            if cause.is_empty() {
-                format!(
-                    "valor inválido '{}' para '{}'",
-                    param(ContextKind::InvalidValue),
-                    param(ContextKind::InvalidArg)
-                )
-            } else {
-                format!(
-                    "valor inválido '{}' para '{}': {cause}",
-                    param(ContextKind::InvalidValue),
-                    param(ContextKind::InvalidArg)
-                )
-            }
-        }
-        ErrorKind::MissingRequiredArgument => {
-            format!(
-                "faltan argumentos obligatorios: {}",
-                param(ContextKind::InvalidArg)
-            )
-        }
-        ErrorKind::InvalidSubcommand => {
-            format!(
-                "subcomando no reconocido '{}'",
-                param(ContextKind::InvalidSubcommand)
-            )
-        }
-        ErrorKind::MissingSubcommand => "falta un subcomando".to_string(),
-        ErrorKind::ArgumentConflict => {
-            format!(
-                "el argumento '{}' no se puede usar junto con '{}'",
-                param(ContextKind::InvalidArg),
-                param(ContextKind::PriorArg)
-            )
-        }
-        ErrorKind::TooManyValues | ErrorKind::TooFewValues | ErrorKind::WrongNumberOfValues => {
-            format!(
-                "cantidad de valores incorrecta para '{}'",
-                param(ContextKind::InvalidArg)
-            )
-        }
-        ErrorKind::NoEquals => {
-            format!(
-                "'{}' requiere '=' para asignar su valor",
-                param(ContextKind::InvalidArg)
-            )
-        }
-        ErrorKind::InvalidUtf8 => "los argumentos no son UTF-8 válido".to_string(),
-        ErrorKind::Io => "no se pudo escribir la salida de la CLI".to_string(),
-        ErrorKind::Format => "los argumentos no tienen un formato válido".to_string(),
-        // Rama obligada por `#[non_exhaustive]`: un tipo nuevo conserva el
-        // contrato de error de uso.
-        _ => "no se pudieron interpretar los argumentos".to_string(),
-    };
-    ClapRejection { reason, message }
+    }
 }
 
 /// Traduce los rechazos de clap al español conservando el contrato de salida.
@@ -1419,40 +1251,18 @@ fn render_clap_error(err: clap::Error, json_mode: bool) -> ! {
         }
         terminate_after_response(err.exit_code());
     }
-    let rejection = clap_rejection(&err);
-    let message = rejection.message;
+    let reason = clap_rejection_reason(kind);
+    let message = cli_spanish::rejection_message(&err);
     let mut lines = vec![format!("Error: {message}")];
-    for k in [
-        clap::error::ContextKind::SuggestedArg,
-        clap::error::ContextKind::SuggestedSubcommand,
-        clap::error::ContextKind::SuggestedValue,
-    ] {
-        if let Some(s) = err.get(k) {
-            lines.push(format!("sugerencia: {s}"));
-        }
-    }
-    if let Some(usage) = err.get(clap::error::ContextKind::Usage) {
-        let text = usage.to_string();
-        let text = text.strip_prefix("Usage: ").unwrap_or(&text);
-        lines.push(format!("Uso: {text}"));
-    } else {
-        // `InvalidValue` y `ValueValidation` no traen uso del subcomando que
-        // falló: se muestra el uso de la raíz como orientación mínima, para
-        // que todo error en español incluya su línea `Uso:`.
-        let mut root = localize_command(Cli::command());
-        let text = root.render_usage().to_string();
-        let text = text.strip_prefix("Usage: ").unwrap_or(&text);
-        lines.push(format!("Uso: {text}"));
-    }
-    lines.push("Para más información, ejecuta '--help'.".to_string());
+    lines.extend(cli_spanish::rejection_guidance(&err, Cli::command()));
     // Con `--json` el mismo texto entra al envelope por stdout y stderr queda en
     // silencio; sin él, el texto va por stderr.
     if json_mode {
         emit_raw_json(json!({
             "error": lines.join("\n"),
-            "reason": rejection.reason,
+            "reason": reason,
         }));
-        terminate_after_response(ExitCode::from_reason(rejection.reason).code())
+        terminate_after_response(ExitCode::from_reason(reason).code())
     }
     // Solo en la salida de texto el prefijo `Error:` lleva color: el sobre JSON
     // no puede contener secuencias ANSI.
@@ -1469,7 +1279,7 @@ fn render_clap_error(err: clap::Error, json_mode: bool) -> ! {
         .map(|line| avi_term::line::fit_line(line))
         .collect();
     eprintln!("{}", fitted.join("\n"));
-    terminate_after_response(ExitCode::from_reason(rejection.reason).code())
+    terminate_after_response(ExitCode::from_reason(reason).code())
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -2053,7 +1863,7 @@ async fn run_main() {
         );
     }
 
-    let cmd = localize_command(Cli::command());
+    let cmd = cli_spanish::localize_command(Cli::command());
     let matches = cmd
         .try_get_matches()
         .unwrap_or_else(|e| render_clap_error(e, json_hint));
@@ -2172,7 +1982,7 @@ async fn run_main() {
                         .map(|f| f.to_string_lossy().into_owned())
                 })
                 .unwrap_or_else(|| APP_NAME.to_string());
-            let help = localize_command(Cli::command())
+            let help = cli_spanish::localize_command(Cli::command())
                 .bin_name(bin_name)
                 .render_help()
                 .to_string();
@@ -2462,23 +2272,15 @@ fn emit_help(json_mode: bool, text: &str) {
     }
 }
 
-/// Subcomando `speech denoise`: la CLI de archivos comparte parser, pipeline y
-/// reporting con la biblioteca migrada. El FFmpeg se resuelve solo desde el
-/// paquete instalado y la receta por defecto es `studio`.
+/// Subcomando `speech denoise`: el parser, el lote y sus líneas viven en el crate
+/// `denoise`; aquí se conecta la cancelación y se presenta el resultado.
 #[cfg(feature = "native-denoise")]
 fn handle_denoise(json_mode: bool, args: denoise::cli::Cli) -> Result<Outcome, CliError> {
     use denoise::cli::BatchOutcome;
     let cancel_flag = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
     drop(DENOISE_CANCEL.set(cancel_flag.clone()));
     // Un error de validación previo al lote sale por `exit_with_error`.
-    let outcome = denoise::cli::execute(
-        args,
-        json_mode,
-        true,
-        denoise::ffmpeg_io::find_bundled_ffmpeg,
-        Some(cancel_flag.clone()),
-    )?;
-    match outcome {
+    match denoise::cli::execute(args, json_mode, &cancel_flag)? {
         BatchOutcome::Done => Ok(Outcome::Done),
         // El lote ya dejó la etapa en curso como interrumpida y borró sus
         // temporales: aquí se pinta la interrupción y se emite su envelope.
@@ -3247,31 +3049,14 @@ async fn handle_voice(json_mode: bool, action: VoiceCommands) -> Result<(), CliE
                     ],
                 )
             };
-            let decision = {
-                let stdin = std::io::stdin();
-                let mut input = stdin.lock();
-                // La espera de la respuesta no cuenta como trabajo del comando.
-                avi_term::report::begin_question();
-                // La cancelación la pinta el cierre especial detrás del
-                // separador, no el texto de `confirm`.
-                let decision = lifecycle::confirm::confirm_without_cancel_notice(
-                    &lifecycle::confirm::Confirmation {
-                        kind: lifecycle::confirm::Kind::Destructive,
-                        question: &question,
-                        summary: &summary,
-                        entries: &entries,
-                        assume_yes: yes,
-                        stdin_is_terminal: std::io::IsTerminal::is_terminal(&stdin),
-                    },
-                    &mut input,
-                    &mut std::io::stderr(),
-                );
-                avi_term::report::end_question(matches!(
-                    decision,
-                    Ok(lifecycle::confirm::Decision::Proceed)
-                ));
-                decision.map_err(lifecycle_error_to_cli)?
-            };
+            let decision = lifecycle::confirm::ask(
+                lifecycle::confirm::Kind::Destructive,
+                &question,
+                &summary,
+                &entries,
+                yes,
+            )
+            .map_err(lifecycle_error_to_cli)?;
             if decision == lifecycle::confirm::Decision::Cancelled {
                 finish_cancelled(
                     json_mode,
@@ -4498,21 +4283,11 @@ async fn handle_speech(json_mode: bool, action: SpeechCommands) -> Result<(), Cl
                 );
             }
 
-            // Modelo ausente -> exit 4, previo a construir el motor.
-            let stt_dir = open_model_store()?.model_dir("parakeet-tdt-v3");
-            if !stt_dir.join("nemo128.onnx").exists() {
-                return Err(CliError::new(
-                    ExitCode::ModelMissing,
-                    "model_missing",
-                    "Falta el modelo de transcripción.",
-                ));
-            }
-
-            // Compilado sin soporte STT (feature off): rama de error explícita.
-            // La validación de argumentos y la ausencia de modelo (exit 4) ya se
-            // comprobaron arriba; aquí solo se corta la ejecución del motor.
+            // La ausencia del modelo (exit 4) se comprueba antes que nada, también
+            // en un binario compilado sin transcripción.
             #[cfg(not(feature = "native-stt"))]
             {
+                provisioned_stt_dir()?;
                 Err(CliError::new(
                     ExitCode::Error,
                     "stt_unsupported",
@@ -4521,6 +4296,7 @@ async fn handle_speech(json_mode: bool, action: SpeechCommands) -> Result<(), Cl
             }
             #[cfg(feature = "native-stt")]
             {
+                let stt_dir = provisioned_stt_dir()?;
                 let progress = PhaseProgress::new();
                 // Patrón de bloque externo: el trabajo que puede fallar vive en
                 // un bloque y el cierre del indicador —que consume el indicador—
@@ -4578,17 +4354,7 @@ async fn handle_speech(json_mode: bool, action: SpeechCommands) -> Result<(), Cl
                     // Recorte del silencio inicial con Silero, una sola vez
                     // por invocación; sin el modelo provisionado se
                     // transcribe el audio tal cual.
-                    let mut detector = avi_store::ModelStore::new()
-                        .ok()
-                        .and_then(|store| {
-                            store.model_snapshot_path(avi_shared::paths::SILERO_VAD_MODEL)
-                        })
-                        .and_then(|dir| {
-                            avi_stt::SileroVadModel::new(
-                                dir.join(avi_shared::paths::SILERO_VAD_MODEL_FILE),
-                            )
-                            .ok()
-                        })
+                    let mut detector = local_vad_model()
                         .and_then(|model| avi_core::VadModel::detector(&model).ok());
                     let language = InputLanguage::from_code(&source_language)
                         .expect("el analizador solo admite es o en");
@@ -5088,14 +4854,7 @@ async fn handle_speech(json_mode: bool, action: SpeechCommands) -> Result<(), Cl
                 }
             }
             // Rama local: modelos ausentes → exit 4
-            let stt_dir = open_model_store()?.model_dir("parakeet-tdt-v3");
-            if !stt_dir.join("nemo128.onnx").exists() {
-                return Err(CliError::new(
-                    ExitCode::ModelMissing,
-                    "model_missing",
-                    "Falta el modelo de transcripción.",
-                ));
-            }
+            let stt_dir = provisioned_stt_dir()?;
             require_model_provisioned()?;
 
             // Doblaje = transcribe→traduce→sintetiza por el recorrido único:
@@ -5248,31 +5007,14 @@ async fn handle_speech(json_mode: bool, action: SpeechCommands) -> Result<(), Cl
                     "Se borrará el audio sintetizado {label} de la voz {voice}:"
                 )];
                 let entries = [lifecycle::confirm::PlanEntry::of(&wav)];
-                let decision = {
-                    let stdin = std::io::stdin();
-                    let mut input = stdin.lock();
-                    // La espera de la respuesta no cuenta como trabajo del comando.
-                    avi_term::report::begin_question();
-                    // La cancelación la pinta el cierre especial detrás del
-                    // separador, no el texto de `confirm`.
-                    let decision = lifecycle::confirm::confirm_without_cancel_notice(
-                        &lifecycle::confirm::Confirmation {
-                            kind: lifecycle::confirm::Kind::Destructive,
-                            question: "¿Borrar este audio sintetizado?",
-                            summary: &summary,
-                            entries: &entries,
-                            assume_yes: yes,
-                            stdin_is_terminal: std::io::IsTerminal::is_terminal(&stdin),
-                        },
-                        &mut input,
-                        &mut std::io::stderr(),
-                    );
-                    avi_term::report::end_question(matches!(
-                        decision,
-                        Ok(lifecycle::confirm::Decision::Proceed)
-                    ));
-                    decision.map_err(lifecycle_error_to_cli)?
-                };
+                let decision = lifecycle::confirm::ask(
+                    lifecycle::confirm::Kind::Destructive,
+                    "¿Borrar este audio sintetizado?",
+                    &summary,
+                    &entries,
+                    yes,
+                )
+                .map_err(lifecycle_error_to_cli)?;
                 if decision == lifecycle::confirm::Decision::Cancelled {
                     finish_cancelled(
                         json_mode,
@@ -5858,11 +5600,6 @@ async fn handle_cleanup(
     let receipt =
         lifecycle::receipt::read_from(&registered_program_dir).map_err(lifecycle_error_to_cli)?;
     options.without_installation = receipt.is_none();
-    // El indicador **no** lo crea la CLI: la confirmación ocurre dentro de
-    // `cleanup::run`, y un indicador abierto antes de ella dejaría el prompt
-    // pegado a la fase. La librería lo abre tras la confirmación —la frontera— y
-    // lo cierra al terminar el barrido. La simulación no abre ninguna etapa.
-    //
     // La cabecera va antes de cualquier plan o pregunta. Sin categoría no hay
     // cabecera: el `usage_error` lo devuelve la librería.
     if options.any_category() {
@@ -5882,7 +5619,7 @@ async fn handle_cleanup(
             ],
         );
     }
-    let outcome = lifecycle::cleanup::run_with_progress(&roots, &options, &ProductProcesses, true)
+    let outcome = lifecycle::cleanup::run(&roots, &options, &ProductProcesses)
         .await
         .map_err(lifecycle_error_to_cli)?;
 
@@ -6496,25 +6233,8 @@ async fn handle_self(json_mode: bool, action: SelfSub) -> Result<Outcome, CliErr
                 "Actualización",
                 stages,
             )]));
-            // La pregunta queda fuera del reloj del comando y la cancelación la
-            // pinta el cierre especial detrás del separador.
-            let decision = {
-                let stdin = std::io::stdin();
-                let mut entry = stdin.lock();
-                lifecycle::confirm::ask(
-                    &lifecycle::confirm::Confirmation {
-                        kind,
-                        question: &question,
-                        summary: &summary,
-                        entries: &entries,
-                        assume_yes: yes,
-                        stdin_is_terminal: std::io::IsTerminal::is_terminal(&stdin),
-                    },
-                    &mut entry,
-                    &mut std::io::stderr(),
-                )
-                .map_err(lifecycle_error_to_cli)?
-            };
+            let decision = lifecycle::confirm::ask(kind, &question, &summary, &entries, yes)
+                .map_err(lifecycle_error_to_cli)?;
             if decision == lifecycle::confirm::Decision::Cancelled {
                 progress.close();
                 drop(lock);
@@ -7011,16 +6731,35 @@ impl lifecycle::uninstall::ProgramDirRemover for PlatformRemoval {
 }
 // ─── Helpers ─────────────────────────────────────────────────────────
 
-fn require_model_provisioned() -> Result<(), CliError> {
+/// Carpeta del modelo `name`, o `model_missing` con `message` si no está
+/// provisionado.
+fn provisioned_model_dir(name: &str, message: &str) -> Result<PathBuf, CliError> {
     let model_store = open_model_store()?;
-    if !model_store.is_provisioned(avi_shared::paths::CLONING_MODEL) {
+    if !model_store.is_provisioned(name) {
         return Err(CliError::new(
             ExitCode::ModelMissing,
             "model_missing",
-            "Falta el modelo de síntesis.",
+            message,
         ));
     }
-    Ok(())
+    Ok(model_store.model_dir(name))
+}
+
+/// Carpeta del modelo de transcripción, exigido antes de construir el motor.
+fn provisioned_stt_dir() -> Result<PathBuf, CliError> {
+    provisioned_model_dir(
+        avi_shared::paths::TRANSCRIPTION_MODEL,
+        "Falta el modelo de transcripción.",
+    )
+}
+
+/// Exige el modelo de síntesis.
+fn require_model_provisioned() -> Result<(), CliError> {
+    provisioned_model_dir(
+        avi_shared::paths::CLONING_MODEL,
+        "Falta el modelo de síntesis.",
+    )
+    .map(drop)
 }
 
 /// Traduce un fallo de arranque del daemon a código de salida y `reason`. Es el
@@ -8506,29 +8245,14 @@ fn confirm_voice_replacement(
             "audios sintetizados"
         )
     );
-    let stdin = std::io::stdin();
-    let mut input = stdin.lock();
-    // La espera de la respuesta no cuenta como trabajo del comando.
-    avi_term::report::begin_question();
-    // La cancelación la pinta el cierre especial del llamador, detrás del
-    // separador, no el texto de `confirm`.
-    let decision = lifecycle::confirm::confirm_without_cancel_notice(
-        &lifecycle::confirm::Confirmation {
-            kind: lifecycle::confirm::Kind::Destructive,
-            question: &question,
-            summary: &summary,
-            entries: &entries,
-            assume_yes: yes,
-            stdin_is_terminal: std::io::IsTerminal::is_terminal(&stdin),
-        },
-        &mut input,
-        &mut std::io::stderr(),
-    );
-    avi_term::report::end_question(matches!(
-        decision,
-        Ok(lifecycle::confirm::Decision::Proceed)
-    ));
-    decision.map_err(lifecycle_error_to_cli)
+    lifecycle::confirm::ask(
+        lifecycle::confirm::Kind::Destructive,
+        &question,
+        &summary,
+        &entries,
+        yes,
+    )
+    .map_err(lifecycle_error_to_cli)
 }
 
 async fn clone_via_daemon(
@@ -9821,46 +9545,26 @@ mod tests {
             }
         }
 
-        let mut cmd = localize_command(Cli::command());
+        let mut cmd = cli_spanish::localize_command(Cli::command());
         cmd.build();
         let mut missing = Vec::new();
         leaves_without_json(&cmd, cmd.get_name(), &mut missing);
         assert!(missing.is_empty(), "subcomandos sin --json: {missing:?}");
     }
 
-    /// Cada tipo de rechazo de clap decide su `reason` y un mensaje en español;
-    /// `Io` sale como `io_error` y el resto como `usage_error`, también los
-    /// tipos que clap añada en el futuro.
+    /// `Io` sale como `io_error` y cualquier otro rechazo como `usage_error`.
     #[test]
-    fn clap_rejection_maps_each_kind_to_spanish_text() {
+    fn clap_rejection_reason_separates_io_from_usage() {
         use clap::error::ErrorKind;
-        let usage_kinds = [
+        assert_eq!(clap_rejection_reason(ErrorKind::Io), "io_error");
+        for kind in [
             ErrorKind::UnknownArgument,
-            ErrorKind::InvalidValue,
-            ErrorKind::ValueValidation,
             ErrorKind::MissingRequiredArgument,
-            ErrorKind::InvalidSubcommand,
-            ErrorKind::MissingSubcommand,
-            ErrorKind::ArgumentConflict,
-            ErrorKind::TooManyValues,
-            ErrorKind::TooFewValues,
-            ErrorKind::WrongNumberOfValues,
-            ErrorKind::NoEquals,
             ErrorKind::InvalidUtf8,
             ErrorKind::Format,
-        ];
-        for kind in usage_kinds {
-            let mut cmd = Cli::command();
-            let err = cmd.error(kind, "mensaje de clap");
-            let rejection = clap_rejection(&err);
-            assert_eq!(rejection.reason, "usage_error", "{kind:?}");
-            assert!(!rejection.message.is_empty(), "{kind:?}");
+        ] {
+            assert_eq!(clap_rejection_reason(kind), "usage_error", "{kind:?}");
         }
-        let mut cmd = Cli::command();
-        let err = cmd.error(ErrorKind::Io, "fallo de escritura");
-        let rejection = clap_rejection(&err);
-        assert_eq!(rejection.reason, "io_error");
-        assert!(!rejection.message.is_empty());
     }
 
     /// Cada clase de fallo de arranque sale con su código y `reason`, y el

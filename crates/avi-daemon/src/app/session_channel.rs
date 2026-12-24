@@ -608,14 +608,9 @@ fn session_models(
 
 #[cfg(all(feature = "native-stt", feature = "native-translation"))]
 fn native_models(state: &Arc<DaemonState>) -> Result<(SessionEngines, Arc<dyn VadModel>), Failure> {
-    let missing = || Failure {
-        reason: "model_missing",
-        message: "Falta el modelo de detección de voz; ejecuta setup.".into(),
-    };
     let dir = state
         .model_store
-        .model_snapshot_path(avi_shared::paths::SILERO_VAD_MODEL)
-        .ok_or_else(missing)?;
+        .model_dir(avi_shared::paths::SILERO_VAD_MODEL);
     let vad = avi_stt::SileroVadModel::new(dir.join(avi_shared::paths::SILERO_VAD_MODEL_FILE))
         .map_err(|e| Failure {
             reason: "daemon_error",

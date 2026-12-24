@@ -9,8 +9,8 @@
 //! La tabla de confirmaciones tiene cuatro celdas, y las cuatro importan porque
 //! **sin terminal no se borra en silencio**: una operación destructiva sin
 //! terminal exige `--yes`. La ausencia de terminal es un dato explícito, no una
-//! señal de que se pueda pasar, y el predicado se inyecta para que las pruebas
-//! puedan ejercitar las cuatro celdas sin un terminal real.
+//! señal de que se pueda pasar, y por dentro el predicado se inyecta para que las
+//! pruebas puedan ejercitar las cuatro celdas sin un terminal real.
 //!
 //! | Tipo | Con terminal | Sin terminal |
 //! |---|---|---|
@@ -28,13 +28,12 @@
 //! la operación sale con éxito. Los `reason` que sí son contrato son
 //! `confirmation_required` y `usage_error`.
 //!
-//! La lectura de la respuesta y la escritura del prompt son parámetros, no
-//! `std::io` directo: el prompt va a **stderr** y la respuesta se lee de
-//! **stdin**, que es justo lo que el bootstrap redirige a la terminal de control
-//! para que `curl | sh` siga siendo interactivo.
+//! El prompt va a **stderr** y la respuesta se lee de **stdin**, que es justo lo
+//! que el bootstrap redirige a la terminal de control para que `curl | sh` siga
+//! siendo interactivo.
 
 use crate::LifecycleError;
-use std::io::{BufRead, Write};
+use std::io::{BufRead, IsTerminal, Write};
 use std::path::{Path, PathBuf};
 
 /// Tipo de operación según la tabla de confirmaciones.
@@ -96,22 +95,15 @@ impl PlanEntry {
 /// Petición de confirmación: el plan que se muestra y las banderas que lo
 /// gobiernan.
 #[derive(Debug)]
-pub struct Confirmation<'a> {
-    pub kind: Kind,
-    /// Pregunta concreta de la operación, sin el sufijo `[s/N]` ni `[S/n]`, que
-    /// pone `confirm` según el tipo. Dice qué se va a hacer o a borrar.
-    pub question: &'a str,
-    /// Resumen de cambios de la operación no destructiva (versión, programa,
-    /// `PATH`, modelos). Se imprime siempre.
-    pub summary: &'a [String],
-    /// Rutas que la operación va a tocar. En las destructivas es la lista con
-    /// tamaños que la tabla exige; en las no destructivas puede estar vacía.
-    pub entries: &'a [PlanEntry],
-    /// `--yes`: omite la pregunta.
-    pub assume_yes: bool,
+struct Confirmation<'a> {
+    kind: Kind,
+    question: &'a str,
+    summary: &'a [String],
+    entries: &'a [PlanEntry],
+    assume_yes: bool,
     /// Si stdin es una TTY. Se inyecta (`std::io::IsTerminal` en producción) para
     /// que las pruebas alcancen las cuatro celdas de la tabla.
-    pub stdin_is_terminal: bool,
+    stdin_is_terminal: bool,
 }
 
 /// Qué hacer después de imprimir el plan.
@@ -124,14 +116,56 @@ pub enum Decision {
     Cancelled,
 }
 
-/// Aplica la tabla de confirmaciones y devuelve la decisión. Al cancelar no
-/// escribe el texto de cancelación: lo pinta el llamador detrás del separador,
-/// con el cierre especial de cancelación del indicador de etapas.
+/// Pregunta en la terminal del proceso, fuera del reloj del comando: imprime el
+/// plan, aplica la tabla de confirmaciones y, si se confirma, el reloj arranca al
+/// responder.
 ///
-/// `input` es stdin y `out` es stderr, para que el prompt no contamine la salida
-/// que el contrato del CLI declara. Ninguna rama escribe en el disco: el módulo
-/// solo decide, y quien borra lo hace después de obtener `Proceed`.
-pub fn confirm_without_cancel_notice<R: BufRead>(
+/// - `question` dice qué se va a hacer o a borrar, sin el sufijo `[s/N]` ni
+///   `[S/n]`, que depende de `kind`.
+/// - `summary` es el resumen de cambios y `entries` las rutas que la operación va a
+///   tocar, con su tamaño. Se imprimen siempre.
+/// - `assume_yes` es `--yes`: omite la pregunta.
+///
+/// Al cancelar no escribe el texto de cancelación: lo pinta el llamador detrás del
+/// separador, con el cierre especial de cancelación del indicador de etapas. El
+/// prompt va a stderr para no contaminar la salida que el contrato del CLI declara.
+/// Ninguna rama escribe en el disco: el módulo solo decide, y quien borra lo hace
+/// después de obtener `Proceed`.
+pub fn ask(
+    kind: Kind,
+    question: &str,
+    summary: &[String],
+    entries: &[PlanEntry],
+    assume_yes: bool,
+) -> anyhow::Result<Decision> {
+    let stdin = std::io::stdin();
+    let request = Confirmation {
+        kind,
+        question,
+        summary,
+        entries,
+        assume_yes,
+        stdin_is_terminal: stdin.is_terminal(),
+    };
+    ask_with(&request, &mut stdin.lock(), &mut std::io::stderr())
+}
+
+/// Núcleo de [`ask`] con la entrada y la salida como parámetros: abre la pausa del
+/// registro, aplica [`confirm`] y cierra la pausa. Con error, cierra la pausa sin
+/// confirmar y lo propaga.
+fn ask_with<R: BufRead>(
+    request: &Confirmation<'_>,
+    input: &mut R,
+    out: &mut dyn Write,
+) -> anyhow::Result<Decision> {
+    avi_term::report::begin_question();
+    let decision = confirm(request, input, out);
+    avi_term::report::end_question(matches!(decision, Ok(Decision::Proceed)));
+    decision
+}
+
+/// Imprime el plan, aplica la tabla de confirmaciones y devuelve la decisión.
+fn confirm<R: BufRead>(
     request: &Confirmation<'_>,
     input: &mut R,
     out: &mut dyn Write,
@@ -169,21 +203,6 @@ pub fn confirm_without_cancel_notice<R: BufRead>(
     } else {
         Ok(Decision::Cancelled)
     }
-}
-
-/// Pregunta fuera del reloj del comando: abre la pausa del registro, aplica la
-/// tabla de confirmaciones sin escribir el texto de cancelación y cierra la
-/// pausa; si se confirmó, el reloj arranca al responder. Con error, cierra la
-/// pausa sin confirmar y lo propaga.
-pub fn ask<R: BufRead>(
-    request: &Confirmation<'_>,
-    input: &mut R,
-    out: &mut dyn Write,
-) -> anyhow::Result<Decision> {
-    avi_term::report::begin_question();
-    let decision = confirm_without_cancel_notice(request, input, out);
-    avi_term::report::end_question(matches!(decision, Ok(Decision::Proceed)));
-    decision
 }
 
 /// Interpreta la respuesta. El valor por defecto de cada celda manda cuando la
@@ -229,25 +248,6 @@ fn print_plan(request: &Confirmation<'_>, out: &mut dyn Write) -> anyhow::Result
     Ok(())
 }
 
-/// Categorías que acepta `cleanup`. La puerta de uso está aquí porque es la
-/// misma regla transversal: sin categoría, `usage_error` y 2, sin borrar
-/// nada.
-pub const CLEANUP_CATEGORIES: [&str; 5] =
-    ["model", "voices", "sessions", "synthetic-speech", "all"];
-
-/// Exige que `cleanup` reciba al menos una categoría. Sin ella, `usage_error` con
-/// código 2 y sin tocar el disco.
-pub fn require_cleanup_category(selected: &[&str]) -> anyhow::Result<()> {
-    if !selected.is_empty() {
-        return Ok(());
-    }
-    Err(LifecycleError::usage_error(format!(
-        "cleanup necesita una categoría: {}",
-        CLEANUP_CATEGORIES.join(", ")
-    ))
-    .into())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -285,13 +285,13 @@ mod tests {
         assert_eq!(PlanEntry::of(dir.join("no_existe")).size, None);
     }
 
-    /// Sin aviso de cancelación, el prompt queda como último texto escrito y la
-    /// decisión sigue siendo `Cancelled`.
+    /// Al cancelar, el prompt queda como último texto escrito y la decisión es
+    /// `Cancelled`.
     #[test]
-    fn cancelling_without_notice_leaves_only_the_prompt() {
+    fn cancelling_leaves_only_the_prompt() {
         let summary = vec!["Se borrará algo:".to_string()];
         let mut out = Vec::new();
-        let decision = confirm_without_cancel_notice(
+        let decision = confirm(
             &request(Kind::Destructive, &summary, &[], false, true),
             &mut Cursor::new("n\n"),
             &mut out,
@@ -311,7 +311,7 @@ mod tests {
         let summary: Vec<String> = Vec::new();
         for (answer, expected) in [("s\n", Decision::Proceed), ("n\n", Decision::Cancelled)] {
             let mut out = Vec::new();
-            let decision = ask(
+            let decision = ask_with(
                 &request(Kind::Destructive, &summary, &[], false, true),
                 &mut Cursor::new(answer),
                 &mut out,
@@ -354,7 +354,7 @@ mod tests {
         // Columna "con terminal", fila no destructiva: se pregunta con `[S/n]` y
         // `Enter` acepta.
         let mut out = Vec::new();
-        let decision = confirm_without_cancel_notice(
+        let decision = confirm(
             &request(Kind::NonDestructive, &summary, &[], false, true),
             &mut Cursor::new("\n"),
             &mut out,
@@ -372,7 +372,7 @@ mod tests {
         // Columna "con terminal", fila destructiva: se pregunta con `[s/N]`,
         // `Enter` rechaza y una `s` explícita acepta.
         let mut out = Vec::new();
-        let decision = confirm_without_cancel_notice(
+        let decision = confirm(
             &request(Kind::Destructive, &summary, &entries, false, true),
             &mut Cursor::new("\n"),
             &mut out,
@@ -385,9 +385,13 @@ mod tests {
             out.ends_with("¿Hacer la prueba? [s/N] "),
             "el prompt termina con espacio y no escribe la cancelación: {out:?}"
         );
+        assert!(
+            out.contains(&dest.display().to_string()) && out.contains("9 B)"),
+            "la celda destructiva lista rutas con tamaños: {out}"
+        );
         // La cancelación de una operación no destructiva tampoco se escribe aquí.
         let mut out = Vec::new();
-        let decision = confirm_without_cancel_notice(
+        let decision = confirm(
             &request(Kind::NonDestructive, &summary, &[], false, true),
             &mut Cursor::new("n\n"),
             &mut out,
@@ -395,21 +399,9 @@ mod tests {
         .unwrap();
         assert_eq!(decision, Decision::Cancelled);
         assert!(String::from_utf8(out).unwrap().ends_with("[S/n] "));
-        let mut out = Vec::new();
-        confirm_without_cancel_notice(
-            &request(Kind::Destructive, &summary, &entries, false, true),
-            &mut Cursor::new("\n"),
-            &mut out,
-        )
-        .unwrap();
-        let out = String::from_utf8(out).unwrap();
-        assert!(
-            out.contains(&dest.display().to_string()) && out.contains("9 B)"),
-            "la celda destructiva lista rutas con tamaños: {out}"
-        );
 
         let mut out = Vec::new();
-        let decision = confirm_without_cancel_notice(
+        let decision = confirm(
             &request(Kind::Destructive, &summary, &entries, false, true),
             &mut Cursor::new("s\n"),
             &mut out,
@@ -420,7 +412,7 @@ mod tests {
         // Columna "sin terminal", fila no destructiva: procede sin preguntar, y
         // no lee stdin.
         let mut out = Vec::new();
-        let decision = confirm_without_cancel_notice(
+        let decision = confirm(
             &request(Kind::NonDestructive, &summary, &[], false, false),
             &mut Cursor::new(""),
             &mut out,
@@ -435,7 +427,7 @@ mod tests {
         // `confirmation_required`, y con `--yes` procede. Es la cuarta celda de la
         // matriz y la razón de que el predicado sea inyectable.
         let mut out = Vec::new();
-        let err = confirm_without_cancel_notice(
+        let err = confirm(
             &request(Kind::Destructive, &summary, &entries, false, false),
             &mut Cursor::new(""),
             &mut out,
@@ -448,7 +440,7 @@ mod tests {
         assert_eq!(ExitCode::from_reason(failure.reason).code(), 2);
         let mut out = Vec::new();
         assert_eq!(
-            confirm_without_cancel_notice(
+            confirm(
                 &request(Kind::Destructive, &summary, &entries, true, false),
                 &mut Cursor::new(""),
                 &mut out,
@@ -462,18 +454,8 @@ mod tests {
             "con `--yes` no se pregunta"
         );
 
-        // La puerta de uso de `cleanup` es la otra mitad de la acción: sin
-        // categoría, `usage_error` y 2.
-        assert!(require_cleanup_category(&["model"]).is_ok());
-        assert!(require_cleanup_category(&CLEANUP_CATEGORIES).is_ok());
-        let err = require_cleanup_category(&[]).unwrap_err();
-        let failure = err.downcast_ref::<LifecycleError>().unwrap();
-        assert_eq!(failure.reason, "usage_error");
-        assert_eq!(ExitCode::from_reason(failure.reason).code(), 2);
-        assert!(failure.message.contains("model"), "{}", failure.message);
-
         // Lectura de respuestas: `Enter` sigue el valor por defecto de cada
-        // celda, y una respuesta que no sea un no cuenta como sí.
+        // celda, y una respuesta que no sea un sí explícito es un no.
         assert!(affirmative("\n", Kind::NonDestructive));
         assert!(!affirmative("\n", Kind::Destructive));
         assert!(affirmative("S\n", Kind::Destructive));
@@ -498,7 +480,7 @@ mod tests {
 
         let entries = vec![PlanEntry::of(&data), PlanEntry::of(&model)];
         let mut out = Vec::new();
-        let err = confirm_without_cancel_notice(
+        let err = confirm(
             &Confirmation {
                 kind: Kind::Destructive,
                 question: "¿Borrar lo indicado?",
@@ -535,7 +517,7 @@ mod tests {
         // Con `--yes` la misma operación procede, y tampoco borra: el borrado lo
         // hace quien ejecuta, después de la decisión.
         assert_eq!(
-            confirm_without_cancel_notice(
+            confirm(
                 &Confirmation {
                     kind: Kind::Destructive,
                     question: "¿Borrar lo indicado?",

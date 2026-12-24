@@ -49,8 +49,6 @@ mod no_terminal;
 mod process_env;
 #[path = "support/release_server.rs"]
 mod release_server;
-#[path = "support/repo.rs"]
-mod repo;
 #[path = "support/runtime.rs"]
 mod runtime;
 #[path = "support/shared.rs"]
@@ -73,11 +71,10 @@ use avi_lifecycle::update;
 use avi_lifecycle::update_fetch;
 use avi_lifecycle::update_resolve::{self, ResolveRequest, Verdict};
 use avi_lifecycle::LifecycleError;
-use avi_shared::paths::MODEL_REVISIONS;
+use avi_shared::paths::ModelPin;
 #[cfg(feature = "faults")]
 use inert::Inert;
 use release_server::FakeReleaseServer;
-use std::io::IsTerminal;
 use std::path::PathBuf;
 use std::sync::Mutex;
 use support::Sandbox;
@@ -703,58 +700,34 @@ fn pending_pin_detected_and_obsolete_pruned() {
     );
 
     // La poda elimina solo la revisión fuera del pin y conserva la viva.
-    let pin = MODEL_REVISIONS
-        .iter()
-        .find(|pin| pin.name == names[0])
-        .expect("el primer seleccionado tiene pin");
-    let (pin_repo, pin_revision) = avi_store::ModelStore::revision_of(pin.name)
-        .expect("el primer seleccionado es de HuggingFace");
-    let snapshots = sandbox
-        .models_dir
-        .join(repo::repo_dir(pin_repo))
-        .join("snapshots");
-    support::write(
-        &snapshots.join(pin_revision).join("weights.bin"),
-        "pin vigente",
-    );
-    support::write(
-        &snapshots.join("obsolete-0000").join("weights.bin"),
-        "revisión vieja",
-    );
+    let pin = ModelPin::named(names[0]).expect("el primer seleccionado tiene pin");
+    let live = pin.snapshot_dir(&sandbox.models_dir);
+    let obsolete = live.with_file_name("obsolete-0000");
+    support::write(&live.join("weights.bin"), "pin vigente");
+    support::write(&obsolete.join("weights.bin"), "revisión vieja");
     let outcome = setup::prune_obsolete_at(&sandbox.models_dir, true);
     assert_eq!(
         outcome.removed,
         vec![format!("{}/snapshots/obsolete-0000", pin.name)],
         "la poda elimina solo la revisión obsoleta"
     );
-    assert!(
-        snapshots.join(pin_revision).is_dir(),
-        "y conserva la del pin vigente"
-    );
-    assert!(outcome.is_clean(), "y no informa fallos: {outcome:?}");
+    assert!(live.is_dir(), "y conserva la del pin vigente");
+    assert_eq!(outcome.failures, [], "y no informa fallos");
 
     // En la raíz compartida la poda procede igual y lo ajeno se respeta: `xet`, los
     // locks y el repo ajeno siguen intactos.
     let shared = Sandbox::new_shared("prune-shared");
     shared.seed_env();
-    let snapshots = shared
-        .models_dir
-        .join(repo::repo_dir(pin_repo))
-        .join("snapshots");
-    support::write(
-        &snapshots.join(pin_revision).join("weights.bin"),
-        "pin vigente",
-    );
-    support::write(
-        &snapshots.join("obsolete-0000").join("weights.bin"),
-        "revisión vieja",
-    );
+    let live = pin.snapshot_dir(&shared.models_dir);
+    let obsolete = live.with_file_name("obsolete-0000");
+    support::write(&live.join("weights.bin"), "pin vigente");
+    support::write(&obsolete.join("weights.bin"), "revisión vieja");
     support::write(&shared.models_dir.join("xet").join("shard"), "xet");
     support::write(
         &shared
             .models_dir
             .join(".locks")
-            .join(repo::repo_dir(pin_repo))
+            .join(pin.repo_dir_name())
             .join("lock"),
         "",
     );
@@ -789,13 +762,7 @@ fn pending_pin_detected_and_obsolete_pruned() {
 /// Escribe el snapshot del pin vigente de `name` con los archivos que
 /// `avi-store` exige para darlo por provisionado, sin tocar la red.
 fn set_snapshot(sandbox: &Sandbox, name: &str) {
-    let pin = MODEL_REVISIONS
-        .iter()
-        .find(|pin| pin.name == name)
-        .expect("el seleccionado tiene pin");
-    for file in pin.files {
-        avi_store::test_support::seed_model_file(&sandbox.models_dir, name, file, b"pesos");
-    }
+    avi_store::test_support::seed_model(&sandbox.models_dir, name);
 }
 
 // ─── Checksum, sin terminal y daemon que no para ────────────────────────────────
@@ -885,19 +852,13 @@ fn update_no_terminal_refuses_destructive() {
 /// Rollo del proceso hijo: la confirmación destructiva de la actualización sin
 /// terminal y sin `--yes` se niega, con el `stdin` real del proceso como dato.
 fn child_destructive_without_terminal() {
-    let stdin = std::io::stdin();
     let summary = vec!["actualización 0.23.1 → 0.24.0".to_string()];
-    let error = confirm::confirm_without_cancel_notice(
-        &confirm::Confirmation {
-            kind: confirm::Kind::Destructive,
-            question: "¿Instalar la versión 0.23.1, anterior a la instalada?",
-            summary: &summary,
-            entries: &[],
-            assume_yes: false,
-            stdin_is_terminal: stdin.is_terminal(),
-        },
-        &mut stdin.lock(),
-        &mut std::io::stderr(),
+    let error = confirm::ask(
+        confirm::Kind::Destructive,
+        "¿Instalar la versión 0.23.1, anterior a la instalada?",
+        &summary,
+        &[],
+        false,
     )
     .expect_err("sin terminal y sin `--yes` lo destructivo se niega");
     let failure = error

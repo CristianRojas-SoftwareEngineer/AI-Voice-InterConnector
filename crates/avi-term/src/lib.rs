@@ -18,9 +18,12 @@
 //! - [`progress`]: el indicador de fases [`progress::PhaseProgress`].
 //! - [`report`]: registro de ejecución del proceso, fuente única del texto, del
 //!   JSON y del manejador de Ctrl+C.
+//! - `cli_spanish`: ayuda y errores de `clap` en español, tras la feature `cli`.
 
 #![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]
 
+#[cfg(feature = "cli")]
+pub mod cli_spanish;
 pub mod download;
 pub mod fmt;
 pub mod line;
