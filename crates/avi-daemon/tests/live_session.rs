@@ -1023,7 +1023,7 @@ async fn shutdown_gives_up_after_the_stall_cap_and_leaves_the_session_recoverabl
 const REVIEW_PORT: u16 = 8765;
 
 struct ReviewHarness {
-    _dir: tempfile::TempDir,
+    dir: tempfile::TempDir,
     state: Arc<DaemonState>,
 }
 
@@ -1045,7 +1045,7 @@ fn review_state(
     .with_generation_doubles(session_engines, Arc::new(ScriptedVad(vad_script)), ffmpeg);
     let state = Arc::new(state);
     state.set_graphic_port(REVIEW_PORT);
-    ReviewHarness { _dir: dir, state }
+    ReviewHarness { dir, state }
 }
 
 fn missing_ffmpeg() -> PathBuf {
@@ -1463,6 +1463,8 @@ async fn generation_with_packaged_ffmpeg_abandons_and_preserves_outputs() {
         script(256, &[(0, 200)]),
         ffmpeg.clone(),
     );
+    // El MP4 va al directorio temporal, no a los videos del usuario.
+    std::env::set_var("AVI_VIDEOS_DIR", harness.dir.path().join("videos"));
     let id = seed_review_session(&harness, "sesion-real", SessionStatus::Finalized);
     seed_real_media(&harness, &id, &ffmpeg);
 

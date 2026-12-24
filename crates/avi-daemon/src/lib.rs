@@ -300,12 +300,13 @@ impl DaemonState {
     ) -> anyhow::Result<Self> {
         let model_store = ModelStore::new()?;
         // El registro de proceso y el almacén de sesiones de contrato son
-        // hermanos del directorio de voces, no voces: el directorio de voces
-        // solo contiene voces y la purga de incompatibles no debe tocarlos.
-        let contract_root = voice_store
+        // hermanos del directorio de locuciones, que en toda prueba es
+        // temporal. El de voces no lo es siempre: la puerta en vivo usa las
+        // voces reales, y las sesiones quedarían en los datos del usuario.
+        let contract_root = speech_store
             .root()
             .parent()
-            .expect("el almacén de voces tiene un directorio padre")
+            .expect("el almacén de locuciones tiene un directorio padre")
             .to_path_buf();
         let engines = DaemonEngines {
             tts_engine: Qwen3TtsEngine::new(None)?,
