@@ -19,7 +19,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
-use avi_core::engine::{InputLanguage, SttEngine, TranslationEngine};
+use avi_core::engine::{InputLanguage, PassthroughDenoise, SttEngine, TranslationEngine};
 use avi_core::{
     SpeechSynthesizer, SynthesisRequest, SynthesisStep, VadModel, VoiceActivityDetector,
 };
@@ -37,6 +37,11 @@ use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::{MaybeTlsStream, WebSocketStream};
 
 const WINDOW: usize = 512;
+
+/// La misma ventana a los 48 kHz con que se capturan las sesiones de prueba. Es
+/// la frecuencia del limpiador: sin remuestreo de ida y vuelta, cada ventana
+/// llega entera al detector.
+const NATIVE_WINDOW: usize = 3 * WINDOW;
 
 /// Detector doble: la probabilidad de cada ventana sale de un guion y, pasado el
 /// guion, es silencio.
@@ -215,7 +220,11 @@ async fn harness_with(
         SpeechStore::at(dir.path().join("speech")),
     )
     .expect("estado de contrato")
-    .with_session_doubles(session_engines, Arc::new(ScriptedVad(vad)));
+    .with_session_doubles(
+        session_engines,
+        Arc::new(PassthroughDenoise),
+        Arc::new(ScriptedVad(vad)),
+    );
     if let Some(timeout) = handshake {
         state = state.with_session_handshake_timeout(timeout);
     }
@@ -270,7 +279,7 @@ impl Harness {
         json!({
             "type": "session.start", "v": 1, "token": self.token(),
             "input_language": "es", "voice": "default",
-            "mode": mode, "sample_rate": 16000
+            "mode": mode, "sample_rate": 48000
         })
     }
 
@@ -338,13 +347,13 @@ async fn send_json(client: &mut Client, value: Value) {
         .expect("envío");
 }
 
-/// Entrega `count` ventanas de audio a 16 kHz desde la ventana `first`.
+/// Entrega `count` ventanas de audio a 48 kHz desde la ventana `first`.
 async fn push_windows(client: &mut Client, first: usize, count: usize) {
     for i in first..first + count {
         let frame = AudioIn {
             seq: i as u32,
-            first_sample: (i * WINDOW) as u64,
-            pcm: vec![100; WINDOW],
+            first_sample: (i * NATIVE_WINDOW) as u64,
+            pcm: vec![100; NATIVE_WINDOW],
         };
         client
             .send(Message::Binary(frame.encode()))
@@ -517,7 +526,7 @@ async fn dropped_connection_drains_finalizes_and_releases() {
     assert_eq!(live_output.len(), 960);
     let original =
         std::fs::metadata(store.session_dir(&id).join("original.pcm")).expect("audio original");
-    assert_eq!(original.len(), 60 * WINDOW as u64 * 2);
+    assert_eq!(original.len(), 60 * NATIVE_WINDOW as u64 * 2);
 }
 
 /// CA-03: dos segmentos con un cambio de modo salen en orden, y el cierre de la
@@ -603,7 +612,7 @@ async fn two_segments_with_a_mode_change_keep_their_event_order() {
     };
     assert_eq!(ended["emitted"], 2);
     assert_eq!(ended["omitted"], 0);
-    assert_eq!(ended["final_input_sample"], 130 * WINDOW as u64);
+    assert_eq!(ended["final_input_sample"], 130 * NATIVE_WINDOW as u64);
 }
 
 // ─── Canal de video ──────────────────────────────────────────────────
@@ -1040,6 +1049,7 @@ fn review_state(
     .expect("estado de contrato")
     .with_session_doubles(
         session_engines.clone(),
+        Arc::new(PassthroughDenoise),
         Arc::new(ScriptedVad(vad_script.clone())),
     )
     .with_generation_doubles(session_engines, Arc::new(ScriptedVad(vad_script)), ffmpeg);

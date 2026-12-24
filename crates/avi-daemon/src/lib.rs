@@ -127,20 +127,13 @@ pub struct DaemonState {
     /// Tiempo máximo sin progreso que la parada ordenada espera a que la sesión
     /// en vivo se vacíe antes de apagar el daemon.
     session_drain_stall_cap: std::time::Duration,
-    /// Motores y detector inyectados por las pruebas de contrato; en
-    /// producción es `None` y la sesión usa los motores residentes.
-    session_doubles: Option<SessionDoubles>,
+    /// Motores, limpiador y detector inyectados por las pruebas de contrato; en
+    /// producción es `None` y la sesión usa los modelos residentes.
+    session_doubles: Option<app::SessionModels>,
     /// Motores, detector y ruta de FFmpeg de la exportación, solo en pruebas.
     generation_doubles: Option<GenerationDoubles>,
     /// Servicio de generación: posee la cola y la reserva de sus trabajos.
     pub generation: Arc<app::review::GenerationService>,
-}
-
-/// Motores y detector de actividad vocal que sustituyen a los residentes en una
-/// sesión en vivo. Solo los inyectan las pruebas de contrato.
-struct SessionDoubles {
-    engines: avi_session::pipeline::SessionEngines,
-    vad: Arc<dyn avi_core::VadModel>,
 }
 
 /// Motores, detector y `ffmpeg` que sustituyen a los nativos solo en las
@@ -319,15 +312,21 @@ impl DaemonState {
         )
     }
 
-    /// Sustituye los motores y el detector de actividad vocal de las sesiones en
-    /// vivo por dobles deterministas. Solo para pruebas de contrato.
+    /// Sustituye los motores, el limpiador y el detector de actividad vocal de
+    /// las sesiones en vivo por dobles deterministas. Solo para pruebas de
+    /// contrato.
     #[doc(hidden)]
     pub fn with_session_doubles(
         mut self,
         engines: avi_session::pipeline::SessionEngines,
+        denoise: Arc<dyn avi_core::DenoiseModel>,
         vad: Arc<dyn avi_core::VadModel>,
     ) -> Self {
-        self.session_doubles = Some(SessionDoubles { engines, vad });
+        self.session_doubles = Some(app::SessionModels {
+            engines,
+            denoise,
+            vad,
+        });
         self
     }
 

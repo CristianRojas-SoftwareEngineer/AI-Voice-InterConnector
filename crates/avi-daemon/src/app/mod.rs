@@ -18,6 +18,8 @@ pub mod review;
 mod session_channel;
 mod video_channel;
 
+pub(crate) use session_channel::SessionModels;
+
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, MutexGuard, PoisonError};
 

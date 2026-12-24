@@ -198,6 +198,7 @@ fn build_states(recorder: Arc<Recorder>) -> (tempfile::TempDir, Arc<DaemonState>
         .model_dir(avi_shared::paths::SILERO_VAD_MODEL)
         .join(avi_shared::paths::SILERO_VAD_MODEL_FILE);
     let vad = avi_stt::SileroVadModel::new(silero).expect("modelo de Silero");
+    let denoise = denoise::models::resolve_model().expect("modelo de limpieza");
 
     let plain = engines.session_engines();
     let session_engines = SessionEngines {
@@ -218,7 +219,7 @@ fn build_states(recorder: Arc<Recorder>) -> (tempfile::TempDir, Arc<DaemonState>
         SpeechStore::at(scratch.path().join("speech")),
     )
     .expect("estado del servidor")
-    .with_session_doubles(session_engines, Arc::new(vad));
+    .with_session_doubles(session_engines, Arc::new(denoise), Arc::new(vad));
     (scratch, engines, state)
 }
 

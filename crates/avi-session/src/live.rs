@@ -7,8 +7,10 @@
 //! Sesión en vivo, independiente del transporte.
 //!
 //! [`LiveSession`] recibe el audio capturado a la frecuencia nativa del
-//! dispositivo, lo conserva íntegro, lo lleva a 16 kHz y lo puntúa con el
-//! detector de actividad vocal. Un hilo propio segmenta ese audio
+//! dispositivo y lo limpia de ruido antes de usarlo: guarda la voz limpia a esa
+//! misma frecuencia en `original.pcm`, y a 16 kHz puntúa con el detector de
+//! actividad vocal la señal para reconocer. El audio sin limpiar no se escribe
+//! nunca. Un hilo propio segmenta ese audio
 //! transcribiendo cada pieza una sola vez y entrega el texto ya conservado
 //! de cada unidad al recorrido de [`crate::pipeline`]; así el hilo que
 //! recibe el audio nunca espera al
@@ -17,9 +19,9 @@
 //! `events.jsonl`, incluido el motivo de cada corte (`segment.cut`).
 //!
 //! El reloj de sesión cuenta las muestras nativas recibidas, desde 0. El
-//! remuestreador descarta su retardo propio al inicio, de modo que la muestra
-//! `j` de 16 kHz corresponde exactamente al instante de la muestra nativa
-//! `j * frecuencia_nativa / 16000`. Las posiciones de los segmentos se
+//! limpiador y los remuestreadores descartan su retardo propio al inicio, de modo
+//! que la muestra `j` de 16 kHz corresponde exactamente al instante de la muestra
+//! nativa `j * frecuencia_nativa / 16000`. Las posiciones de los segmentos se
 //! convierten con esa razón. Si un bloque declara una posición posterior a lo
 //! recibido, porque la captura se detuvo o el transporte perdió audio, el hueco
 //! se rellena con silencio también en `original.pcm`, de modo que el reloj siga
@@ -38,7 +40,10 @@ use avi_core::engine::{
     ensure_trailing_silence, leading_voice_offset, transcribe_speech, SttEngine,
     TranscriptWithWords, WordTimestamp,
 };
-use avi_core::{VadModel, VoiceActivityDetector, VoiceSelection, ENGINE_SAMPLE_RATE};
+use avi_core::{
+    DenoiseModel, NoiseCleaner, VadModel, VoiceActivityDetector, VoiceSelection,
+    CLEANER_SAMPLE_RATE, ENGINE_SAMPLE_RATE,
+};
 use avi_store::{SessionStatus, SessionWriter};
 use serde_json::{json, Value};
 
@@ -316,6 +321,77 @@ impl PipelineSink for LiveSink {
     }
 }
 
+/// Audio de la entrada ya limpio, alineado muestra a muestra con lo recibido.
+struct CleanInput {
+    /// La voz limpia, a la frecuencia nativa: la que se guarda y se oye.
+    voice: Vec<i16>,
+    /// La señal para reconocer, a 16 kHz.
+    for_recognition: Vec<f32>,
+}
+
+/// Limpieza de la entrada: lleva el audio nativo a la frecuencia del limpiador y
+/// reparte lo que sale. Entre todas sus salidas suma exactamente las muestras
+/// recibidas, también con micrófonos que no trabajan a esa frecuencia.
+struct InputCleaner {
+    cleaner: Box<dyn NoiseCleaner>,
+    to_cleaner: AntialiasStreamResampler,
+    to_native: AntialiasStreamResampler,
+    to_recognition: AntialiasStreamResampler,
+}
+
+impl InputCleaner {
+    fn new(model: &dyn DenoiseModel, native_rate: u32) -> anyhow::Result<Self> {
+        let resampler = |from, to| {
+            AntialiasStreamResampler::new(from, to)
+                .context("no se pudo crear el remuestreador de entrada")
+        };
+        Ok(Self {
+            cleaner: model
+                .cleaner()
+                .context("no se pudo cargar el modelo de limpieza de ruido")?,
+            to_cleaner: resampler(native_rate, CLEANER_SAMPLE_RATE)?,
+            to_native: resampler(CLEANER_SAMPLE_RATE, native_rate)?,
+            to_recognition: resampler(CLEANER_SAMPLE_RATE, SAMPLE_RATE as u32)?,
+        })
+    }
+
+    fn push(&mut self, pcm_native: &[i16]) -> anyhow::Result<CleanInput> {
+        let native: Vec<f32> = pcm_native.iter().map(|s| f32::from(*s) / 32768.0).collect();
+        let clean = self.cleaner.push(&self.to_cleaner.push(&native)?)?;
+        Ok(CleanInput {
+            voice: to_pcm16(&self.to_native.push(&clean.voice)?),
+            for_recognition: self.to_recognition.push(&clean.for_models)?,
+        })
+    }
+
+    /// Cierra la entrada y devuelve el audio que seguía retenido.
+    fn finish(self) -> anyhow::Result<CleanInput> {
+        let Self {
+            mut cleaner,
+            mut to_cleaner,
+            mut to_native,
+            mut to_recognition,
+        } = self;
+        let mut clean = cleaner.push(&to_cleaner.finish()?)?;
+        clean.append(cleaner.finish()?);
+        let mut voice = to_native.push(&clean.voice)?;
+        voice.extend(to_native.finish()?);
+        let mut for_recognition = to_recognition.push(&clean.for_models)?;
+        for_recognition.extend(to_recognition.finish()?);
+        Ok(CleanInput {
+            voice: to_pcm16(&voice),
+            for_recognition,
+        })
+    }
+}
+
+fn to_pcm16(samples: &[f32]) -> Vec<i16> {
+    samples
+        .iter()
+        .map(|s| (s * 32768.0).round().clamp(-32768.0, 32767.0) as i16)
+        .collect()
+}
+
 /// Sesión en vivo. Sus métodos los invoca un solo hilo a la vez, el que atiende
 /// el canal de audio y control.
 pub struct LiveSession {
@@ -325,7 +401,8 @@ pub struct LiveSession {
     native_rate: u32,
     progress: Arc<AtomicU64>,
     cancel: Arc<AtomicBool>,
-    resampler: AntialiasStreamResampler,
+    /// Limpieza de la entrada; se retira al detener la sesión.
+    input: Option<InputCleaner>,
     detector: Box<dyn VoiceActivityDetector>,
     /// Canal hacia el hilo de segmentación; se cierra al detener la sesión.
     windows: Option<Sender<WorkerInput>>,
@@ -343,11 +420,13 @@ pub struct LiveSession {
 }
 
 impl LiveSession {
-    /// Arranca la sesión: crea el detector, el remuestreador y el recorrido de
-    /// segmentos. Falla si el sintetizador no entrega audio a 24 kHz.
+    /// Arranca la sesión: crea el limpiador, el detector y el recorrido de
+    /// segmentos. Falla si el modelo de limpieza no carga o si el sintetizador no
+    /// entrega audio a 24 kHz.
     pub fn start(
         config: SessionConfig,
         engines: SessionEngines,
+        denoise_model: Arc<dyn DenoiseModel>,
         vad_model: Arc<dyn VadModel>,
         writer: SessionWriter,
         sink: Arc<dyn SessionSink>,
@@ -362,9 +441,7 @@ impl LiveSession {
             .detector()
             .context("no se pudo crear el detector de actividad vocal")?;
         let window_len = detector.window_len();
-        let resampler =
-            AntialiasStreamResampler::new(config.native_sample_rate, SAMPLE_RATE as u32)
-                .context("no se pudo crear el remuestreador de entrada")?;
+        let input = InputCleaner::new(denoise_model.as_ref(), config.native_sample_rate)?;
         // Un único origen para `session_ms` y para la línea de tiempo.
         let timeline = Arc::new(crate::timeline::OutputTimeline::new(Instant::now()));
         let shared = Arc::new(Mutex::new(Shared {
@@ -423,7 +500,7 @@ impl LiveSession {
             native_rate: config.native_sample_rate,
             progress,
             cancel,
-            resampler,
+            input: Some(input),
             detector,
             windows: Some(windows),
             worker: Some(worker),
@@ -437,9 +514,9 @@ impl LiveSession {
         })
     }
 
-    /// Recibe un bloque de audio nativo: lo conserva en `original.pcm`, registra
-    /// las discontinuidades de secuencia o de posición, lo lleva a 16 kHz y
-    /// alimenta al segmentador. Si la posición del bloque se adelanta a lo
+    /// Recibe un bloque de audio nativo: registra las discontinuidades de
+    /// secuencia o de posición, lo limpia, guarda la voz limpia en `original.pcm`
+    /// y alimenta al segmentador. Si la posición del bloque se adelanta a lo
     /// recibido, la captura perdió audio: el hueco se rellena con silencio para
     /// que la cuenta de muestras siga al reloj real. Devuelve el primer fallo de
     /// escritura del almacén o del detector.
@@ -485,20 +562,25 @@ impl LiveSession {
         self.ingest(pcm_native)
     }
 
-    /// Conserva audio nativo consecutivo y lo entrega al detector.
+    /// Limpia audio nativo consecutivo. La cuenta de muestras avanza con lo
+    /// recibido, aunque el limpiador entregue su parte algo después.
     fn ingest(&mut self, pcm_native: &[i16]) -> anyhow::Result<()> {
-        {
-            let mut shared = lock(&self.shared);
-            if let Some(writer) = shared.writer.as_mut() {
-                writer.append_original(pcm_native)?;
-            }
-            shared.input_sample += pcm_native.len() as u64;
-        }
+        lock(&self.shared).input_sample += pcm_native.len() as u64;
         self.received += pcm_native.len() as u64;
+        let clean = self
+            .input
+            .as_mut()
+            .context("la sesión ya no acepta audio")?
+            .push(pcm_native)?;
+        self.accept(clean)
+    }
 
-        let native: Vec<f32> = pcm_native.iter().map(|s| f32::from(*s) / 32768.0).collect();
-        let resampled = self.resampler.push(&native)?;
-        self.feed_16k(&resampled)
+    /// Guarda la voz limpia y entrega al detector la señal para reconocer.
+    fn accept(&mut self, clean: CleanInput) -> anyhow::Result<()> {
+        if let Some(writer) = lock(&self.shared).writer.as_mut() {
+            writer.append_original(&clean.voice)?;
+        }
+        self.feed_16k(&clean.for_recognition)
     }
 
     /// Solicita un modo de salida. Rige desde el siguiente segmento que se abra
@@ -568,12 +650,17 @@ impl LiveSession {
         self.cancel.clone()
     }
 
-    /// Termina la sesión: cierra la toma abierta y el segmento abierto, vacía la
-    /// cola, emite `session.draining` y `session.ended` y finaliza el almacén.
+    /// Termina la sesión: vacía el limpiador, cierra la toma abierta y el
+    /// segmento abierto, vacía la cola, emite `session.draining` y
+    /// `session.ended` y finaliza el almacén.
     pub fn stop(mut self) -> anyhow::Result<SessionEnd> {
         self.stopped = true;
-        let rest = self.resampler.finish()?;
-        self.feed_16k(&rest)?;
+        // El audio que el limpiador retiene es el final de la última frase: sale
+        // antes de cerrarla.
+        if let Some(input) = self.input.take() {
+            let rest = input.finish()?;
+            self.accept(rest)?;
+        }
         if self.take_open {
             self.take_open = false;
             self.log_client(&ClientMessage::TakeMark {
@@ -635,14 +722,10 @@ impl LiveSession {
             let probability = self.detector.speech_probability(&window)?;
             let start = self.next_window_start;
             self.next_window_start += self.window_len as u64;
-            let samples = window
-                .iter()
-                .map(|s| (s * 32768.0).round().clamp(-32768.0, 32767.0) as i16)
-                .collect();
             self.send(WorkerInput::Window {
                 probability,
                 start,
-                samples,
+                samples: to_pcm16(&window),
             })?;
         }
         Ok(())
@@ -891,11 +974,19 @@ impl SegmentationWorker {
 
     /// Entrega el segmento al recorrido con el texto que el segmentador
     /// conservó de sus piezas: ya viene reconocido y este hilo nunca llama
-    /// al reconocedor para obtenerlo. En modo original no hay texto que
-    /// entregar y el audio va vacío, porque el recorrido conserva el
-    /// intervalo sin transcribir.
+    /// al reconocedor para obtenerlo. En modo original el audio va vacío,
+    /// porque el recorrido conserva el intervalo sin transcribir; su texto se
+    /// registra aquí, para que las versiones posteriores no lo reconozcan otra
+    /// vez.
     fn submit(&self, segment: ClosedSegment) {
         let input = if segment.mode == OutputMode::Original {
+            if !segment.text.trim().is_empty() {
+                lock(&self.shared).log(json!({
+                    "type": "segment.transcribed",
+                    "segment_id": segment.id,
+                    "text": segment.text,
+                }));
+            }
             SegmentInput::Audio(Vec::new())
         } else {
             SegmentInput::Transcribed(TranscriptWithWords {
@@ -931,6 +1022,8 @@ mod tests {
     use super::*;
     use crate::events::IncidentStage;
     use crate::pipeline::test_doubles::{engines, voice, ScriptedStt};
+    use avi_core::engine::PassthroughDenoise;
+    use avi_core::CleanAudio;
     use avi_store::{SessionId, SessionMeta, SessionStore};
 
     const WINDOW: usize = 512;
@@ -1015,7 +1108,51 @@ mod tests {
         session: Option<LiveSession>,
     }
 
+    /// Limpiador doble que retiene [`HELD`] muestras, como el real, y marca lo
+    /// que limpia: la voz sale a la mitad de amplitud.
+    struct HalvingDenoise(Vec<f32>);
+
+    /// Muestras que retiene [`HalvingDenoise`]: 50 ms.
+    const HELD: usize = 2_400;
+
+    impl DenoiseModel for HalvingDenoise {
+        fn cleaner(&self) -> anyhow::Result<Box<dyn NoiseCleaner>> {
+            Ok(Box::new(HalvingDenoise(Vec::new())))
+        }
+    }
+
+    impl HalvingDenoise {
+        fn release(&mut self, count: usize) -> CleanAudio {
+            let ready: Vec<f32> = self.0.drain(..count).collect();
+            CleanAudio {
+                voice: ready.iter().map(|s| s / 2.0).collect(),
+                for_models: ready,
+            }
+        }
+    }
+
+    impl NoiseCleaner for HalvingDenoise {
+        fn push(&mut self, block: &[f32]) -> anyhow::Result<CleanAudio> {
+            self.0.extend_from_slice(block);
+            Ok(self.release(self.0.len().saturating_sub(HELD)))
+        }
+
+        fn finish(mut self: Box<Self>) -> anyhow::Result<CleanAudio> {
+            Ok(self.release(self.0.len()))
+        }
+    }
+
     fn fixture(rate: u32, mode: OutputMode, vad: Vec<f32>, stt: Arc<ScriptedStt>) -> Fixture {
+        fixture_with(rate, mode, vad, stt, Arc::new(PassthroughDenoise))
+    }
+
+    fn fixture_with(
+        rate: u32,
+        mode: OutputMode,
+        vad: Vec<f32>,
+        stt: Arc<ScriptedStt>,
+        denoise: Arc<dyn DenoiseModel>,
+    ) -> Fixture {
         let dir = tempfile::tempdir().unwrap();
         let store = SessionStore::at(dir.path().to_path_buf());
         let id = SessionId::parse("sesion-de-prueba").unwrap();
@@ -1042,6 +1179,7 @@ mod tests {
                 initial_mode: mode,
             },
             engines(stt),
+            denoise,
             Arc::new(ScriptedVad(vad)),
             writer,
             recorder.clone(),
@@ -1087,6 +1225,16 @@ mod tests {
                 .unwrap()
                 .lines()
                 .map(|l| serde_json::from_str(l).unwrap())
+                .collect()
+        }
+
+        /// Muestras guardadas en `original.pcm`.
+        fn original(&self) -> Vec<i16> {
+            let path = SessionStore::at(self.dir.path().to_path_buf()).original_path(&self.id);
+            std::fs::read(path)
+                .unwrap()
+                .chunks_exact(2)
+                .map(|b| i16::from_le_bytes([b[0], b[1]]))
                 .collect()
         }
 
@@ -1230,10 +1378,10 @@ mod tests {
         // (sus cortes dependen de la puntuación); el recorrido no dobla la
         // primera unidad y solo sintetiza la segunda.
         let stt = ScriptedStt::new(&[Ok("primero"), Ok("segundo")]);
-        let mut fx = fixture(16_000, OutputMode::Original, vad, stt.clone());
-        fx.push_windows(0, 15, 16_000);
+        let mut fx = fixture(48_000, OutputMode::Original, vad, stt.clone());
+        fx.push_windows(0, 15, 48_000);
         fx.session().request_mode(OutputMode::En).unwrap();
-        fx.push_windows(15, 115, 16_000);
+        fx.push_windows(15, 115, 48_000);
         fx.stop().unwrap();
 
         let messages = fx.recorder.messages();
@@ -1408,7 +1556,7 @@ mod tests {
     #[test]
     fn position_gaps_are_logged_and_filled_with_silence() {
         let stt = ScriptedStt::new(&[]);
-        let mut fx = fixture(16_000, OutputMode::Original, Vec::new(), stt);
+        let mut fx = fixture(48_000, OutputMode::Original, Vec::new(), stt);
         let block = vec![7i16; 512];
         fx.session().push_audio(0, 0, &block).unwrap();
         // Falta el bloque 1: salta la secuencia y también la posición.
@@ -1417,7 +1565,7 @@ mod tests {
         fx.session().push_audio(3, 9_999, &block).unwrap();
         // Un bloque atrasado y un salto mayor que el tope solo se registran.
         fx.session().push_audio(4, 0, &block).unwrap();
-        fx.session().push_audio(5, 16_000 * 100, &block).unwrap();
+        fx.session().push_audio(5, 48_000 * 100, &block).unwrap();
         fx.session().output_played(0, 4_000);
         fx.stop().unwrap();
 
@@ -1440,23 +1588,14 @@ mod tests {
                 ("position".to_string(), 512, 1_024),
                 ("position".to_string(), 1_536, 9_999),
                 ("position".to_string(), 10_511, 0),
-                ("position".to_string(), 11_023, 1_600_000),
+                ("position".to_string(), 11_023, 4_800_000),
             ]
         );
         assert!(log
             .iter()
             .any(|e| e["type"] == "output.played" && e["input_sample"] == 11_535));
         // Cada bloque queda en la posición que declaró, con silencio antes.
-        let original = std::fs::read(
-            SessionStore::at(fx.dir.path().to_path_buf())
-                .session_dir(&fx.id)
-                .join("original.pcm"),
-        )
-        .unwrap();
-        let samples: Vec<i16> = original
-            .chunks_exact(2)
-            .map(|b| i16::from_le_bytes([b[0], b[1]]))
-            .collect();
+        let samples = fx.original();
         assert_eq!(samples.len(), 11_535);
         for (position, sample) in samples.iter().enumerate() {
             let received =
@@ -1509,5 +1648,96 @@ mod tests {
     #[test]
     fn clock_maps_native_samples_at_44_1_khz() {
         assert_clock_mapping(44_100);
+    }
+
+    /// `original.pcm` guarda solo la voz limpia, con las mismas muestras que se
+    /// recibieron y cada una en su posición: también las que el limpiador retenía
+    /// al detener la sesión y con micrófonos que no trabajan a 48 kHz.
+    fn assert_only_clean_voice_is_kept(rate: u32) {
+        let mut fx = fixture_with(
+            rate,
+            OutputMode::Original,
+            Vec::new(),
+            ScriptedStt::new(&[]),
+            Arc::new(HalvingDenoise(Vec::new())),
+        );
+        // Tono de 300 Hz que termina de golpe, sin silencio al final.
+        let input: Vec<i16> = (0..rate as usize + 1_234)
+            .map(|i| {
+                let t = i as f32 / rate as f32;
+                ((2.0 * std::f32::consts::PI * 300.0 * t).sin() * 12_000.0) as i16
+            })
+            .collect();
+        for (seq, block) in input.chunks(960).enumerate() {
+            fx.session()
+                .push_audio(seq as u32, (seq * 960) as u64, block)
+                .unwrap();
+        }
+        let end = fx.stop().unwrap();
+        assert_eq!(end.final_input_sample, input.len() as u64);
+        let kept = fx.original();
+        assert_eq!(kept.len(), input.len());
+        // Los filtros del remuestreo solo alteran los bordes del tono.
+        for position in 200..input.len() - 200 {
+            let (got, want) = (i32::from(kept[position]), i32::from(input[position]) / 2);
+            assert!(
+                (got - want).abs() <= 60,
+                "muestra {position}: {got} en vez de {want}"
+            );
+        }
+        let tail: i32 = kept[input.len() - 200..]
+            .iter()
+            .map(|s| i32::from(*s).abs())
+            .sum();
+        assert!(tail / 200 > 1_000, "el final se conserva");
+    }
+
+    #[test]
+    fn only_clean_voice_is_kept_at_48_khz() {
+        assert_only_clean_voice_is_kept(48_000);
+    }
+
+    #[test]
+    fn only_clean_voice_is_kept_at_44_1_khz() {
+        assert_only_clean_voice_is_kept(44_100);
+    }
+
+    /// El texto de lo hablado en modo original queda en el registro, para que
+    /// una versión posterior no lo reconozca de nuevo.
+    #[test]
+    fn original_mode_records_the_recognized_text() {
+        let vad = script(80, &[(10, 30)]);
+        let stt = ScriptedStt::new(&[Ok("texto en original")]);
+        let mut fx = fixture(48_000, OutputMode::Original, vad, stt);
+        fx.push_windows(0, 80, 48_000);
+        fx.stop().unwrap();
+        let texts: Vec<(u64, String)> = fx
+            .events_log()
+            .iter()
+            .filter(|e| e["type"] == "segment.transcribed")
+            .map(|e| {
+                (
+                    e["segment_id"].as_u64().unwrap(),
+                    e["text"].as_str().unwrap().to_string(),
+                )
+            })
+            .collect();
+        assert_eq!(texts, [(0, "texto en original".to_string())]);
+        assert!(fx.recorder.blocks().is_empty(), "no se dobla nada");
+    }
+
+    /// Sin el modelo de limpieza la sesión no empieza.
+    #[test]
+    fn session_does_not_start_without_the_cleaning_model() {
+        struct MissingModel;
+        impl DenoiseModel for MissingModel {
+            fn cleaner(&self) -> anyhow::Result<Box<dyn NoiseCleaner>> {
+                anyhow::bail!("falta el modelo")
+            }
+        }
+        let Err(error) = InputCleaner::new(&MissingModel, 48_000) else {
+            panic!("el limpiador no debe crearse");
+        };
+        assert!(format!("{error:#}").contains("falta el modelo"));
     }
 }

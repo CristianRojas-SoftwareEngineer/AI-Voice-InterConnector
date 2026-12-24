@@ -21,7 +21,7 @@
 
 use std::sync::Arc;
 
-use avi_core::{VadModel, VoiceSelection};
+use avi_core::{DenoiseModel, VadModel, VoiceSelection};
 use avi_session::events::{
     check_version, AudioIn, AudioOut, ClientMessage, InputLanguage, JsonMessage, OutputMode,
     ServerMessage, TakeAction, PROTOCOL_VERSION,
@@ -433,7 +433,11 @@ fn start_session(
         message: "Los motores están reservados por otra operación; reintenta cuando termine."
             .into(),
     })?;
-    let (engines, vad) = session_models(state)?;
+    let SessionModels {
+        engines,
+        denoise,
+        vad,
+    } = session_models(state)?;
 
     let writer = state
         .session_store
@@ -464,6 +468,7 @@ fn start_session(
             initial_mode: params.mode,
         },
         engines,
+        denoise,
         vad,
         writer,
         sink.clone(),
@@ -569,9 +574,19 @@ fn run_worker(
     }
 }
 
-/// Motivo por el que este binario no puede alojar sesiones: sin transcripción
-/// o sin traducción nativas no hay con qué procesar el audio.
-#[cfg(not(feature = "native-stt"))]
+/// Motivo por el que este binario no puede alojar sesiones: sin limpieza, sin
+/// transcripción o sin traducción nativas no hay con qué procesar el audio.
+#[cfg(not(feature = "native-denoise"))]
+fn native_unsupported() -> Option<Failure> {
+    Some(Failure {
+        reason: "denoise_unsupported",
+        message:
+            "Este binario se compiló sin soporte de limpieza de ruido (feature 'native-denoise')."
+                .into(),
+    })
+}
+
+#[cfg(all(feature = "native-denoise", not(feature = "native-stt")))]
 fn native_unsupported() -> Option<Failure> {
     Some(Failure {
         reason: "stt_unsupported",
@@ -595,19 +610,31 @@ fn native_unsupported() -> Option<Failure> {
     None
 }
 
-/// Motores y detector de la sesión: los inyectados por las pruebas o los
-/// residentes del daemon con Silero.
-fn session_models(
-    state: &Arc<DaemonState>,
-) -> Result<(SessionEngines, Arc<dyn VadModel>), Failure> {
+/// Motores, limpiador y detector de una sesión en vivo.
+#[derive(Clone)]
+pub(crate) struct SessionModels {
+    pub(crate) engines: SessionEngines,
+    pub(crate) denoise: Arc<dyn DenoiseModel>,
+    pub(crate) vad: Arc<dyn VadModel>,
+}
+
+/// Modelos de la sesión: los inyectados por las pruebas o los residentes del
+/// daemon con DPDFNet y Silero.
+fn session_models(state: &Arc<DaemonState>) -> Result<SessionModels, Failure> {
     match &state.session_doubles {
-        Some(doubles) => Ok((doubles.engines.clone(), doubles.vad.clone())),
+        Some(doubles) => Ok(doubles.clone()),
         None => native_models(state),
     }
 }
 
 #[cfg(all(feature = "native-stt", feature = "native-translation"))]
-fn native_models(state: &Arc<DaemonState>) -> Result<(SessionEngines, Arc<dyn VadModel>), Failure> {
+fn native_models(state: &Arc<DaemonState>) -> Result<SessionModels, Failure> {
+    // Comprueba también que el modelo de limpieza está íntegro: sin él la sesión
+    // no empieza.
+    let denoise = denoise::models::resolve_model().map_err(|e| Failure {
+        reason: e.reason(),
+        message: format!("{e} Repite la descarga con setup."),
+    })?;
     let dir = state
         .model_store
         .model_dir(avi_shared::paths::SILERO_VAD_MODEL);
@@ -616,15 +643,17 @@ fn native_models(state: &Arc<DaemonState>) -> Result<(SessionEngines, Arc<dyn Va
             reason: "daemon_error",
             message: format!("No se pudo cargar el modelo de detección de voz: {e}"),
         })?;
-    Ok((state.session_engines(), Arc::new(vad)))
+    Ok(SessionModels {
+        engines: state.session_engines(),
+        denoise: Arc::new(denoise),
+        vad: Arc::new(vad),
+    })
 }
 
 /// Sin las dos features nativas `start_session` ya devolvió el motivo de
 /// soporte antes de llegar aquí.
 #[cfg(not(all(feature = "native-stt", feature = "native-translation")))]
-fn native_models(
-    _state: &Arc<DaemonState>,
-) -> Result<(SessionEngines, Arc<dyn VadModel>), Failure> {
+fn native_models(_state: &Arc<DaemonState>) -> Result<SessionModels, Failure> {
     Err(Failure {
         reason: "daemon_error",
         message: "Este binario no incluye los motores nativos de la sesión.".into(),

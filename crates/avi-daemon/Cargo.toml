@@ -66,6 +66,5 @@ tokio-tungstenite = "0.24"
 # Sembrador de modelos con la estructura real del almacén, para la prueba del
 # arranque con un modelo opcional ausente.
 avi-store = { path = "../avi-store", features = ["test-support"] }
-# Cargador de WAV de la puerta de voz real (`load_wav_48k_mono_pcm`), helper de
-# prueba tras el feature homónimo de `avi-audio`.
-avi-audio = { path = "../avi-audio", features = ["test-support"] }
+# Limpiador que devuelve el audio sin cambios, para las sesiones de prueba.
+avi-core = { path = "../avi-core", features = ["test-support"] }
