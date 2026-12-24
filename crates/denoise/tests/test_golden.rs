@@ -6,143 +6,95 @@
 
 #![allow(clippy::disallowed_methods)]
 
-//! Test golden `#[ignore]` — verificación SI-SDR con vectores PCM16 deterministas.
-//!
-//! Requiere modelo DPDFNet descargado + `tests/data/*.wav` generados.
-//! Ejecutar con `cargo test --release -- --ignored golden`.
+//! Limpiador con el modelo real: coincide con las referencias congeladas, no
+//! depende del tamaño de los bloques y conserva el final del audio.
 
 #[path = "common/si_sdr.rs"]
 mod si_sdr;
 
-use denoise::df::{denoise_wav, PostFilter, GATE_CRUSH_DB};
+use avi_core::CleanAudio;
+use denoise::df::DpdfCleaner;
 use denoise::models::resolve_model;
 use hound::WavReader;
-use std::fs;
+use si_sdr::si_sdr;
 use std::path::Path;
 
-/// Limpia `input` con el modelo provisionado y solo el gate de pausa, como las
-/// referencias congeladas.
-fn denoise(input: &Path, output: &Path) {
-    let post = PostFilter {
-        dry_blend: 0.0,
-        pause_gate_db: GATE_CRUSH_DB,
-        highpass: false,
-    };
+fn cleaner() -> DpdfCleaner {
     let model = resolve_model().expect("el modelo DPDFNet está provisionado");
-    denoise_wav(input, output, &model, post, &|_, _| {}, None).expect("limpieza del WAV");
+    DpdfCleaner::load(&model).expect("el modelo DPDFNet carga")
 }
 
-fn read_wav_f32(path: &Path) -> Vec<f32> {
-    let mut reader = WavReader::open(path).expect("Abrir archivo WAV de test");
-    reader
+fn clean(samples: &[f32], block: usize) -> CleanAudio {
+    let mut cleaner = cleaner();
+    let mut audio = CleanAudio::default();
+    for block in samples.chunks(block) {
+        audio.append(cleaner.push(block).expect("limpieza de un bloque"));
+    }
+    audio.append(cleaner.finish().expect("cierre de la limpieza"));
+    audio
+}
+
+fn read(name: &str) -> Vec<f32> {
+    let path = Path::new("tests/data").join(name);
+    WavReader::open(&path)
+        .unwrap_or_else(|e| panic!("falta {}: {e}", path.display()))
         .samples::<i16>()
-        .map(|s| (s.expect("Muestra WAV válida") as f32) / 32768.0)
+        .map(|s| f32::from(s.expect("muestra legible")) / 32768.0)
         .collect()
 }
 
+/// La salida coincide con la referencia congelada. La tolerancia cubre el
+/// redondeo entre versiones de ONNX Runtime y procesadores, no otro audio.
 #[test]
-#[ignore = "requiere ffmpeg y modelo DPDFNet aprovisionado"]
-fn test_golden_3s() {
-    let data_dir = Path::new("tests/data");
-    let voice_path = data_dir.join("voz_clean.wav");
-    let mix_path = data_dir.join("voz_noisy.wav");
-    let ref_path = data_dir.join("referencia_dpdfnet.wav");
-    let out_path = std::env::temp_dir().join("golden_3s_out.wav");
-
-    assert!(
-        voice_path.exists(),
-        "tests/data/voz_clean.wav debe existir (ejecutar 'cargo run --example gen_vectors')"
-    );
-    assert!(mix_path.exists(), "tests/data/voz_noisy.wav debe existir");
-    assert!(
-        ref_path.exists(),
-        "tests/data/referencia_dpdfnet.wav debe existir"
-    );
-
-    denoise(&mix_path, &out_path);
-
-    let clean = read_wav_f32(&voice_path);
-    let mix = read_wav_f32(&mix_path);
-    let denoised = read_wav_f32(&out_path);
-    let reference = read_wav_f32(&ref_path);
-
-    let sdr_mix = si_sdr::si_sdr(&clean, &mix);
-    let sdr_denoised = si_sdr::si_sdr(&clean, &denoised);
-    let sdr_parity = si_sdr::si_sdr(&reference, &denoised);
-
-    let improvement = sdr_denoised - sdr_mix;
-    eprintln!(
-        "Par 3s: SI-SDR mezcla = {:.2} dB, SI-SDR limpio = {:.2} dB, Mejora = {:.2} dB (mín 5.0 dB)",
-        sdr_mix, sdr_denoised, improvement
-    );
-    eprintln!(
-        "Par 3s: Paridad vs referencia = {:.2} dB (mín 60.0 dB)",
-        sdr_parity
-    );
-
-    assert!(
-        improvement >= 5.0,
-        "Mejora SI-SDR {:.2} dB debe ser >= 5.0 dB",
-        improvement
-    );
-    assert!(
-        sdr_parity >= 60.0,
-        "Paridad SI-SDR {:.2} dB debe ser >= 60.0 dB",
-        sdr_parity
-    );
-
-    let _ = fs::remove_file(&out_path);
+#[ignore = "requiere modelo DPDFNet aprovisionado"]
+fn output_matches_the_frozen_references() {
+    for (noisy, reference) in [
+        ("voz_noisy.wav", "referencia_dpdfnet.wav"),
+        ("voz65s_noisy.wav", "referencia65s_dpdfnet.wav"),
+    ] {
+        let parity = si_sdr(&read(reference), &clean(&read(noisy), 48_000).voice);
+        assert!(parity >= 60.0, "{noisy}: paridad de {parity:.2} dB");
+    }
 }
 
 #[test]
-#[ignore = "requiere ffmpeg y modelo DPDFNet aprovisionado"]
-fn test_golden_65s() {
-    let data_dir = Path::new("tests/data");
-    let voice_path = data_dir.join("voz65s_clean.wav");
-    let mix_path = data_dir.join("voz65s_noisy.wav");
-    let ref_path = data_dir.join("referencia65s_dpdfnet.wav");
-    let out_path = std::env::temp_dir().join("golden_65s_out.wav");
+#[ignore = "requiere modelo DPDFNet aprovisionado"]
+fn cleaning_brings_the_voice_closer_to_the_clean_one() {
+    let (voice, noisy) = (read("voz_clean.wav"), read("voz_noisy.wav"));
+    let gain = si_sdr(&voice, &clean(&noisy, 48_000).voice) - si_sdr(&voice, &noisy);
+    assert!(gain >= 5.0, "mejora de {gain:.2} dB");
+}
 
+#[test]
+#[ignore = "requiere modelo DPDFNet aprovisionado"]
+fn block_size_does_not_change_the_output() {
+    let noisy = read("voz_noisy.wav");
+    let whole = clean(&noisy, noisy.len());
+    assert_eq!(whole.voice.len(), noisy.len());
+    assert_eq!(whole.for_models.len(), noisy.len());
+    for block in [480, 1_234] {
+        assert!(clean(&noisy, block) == whole, "bloques de {block}");
+    }
+}
+
+/// La voz que llega hasta la última muestra se conserva entera: los últimos
+/// 40 ms no se pierden aunque el modelo los retenga hasta el cierre.
+#[test]
+#[ignore = "requiere modelo DPDFNet aprovisionado"]
+fn the_end_of_the_audio_is_kept() {
+    let voice = read("voz_clean.wav");
+    // El corte cae en plena voz: la ventana de 40 ms con más energía.
+    let energy = |end: usize| voice[end - 1_920..end].iter().map(|s| s * s).sum::<f32>();
+    let end = (48_000..=voice.len())
+        .step_by(480)
+        .max_by(|a, b| energy(*a).total_cmp(&energy(*b)))
+        .unwrap();
+    let cleaned = clean(&voice[..end], 4_800).voice;
+    assert_eq!(cleaned.len(), end);
+    let kept = cleaned[end - 1_920..].iter().map(|s| s * s).sum::<f32>() / energy(end);
     assert!(
-        voice_path.exists(),
-        "tests/data/voz65s_clean.wav debe existir (ejecutar 'cargo run --example gen_vectors')"
+        kept > 0.25,
+        "del final queda un {:.0} % de energía",
+        kept * 100.0
     );
-    assert!(
-        mix_path.exists(),
-        "tests/data/voz65s_noisy.wav debe existir"
-    );
-    assert!(
-        ref_path.exists(),
-        "tests/data/referencia65s_dpdfnet.wav debe existir"
-    );
-
-    denoise(&mix_path, &out_path);
-
-    let clean = read_wav_f32(&voice_path);
-    let mix = read_wav_f32(&mix_path);
-    let denoised = read_wav_f32(&out_path);
-    let reference = read_wav_f32(&ref_path);
-
-    let sdr_mix = si_sdr::si_sdr(&clean, &mix);
-    let sdr_denoised = si_sdr::si_sdr(&clean, &denoised);
-    let sdr_parity = si_sdr::si_sdr(&reference, &denoised);
-
-    let improvement = sdr_denoised - sdr_mix;
-    eprintln!(
-        "Par 65s: SI-SDR mezcla = {:.2} dB, SI-SDR limpio = {:.2} dB, Mejora = {:.2} dB (informativo: este par no asserta mejora, solo paridad)",
-        sdr_mix, sdr_denoised, improvement
-    );
-    eprintln!(
-        "Par 65s: Paridad vs referencia = {:.2} dB (mín 60.0 dB)",
-        sdr_parity
-    );
-
-    // Par 65s verifica estabilidad en clips largos (paridad >= 60.0 dB)
-    assert!(
-        sdr_parity >= 60.0,
-        "Paridad SI-SDR {:.2} dB debe ser >= 60.0 dB",
-        sdr_parity
-    );
-
-    let _ = fs::remove_file(&out_path);
 }

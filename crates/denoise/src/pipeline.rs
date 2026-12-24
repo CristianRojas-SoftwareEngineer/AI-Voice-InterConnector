@@ -6,13 +6,14 @@
 
 //! Módulo `pipeline.rs` — Orquestación del pipeline completo por medio (video o audio).
 
-use crate::df::{denoise_wav, PostFilter};
+use crate::df::stft::SR;
+use crate::df::DpdfCleaner;
 use crate::errors::E;
 use crate::ffmpeg_io::{
-    egress_file, extract_audio48k, probe, resolve_audio_bitrate, verify_output_lightweight,
+    audio_encoding_for, egress_file, extract_audio48k, probe, verify_output_lightweight,
 };
 use crate::models::ModelPaths;
-use crate::preset::EgressParams;
+use hound::{WavReader, WavWriter};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -29,7 +30,6 @@ pub struct PipelineParams<'a> {
     pub ffmpeg: &'a Path,
     pub input: &'a Path,
     pub output: &'a Path,
-    pub egress: EgressParams,
     /// Resuelve y verifica el modelo provisionado.
     pub resolve_model: fn() -> Result<ModelPaths, E>,
     pub overwrite: bool,
@@ -65,8 +65,82 @@ impl Drop for TempCleaner {
     }
 }
 
+/// Limpia un WAV PCM16 a 48 kHz y escribe el resultado con los mismos canales y
+/// la misma duración. Cada canal se limpia por separado.
+///
+/// Lee, limpia y escribe por bloques de medio segundo, sin cargar el archivo
+/// entero. Entre bloques avisa de la fracción hecha y mira `cancel_flag`: con la
+/// bandera puesta termina en `ECancelled`.
+fn clean_wav(
+    input: &Path,
+    output: &Path,
+    model: &ModelPaths,
+    progress: &dyn Fn(f64),
+    cancel_flag: &AtomicBool,
+) -> Result<(), E> {
+    let invalid = |e: hound::Error| E::EInvalidInput(format!("No se pudo leer el audio: {e}"));
+    let write_failed = |e: hound::Error| E::EIo(std::io::Error::other(e));
+    let mut reader = WavReader::open(input).map_err(invalid)?;
+    let spec = reader.spec();
+    let frames = reader.duration();
+    if frames == 0 {
+        return Err(E::EInvalidInput("El audio está vacío.".to_string()));
+    }
+    let channels = usize::from(spec.channels);
+    let mut cleaners = (0..channels)
+        .map(|_| DpdfCleaner::load(model))
+        .collect::<Result<Vec<_>, E>>()?;
+    let mut writer = WavWriter::create(output, spec).map_err(write_failed)?;
+    let mut write = |clean: Vec<Vec<f32>>| -> Result<(), E> {
+        for frame in 0..clean[0].len() {
+            for channel in &clean {
+                let sample = (channel[frame] * 32768.0).round().clamp(-32768.0, 32767.0);
+                writer.write_sample(sample as i16).map_err(write_failed)?;
+            }
+        }
+        Ok(())
+    };
+    let mut samples = reader.samples::<i16>();
+    let mut done = 0usize;
+    loop {
+        if cancel_flag.load(Ordering::SeqCst) {
+            return Err(E::ECancelled);
+        }
+        let block: Vec<i16> = samples
+            .by_ref()
+            .take(SR / 2 * channels)
+            .collect::<Result<_, _>>()
+            .map_err(invalid)?;
+        if block.is_empty() {
+            break;
+        }
+        let clean = cleaners
+            .iter_mut()
+            .enumerate()
+            .map(|(channel, cleaner)| {
+                let samples: Vec<f32> = block
+                    .iter()
+                    .skip(channel)
+                    .step_by(channels)
+                    .map(|sample| f32::from(*sample) / 32768.0)
+                    .collect();
+                Ok(cleaner.push(&samples)?.voice)
+            })
+            .collect::<Result<Vec<_>, E>>()?;
+        write(clean)?;
+        done += block.len() / channels;
+        progress(done as f64 / f64::from(frames));
+    }
+    let clean = cleaners
+        .into_iter()
+        .map(|cleaner| Ok(cleaner.finish()?.voice))
+        .collect::<Result<Vec<_>, E>>()?;
+    write(clean)?;
+    writer.finalize().map_err(write_failed)
+}
+
 /// Procesa un único archivo (vídeo o audio) de principio a fin: sondeo,
-/// extracción a 48 kHz, DSP, egresión a un temporal del mismo volumen y
+/// extracción a 48 kHz, limpieza, egresión a un temporal del mismo volumen y
 /// verificación ligera.
 ///
 /// `progress_cb` recibe el porcentaje:
@@ -96,13 +170,8 @@ pub fn clean_file(params: &PipelineParams, progress_cb: impl Fn(u32)) -> Result<
 
     progress_cb(0);
 
-    // El bitrate se valida contra el códec de salida antes de ejecutar ffmpeg.
-    let output_ext = params
-        .output
-        .extension()
-        .map(|f| f.to_string_lossy().to_ascii_lowercase())
-        .unwrap_or_default();
-    resolve_audio_bitrate(&output_ext, params.egress.audio_bitrate)?;
+    // El formato de salida se valida antes de ejecutar ffmpeg.
+    audio_encoding_for(params.output)?;
 
     let probe_res = probe(params.ffmpeg, params.input)?;
     let model = (params.resolve_model)()?;
@@ -139,35 +208,20 @@ pub fn clean_file(params: &PipelineParams, progress_cb: impl Fn(u32)) -> Result<
         preserve: params.verbose,
     };
 
-    // Extracción de audio 48k PCM16 (mono o estéreo según flag y contenedor)
+    // Extracción de audio 48k PCM16 con todos los canales
     progress_cb(1);
-    let channels = if params.egress.stereo && probe_res.channels == 2 {
-        2
-    } else {
-        1
-    };
-    extract_audio48k(params.ffmpeg, params.input, &tmp_in_wav, channels)?;
+    extract_audio48k(params.ffmpeg, params.input, &tmp_in_wav)?;
     progress_cb(5);
     params.ensure_not_cancelled()?;
 
     // Limpieza con DPDFNet
     progress_cb(6);
-    denoise_wav(
+    clean_wav(
         &tmp_in_wav,
         &tmp_out_wav,
         &model,
-        PostFilter {
-            dry_blend: params.egress.dry_blend,
-            pause_gate_db: params.egress.pause_gate_db,
-            highpass: params.egress.highpass,
-        },
-        &|cur_secs, total_secs| {
-            if total_secs > 0.0 {
-                let ratio = (cur_secs / total_secs).clamp(0.0, 1.0);
-                progress_cb(6 + (ratio * 74.0).round() as u32);
-            }
-        },
-        Some(params.cancel_flag),
+        &|done| progress_cb(6 + (done * 74.0).round() as u32),
+        params.cancel_flag,
     )?;
     progress_cb(80);
     params.ensure_not_cancelled()?;
@@ -180,9 +234,7 @@ pub fn clean_file(params: &PipelineParams, progress_cb: impl Fn(u32)) -> Result<
         params.input,
         &tmp_out_wav,
         &out_part,
-        params.egress.audio_bitrate,
         probe_res.duration,
-        params.egress.target_lufs,
     )?;
     progress_cb(90);
 

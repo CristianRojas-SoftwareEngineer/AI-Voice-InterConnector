@@ -16,7 +16,6 @@ mod ffmpeg;
 use denoise::ffmpeg_io::{
     extract_audio48k, probe, remux_video, verify_output_lightweight, StreamKind,
 };
-use denoise::preset::AudioBitrate;
 use ffmpeg::pinned_ffmpeg;
 use hound::{WavSpec, WavWriter};
 use sha2::{Digest, Sha256};
@@ -118,9 +117,7 @@ fn test_remux_video_copy() {
         &fixture_path,
         &clean_wav_path,
         &out_path,
-        AudioBitrate::Fixed192,
         probe_in.duration,
-        None,
     )
     .expect("Remux exitoso");
 
@@ -167,9 +164,7 @@ fn test_remux_container_duration() {
         &fixture_path,
         &clean_wav_path,
         &out_path,
-        AudioBitrate::Fixed192,
         probe_in.duration,
-        None,
     )
     .expect("Remux con duración de contenedor");
 
@@ -199,7 +194,7 @@ fn test_remux_mov_mp4_editlist_sync() {
     let probe_in = probe(&ffmpeg, &fixture_path).expect("Probe de MP4");
     assert_eq!(probe_in.stream_kind, StreamKind::Video);
 
-    extract_audio48k(&ffmpeg, &fixture_path, &clean_wav_path, 1)
+    extract_audio48k(&ffmpeg, &fixture_path, &clean_wav_path)
         .expect("Extracción con ignore_editlist");
 
     remux_video(
@@ -207,9 +202,7 @@ fn test_remux_mov_mp4_editlist_sync() {
         &fixture_path,
         &clean_wav_path,
         &out_path,
-        AudioBitrate::Fixed192,
         probe_in.duration,
-        None,
     )
     .expect("Remux con ignore_editlist");
 

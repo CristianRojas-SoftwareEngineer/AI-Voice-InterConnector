@@ -13,8 +13,9 @@ pub mod limits;
 pub mod spoken;
 
 pub use engine::{
-    normalize_text, SpeechSynthesizer, SynthesisRequest, SynthesisStep, VadModel,
-    VoiceActivityDetector, VoiceSelection, ENGINE_SAMPLE_RATE,
+    normalize_text, CleanAudio, DenoiseModel, NoiseCleaner, SpeechSynthesizer, SynthesisRequest,
+    SynthesisStep, VadModel, VoiceActivityDetector, VoiceSelection, CLEANER_SAMPLE_RATE,
+    ENGINE_SAMPLE_RATE,
 };
 pub use limits::{
     body_limit_for, synthesis_budget, validate_synthesis_text, MAX_CLONE_REFERENCE_SECS,

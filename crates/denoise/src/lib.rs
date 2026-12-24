@@ -13,5 +13,4 @@ pub mod errors;
 pub mod ffmpeg_io;
 pub mod models;
 pub mod pipeline;
-pub mod preset;
 pub mod service;

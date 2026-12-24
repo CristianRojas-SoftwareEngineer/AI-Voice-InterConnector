@@ -42,6 +42,7 @@ avi-audio = { path = "../avi-audio" }
 # (etapas, duraciones y líneas de aviso) compartidos con el resto de la CLI.
 avi-core = { path = "../avi-core" }
 avi-term = { path = "../avi-term" }
+anyhow = "1"
 rustfft = "6"
 hound = "3"
 thiserror = "1"
@@ -53,7 +54,6 @@ regex = "1"
 # Expone la guarda que serializa las pruebas que comparten el registro de
 # ejecución.
 avi-term = { path = "../avi-term", features = ["test-support"] }
-anyhow = "1"
 sha2 = "0.10"
 # Localiza en el `PATH` el FFmpeg fijado del repositorio.
 which = "4"

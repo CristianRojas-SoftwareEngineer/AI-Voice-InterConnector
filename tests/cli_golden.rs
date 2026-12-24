@@ -9610,8 +9610,8 @@ fn speech_denoise_validation_error_is_a_single_json_envelope() {
         "speech",
         "denoise",
         input.as_str(),
-        "--dry-blend",
-        "5",
+        "--output-name",
+        "limpio.mkv",
     ];
     let envs: Vec<(&str, &str)> = envs.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
     let (code, stdout, stderr) = run_capture(&args, &envs);
@@ -9624,7 +9624,7 @@ fn speech_denoise_validation_error_is_a_single_json_envelope() {
     assert!(
         envelope["error"]
             .as_str()
-            .is_some_and(|e| e.contains("--dry-blend")),
+            .is_some_and(|e| e.contains("mkv")),
         "{envelope}"
     );
 }

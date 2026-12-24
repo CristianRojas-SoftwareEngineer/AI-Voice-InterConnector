@@ -19,7 +19,6 @@ use denoise::errors::E;
 use denoise::ffmpeg_io::{probe, verify_output_lightweight, StreamKind};
 use denoise::models::resolve_model;
 use denoise::pipeline::{clean_file, PipelineParams, ProcessStatus};
-use denoise::preset::Preset;
 use ffmpeg::pinned_ffmpeg;
 use hound::WavReader;
 use std::cell::Cell;
@@ -27,7 +26,7 @@ use std::fs;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-/// Parámetros de las pruebas: preset `default`, sobrescribiendo la salida.
+/// Parámetros de las pruebas, que sobrescriben la salida.
 fn params<'a>(
     ffmpeg: &'a Path,
     input: &'a Path,
@@ -38,7 +37,6 @@ fn params<'a>(
         ffmpeg,
         input,
         output,
-        egress: Preset::Default.egress_params(),
         resolve_model,
         overwrite: true,
         skip_existing: false,
@@ -169,4 +167,45 @@ fn test_audio_wav_cancel_during_dsp_preserves_output() {
         .collect();
     assert!(leftovers.is_empty(), "temporales residuales: {leftovers:?}");
     fs::remove_dir_all(&tmp_dir).expect("eliminar directorio temporal");
+}
+
+/// Un archivo estéreo o de seis canales sale con los mismos, y cada uno se
+/// limpia por separado: el que no tiene sonido sigue sin él.
+#[test]
+#[ignore = "requiere ffmpeg y modelo DPDFNet aprovisionado"]
+fn test_every_channel_is_kept_and_cleaned_apart() {
+    let ffmpeg = pinned_ffmpeg();
+    let tmp_dir = std::env::temp_dir().join(format!("denoise_channels_{}", std::process::id()));
+    let _ = fs::remove_dir_all(&tmp_dir);
+    fs::create_dir_all(&tmp_dir).expect("crear directorio temporal");
+    for (layout, channels) in [("stereo", 2usize), ("5.1", 6)] {
+        let input = tmp_dir.join(format!("entrada_{channels}.wav"));
+        let output = tmp_dir.join(format!("salida_{channels}.wav"));
+        let status = std::process::Command::new(&ffmpeg)
+            .args(["-y", "-v", "error", "-i", "tests/data/voz_noisy.wav", "-af"])
+            .arg(format!("pan={layout}|c0=c0"))
+            .arg(&input)
+            .status()
+            .expect("generar la entrada con ffmpeg");
+        assert!(status.success());
+        clean_file(
+            &params(&ffmpeg, &input, &output, &AtomicBool::new(false)),
+            |_| {},
+        )
+        .expect("limpieza del archivo");
+        let mut reader = WavReader::open(&output).expect("abrir la salida");
+        assert_eq!(usize::from(reader.spec().channels), channels);
+        let samples: Vec<i16> = reader.samples::<i16>().map(Result::unwrap).collect();
+        let peak = |channel: usize| {
+            let samples = samples.iter().skip(channel).step_by(channels);
+            samples.map(|s| s.unsigned_abs()).max().unwrap()
+        };
+        assert!(
+            peak(0) > 3_000,
+            "{layout}: el canal con voz queda a {}",
+            peak(0)
+        );
+        assert!(peak(1) < 30, "{layout}: el canal mudo queda a {}", peak(1));
+    }
+    let _ = fs::remove_dir_all(&tmp_dir);
 }

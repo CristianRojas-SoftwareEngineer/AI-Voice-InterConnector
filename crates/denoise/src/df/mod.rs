@@ -4,313 +4,99 @@
 // Copyright (c) 2026 Cristián Rojas Arredondo.
 // SPDX-License-Identifier: MPL-2.0
 
-//! Módulo `df` — Orquestación principal del DSP de DPDFNet.
+//! Módulo `df` — Limpiador de ruido por tramas con DPDFNet a 48 kHz.
 //!
-//! DPDFNet 48 kHz opera como grafo único stateful: la normalización de features
-//! (ERB y spec) ocurre dentro del ONNX, por lo que este módulo no calcula bandas
-//! ERB. El pipeline es STFT -> frames al modelo encadenando estado -> iSTFT
-//! -> gate de pausa (`apply_pause_gate`: −25 dB en no-voz, voz ×1.0) antes de
-//! cuantizar a PCM16.
+//! Es el único camino de limpieza: un archivo y el micrófono se limpian igual.
+//! El modelo ya deja sin energía lo que hay bajo 70 Hz y las pausas entre −57 y
+//! −75 dB, así que no lleva filtros propios antes ni después.
 
-pub mod filter;
 pub mod net;
 pub mod stft;
 
-use crate::df::filter::{apply_highpass, HIGHPASS_CUTOFF_HZ};
-use crate::df::net::{DpdfNetSession, ORT_CACHE};
-use crate::df::stft::{StftHelper, SR};
+use crate::df::net::DpdfNet;
+use crate::df::stft::StreamingStft;
 use crate::errors::E;
 use crate::models::ModelPaths;
-use hound::{WavReader, WavSpec, WavWriter};
-use std::f32::consts::PI;
-use std::path::Path;
-use std::sync::atomic::{AtomicBool, Ordering};
+use avi_core::{CleanAudio, DenoiseModel, NoiseCleaner};
 
-/// Constante canónica de atenuación de pausas en dB (-25 dB).
-pub const GATE_CRUSH_DB: f64 = -25.0;
+/// Parte del original que lleva la señal para reconocer y clonar. Con ruidos
+/// reales, la limpia pura sube las palabras erróneas 2,1 puntos (16 personas) y
+/// esta mezcla las baja 3,6 (28 personas).
+const ORIGINAL_SHARE: f32 = 0.3;
 
-/// Post-procesado que se aplica a la salida del modelo.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct PostFilter {
-    /// Fracción de mezcla con el audio original (0.0 = 100% limpio).
-    pub dry_blend: f32,
-    /// Atenuación de las pausas sin voz en dB; 0 desactiva el gate.
-    pub pause_gate_db: f64,
-    /// Filtro pasa-altos a 70 Hz.
-    pub highpass: bool,
+/// Limpiador de una secuencia de audio mono a 48 kHz, con su propia sesión del
+/// modelo.
+pub struct DpdfCleaner {
+    stft: StreamingStft,
+    net: DpdfNet,
+    /// Muestras recibidas cuya versión limpia aún no ha salido.
+    original: Vec<f32>,
 }
 
-/// Elimina el ruido de un WAV PCM16 a 48 kHz, mono o estéreo, con DPDFNet y escribe
-/// el resultado con los mismos canales. Cada canal se procesa por separado.
-///
-/// `progress_cb` recibe los segundos procesados y el total. `cancel_flag` se mira en
-/// cada avance: con la bandera puesta termina en `ECancelled`.
-pub fn denoise_wav(
-    in_wav: &Path,
-    out_wav: &Path,
-    model: &ModelPaths,
-    post: PostFilter,
-    progress_cb: &dyn Fn(f64, f64),
-    cancel_flag: Option<&AtomicBool>,
-) -> Result<(), E> {
-    let mut reader = WavReader::open(in_wav)
-        .map_err(|e| E::EInvalidInput(format!("Error abriendo WAV: {}", e)))?;
-    let spec = reader.spec();
-
-    let samples_raw: Vec<i16> = reader
-        .samples::<i16>()
-        .collect::<Result<Vec<i16>, _>>()
-        .map_err(|e| E::EInvalidInput(format!("Error leyendo muestras WAV: {}", e)))?;
-
-    if samples_raw.is_empty() {
-        return Err(E::EInvalidInput("WAV de entrada está vacío".to_string()));
+impl DpdfCleaner {
+    pub fn load(model: &ModelPaths) -> Result<Self, E> {
+        Ok(Self {
+            stft: StreamingStft::default(),
+            net: DpdfNet::load(model)?,
+            original: Vec::new(),
+        })
     }
 
-    if !matches!(spec.channels, 1 | 2) {
-        return Err(E::EInvalidInput(format!(
-            "Número de canales no soportado: {} (se requiere mono o estéreo)",
-            spec.channels
-        )));
-    }
-    let channels = usize::from(spec.channels);
-    let num_frames = samples_raw.len() / channels;
-    let total_duration_secs = num_frames as f64 / (SR as f64);
-
-    let stft_helper = StftHelper::new();
-    let mut cache_guard = ORT_CACHE.lock().unwrap();
-    if cache_guard.is_none() {
-        *cache_guard = Some(DpdfNetSession::load(model)?);
-    }
-    let session = cache_guard.as_mut().unwrap();
-
-    let mut cleaned = Vec::with_capacity(channels);
-    for channel in 0..channels {
-        let samples: Vec<f32> = samples_raw
-            .chunks_exact(channels)
-            .map(|frame| f32::from(frame[channel]) / 32768.0)
-            .collect();
-        // Cada canal cubre su parte del progreso total.
-        let channel_progress = |done: f64, total: f64| {
-            progress_cb(
-                (total * channel as f64 + done) / channels as f64,
-                total_duration_secs,
-            );
-        };
-        cleaned.push(process_channel_samples(
-            &samples,
-            session,
-            &stft_helper,
-            post,
-            total_duration_secs,
-            &channel_progress,
-            cancel_flag,
-        )?);
+    /// Recibe el bloque siguiente y devuelve lo que ya está limpio.
+    pub fn push(&mut self, block: &[f32]) -> Result<CleanAudio, E> {
+        self.original.extend_from_slice(block);
+        let voice = self
+            .stft
+            .push(block, &mut |spectrum| self.net.process(spectrum))?;
+        Ok(with_original(voice, &mut self.original))
     }
 
-    let mut writer = WavWriter::create(
-        out_wav,
-        WavSpec {
-            channels: spec.channels,
-            sample_rate: spec.sample_rate,
-            bits_per_sample: 16,
-            sample_format: hound::SampleFormat::Int,
-        },
-    )
-    .map_err(|e| E::EIo(std::io::Error::other(e)))?;
-    for frame in 0..num_frames {
-        for samples in &cleaned {
-            let value = (samples[frame] * 32768.0).round().clamp(-32768.0, 32767.0) as i16;
-            writer
-                .write_sample(value)
-                .map_err(|e| E::EIo(std::io::Error::other(e)))?;
-        }
+    /// Cierra la secuencia y devuelve el audio que quedaba retenido.
+    pub fn finish(mut self) -> Result<CleanAudio, E> {
+        let voice = self
+            .stft
+            .finish(&mut |spectrum| self.net.process(spectrum))?;
+        Ok(with_original(voice, &mut self.original))
     }
-    writer
-        .finalize()
-        .map_err(|e| E::EIo(std::io::Error::other(e)))
 }
 
-/// Procesa las muestras de un único canal a través del pipeline STFT -> inferencia -> iSTFT -> post-filtros.
-fn process_channel_samples(
-    samples_f32: &[f32],
-    session: &mut DpdfNetSession,
-    stft_helper: &StftHelper,
-    post: PostFilter,
-    total_duration_secs: f64,
-    progress_cb: &dyn Fn(f64, f64),
-    cancel_flag: Option<&AtomicBool>,
-) -> Result<Vec<f32>, E> {
-    let total_samples = samples_f32.len();
-    let padded = stft_helper.pad_signal(samples_f32);
-    let total_frames =
-        (padded.len().saturating_sub(crate::df::stft::FFT_SIZE)) / crate::df::stft::HOP_SIZE + 1;
-
-    if total_frames <= crate::df::stft::FFT_SIZE / crate::df::stft::HOP_SIZE {
-        return Err(E::EInvalidInput(
-            "Audio demasiado corto para el modelo".to_string(),
-        ));
-    }
-
-    let step = (total_frames / 20).max(1);
-    let mut stream = session.stream();
-
-    let synthesized = stft_helper.process_streaming(
-        &padded,
-        total_samples,
-        |frame, out_dest| {
-            let out_ref = stream.process_frame(frame)?;
-            out_dest.copy_from_slice(out_ref);
-            Ok(())
-        },
-        |frames_done, total_f| {
-            if frames_done % step == 0 || frames_done == total_f {
-                if cancel_flag.is_some_and(|flag| flag.load(Ordering::SeqCst)) {
-                    return Err(E::ECancelled);
-                }
-                let done_secs = frames_done as f64 / total_f as f64 * total_duration_secs;
-                progress_cb(done_secs, total_duration_secs);
-            }
-            Ok(())
-        },
-    )?;
-
-    // Post-filtrado pasa-altos opcional
-    let mut merged_samples: Vec<f32> = synthesized;
-    if post.highpass {
-        apply_highpass(&mut merged_samples, SR, HIGHPASS_CUTOFF_HZ);
-    }
-
-    // Pause gate
-    apply_pause_gate(&mut merged_samples, post.pause_gate_db);
-
-    // Dry blend opcional
-    if post.dry_blend > 0.0 {
-        let dry_factor = post.dry_blend.clamp(0.0, 1.0);
-        let wet_factor = 1.0 - dry_factor;
-        for (wet, &dry) in merged_samples.iter_mut().zip(samples_f32) {
-            *wet = *wet * wet_factor + dry * dry_factor;
-        }
-    }
-
-    Ok(merged_samples)
-}
-
-/// Muestras por marco del gate: 30 ms a 48 kHz.
-const GATE_FRAME: usize = 1440;
-
-/// Distancia al pico del clip por debajo de la cual el marco cuenta como voz.
-const GATE_HI_DB: f64 = 30.0;
-
-/// Distancia al pico por debajo de la cual el marco cuenta como pausa: con
-/// `GATE_EXIT_FRAMES` y el colchón de `GATE_HANGOVER` forma la histéresis que
-/// evita trocear la voz por un marco suelto por debajo del umbral.
-const GATE_LO_DB: f64 = 45.0;
-
-/// Marcos seguidos en zona `GATE_LO_DB` exigidos para salir de voz.
-const GATE_EXIT_FRAMES: usize = 3;
-
-/// Marcos que la voz sigue a ganancia 1.0 tras dejar de detectarse (150 ms).
-const GATE_HANGOVER: usize = 5;
-
-/// Tasa de cruce por cero mínima para clasificar marcos de energía intermedia
-/// (`db >= peak - GATE_LO_DB`) como fonemas sordos/fricativos y evitar cortes de voz.
-const GATE_ZCR_FRICATIVE_THRESHOLD: f64 = 0.22;
-
-/// Muestras del fundido raised-cosine centrado en cada transición de ganancia.
-const GATE_FADE: usize = GATE_FRAME;
-
-/// Aplica el gate de pausa a la señal ya sintetizada, justo
-/// antes de cuantizar a PCM16: atenúa `crush_db` donde no hay voz y deja
-/// el resto intacto. Si `crush_db >= 0.0`, el gate se desactiva por completo.
-fn apply_pause_gate(samples: &mut [f32], crush_db: f64) {
-    if samples.len() < GATE_FRAME || crush_db >= 0.0 {
-        return;
-    }
-    let n_frames = samples.len() / GATE_FRAME;
-
-    let mut rms = Vec::with_capacity(n_frames);
-    let mut zcr = Vec::with_capacity(n_frames);
-    for frame in samples[..n_frames * GATE_FRAME].chunks_exact(GATE_FRAME) {
-        let mean = frame.iter().map(|&s| (s as f64) * (s as f64)).sum::<f64>() / GATE_FRAME as f64;
-        rms.push(10.0 * mean.max(1e-20).log10());
-        let crossings = frame
-            .windows(2)
-            .filter(|w| (w[0] >= 0.0) != (w[1] >= 0.0))
-            .count();
-        zcr.push(crossings as f64 / (GATE_FRAME - 1) as f64);
-    }
-    let peak = rms.iter().copied().fold(f64::NEG_INFINITY, f64::max);
-
-    let mut voice = false;
-    let mut quiet = 0usize;
-    let mut state = Vec::with_capacity(n_frames);
-    for i in 0..n_frames {
-        let db = rms[i];
-        let fricative = db >= peak - GATE_LO_DB && zcr[i] >= GATE_ZCR_FRICATIVE_THRESHOLD;
-        let hi = db >= peak - GATE_HI_DB || fricative;
-        if voice {
-            quiet = if hi { 0 } else { quiet + 1 };
-            if db <= peak - GATE_LO_DB && quiet >= GATE_EXIT_FRAMES {
-                voice = false;
-                quiet = 0;
-            }
-        } else if hi {
-            voice = true;
-        }
-        state.push(voice);
-    }
-
-    let mut keep = Vec::with_capacity(n_frames);
-    let mut hang = 0usize;
-    for &is_voice in &state {
-        hang = if is_voice {
-            GATE_HANGOVER + 1
-        } else if hang > 0 {
-            hang - 1
-        } else {
-            0
-        };
-        keep.push(is_voice || hang > 0);
-    }
-
-    let crush = 10f64.powf(crush_db / 20.0) as f32;
-    let mut gain = Vec::with_capacity(n_frames * GATE_FRAME);
-    for &is_voice in &keep {
-        gain.extend(std::iter::repeat_n(
-            if is_voice { 1.0 } else { crush },
-            GATE_FRAME,
-        ));
-    }
-
-    let mid = (1.0 + crush) / 2.0;
-    let transitions: Vec<usize> = gain
-        .windows(2)
-        .enumerate()
-        .filter(|(_, w)| (w[0] > mid) != (w[1] > mid))
-        .map(|(i, _)| i)
+/// Mezcla `voice` con las muestras de `original` que le corresponden, que son
+/// las primeras, y las retira.
+fn with_original(voice: Vec<f32>, original: &mut Vec<f32>) -> CleanAudio {
+    let for_models = voice
+        .iter()
+        .zip(original.drain(..voice.len()))
+        .map(|(clean, original)| clean * (1.0 - ORIGINAL_SHARE) + original * ORIGINAL_SHARE)
         .collect();
+    CleanAudio { voice, for_models }
+}
 
-    for &t in &transitions {
-        let start = t.saturating_sub(GATE_FADE / 2 - 1);
-        let end = gain.len().min(t + GATE_FADE / 2 + 1);
-        if end <= start {
-            continue;
-        }
-        let span = end - start;
-        let a = gain[t];
-        let b = gain.get(t + 1).copied().unwrap_or(a);
-        let denom = (span - 1).max(1) as f32;
-        for (k, g) in gain[start..end].iter_mut().enumerate() {
-            let ramp = 0.5 - 0.5 * (PI * k as f32 / denom).cos();
-            *g = a + (b - a) * ramp;
-        }
+impl NoiseCleaner for DpdfCleaner {
+    fn push(&mut self, block: &[f32]) -> anyhow::Result<CleanAudio> {
+        Ok(DpdfCleaner::push(self, block)?)
     }
 
-    for (sample, &g) in samples.iter_mut().zip(gain.iter()) {
-        *sample *= g;
+    fn finish(self: Box<Self>) -> anyhow::Result<CleanAudio> {
+        Ok(DpdfCleaner::finish(*self)?)
     }
-    let tail_gain = gain.last().copied().unwrap_or(1.0);
-    for sample in &mut samples[n_frames * GATE_FRAME..] {
-        *sample *= tail_gain;
+}
+
+impl DenoiseModel for ModelPaths {
+    fn cleaner(&self) -> anyhow::Result<Box<dyn NoiseCleaner>> {
+        Ok(Box::new(DpdfCleaner::load(self)?))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn models_get_the_voice_with_a_share_of_the_aligned_original() {
+        let mut original = vec![1.0, 0.0, 0.5];
+        let audio = with_original(vec![0.0, 1.0], &mut original);
+        assert_eq!(audio.voice, [0.0, 1.0]);
+        assert_eq!(audio.for_models, [0.3, 0.7]);
+        assert_eq!(original, [0.5]);
     }
 }

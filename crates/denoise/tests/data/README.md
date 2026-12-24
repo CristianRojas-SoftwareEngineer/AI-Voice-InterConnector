@@ -1,6 +1,6 @@
 # Datos de test
 
-Vectores PCM16 deterministas para `test_golden`.
+Vectores PCM16 deterministas para `test_golden` y las pruebas de archivos.
 
 ## Generación
 
@@ -20,23 +20,16 @@ están congelados.
 
 ## Modelo
 
-Las referencias se generaron con **DPDFNet 48 kHz HR**
-(`dpdfnet8_48khz_hr.onnx`, Ceva-IP/DPDFNet, Apache 2.0) ejecutado por este
-crate y son la línea base de regresión. La referencia del par de 3 s no lleva el
-gate de pausa; la del par de 65 s sí. La paridad con sherpa-onnx (1 LSB PCM16) se
-mide sin el gate; con el gate, la voz es bit-idéntica (×1.0) pero la salida
-completa no, porque las pausas se atenúan −25 dB tras la síntesis. Ambos dorados
-pasan con 67,77 dB y 100,00 dB, sobre el umbral de ≥60 dB.
+Las referencias son la voz limpia que da el limpiador de este crate con el modelo
+fijado, `dpdfnet2_48khz_hr.onnx` (Ceva-IP/DPDFNet, Apache 2.0). Se regeneran al
+cambiar de modelo o el limpiador. La prueba exige una paridad de 60 dB, que cubre
+el redondeo entre versiones de ONNX Runtime y procesadores.
 
 ## Archivos
 
 - `voz_clean.wav` - voz real 3s, SR 48k, mono PCM16 (ventana de máxima energía)
 - `voz_noisy.wav` - `voz_clean.wav` + ruido a SNR 0 dB
-- `referencia_dpdfnet.wav` - salida de DPDFNet sobre `voz_noisy.wav`, congelada
+- `referencia_dpdfnet.wav` - salida del limpiador sobre `voz_noisy.wav`
 - `voz65s_clean.wav` - voz real 65s, SR 48k, mono PCM16
 - `voz65s_noisy.wav` - `voz65s_clean.wav` + ruido a SNR 10 dB
-- `referencia65s_dpdfnet.wav` - salida de DPDFNet sobre `voz65s_noisy.wav`, congelada
-
-> **Nota:** Estos archivos son deterministas y se mantienen congelados.
-> `gen_vectors` genera las referencias **con** el gate activo, así que la del par
-> de 3 s, que no lo lleva, no se reproduce por ese camino.
+- `referencia65s_dpdfnet.wav` - salida del limpiador sobre `voz65s_noisy.wav`

@@ -17,7 +17,6 @@
 mod ffmpeg;
 
 use denoise::ffmpeg_io::{encode_audio, probe, verify_output_lightweight, StreamKind};
-use denoise::preset::AudioBitrate;
 use ffmpeg::pinned_ffmpeg;
 use hound::{WavSpec, WavWriter};
 use std::fs;
@@ -115,15 +114,8 @@ fn test_encode_audio_codec_matrix() {
 
     for (ext, expected_codec) in cases {
         let out_part: PathBuf = tmp_dir.join(format!("audio.part.{}", ext));
-        encode_audio(
-            &ffmpeg,
-            &clean_wav,
-            &clean_wav,
-            &out_part,
-            AudioBitrate::Fixed192,
-            None,
-        )
-        .unwrap_or_else(|e| panic!("encode_audio falló para .{}: {:?}", ext, e));
+        encode_audio(&ffmpeg, &clean_wav, &clean_wav, &out_part)
+            .unwrap_or_else(|e| panic!("encode_audio falló para .{}: {:?}", ext, e));
 
         let meta = fs::metadata(&out_part).expect("La salida de audio debe existir");
         assert!(meta.len() > 0, "La salida .{} está vacía", ext);
@@ -160,9 +152,9 @@ fn test_encode_audio_codec_matrix() {
 }
 
 #[test]
-fn test_studio_loudnorm_forces_48k_lossy() {
+fn test_loudness_filter_keeps_48k_in_lossy_formats() {
     let ffmpeg = pinned_ffmpeg();
-    let tmp_dir = std::env::temp_dir().join("denoise_audio_egress_studio");
+    let tmp_dir = std::env::temp_dir().join("denoise_audio_egress_rate");
     let _ = fs::remove_dir_all(&tmp_dir);
     fs::create_dir_all(&tmp_dir).expect("Crear directorio temporal del test");
 
@@ -172,24 +164,54 @@ fn test_studio_loudnorm_forces_48k_lossy() {
     // `.ogg` falla si loudnorm deja la señal a 192 kHz y AAC pierde bitrate
     // efectivo a 96 kHz; ambos deben salir normalizados a 48 kHz.
     for ext in ["m4a", "ogg"] {
-        let out_part = tmp_dir.join(format!("studio.part.{ext}"));
-        encode_audio(
-            &ffmpeg,
-            &clean_wav,
-            &clean_wav,
-            &out_part,
-            AudioBitrate::Auto,
-            Some(-16.0),
-        )
-        .unwrap_or_else(|e| panic!("encode_audio falló para .{}: {:?}", ext, e));
+        let out_part = tmp_dir.join(format!("rate.part.{ext}"));
+        encode_audio(&ffmpeg, &clean_wav, &clean_wav, &out_part)
+            .unwrap_or_else(|e| panic!("encode_audio falló para .{}: {:?}", ext, e));
 
         assert_eq!(
             audio_sample_rate(&ffmpeg, &out_part),
             48_000,
-            "La salida .{ext} normalizada debe quedar a 48 kHz"
+            "La salida .{ext} debe quedar a 48 kHz"
         );
         assert_decodable(&ffmpeg, &out_part);
     }
 
     let _ = fs::remove_dir_all(&tmp_dir);
+}
+
+/// Sonoridad integrada de `path` en LUFS, medida por FFmpeg.
+fn integrated_loudness(ffmpeg: &Path, path: &Path) -> f64 {
+    let output = Command::new(ffmpeg)
+        .args(["-hide_banner", "-nostats", "-i"])
+        .arg(path)
+        .args(["-af", "ebur128", "-f", "null", "-"])
+        .output()
+        .expect("Ejecutar ffmpeg para medir la sonoridad");
+    String::from_utf8_lossy(&output.stderr)
+        .lines()
+        .rev()
+        .find_map(|line| line.trim().strip_prefix("I:")?.trim().strip_suffix("LUFS"))
+        .and_then(|value| value.trim().parse().ok())
+        .expect("FFmpeg informa la sonoridad integrada")
+}
+
+#[test]
+fn test_volume_is_brought_to_minus_16_lufs() {
+    let ffmpeg = pinned_ffmpeg();
+    let voice = Path::new("tests/data/voz65s_clean.wav");
+    let output = std::env::temp_dir().join(format!("denoise_loudness_{}.wav", std::process::id()));
+    encode_audio(&ffmpeg, voice, voice, &output).expect("encode_audio");
+    let (before, after) = (
+        integrated_loudness(&ffmpeg, voice),
+        integrated_loudness(&ffmpeg, &output),
+    );
+    assert!(
+        (before + 16.0).abs() > 3.0,
+        "la muestra ya está a {before} LUFS"
+    );
+    assert!(
+        (after + 16.0).abs() <= 1.5,
+        "la salida queda a {after} LUFS"
+    );
+    let _ = fs::remove_file(&output);
 }

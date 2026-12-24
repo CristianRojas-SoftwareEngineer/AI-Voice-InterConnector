@@ -341,6 +341,72 @@ pub trait VadModel: Send + Sync {
     fn detector(&self) -> anyhow::Result<Box<dyn VoiceActivityDetector>>;
 }
 
+/// Frecuencia de muestreo, en Hz, del audio que recibe y entrega un limpiador.
+/// Limpiar a 48 kHz y reducir después reconoce mejor que limpiar a 16 kHz.
+pub const CLEANER_SAMPLE_RATE: u32 = 48_000;
+
+/// Audio limpio en dos señales de la misma longitud, alineadas muestra a
+/// muestra con la entrada.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct CleanAudio {
+    /// La voz sin ruido: la que se oye y se guarda.
+    pub voice: Vec<f32>,
+    /// La voz con una parte del original, para reconocer y clonar: la señal
+    /// limpia pura empeora el reconocimiento y aleja el timbre.
+    pub for_models: Vec<f32>,
+}
+
+impl CleanAudio {
+    /// Añade a continuación el audio de `next`.
+    pub fn append(&mut self, mut next: CleanAudio) {
+        self.voice.append(&mut next.voice);
+        self.for_models.append(&mut next.for_models);
+    }
+}
+
+/// Limpiador de ruido con estado propio, para una sola secuencia de audio mono
+/// a [`CLEANER_SAMPLE_RATE`]. Entre todas sus salidas suma exactamente las
+/// muestras recibidas, sea cual sea el tamaño de los bloques.
+pub trait NoiseCleaner: Send {
+    /// Recibe el bloque siguiente y devuelve lo que ya está limpio, que va
+    /// retrasado respecto de lo recibido.
+    fn push(&mut self, block: &[f32]) -> anyhow::Result<CleanAudio>;
+
+    /// Cierra la secuencia y devuelve el audio que quedaba retenido.
+    fn finish(self: Box<Self>) -> anyhow::Result<CleanAudio>;
+}
+
+/// Modelo de limpieza de ruido; crea limpiadores independientes.
+pub trait DenoiseModel: Send + Sync {
+    fn cleaner(&self) -> anyhow::Result<Box<dyn NoiseCleaner>>;
+}
+
+/// Limpiador que devuelve la entrada sin cambios y sin retraso: el doble de las
+/// pruebas que no miden la limpieza.
+#[cfg(any(test, feature = "test-support"))]
+pub struct PassthroughDenoise;
+
+#[cfg(any(test, feature = "test-support"))]
+impl DenoiseModel for PassthroughDenoise {
+    fn cleaner(&self) -> anyhow::Result<Box<dyn NoiseCleaner>> {
+        Ok(Box::new(PassthroughDenoise))
+    }
+}
+
+#[cfg(any(test, feature = "test-support"))]
+impl NoiseCleaner for PassthroughDenoise {
+    fn push(&mut self, block: &[f32]) -> anyhow::Result<CleanAudio> {
+        Ok(CleanAudio {
+            voice: block.to_vec(),
+            for_models: block.to_vec(),
+        })
+    }
+
+    fn finish(self: Box<Self>) -> anyhow::Result<CleanAudio> {
+        Ok(CleanAudio::default())
+    }
+}
+
 pub trait Segmenter: Send + Sync {
     fn segment(&self, text: &str) -> Vec<Vec<String>>;
 }

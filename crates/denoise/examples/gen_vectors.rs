@@ -17,7 +17,7 @@
 //! lo clasifica como tono tonal y lo suprime, con lo que la aserción de mejora
 //! de SI-SDR mediría supresión de tono en lugar de mejora de voz.
 
-use denoise::df::{denoise_wav, PostFilter, GATE_CRUSH_DB};
+use denoise::df::DpdfCleaner;
 use denoise::models::resolve_model;
 use hound::{WavReader, WavSpec, WavWriter};
 use std::path::{Path, PathBuf};
@@ -188,17 +188,15 @@ fn main() -> anyhow::Result<()> {
     }
 
     let model = resolve_model()?;
-    let post = PostFilter {
-        dry_blend: 0.0,
-        pause_gate_db: GATE_CRUSH_DB,
-        highpass: false,
-    };
     for (mix, reference) in [
         ("voz_noisy.wav", "referencia_dpdfnet.wav"),
         ("voz65s_noisy.wav", "referencia65s_dpdfnet.wav"),
     ] {
         let output = data_dir.join(reference);
-        denoise_wav(&data_dir.join(mix), &output, &model, post, &|_, _| {}, None)?;
+        let mut cleaner = DpdfCleaner::load(&model)?;
+        let mut audio = cleaner.push(&read_wav_mono_f32(&data_dir.join(mix))?)?;
+        audio.append(cleaner.finish()?);
+        write_wav(&output, &to_i16(&audio.voice))?;
         println!("Referencia generada: {}", output.display());
     }
     Ok(())

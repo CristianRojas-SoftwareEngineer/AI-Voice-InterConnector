@@ -14,25 +14,16 @@
 #[path = "common/ffmpeg.rs"]
 mod ffmpeg;
 
-use clap::Parser;
 use denoise::cli::{
-    execute, expand_inputs, process_batch, resolve_outputs, BatchOutcome, BatchParams, Cli,
-    ResolvedItem,
+    expand_inputs, process_batch, resolve_outputs, BatchOutcome, BatchParams, ResolvedItem,
 };
 use denoise::errors::E;
 use denoise::ffmpeg_io::{probe, StreamKind};
-use denoise::preset::Preset;
 use ffmpeg::pinned_ffmpeg;
 use std::fs::{self, File};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::AtomicBool;
-
-#[derive(Debug, Parser)]
-struct TestCli {
-    #[command(flatten)]
-    cli: Cli,
-}
 
 #[test]
 fn test_no_audio_error() {
@@ -148,39 +139,6 @@ fn test_audio_only_input_accepted() {
     let _ = fs::remove_dir_all(&tmp_dir);
 }
 
-/// `reason` con el que la CLI rechaza `args` sobre una entrada que no existe.
-fn rejection(args: &[&str]) -> String {
-    let args = ["denoise", "no-existe.wav"].iter().chain(args);
-    let cli = TestCli::try_parse_from(args)
-        .expect("argumentos válidos")
-        .cli;
-    execute(cli, false, &AtomicBool::new(false))
-        .expect_err("la entrada no existe")
-        .reason
-        .to_string()
-}
-
-/// Un valor fuera de rango es un error de uso, y sale antes de mirar la entrada. Uno
-/// dentro del rango, extremos incluidos, pasa la validación y llega a la entrada.
-#[test]
-fn test_numeric_options_are_validated_before_the_input() {
-    for (option, rejected, accepted) in [
-        ("--audio-bitrate", ["63", "321"], ["64", "320"]),
-        ("--dry-blend", ["-0.01", "1.01"], ["0", "1"]),
-        ("--pause-gate-db", ["-40.1", "0.1"], ["-40", "0"]),
-        ("--target-lufs", ["-36.1", "-11.9"], ["-36", "-12"]),
-    ] {
-        for value in rejected {
-            let arg = format!("{option}={value}");
-            assert_eq!(rejection(&[&arg]), "usage_error", "{arg}");
-        }
-        for value in accepted {
-            let arg = format!("{option}={value}");
-            assert_eq!(rejection(&[&arg]), "audio_not_found", "{arg}");
-        }
-    }
-}
-
 /// En lote, el error representativo es el primero que no es de la clase de
 /// entrada: un archivo corrupto (`invalid_audio`, 2) seguido de uno válido sin
 /// modelo (`model_missing`, 4) sale con el `reason` y el código del modelo.
@@ -215,7 +173,6 @@ fn test_batch_exit_code_follows_the_representative_reason() {
     let params = BatchParams {
         ffmpeg: &ffmpeg,
         resolve_model: || Err(E::EModelMissing("Modelo no provisionado.".to_string())),
-        egress: Preset::Studio.egress_params(),
         overwrite: false,
         skip_existing: false,
         json_mode: false,

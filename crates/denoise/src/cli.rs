@@ -7,9 +7,8 @@
 //! Módulo `cli.rs` — parseo clap, expansión de entradas, resolución de salidas y reporte.
 
 use crate::errors::E;
-use crate::ffmpeg_io::{find_bundled_ffmpeg, resolve_audio_bitrate, verify_ffmpeg};
+use crate::ffmpeg_io::{audio_encoding_for, find_bundled_ffmpeg, verify_ffmpeg};
 use crate::models::{resolve_model, ModelPaths};
-use crate::preset::{AudioBitrate, EgressParams, Preset};
 use avi_core::exit_codes::{CliError, ExitCode};
 use avi_core::json_emitter::emit_raw_json;
 use avi_term::progress::PhaseProgress;
@@ -60,40 +59,6 @@ pub struct Cli {
     /// Saltar archivos de salida que ya existan
     #[arg(long = "skip-existing", conflicts_with = "overwrite")]
     pub skip_existing: bool,
-
-    /// Preset de calidad (ej: studio). Aplica una combinación predefinida de
-    /// parámetros de empaquetado y post-procesamiento. Las flags individuales
-    /// sobrescriben los valores del preset.
-    #[arg(long = "preset", value_enum)]
-    pub preset: Option<Preset>,
-
-    /// Bitrate del audio de salida en kbps (64-320); si se omite, el preset decide por códec y los formatos sin pérdida lo ignoran
-    #[arg(long = "audio-bitrate")]
-    pub audio_bitrate: Option<u32>,
-
-    /// Fracción de mezcla con el audio original (0.0 = 100% limpio, 1.0 = 100% original; defecto: 0.0)
-    #[arg(long = "dry-blend")]
-    pub dry_blend: Option<f32>,
-
-    /// Nivel de atenuación en pausas sin voz en dB (-40 a 0, defecto: -25; 0 desactiva el gate)
-    #[arg(long = "pause-gate-db")]
-    pub pause_gate_db: Option<f64>,
-
-    /// Activar filtro pasa-altos a 70 Hz para suprimir rumble subgrave
-    #[arg(long = "highpass")]
-    pub highpass: bool,
-
-    /// Normalizar sonoridad a estándar de internet (-16 LUFS)
-    #[arg(long = "normalize")]
-    pub normalize: bool,
-
-    /// Nivel de sonoridad objetivo en LUFS EBU R128 (-36 a -12, ej: -16 para web/podcast, -23 para broadcast)
-    #[arg(long = "target-lufs")]
-    pub target_lufs: Option<f64>,
-
-    /// Preservar audio estéreo de 2 canales procesando cada canal independientemente
-    #[arg(long = "stereo")]
-    pub stereo: bool,
 
     /// Simular procesamiento sin modificar disco ni ejecutar IA
     #[arg(long = "dry-run")]
@@ -607,42 +572,6 @@ pub fn execute(
     json_mode: bool,
     cancel_flag: &AtomicBool,
 ) -> Result<BatchOutcome, CliError> {
-    let egress = resolve_egress_params(&cli);
-
-    // Validar bitrate explícito estructuralmente (64-320)
-    if let AudioBitrate::Explicit(bitrate) = egress.audio_bitrate {
-        if !(64..=320).contains(&bitrate) {
-            return Err(usage_error(format!(
-                "El bitrate de audio ({bitrate} kbps) está fuera del rango permitido, de 64 a 320 kbps."
-            )));
-        }
-    }
-
-    // Validar dry-blend (0.0 a 1.0)
-    if !(0.0..=1.0).contains(&egress.dry_blend) {
-        return Err(usage_error(format!(
-            "El valor de --dry-blend ({}) está fuera del rango permitido, de 0 a 1.",
-            egress.dry_blend
-        )));
-    }
-
-    // Validar pause-gate-db (-40.0 a 0.0)
-    if !(-40.0..=0.0).contains(&egress.pause_gate_db) {
-        return Err(usage_error(format!(
-            "El valor de --pause-gate-db ({} dB) está fuera del rango permitido, de -40 a 0 dB.",
-            egress.pause_gate_db
-        )));
-    }
-
-    // Validar target-lufs (-36.0 a -12.0) si está presente.
-    if let Some(lufs) = egress.target_lufs {
-        if !(-36.0..=-12.0).contains(&lufs) {
-            return Err(usage_error(format!(
-                "El valor de --target-lufs ({lufs:.1} LUFS) está fuera del rango permitido, de -36 a -12 LUFS."
-            )));
-        }
-    }
-
     // Un prefijo o sufijo inválido es un error de uso, no de audio.
     for (value, kind) in [
         (cli.prefix.as_deref(), "prefijo"),
@@ -680,16 +609,9 @@ pub fn execute(
     )
     .map_err(|e| usage_error(e.to_string()))?;
 
-    // El bitrate se valida contra el códec de cada salida antes del dry-run y
-    // de ejecutar ffmpeg; un override incompatible no se ajusta en silencio.
+    // El formato de cada salida se valida antes de la simulación y de ffmpeg.
     for item in &resolved {
-        let ext = item
-            .output
-            .extension()
-            .map(|f| f.to_string_lossy().to_ascii_lowercase())
-            .unwrap_or_default();
-        resolve_audio_bitrate(&ext, egress.audio_bitrate)
-            .map_err(|e| usage_error(e.to_string()))?;
+        audio_encoding_for(&item.output).map_err(|e| usage_error(e.to_string()))?;
     }
 
     // Dry run
@@ -705,7 +627,6 @@ pub fn execute(
     let params = BatchParams {
         ffmpeg: &ffmpeg_bin,
         resolve_model,
-        egress,
         overwrite: cli.overwrite,
         skip_existing: cli.skip_existing,
         json_mode,
@@ -716,44 +637,11 @@ pub fn execute(
     Ok(process_batch(&resolved, &params))
 }
 
-/// Resuelve los parámetros de empaquetado y post-procesamiento (egress): los del
-/// preset, que sin `--preset` es `studio`, con las flags individuales encima.
-///
-/// `--highpass` y `--stereo` solo activan: no hay flag que apague lo que activa el
-/// preset.
-pub fn resolve_egress_params(cli: &Cli) -> EgressParams {
-    let mut p = cli.preset.unwrap_or(Preset::Studio).egress_params();
-    if let Some(v) = cli.audio_bitrate {
-        p.audio_bitrate = AudioBitrate::Explicit(v);
-    }
-    if let Some(v) = cli.dry_blend {
-        p.dry_blend = v;
-    }
-    if let Some(v) = cli.pause_gate_db {
-        p.pause_gate_db = v;
-    }
-    if cli.normalize {
-        p.target_lufs = Some(-16.0);
-    }
-    if let Some(v) = cli.target_lufs {
-        p.target_lufs = Some(v);
-    }
-    if cli.highpass {
-        p.highpass = true;
-    }
-    if cli.stereo {
-        p.stereo = true;
-    }
-
-    p
-}
-
 /// Parámetros de ejecución para el procesamiento de lotes.
 pub struct BatchParams<'a> {
     pub ffmpeg: &'a Path,
     /// Resuelve y verifica el modelo provisionado.
     pub resolve_model: fn() -> Result<ModelPaths, E>,
-    pub egress: EgressParams,
     pub overwrite: bool,
     pub skip_existing: bool,
     pub json_mode: bool,
@@ -834,7 +722,6 @@ pub fn process_batch(items: &[ResolvedItem], params: &BatchParams) -> BatchOutco
             ffmpeg: params.ffmpeg,
             input: &item.input,
             output: &item.output,
-            egress: params.egress,
             resolve_model: params.resolve_model,
             overwrite: params.overwrite,
             skip_existing: params.skip_existing,

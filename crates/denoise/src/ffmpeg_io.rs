@@ -7,7 +7,6 @@
 //! Módulo `ffmpeg_io.rs` — localización de ffmpeg, probe, extract, egresión de medios y verificación ligera.
 
 use crate::errors::E;
-use crate::preset::AudioBitrate;
 use regex::Regex;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -23,7 +22,6 @@ pub enum StreamKind {
 #[derive(Debug, Clone)]
 pub struct ProbeResult {
     pub duration: f64,
-    pub channels: u16,
     pub stream_kind: StreamKind,
 }
 
@@ -191,7 +189,6 @@ pub fn probe(ffmpeg: &Path, input: &Path) -> Result<ProbeResult, E> {
 
     Ok(ProbeResult {
         duration: container_duration(&stderr).unwrap_or(0.0),
-        channels: audio_channels(&stderr),
         stream_kind: if has_video {
             StreamKind::Video
         } else {
@@ -200,33 +197,13 @@ pub fn probe(ffmpeg: &Path, input: &Path) -> Result<ProbeResult, E> {
     })
 }
 
-/// Canales de la primera pista de audio, acotados a mono o estéreo, que son los que
-/// admite el DSP.
-fn audio_channels(stderr: &str) -> u16 {
-    let pattern = Regex::new(r"Audio:.*?(mono|stereo|(\d+)\s*channels?)").unwrap();
-    match pattern.captures(stderr) {
-        Some(captures) => match (&captures[1], captures.get(2)) {
-            ("mono", _) => 1,
-            (_, Some(digits)) => digits.as_str().parse::<u16>().unwrap_or(2).clamp(1, 2),
-            _ => 2,
-        },
-        None if stderr.contains("stereo") => 2,
-        None => 1,
-    }
-}
-
-/// Extrae la primera pista de audio a WAV 48kHz PCM16 con la cantidad de canales especificada:
-/// `ffmpeg -y -v error -i IN -map 0:a:0 -vn -ac <channels> -ar 48000 -sample_fmt s16 TMP.in.wav`
+/// Extrae la primera pista de audio a WAV 48kHz PCM16 con todos sus canales:
+/// `ffmpeg -y -v error -i IN -map 0:a:0 -vn -ar 48000 -sample_fmt s16 TMP.in.wav`
 ///
 /// `-sample_fmt s16` es obligatorio: sin él FFmpeg puede emitir `flt` (32-bit float)
 /// cuando el contenedor de entrada lo sugiere, lo que causaría un fallo silencioso
-/// en `WavReader::samples::<i16>()` o datos incorrectos en el pipeline DSP.
-pub fn extract_audio48k(
-    ffmpeg: &Path,
-    input: &Path,
-    tmp_wav: &Path,
-    channels: u16,
-) -> Result<(), E> {
+/// en `WavReader::samples::<i16>()` o datos incorrectos en la limpieza.
+pub fn extract_audio48k(ffmpeg: &Path, input: &Path, tmp_wav: &Path) -> Result<(), E> {
     let mut cmd = Command::new(ffmpeg);
     cmd.arg("-y").arg("-v").arg("error");
     if is_mov_mp4(input) {
@@ -237,8 +214,6 @@ pub fn extract_audio48k(
         .arg("-map")
         .arg("0:a:0")
         .arg("-vn")
-        .arg("-ac")
-        .arg(channels.to_string())
         .arg("-ar")
         .arg("48000")
         .arg("-sample_fmt")
@@ -259,24 +234,17 @@ pub fn extract_audio48k(
     Ok(())
 }
 
-/// Remuxa el video original con el audio procesado a AAC (con normalización loudnorm opcional):
-/// `ffmpeg -y -v error -i IN -i TMP.out.wav -map 0:v:0 -map 1:a:0 -c:v copy -c:a aac -b:a <bitrate>k [-af loudnorm=I=<target_lufs>:TP=-1.5:LRA=11] -t <dur_video> OUT.part.mp4`
+/// Remuxa el video original con el audio procesado a AAC y ajustado de volumen:
+/// `ffmpeg -y -v error -i IN -i TMP.out.wav -map 0:v:0 -map 1:a:0 -c:v copy -c:a aac -ar 48000 -b:a 320k -af loudnorm=… -t <dur_video> OUT.part.mp4`
 pub fn remux_video(
     ffmpeg: &Path,
     input_video: &Path,
     clean_wav: &Path,
     out_part: &Path,
-    bitrate: AudioBitrate,
     dur_video: f64,
-    target_lufs: Option<f64>,
 ) -> Result<(), E> {
     let dur_str = format!("{:.3}", dur_video);
-    let ext = out_part
-        .extension()
-        .and_then(|s| s.to_str())
-        .map(|s| s.to_ascii_lowercase())
-        .unwrap_or_default();
-    let resolved_bitrate = resolve_audio_bitrate(&ext, bitrate)?;
+    let encoding = audio_encoding_for(out_part)?;
 
     let mut cmd = Command::new(ffmpeg);
     cmd.arg("-y").arg("-v").arg("error");
@@ -292,21 +260,8 @@ pub fn remux_video(
         .arg("-map")
         .arg("1:a:0")
         .arg("-c:v")
-        .arg("copy")
-        .arg("-c:a")
-        .arg("aac")
-        .arg("-ar")
-        .arg("48000");
-
-    if let Some(kbps) = resolved_bitrate {
-        cmd.arg("-b:a").arg(format!("{}k", kbps));
-    }
-
-    if let Some(lufs) = target_lufs {
-        cmd.arg("-af")
-            .arg(format!("loudnorm=I={:.1}:TP=-1.5:LRA=11", lufs));
-    }
-
+        .arg("copy");
+    encoding.add_args(&mut cmd);
     cmd.arg("-t").arg(&dur_str).arg(out_part);
 
     let status = cmd
@@ -323,48 +278,55 @@ pub fn remux_video(
     Ok(())
 }
 
-/// Devuelve el códec de audio de egresión según la extensión del archivo de salida.
-pub(crate) fn audio_codec_for(ext: &str) -> Option<&'static str> {
-    match ext {
-        "wav" => Some("pcm_s16le"),
-        "mp3" => Some("libmp3lame"),
-        "m4a" | "aac" | "mp4" | "mov" => Some("aac"),
-        "flac" => Some("flac"),
-        "ogg" => Some("libvorbis"),
-        "opus" => Some("libopus"),
-        _ => None,
+/// Ajuste de volumen de toda salida: hacia −16 LUFS, el nivel habitual de la voz
+/// en la web, con picos de −1,5 dBTP como máximo.
+const LOUDNESS_FILTER: &str = "loudnorm=I=-16.0:TP=-1.5:LRA=11";
+
+/// Códec de audio de una salida y su bitrate en kbps, que no lleva si es sin
+/// pérdida.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct AudioEncoding {
+    codec: &'static str,
+    kbps: Option<u32>,
+}
+
+impl AudioEncoding {
+    fn add_args(self, cmd: &mut Command) {
+        // `loudnorm` trabaja a 192 kHz: se fija la salida a 48 kHz en todos los
+        // formatos para no alterar la tasa del WAV de trabajo ni romper códecs que
+        // no admiten esa tasa (Vorbis) o degradan el bitrate (AAC).
+        cmd.args(["-c:a", self.codec, "-ar", "48000", "-af", LOUDNESS_FILTER]);
+        if let Some(kbps) = self.kbps {
+            cmd.arg("-b:a").arg(format!("{kbps}k"));
+        }
     }
 }
 
-/// Resuelve el bitrate efectivo antes de invocar ffmpeg. Los formatos sin
-/// pérdida lo ignoran; los perfiles automáticos eligen por códec y un override
-/// explícito incompatible se rechaza en vez de ajustarse en silencio.
-pub(crate) fn resolve_audio_bitrate(ext: &str, requested: AudioBitrate) -> Result<Option<u32>, E> {
-    let codec = audio_codec_for(ext).ok_or_else(|| {
-        E::EInvalidInput(format!(
-            "Extensión de salida de audio no soportada: '{ext}'"
-        ))
-    })?;
-    let (auto, max) = match codec {
-        "pcm_s16le" | "flac" => (None, None),
-        "libmp3lame" | "aac" => (Some(320), Some(320)),
-        "libvorbis" => (Some(192), Some(192)),
-        "libopus" => (Some(256), Some(256)),
-        _ => (None, None),
+/// Códec y bitrate de `output` según su extensión, que es lo único que decide el
+/// formato de salida.
+pub(crate) fn audio_encoding_for(output: &Path) -> Result<AudioEncoding, E> {
+    let ext = lowercase_extension(output);
+    let (codec, kbps) = match ext.as_str() {
+        "wav" => ("pcm_s16le", None),
+        "flac" => ("flac", None),
+        "mp3" => ("libmp3lame", Some(320)),
+        "m4a" | "aac" | "mp4" | "mov" => ("aac", Some(320)),
+        "ogg" => ("libvorbis", Some(192)),
+        "opus" => ("libopus", Some(256)),
+        _ => {
+            return Err(E::EInvalidInput(format!(
+                "Extensión de salida de audio no soportada: '{ext}'"
+            )))
+        }
     };
-    match requested {
-        AudioBitrate::Fixed192 => Ok(auto.map(|_| 192)),
-        AudioBitrate::Auto => Ok(auto),
-        AudioBitrate::Explicit(kbps) => match max {
-            None => Err(E::EInvalidInput(format!(
-                "El formato .{ext} ({codec}) no admite --audio-bitrate: usa un códec con pérdida."
-            ))),
-            Some(limit) if kbps > limit => Err(E::EInvalidInput(format!(
-                "El códec {codec} (.{ext}) admite como máximo {limit} kbps; se pidió {kbps}."
-            ))),
-            Some(_) => Ok(Some(kbps)),
-        },
-    }
+    Ok(AudioEncoding { codec, kbps })
+}
+
+fn lowercase_extension(path: &Path) -> String {
+    path.extension()
+        .and_then(|ext| ext.to_str())
+        .map(str::to_ascii_lowercase)
+        .unwrap_or_default()
 }
 
 /// Empaqueta el audio limpio preservando el contenedor pedido por la extensión
@@ -374,28 +336,13 @@ pub fn encode_audio(
     input: &Path,
     clean_wav: &Path,
     out_part: &Path,
-    bitrate: AudioBitrate,
-    target_lufs: Option<f64>,
 ) -> Result<(), E> {
-    let ext = out_part
-        .extension()
-        .and_then(|s| s.to_str())
-        .map(|s| s.to_ascii_lowercase())
-        .unwrap_or_default();
-
-    let resolved_bitrate = resolve_audio_bitrate(&ext, bitrate)?;
-
-    let codec = audio_codec_for(&ext).ok_or_else(|| {
-        E::EInvalidInput(format!(
-            "Extensión de salida de audio no soportada: '{}'",
-            out_part.display()
-        ))
-    })?;
+    let encoding = audio_encoding_for(out_part)?;
 
     let mut cmd = Command::new(ffmpeg);
     cmd.arg("-y").arg("-v").arg("error");
 
-    if ext == "wav" {
+    if lowercase_extension(out_part) == "wav" {
         // Escritura PCM16 sin pérdida desde el WAV limpio del DSP.
         cmd.arg("-i").arg(clean_wav);
     } else {
@@ -413,25 +360,7 @@ pub fn encode_audio(
             .arg("0");
     }
 
-    cmd.arg("-c:a").arg(codec);
-
-    // Bitrate solo aplica a códecs con pérdida; PCM16 y FLAC son sin pérdida.
-    if let Some(kbps) = resolved_bitrate {
-        cmd.arg("-b:a").arg(format!("{}k", kbps));
-    }
-
-    // `loudnorm` trabaja a 192 kHz: se fija la salida normalizada a 48 kHz en
-    // todos los formatos para no alterar la tasa del WAV de trabajo ni romper
-    // códecs que no admiten esa tasa (Vorbis) o degradan el bitrate (AAC).
-    if target_lufs.is_some() {
-        cmd.arg("-ar").arg("48000");
-    }
-
-    if let Some(lufs) = target_lufs {
-        cmd.arg("-af")
-            .arg(format!("loudnorm=I={:.1}:TP=-1.5:LRA=11", lufs));
-    }
-
+    encoding.add_args(&mut cmd);
     cmd.arg(out_part);
 
     let status = cmd
@@ -449,28 +378,17 @@ pub fn encode_audio(
 }
 
 /// Orquesta la egresión según el tipo de medio de entrada.
-#[allow(clippy::too_many_arguments)]
 pub fn egress_file(
     ffmpeg: &Path,
     kind: StreamKind,
     input: &Path,
     clean_wav: &Path,
     out_part: &Path,
-    bitrate: AudioBitrate,
     duration: f64,
-    target_lufs: Option<f64>,
 ) -> Result<(), E> {
     match kind {
-        StreamKind::Video => remux_video(
-            ffmpeg,
-            input,
-            clean_wav,
-            out_part,
-            bitrate,
-            duration,
-            target_lufs,
-        ),
-        StreamKind::Audio => encode_audio(ffmpeg, input, clean_wav, out_part, bitrate, target_lufs),
+        StreamKind::Video => remux_video(ffmpeg, input, clean_wav, out_part, duration),
+        StreamKind::Audio => encode_audio(ffmpeg, input, clean_wav, out_part),
     }
 }
 
@@ -512,31 +430,19 @@ pub fn verify_output_lightweight(
 #[cfg(test)]
 mod tests {
     use super::{
-        audio_channels, container_duration, has_real_video_stream, resolve_audio_bitrate,
-        version_major, MIN_FFMPEG_MAJOR,
+        audio_encoding_for, container_duration, has_real_video_stream, version_major,
+        MIN_FFMPEG_MAJOR,
     };
-    use crate::preset::AudioBitrate;
+    use std::path::Path;
 
-    /// La duración y los canales salen de las líneas que imprime `ffmpeg -i`.
+    /// La duración sale de la línea que imprime `ffmpeg -i`.
     #[test]
-    fn test_container_duration_and_channels() {
-        let line = |audio: &str| {
-            format!("  Duration: 01:02:03.50, start: 0.0\n  Stream #0:0: Audio: {audio}, s16")
-        };
+    fn test_container_duration() {
         assert_eq!(
-            container_duration(&line("aac, 48000 Hz, mono")),
+            container_duration("  Duration: 01:02:03.50, start: 0.0"),
             Some(3723.5)
         );
         assert_eq!(container_duration("Duration: N/A"), None);
-        for (audio, channels) in [
-            ("aac, 48000 Hz, mono", 1),
-            ("aac, 48000 Hz, stereo", 2),
-            ("pcm_s16le, 48000 Hz, 1 channels", 1),
-            ("pcm_s16le, 48000 Hz, 6 channels", 2),
-            ("aac, 48000 Hz, 5.1", 1),
-        ] {
-            assert_eq!(audio_channels(&line(audio)), channels, "{audio}");
-        }
     }
 
     #[test]
@@ -588,66 +494,25 @@ mod tests {
         assert_eq!(version_major(""), None);
     }
 
+    /// El formato de salida depende solo de la extensión, en mayúsculas o
+    /// minúsculas; los formatos sin pérdida no llevan bitrate.
     #[test]
-    fn test_resolve_audio_bitrate_fixed192() {
-        for ext in ["mp3", "m4a", "aac", "ogg", "opus"] {
-            assert_eq!(
-                resolve_audio_bitrate(ext, AudioBitrate::Fixed192).unwrap(),
-                Some(192),
-                "Fixed192 debe conservar 192 kbps en .{ext}"
-            );
+    fn test_audio_encoding_follows_the_extension() {
+        for (name, codec, kbps) in [
+            ("a.wav", "pcm_s16le", None),
+            ("a.flac", "flac", None),
+            ("a.mp3", "libmp3lame", Some(320)),
+            ("a.m4a", "aac", Some(320)),
+            ("a.aac", "aac", Some(320)),
+            ("a.MP4", "aac", Some(320)),
+            ("a.ogg", "libvorbis", Some(192)),
+            ("a.opus", "libopus", Some(256)),
+        ] {
+            let encoding = audio_encoding_for(Path::new(name)).unwrap();
+            assert_eq!((encoding.codec, encoding.kbps), (codec, kbps), "{name}");
         }
-        for ext in ["wav", "flac"] {
-            assert_eq!(
-                resolve_audio_bitrate(ext, AudioBitrate::Fixed192).unwrap(),
-                None,
-                "{ext} es sin pérdida y no lleva bitrate"
-            );
-        }
-    }
-
-    #[test]
-    fn test_resolve_audio_bitrate_auto_by_codec() {
-        for ext in ["mp3", "m4a", "aac"] {
-            assert_eq!(
-                resolve_audio_bitrate(ext, AudioBitrate::Auto).unwrap(),
-                Some(320),
-                "Auto debe elegir 320 kbps para .{ext}"
-            );
-        }
-        assert_eq!(
-            resolve_audio_bitrate("ogg", AudioBitrate::Auto).unwrap(),
-            Some(192)
-        );
-        assert_eq!(
-            resolve_audio_bitrate("opus", AudioBitrate::Auto).unwrap(),
-            Some(256)
-        );
-        assert_eq!(
-            resolve_audio_bitrate("wav", AudioBitrate::Auto).unwrap(),
-            None
-        );
-        assert_eq!(
-            resolve_audio_bitrate("flac", AudioBitrate::Auto).unwrap(),
-            None
-        );
-    }
-
-    #[test]
-    fn test_resolve_audio_bitrate_explicit_validates_codec() {
-        assert_eq!(
-            resolve_audio_bitrate("mp3", AudioBitrate::Explicit(128)).unwrap(),
-            Some(128)
-        );
-        assert_eq!(
-            resolve_audio_bitrate("opus", AudioBitrate::Explicit(256)).unwrap(),
-            Some(256)
-        );
-        assert!(resolve_audio_bitrate("ogg", AudioBitrate::Explicit(256)).is_err());
-        assert!(resolve_audio_bitrate("opus", AudioBitrate::Explicit(320)).is_err());
-        assert!(resolve_audio_bitrate("wav", AudioBitrate::Explicit(128)).is_err());
-        assert!(resolve_audio_bitrate("flac", AudioBitrate::Explicit(128)).is_err());
-        assert!(resolve_audio_bitrate("desconocido", AudioBitrate::Auto).is_err());
+        assert!(audio_encoding_for(Path::new("a.mkv")).is_err());
+        assert!(audio_encoding_for(Path::new("sin_extension")).is_err());
     }
 
     #[test]
