@@ -12,7 +12,8 @@ use std::path::Path;
 
 impl Sandbox {
     /// Estado del sandbox como `(ruta relativa, tamaño)`, para afirmar que una
-    /// operación no ha modificado el disco.
+    /// operación no ha modificado el disco. Una entrada ilegible hace fallar la
+    /// prueba: la instantánea es aquí la aserción y no debe tolerar huecos.
     pub fn snapshot(&self) -> Vec<(String, u64)> {
         let mut out = Vec::new();
         let mut stack = vec![self.root.clone()];

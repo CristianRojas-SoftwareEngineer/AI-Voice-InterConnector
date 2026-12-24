@@ -1512,6 +1512,9 @@ pub(crate) fn resample_linear(samples: &[f32], from_rate: u32, to_rate: u32) -> 
     output
 }
 
+/// Convierte muestras en coma flotante a PCM16 saturando a `[-1, 1]` y
+/// escalando por 32767 con truncamiento hacia cero (el `as i16` de Rust),
+/// sin redondear: es la conversión de referencia del pipeline de audio.
 pub fn f32_to_i16(samples: &[f32]) -> Vec<i16> {
     samples
         .iter()

@@ -257,7 +257,9 @@ pub(crate) mod test_support {
     }
 
     /// Lista recursivamente `(ruta relativa, tamaño)` de un directorio, para
-    /// afirmar que una operación no modificó el disco.
+    /// afirmar que una operación no modificó el disco. Las entradas ilegibles
+    /// se omiten: la comparación «antes/después» de una misma raíz tolera que
+    /// un temporal desaparezca entre las dos lecturas, y no afirma ese caso.
     pub fn snapshot(root: &std::path::Path) -> Vec<(String, u64)> {
         let mut out = Vec::new();
         let mut stack = vec![root.to_path_buf()];

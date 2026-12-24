@@ -43,9 +43,9 @@ use avi_stt::ParakeetEngine;
 use avi_translation::Ct2TranslationEngine;
 use avi_tts::{GenerationOptions, Qwen3TtsEngine, VoiceProfile};
 pub use spawn::{kill_tree_by_pid, pid_alive, spawn_background, wait_for_pid_death};
-// `Engine` trait requerido por el API no-deprecation de base64 0.22
-// (el motor interno del daemon usa el alfabeto STANDARD, idéntico al `encode`/`decode`
-// libres, por compatibilidad con el cliente raíz del CLI).
+// `Engine` trait requerido por el API no-deprecation de base64 0.22.
+// El daemon y el cliente raíz de la CLI intercambian el audio en base64 con
+// el alfabeto STANDARD: ambos lados deben usar el mismo.
 use base64::Engine;
 
 /// Estado de pre-calentamiento (warmup) del motor TTS. Desacoplado del readiness:
