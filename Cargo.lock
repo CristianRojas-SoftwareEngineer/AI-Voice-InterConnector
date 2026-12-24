@@ -33,7 +33,7 @@ dependencies = [
 
 [[package]]
 name = "ai-voice-interconnector"
-version = "0.53.1"
+version = "0.53.2"
 dependencies = [
  "anyhow",
  "avi-audio",

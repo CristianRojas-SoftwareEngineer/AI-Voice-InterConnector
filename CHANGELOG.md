@@ -8,7 +8,7 @@ y el proyecto adhiere a [Versionado Semántico](https://semver.org/lang/es/), co
 
 ## Tabla de contenidos
 
-- [No publicado](#no-publicado)
+- [0.53.2 — 2026-12-24](#0532--2026-12-24)
 - [0.53.1 — 2026-12-23](#0531--2026-12-23)
 - [0.53.0 — 2026-12-23](#0530--2026-12-23)
 - [0.52.0 — 2026-12-06](#0520--2026-12-06)
@@ -151,7 +151,7 @@ y el proyecto adhiere a [Versionado Semántico](https://semver.org/lang/es/), co
 - [0.1.1 — 2026-07-07](#011--2026-07-07)
 - [0.1.0 — 2026-07-03](#010--2026-07-03)
 
-## [No publicado]
+## [0.53.2] — 2026-12-24
 
 Actualizar el programa dejaba en el disco los modelos de la versión anterior, hasta 3,7 GB, aunque las notas de la 0.53.0 y la 0.53.1 decían que se borraban.
 
@@ -4541,3 +4541,4 @@ estado con el que nace el producto.
 [0.52.0]: https://github.com/CristianRojas-SoftwareEngineer/AI-Voice-InterConnector/compare/v0.51.0...v0.52.0
 [0.53.0]: https://github.com/CristianRojas-SoftwareEngineer/AI-Voice-InterConnector/compare/v0.52.0...v0.53.0
 [0.53.1]: https://github.com/CristianRojas-SoftwareEngineer/AI-Voice-InterConnector/compare/v0.53.0...v0.53.1
+[0.53.2]: https://github.com/CristianRojas-SoftwareEngineer/AI-Voice-InterConnector/compare/v0.53.1...v0.53.2
