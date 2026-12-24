@@ -8,7 +8,7 @@ y el proyecto adhiere a [Versionado Semántico](https://semver.org/lang/es/), co
 
 ## Tabla de contenidos
 
-- [No publicado](#no-publicado)
+- [0.53.1 — 2026-12-23](#0531--2026-12-23)
 - [0.53.0 — 2026-12-23](#0530--2026-12-23)
 - [0.52.0 — 2026-12-06](#0520--2026-12-06)
 - [0.51.0 — 2026-12-02](#0510--2026-12-02)
@@ -150,7 +150,7 @@ y el proyecto adhiere a [Versionado Semántico](https://semver.org/lang/es/), co
 - [0.1.1 — 2026-07-07](#011--2026-07-07)
 - [0.1.0 — 2026-07-03](#010--2026-07-03)
 
-## [No publicado]
+## [0.53.1] — 2026-12-23
 
 La 0.53.0 podía escribir en inglés un audio hablado en español y saltarse frases enteras después de una pausa, sobre todo en archivos largos o con ruido de fondo. Esta versión corrige las dos cosas en la transcripción, el doblaje y la sesión en vivo.
 
@@ -4530,3 +4530,4 @@ estado con el que nace el producto.
 [0.51.0]: https://github.com/CristianRojas-SoftwareEngineer/AI-Voice-InterConnector/compare/v0.50.0...v0.51.0
 [0.52.0]: https://github.com/CristianRojas-SoftwareEngineer/AI-Voice-InterConnector/compare/v0.51.0...v0.52.0
 [0.53.0]: https://github.com/CristianRojas-SoftwareEngineer/AI-Voice-InterConnector/compare/v0.52.0...v0.53.0
+[0.53.1]: https://github.com/CristianRojas-SoftwareEngineer/AI-Voice-InterConnector/compare/v0.53.0...v0.53.1

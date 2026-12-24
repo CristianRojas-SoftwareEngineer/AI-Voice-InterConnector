@@ -33,7 +33,7 @@ use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-const VERSION: &str = "0.53.0";
+const VERSION: &str = "0.53.1";
 
 /// Resuelve la dirección de escucha del daemon. Delega en la fuente única del
 /// protocolo —`AVI_DAEMON_PORT` con reserva en `DEFAULT_ADDR`—, y solo convierte
