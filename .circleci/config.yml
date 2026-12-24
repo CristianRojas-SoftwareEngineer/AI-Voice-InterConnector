@@ -6,9 +6,10 @@
 
 # Pipeline CircleCI Tier 1 — Rust nativo 3 SO (Linux/Windows/macOS)
 # Un solo workflow, `build-all`, disparado SOLO en tags v* (ver `workflows:`):
-# `test-shared-process` (el modo `cargo test`), las suites de instaladores, la
-# puerta de licencias/changelog, los 4 builds, las 4 verificaciones de portabilidad
-# y publish. Los 4 builds y su empaquetado corren en paralelo con esos gates.
+# `test-shared-process` (el modo `cargo test`), `test-macos`, las suites de
+# instaladores, la puerta de licencias/changelog, los 4 builds, las 4
+# verificaciones de portabilidad y publish. Los 4 builds y su empaquetado corren
+# en paralelo con esos gates.
 # El trabajo diario vive en `main` (trunk-based); el tag conserva la matriz completa.
 # Artefactos: archivos comprimidos (tar.gz/zip) con binario Rust, FFmpeg y los
 # documentos de licencia, más la configuración de build de FFmpeg de cada target.

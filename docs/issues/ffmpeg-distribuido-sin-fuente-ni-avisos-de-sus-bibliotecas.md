@@ -6,7 +6,7 @@
 | Severidad | media |
 | Tipo | documentación |
 | Componente | empaquetado de FFmpeg (`crates/xtask/src/package.rs`), `SOURCE-OFFER.md`, `THIRD-PARTY-LICENSES.md` |
-| Versión detectada | 0.51.0 |
+| Versión detectada | 0.51.0; sigue vigente en 0.53.2 |
 | Plataforma | los cuatro targets; la falta de fuente afecta sobre todo a Windows x64 y macOS ARM64 |
 | Reproducibilidad | siempre |
 | Detectado en | revisión de licencias previa a la beta pública (2026-12-05) |
@@ -17,7 +17,7 @@ Cada paquete incluye un ejecutable de FFmpeg compilado por terceros bajo GPL-3.0
 
 ## Entorno
 
-Paquetes de release `0.51.0` de los cuatro targets, tal como los produce `cargo xtask package`. No depende del sistema operativo del usuario, del daemon ni de los modelos provisionados.
+Paquetes de release `0.53.2` de los cuatro targets (FFmpeg 9.0.2), tal como los produce `cargo xtask package`; el defecto se detectó en `0.51.0` y su sustancia sigue vigente. No depende del sistema operativo del usuario, del daemon ni de los modelos provisionados.
 
 ## Precondiciones
 
