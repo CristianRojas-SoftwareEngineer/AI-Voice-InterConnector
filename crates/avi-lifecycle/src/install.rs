@@ -1168,7 +1168,8 @@ fn pending_models() -> Result<setup::Pending, LifecycleError> {
 }
 
 /// Provisión de modelos: la misma que `setup` (descarga de la selección según el
-/// estado real del almacén), sin la confirmación, que ya mostró el resumen previo.
+/// estado real del almacén y poda de lo que la versión ya no fija), sin la
+/// confirmación, que ya mostró el resumen previo.
 ///
 /// Un fallo **no** es un `Err`: `setup_failed` es éxito parcial con el
 /// programa instalado, así que es un estado del desenlace y
@@ -1190,14 +1191,27 @@ async fn provision(provisioner: &impl setup::Provisioner, progress: &PhaseProgre
     };
     // La instalación solo descarga lo que falta: nunca fuerza la re-descarga.
     match setup::provision(&store, provisioner, progress, false).await {
-        Ok(done) => match done.stats {
-            None => ModelsState::AlreadyProvisioned,
-            Some(stats) => ModelsState::Provisioned {
-                count: done.downloaded.len(),
-                bytes: stats.bytes,
-                elapsed: stats.elapsed,
-            },
-        },
+        Ok(done) => {
+            // Lo que no se pueda borrar no invalida lo provisionado: se avisa.
+            match setup::prune_obsolete() {
+                Ok(pruned) => setup::warn_prune_failures(&pruned),
+                Err(e) => {
+                    return ModelsState::Failed {
+                        cause: LifecycleError::io_error(format!(
+                            "no se pudo resolver la raíz de modelos: {e}"
+                        )),
+                    }
+                }
+            }
+            match done.stats {
+                None => ModelsState::AlreadyProvisioned,
+                Some(stats) => ModelsState::Provisioned {
+                    count: done.downloaded.len(),
+                    bytes: stats.bytes,
+                    elapsed: stats.elapsed,
+                },
+            }
+        }
         Err(setup::ProvisionError::Download { name, cause }) => ModelsState::Failed {
             cause: setup::map_download_failure(&name, &cause),
         },
@@ -1495,6 +1509,39 @@ mod tests {
                 "{pair}"
             );
         }
+        std::fs::remove_dir_all(&root).ok();
+    }
+
+    /// Instalar o actualizar retira los modelos que la versión ya no fija: la
+    /// revisión anterior de un repositorio y el repositorio entero que dejó de
+    /// usarse.
+    #[test]
+    fn install_provision_removes_models_of_the_previous_version() {
+        let _registry = avi_term::report::test_guard();
+        let (_guard, root) = setup::tests::cache_relocated("install-provision-prune");
+        std::env::set_var("AVI_DATA_DIR", root.join("data"));
+        let models_dir = crate::models_cache_dir().unwrap();
+        let pinned = avi_shared::paths::MODEL_REVISIONS[0]
+            .repo
+            .replace('/', "--");
+        let old_revision = models_dir
+            .join(format!("models--{pinned}"))
+            .join("snapshots/obsolete-0000");
+        let old_repo = models_dir.join("models--Retired--model");
+        for dir in [&old_revision, &old_repo] {
+            std::fs::create_dir_all(dir).unwrap();
+            std::fs::write(dir.join("weights.bin"), "versión anterior").unwrap();
+        }
+        let models = setup::tests::test_runtime().block_on(provision(
+            &setup::tests::FakeProvisioner,
+            &PhaseProgress::new(),
+        ));
+        assert!(
+            matches!(models, ModelsState::Provisioned { .. }),
+            "{models:?}"
+        );
+        assert!(!old_revision.exists(), "la revisión anterior sigue ahí");
+        assert!(!old_repo.exists(), "el repositorio retirado sigue ahí");
         std::fs::remove_dir_all(&root).ok();
     }
 

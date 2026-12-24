@@ -116,7 +116,7 @@ Cuando `setup` se invoca **directamente**, en cambio, sí es un error: un fallo 
 
 ## Poda de revisiones obsoletas
 
-`setup` poda las revisiones propias obsoletas tras provisionar —lo que pide [`setup` en el ciclo de vida](../../specs/LIFECYCLE.md#87-setup-en-el-ciclo-de-vida)—, porque la necesita una actualización, no una instalación.
+`setup` poda las revisiones propias obsoletas tras provisionar —lo que pide [`setup` en el ciclo de vida](../../specs/LIFECYCLE.md#87-setup-en-el-ciclo-de-vida)—, porque la necesita una actualización, no una instalación. Con cada revisión se va el contenido de `blobs/` que solo usaba ella.
 
 La selección es siempre la tabla de pines completa: no hay modelos opcionales, así que no se persiste ninguna selección. Tras el reemplazo, el `setup` de la versión nueva provisiona los modelos cuyo pin cambió y poda las revisiones propias obsoletas, y en una raíz compartida poda solo los repos fijados y sus bloqueos. **En la carpeta de modelos exclusiva**, que es de la aplicación y solo contiene modelos fijados, la poda borra además todo directorio `models--*` que no corresponda a ningún pin de la tabla y su carpeta en `.locks`: un modelo que una versión deja de fijar se retira en el siguiente `setup`, que también encadenan `self install` y `self update`. No toca `xet`, el resto de `.locks` ni entradas que no empiecen por `models--`. **En una caché compartida** solo se podan las revisiones de los repos fijados y sus bloqueos. La poda no pregunta por su cuenta y la idempotencia se conserva.
 

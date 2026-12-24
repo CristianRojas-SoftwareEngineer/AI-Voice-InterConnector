@@ -117,7 +117,8 @@ pub fn pending(store: &avi_store::ModelStore) -> Pending {
 /// Qué podó la poda de revisiones obsoletas.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct PruneOutcome {
-    /// Revisiones obsoletas borradas, como `nombre/snapshots/<hash>`.
+    /// Revisiones obsoletas borradas, como `nombre/snapshots/<hash>`, y
+    /// contenidos que ya no usa ninguna, como `nombre/blobs/<hash>`.
     pub removed: Vec<String>,
     /// Lo que no se pudo borrar, con su motivo.
     pub failures: Vec<(String, String)>,
@@ -132,7 +133,8 @@ impl PruneOutcome {
 }
 
 /// Poda tras éxito: elimina las revisiones de los repos
-/// propios que están fuera del pin vigente de `MODEL_REVISIONS`.
+/// propios que están fuera del pin vigente de `MODEL_REVISIONS` y el contenido
+/// que dejan sin uso.
 ///
 /// Con la carpeta de modelos **exclusiva**, que es de la aplicación y solo contiene
 /// modelos fijados, retira además todo repo `models--*` que `MODEL_REVISIONS` ya no
@@ -161,9 +163,8 @@ pub fn prune_obsolete_at(models_root: &Path, exclusive: bool) -> PruneOutcome {
         prune_unpinned_repos(models_root, &mut outcome);
     }
     for pin in avi_shared::paths::MODEL_REVISIONS {
-        let snapshots = models_root
-            .join(format!("models--{}", pin.repo.replace('/', "--")))
-            .join("snapshots");
+        let repo_dir = models_root.join(format!("models--{}", pin.repo.replace('/', "--")));
+        let snapshots = repo_dir.join("snapshots");
         let live = live_snapshot_name(&snapshots, pin.revision);
         let entries = match std::fs::read_dir(&snapshots) {
             Ok(entries) => entries,
@@ -184,9 +185,59 @@ pub fn prune_obsolete_at(models_root: &Path, exclusive: bool) -> PruneOutcome {
                 Err(e) => outcome.failures.push((label, e.to_string())),
             }
         }
+        prune_unused_blobs(&repo_dir, pin.name, &mut outcome);
     }
     outcome.removed.sort();
     outcome
+}
+
+/// Borra de `blobs/` el contenido que no usa ninguna revisión presente.
+///
+/// Un fichero de una revisión es un enlace a su blob o, donde el sistema no deja
+/// enlazar, una copia. Un blob del tamaño de una copia se conserva: puede ser el
+/// suyo, y sin él la revisión no pasaría la comprobación de integridad. Las
+/// descargas a medias (`*.incomplete`) no se tocan.
+fn prune_unused_blobs(repo_dir: &Path, name: &str, outcome: &mut PruneOutcome) {
+    let files = files_under(&repo_dir.join("snapshots"));
+    let blobs = files_under(&repo_dir.join("blobs"));
+    let linked = |file: &Path, blob: &Path| same_file::is_same_file(file, blob).unwrap_or(false);
+    let size = |path: &Path| std::fs::metadata(path).map(|m| m.len()).ok();
+    let copies: Vec<_> = files
+        .iter()
+        .filter(|file| !blobs.iter().any(|blob| linked(file, blob)))
+        .map(|file| size(file))
+        .collect();
+    for blob in &blobs {
+        if blob.extension().is_some()
+            || files.iter().any(|file| linked(file, blob))
+            || copies.contains(&size(blob))
+        {
+            continue;
+        }
+        let hash = blob.file_name().unwrap_or_default().to_string_lossy();
+        let label = format!("{name}/blobs/{hash}");
+        match std::fs::remove_file(blob) {
+            Ok(()) => outcome.removed.push(label),
+            Err(e) => outcome.failures.push((label, e.to_string())),
+        }
+    }
+}
+
+/// Ficheros bajo `dir`, a cualquier profundidad; ninguno si no existe.
+fn files_under(dir: &Path) -> Vec<PathBuf> {
+    let mut files = Vec::new();
+    let mut pending = vec![dir.to_path_buf()];
+    while let Some(dir) = pending.pop() {
+        for entry in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                pending.push(path);
+            } else {
+                files.push(path);
+            }
+        }
+    }
+    files
 }
 
 /// Retira de la carpeta exclusiva cada repo `models--*` que `MODEL_REVISIONS` no fija,
@@ -732,10 +783,10 @@ pub async fn run(
 }
 
 /// Avisa de cada revisión antigua que la poda no pudo borrar.
-fn warn_prune_failures(pruned: &PruneOutcome) {
+pub(crate) fn warn_prune_failures(pruned: &PruneOutcome) {
     for (name, reason) in &pruned.failures {
         // Se nombra el modelo, no la ruta de su revisión.
-        let model = name.split("/snapshots/").next().unwrap_or(name);
+        let model = name.split('/').next().unwrap_or(name);
         avi_term::line::warn(format!(
             "No se pudo podar una revisión antigua de {model}: {reason}"
         ));
@@ -1797,6 +1848,53 @@ pub(crate) mod tests {
             again.removed.is_empty() && again.is_clean(),
             "idempotente: la segunda pasada no encuentra nada"
         );
+    }
+
+    /// Al retirar una revisión se va también el contenido que solo usaba ella. Se
+    /// quedan el que comparte con la vigente, el de una copia y el de una descarga
+    /// a medias.
+    #[test]
+    fn prune_removes_blobs_that_no_revision_uses() {
+        let root = scratch("setup-prune-blobs");
+        let (repo, revision) =
+            avi_store::ModelStore::revision_of("parakeet-tdt-v3").expect("parakeet tiene pin");
+        let repo_dir = root.join(format!("models--{}", repo.replace('/', "--")));
+        let (blobs, snapshots) = (repo_dir.join("blobs"), repo_dir.join("snapshots"));
+        for (name, contents) in [
+            ("old", "pesos viejos"),
+            ("shared", "vocabulario"),
+            ("new", "pesos nuevos y más largos"),
+            ("copied", "copia"),
+            ("partial.incomplete", "a medias, sin terminar"),
+        ] {
+            write_file(&blobs.join(name), contents);
+        }
+        let (old, live) = (snapshots.join("obsolete-0000"), snapshots.join(revision));
+        std::fs::create_dir_all(&old).unwrap();
+        std::fs::create_dir_all(&live).unwrap();
+        for (blob, file) in [
+            ("old", old.join("encoder")),
+            ("shared", old.join("vocab")),
+            ("new", live.join("encoder")),
+            ("shared", live.join("vocab")),
+        ] {
+            std::fs::hard_link(blobs.join(blob), file).unwrap();
+        }
+        write_file(&live.join("features"), "copia");
+
+        let outcome = prune_obsolete_at(&root, true);
+        assert_eq!(
+            outcome.removed,
+            [
+                "parakeet-tdt-v3/blobs/old",
+                "parakeet-tdt-v3/snapshots/obsolete-0000"
+            ]
+        );
+        assert!(outcome.is_clean(), "{:?}", outcome.failures);
+        for kept in ["shared", "new", "copied", "partial.incomplete"] {
+            assert!(blobs.join(kept).is_file(), "{kept} se queda");
+        }
+        assert!(prune_obsolete_at(&root, true).removed.is_empty());
     }
 
     /// En raíz compartida la poda solo toca los snapshots propios: `xet` y

@@ -8,6 +8,7 @@ y el proyecto adhiere a [Versionado Semántico](https://semver.org/lang/es/), co
 
 ## Tabla de contenidos
 
+- [No publicado](#no-publicado)
 - [0.53.1 — 2026-12-23](#0531--2026-12-23)
 - [0.53.0 — 2026-12-23](#0530--2026-12-23)
 - [0.52.0 — 2026-12-06](#0520--2026-12-06)
@@ -149,6 +150,15 @@ y el proyecto adhiere a [Versionado Semántico](https://semver.org/lang/es/), co
 - [0.2.0 — 2026-07-08](#020--2026-07-08)
 - [0.1.1 — 2026-07-07](#011--2026-07-07)
 - [0.1.0 — 2026-07-03](#010--2026-07-03)
+
+## [No publicado]
+
+Actualizar el programa dejaba en el disco los modelos de la versión anterior, hasta 3,7 GB, aunque las notas de la 0.53.0 y la 0.53.1 decían que se borraban.
+
+### Corregido
+
+- `self update` y `self install` borran los modelos que la versión nueva ya no usa. Antes solo lo hacía `setup`.
+- Al cambiar un modelo de revisión se borra también su contenido anterior, que quedaba en la carpeta `blobs` de la caché: unos 640 MB tras pasar de la 0.53.0 a la 0.53.1.
 
 ## [0.53.1] — 2026-12-23
 
