@@ -21,10 +21,12 @@ use std::time::Duration;
 
 use avi_core::engine::{InputLanguage, PassthroughDenoise, SttEngine, TranslationEngine};
 use avi_core::{
-    SpeechSynthesizer, SynthesisRequest, SynthesisStep, VadModel, VoiceActivityDetector,
+    CleanAudio, DenoiseModel, NoiseCleaner, SpeechSynthesizer, SynthesisRequest, SynthesisStep,
+    VadModel, VoiceActivityDetector,
 };
 use avi_daemon::DaemonState;
 use avi_session::events::AudioIn;
+use avi_session::export::{decode_video_audio, read_pcm, ALIGNMENT_EVENT};
 use avi_session::pipeline::SessionEngines;
 use avi_store::{SessionId, SessionMeta, SessionStatus, SessionVersion, SpeechStore, VoiceStore};
 use axum::body::Body;
@@ -208,23 +210,41 @@ async fn harness(vad: Vec<f32>, stt_delay: Duration, handshake: Option<Duration>
 }
 
 /// Como [`harness`], con los motores y el tope de la parada ordenada a elección.
+/// Sin FFmpeg: una sesión con video no puede preparar el definitivo.
 async fn harness_with(
     vad: Vec<f32>,
     session_engines: SessionEngines,
     handshake: Option<Duration>,
     drain_stall_cap: Option<Duration>,
 ) -> Harness {
+    serve_harness(
+        vad,
+        session_engines,
+        Arc::new(PassthroughDenoise),
+        missing_ffmpeg(),
+        handshake,
+        drain_stall_cap,
+    )
+    .await
+}
+
+async fn serve_harness(
+    vad: Vec<f32>,
+    session_engines: SessionEngines,
+    denoise: Arc<dyn DenoiseModel>,
+    ffmpeg: PathBuf,
+    handshake: Option<Duration>,
+    drain_stall_cap: Option<Duration>,
+) -> Harness {
     let dir = tempfile::tempdir().expect("directorio temporal");
+    let vad = Arc::new(ScriptedVad(vad));
     let mut state = DaemonState::for_contract_tests(
         VoiceStore::at(dir.path().join("voices")),
         SpeechStore::at(dir.path().join("speech")),
     )
     .expect("estado de contrato")
-    .with_session_doubles(
-        session_engines,
-        Arc::new(PassthroughDenoise),
-        Arc::new(ScriptedVad(vad)),
-    );
+    .with_session_doubles(session_engines.clone(), denoise, vad.clone())
+    .with_generation_doubles(session_engines, vad, ffmpeg);
     if let Some(timeout) = handshake {
         state = state.with_session_handshake_timeout(timeout);
     }
@@ -660,14 +680,14 @@ impl Harness {
         video
     }
 
-    fn video_file(&self, id: &SessionId) -> Vec<u8> {
-        std::fs::read(
-            self.state
-                .session_store()
-                .session_dir(id)
-                .join("video.webm"),
-        )
-        .expect("archivo de video")
+    /// Lo que se ha recibido del navegador.
+    fn captured(&self, id: &SessionId) -> Vec<u8> {
+        std::fs::read(self.state.session_store().capture_path(id).unwrap())
+            .expect("captura del navegador")
+    }
+
+    fn status(&self, id: &SessionId) -> SessionStatus {
+        self.state.session_store().load(id).expect("ficha").status
     }
 
     /// Eventos `video.chunk_written` del registro como `(seq, bytes acumulados)`.
@@ -775,11 +795,11 @@ async fn ack_arrives_after_the_chunk_is_persisted_and_logged() {
     let mut video = h.open_video(&id).await;
     send_chunk(&mut video, 0, b"abc").await;
     expect_ack(&mut video, 0).await;
-    assert_eq!(h.video_file(&id), b"abc");
+    assert_eq!(h.captured(&id), b"abc");
     assert_eq!(h.written_chunks(&id), vec![(0, 3)]);
     send_chunk(&mut video, 1, b"de").await;
     expect_ack(&mut video, 1).await;
-    assert_eq!(h.video_file(&id), b"abcde");
+    assert_eq!(h.captured(&id), b"abcde");
     assert_eq!(h.written_chunks(&id), vec![(0, 3), (1, 5)]);
 }
 
@@ -795,7 +815,7 @@ async fn duplicate_chunk_is_discarded_and_acknowledged() {
     expect_ack(&mut video, 1).await;
     send_chunk(&mut video, 0, b"zzz").await;
     expect_ack(&mut video, 0).await;
-    assert_eq!(h.video_file(&id), b"abcde");
+    assert_eq!(h.captured(&id), b"abcde");
     assert_eq!(h.written_chunks(&id), vec![(0, 3), (1, 5)]);
 }
 
@@ -810,7 +830,7 @@ async fn sequence_gap_is_rejected_as_invalid_frame() {
     send_chunk(&mut video, 2, b"fg").await;
     assert_eq!(error_reason(&next_frame(&mut video).await), "invalid_frame");
     assert!(matches!(next_frame(&mut video).await, Frame::Closed));
-    assert_eq!(h.video_file(&id), b"abc");
+    assert_eq!(h.captured(&id), b"abc");
     assert_eq!(h.written_chunks(&id), vec![(0, 3)]);
 }
 
@@ -844,7 +864,7 @@ async fn reconnection_resumes_without_duplicating_bytes() {
     send_json(&mut video, json!({"type": "video.end", "last_seq": 2})).await;
     assert!(matches!(next_frame(&mut video).await, Frame::Closed));
 
-    assert_eq!(h.video_file(&id), b"abcdefgh");
+    assert_eq!(h.captured(&id), b"abcdefgh");
     assert_eq!(h.written_chunks(&id), vec![(0, 3), (1, 5), (2, 8)]);
 }
 
@@ -866,10 +886,11 @@ async fn second_video_channel_and_wrong_end_are_rejected() {
     assert_eq!(error_reason(&next_frame(&mut first).await), "invalid_frame");
 }
 
-/// El video se acepta mientras la sesión vacía y se rechaza cuando ya está
-/// finalizada.
+/// El video se acepta mientras la sesión vacía y se rechaza cuando ya está en
+/// cierre. Si el definitivo no se puede preparar, la sesión queda recuperable y
+/// conserva lo grabado.
 #[tokio::test]
-async fn video_is_accepted_while_draining_and_rejected_after_finalize() {
+async fn video_is_accepted_while_draining_and_rejected_after_closing() {
     // La transcripción tarda, así que la sesión permanece en vaciado un rato.
     let h = harness(script(80, &[(10, 30)]), Duration::from_millis(800), None).await;
     let (mut audio, id) = h.live_session().await;
@@ -894,7 +915,298 @@ async fn video_is_accepted_while_draining_and_rejected_after_finalize() {
         error_reason(&next_frame(&mut late).await),
         "invalid_identifier"
     );
-    assert_eq!(h.video_file(&id), b"abc");
+    assert_eq!(h.status(&id), SessionStatus::Recoverable);
+    assert_eq!(h.captured(&id), b"abc");
+    assert!(!h.state.session_store().video_path(&id).unwrap().exists());
+}
+
+// ─── Cierre de la sesión ─────────────────────────────────────────────
+
+/// Limpiador doble que marca lo que limpia: la voz sale a la mitad de amplitud.
+struct HalvingDenoise;
+
+impl DenoiseModel for HalvingDenoise {
+    fn cleaner(&self) -> anyhow::Result<Box<dyn NoiseCleaner>> {
+        Ok(Box::new(HalvingDenoise))
+    }
+}
+
+impl NoiseCleaner for HalvingDenoise {
+    fn push(&mut self, block: &[f32]) -> anyhow::Result<CleanAudio> {
+        Ok(CleanAudio {
+            voice: block.iter().map(|s| s / 2.0).collect(),
+            for_models: block.to_vec(),
+        })
+    }
+
+    fn finish(self: Box<Self>) -> anyhow::Result<CleanAudio> {
+        Ok(CleanAudio {
+            voice: Vec::new(),
+            for_models: Vec::new(),
+        })
+    }
+}
+
+/// Servidor con el FFmpeg empaquetado y el limpiador que marca lo que limpia.
+async fn closing_harness() -> Harness {
+    let ffmpeg = packaged_ffmpeg();
+    assert!(ffmpeg.is_file(), "falta {}", ffmpeg.display());
+    serve_harness(
+        Vec::new(),
+        engines(Duration::ZERO),
+        Arc::new(HalvingDenoise),
+        ffmpeg,
+        None,
+        None,
+    )
+    .await
+}
+
+/// Señal de 48 kHz que, como la voz, no se repite: sirve para sincronizar.
+fn microphone_signal(windows: usize) -> Vec<i16> {
+    let mut state = 0x1234_5678u32;
+    let mut current = 0i16;
+    (0..windows * NATIVE_WINDOW)
+        .map(|index| {
+            if index % 720 == 0 {
+                state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                current = ((state >> 16) as i16).clamp(-9000, 9000);
+            }
+            current
+        })
+        .collect()
+}
+
+/// Lo que grabaría el navegador: imagen y el sonido del micrófono sin limpiar.
+fn browser_recording(h: &Harness, sound: &[i16]) -> Vec<u8> {
+    let (pcm, webm) = (
+        h._dir.path().join("mic.pcm"),
+        h._dir.path().join("mic.webm"),
+    );
+    let bytes: Vec<u8> = sound.iter().flat_map(|s| s.to_le_bytes()).collect();
+    std::fs::write(&pcm, bytes).unwrap();
+    let secs = sound.len() as f64 / 48_000.0;
+    let status = std::process::Command::new(packaged_ffmpeg())
+        .args(["-y", "-v", "error", "-f", "lavfi", "-i"])
+        .arg(format!("testsrc=size=64x64:rate=10:duration={secs}"))
+        .args(["-f", "s16le", "-ar", "48000", "-ac", "1", "-i"])
+        .arg(&pcm)
+        .args(["-c:v", "libvpx", "-c:a", "libopus", "-b:a", "128k"])
+        .arg(&webm)
+        .status()
+        .unwrap();
+    assert!(status.success());
+    std::fs::read(&webm).unwrap()
+}
+
+/// Entrega una señal de 48 kHz en bloques de una ventana.
+async fn push_signal(client: &mut Client, signal: &[i16]) {
+    for (i, block) in signal.chunks(NATIVE_WINDOW).enumerate() {
+        let frame = AudioIn {
+            seq: i as u32,
+            first_sample: (i * NATIVE_WINDOW) as u64,
+            pcm: block.to_vec(),
+        };
+        client
+            .send(Message::Binary(frame.encode()))
+            .await
+            .expect("envío de audio");
+    }
+}
+
+fn rms(samples: &[i16]) -> f64 {
+    let power: f64 = samples.iter().map(|s| f64::from(*s).powi(2)).sum();
+    (power / samples.len() as f64).sqrt()
+}
+
+impl Harness {
+    async fn wait_status(&self, id: &SessionId, wanted: SessionStatus) {
+        for _ in 0..500 {
+            if self.status(id) == wanted {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        panic!(
+            "la sesión quedó en {:?} y no en {wanted:?}",
+            self.status(id)
+        );
+    }
+
+    /// Comprueba una sesión finalizada con video: no queda ningún archivo con el
+    /// sonido del micrófono y el video lleva la voz limpia, a la mitad de
+    /// amplitud que `microphone`.
+    fn assert_only_clean_audio_is_left(&self, id: &SessionId, microphone: &[i16]) {
+        assert_eq!(self.status(id), SessionStatus::Finalized);
+        let store = self.state.session_store();
+        let mut files: Vec<String> = std::fs::read_dir(store.session_dir(id))
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        files.sort();
+        assert_eq!(
+            files,
+            [
+                "events.jsonl",
+                "live-output.pcm",
+                "original.pcm",
+                "session.json",
+                "video.webm"
+            ]
+        );
+        let level = |samples: &[i16]| rms(samples) / rms(microphone);
+        let kept = read_pcm(&store.original_path(id)).unwrap();
+        assert_eq!(kept.len(), microphone.len());
+        assert!((0.49..0.51).contains(&level(&kept)), "{}", level(&kept));
+        let video = store.video_path(id).unwrap();
+        let cancel = AtomicBool::new(false);
+        let sound = decode_video_audio(&packaged_ffmpeg(), &video, &cancel, &|| ()).unwrap();
+        // El códec quita los graves inaudibles de la señal, que pierde algo de nivel.
+        assert!((0.4..0.55).contains(&level(&sound)), "{}", level(&sound));
+    }
+
+    /// Última sincronización anotada.
+    fn alignment(&self, id: &SessionId) -> Value {
+        let events = self.state.session_store().event_lines(id).unwrap();
+        events
+            .into_iter()
+            .rfind(|event| event["type"] == ALIGNMENT_EVENT)
+            .expect("sincronización anotada")
+    }
+}
+
+/// El video termina antes que el audio: el cierre empieza al terminar el audio y
+/// deja solo voz limpia.
+#[tokio::test]
+#[ignore = "requiere el ffmpeg empaquetado"]
+async fn a_video_that_ends_first_waits_for_the_audio() {
+    let h = closing_harness().await;
+    let signal = microphone_signal(94);
+    let recording = browser_recording(&h, &signal);
+    let (mut audio, id) = h.live_session().await;
+    let mut video = h.open_video(&id).await;
+    push_signal(&mut audio, &signal).await;
+    for (seq, chunk) in recording.chunks(recording.len() / 2 + 1).enumerate() {
+        send_chunk(&mut video, seq as u32, chunk).await;
+        expect_ack(&mut video, seq as u32).await;
+    }
+    send_json(&mut video, json!({"type": "video.end", "last_seq": 1})).await;
+    assert!(matches!(next_frame(&mut video).await, Frame::Closed));
+    assert_eq!(h.status(&id), SessionStatus::Recording);
+    assert_eq!(h.captured(&id), recording);
+
+    send_json(&mut audio, json!({"type": "session.stop"})).await;
+    read_until_closed(&mut audio).await;
+    h.wait_idle().await;
+    h.assert_only_clean_audio_is_left(&id, &signal);
+    let alignment = h.alignment(&id);
+    assert_eq!(alignment["measured"], true);
+    assert!(alignment["offset_secs"].as_f64().unwrap().abs() <= 0.002);
+}
+
+/// El audio termina antes que el video: los motores quedan libres y otra sesión
+/// puede empezar mientras la primera espera la cola de su video y se cierra.
+#[tokio::test]
+#[ignore = "requiere el ffmpeg empaquetado"]
+async fn another_session_can_start_while_the_first_one_closes() {
+    let h = closing_harness().await;
+    let signal = microphone_signal(94);
+    let recording = browser_recording(&h, &signal);
+    let (mut audio, first) = h.live_session().await;
+    let mut video = h.open_video(&first).await;
+    send_chunk(&mut video, 0, &recording[..1000]).await;
+    expect_ack(&mut video, 0).await;
+    push_signal(&mut audio, &signal).await;
+    send_json(&mut audio, json!({"type": "session.stop"})).await;
+    read_until_closed(&mut audio).await;
+    assert_eq!(h.status(&first), SessionStatus::Draining);
+    assert_eq!(h.state.session_phase().label(), "draining");
+
+    let (mut other_audio, second) = h.live_session().await;
+    assert_eq!(h.state.session_phase().label(), "active");
+    send_chunk(&mut video, 1, &recording[1000..]).await;
+    expect_ack(&mut video, 1).await;
+    send_json(&mut video, json!({"type": "video.end", "last_seq": 1})).await;
+    h.wait_status(&first, SessionStatus::Finalized).await;
+    h.assert_only_clean_audio_is_left(&first, &signal);
+
+    assert_eq!(h.state.session_phase().label(), "active");
+    assert_eq!(h.status(&second), SessionStatus::Recording);
+    send_json(&mut other_audio, json!({"type": "session.stop"})).await;
+    read_until_closed(&mut other_audio).await;
+    h.wait_idle().await;
+    assert_eq!(h.status(&second), SessionStatus::Finalized);
+}
+
+/// El apagado espera al cierre en marcha: la señal llega con la sesión ya
+/// finalizada.
+#[tokio::test]
+#[ignore = "requiere el ffmpeg empaquetado"]
+async fn shutdown_waits_for_the_closing_session() {
+    let h = closing_harness().await;
+    let signal = microphone_signal(94);
+    let recording = browser_recording(&h, &signal);
+    let (mut audio, id) = h.live_session().await;
+    let mut video = h.open_video(&id).await;
+    push_signal(&mut audio, &signal).await;
+    send_json(&mut audio, json!({"type": "session.stop"})).await;
+    read_until_closed(&mut audio).await;
+
+    assert_eq!(h.post_shutdown().await["status"], "draining");
+    let early = tokio::time::timeout(
+        Duration::from_millis(300),
+        h.state.shutdown_notify.notified(),
+    );
+    assert!(early.await.is_err(), "se apagó con el video a medias");
+    send_chunk(&mut video, 0, &recording).await;
+    expect_ack(&mut video, 0).await;
+    send_json(&mut video, json!({"type": "video.end", "last_seq": 0})).await;
+    h.wait_shutdown_signal().await;
+    h.assert_only_clean_audio_is_left(&id, &signal);
+}
+
+/// Una sesión en la que nadie habla también termina, y su video pierde el sonido
+/// del micrófono.
+#[tokio::test]
+#[ignore = "requiere el ffmpeg empaquetado"]
+async fn a_silent_session_finishes_without_a_measured_alignment() {
+    let h = closing_harness().await;
+    let recording = browser_recording(&h, &microphone_signal(94));
+    let silence = vec![0; 94 * NATIVE_WINDOW];
+    let (mut audio, id) = h.live_session().await;
+    let mut video = h.open_video(&id).await;
+    push_signal(&mut audio, &silence).await;
+    send_chunk(&mut video, 0, &recording).await;
+    expect_ack(&mut video, 0).await;
+    drop(video);
+    send_json(&mut audio, json!({"type": "session.stop"})).await;
+    read_until_closed(&mut audio).await;
+    h.wait_idle().await;
+
+    assert_eq!(h.status(&id), SessionStatus::Finalized);
+    let alignment = h.alignment(&id);
+    assert_eq!(alignment["measured"], false);
+    assert_eq!(alignment["offset_secs"], 0.0);
+    let video = h.state.session_store().video_path(&id).unwrap();
+    let cancel = AtomicBool::new(false);
+    let sound = decode_video_audio(&packaged_ffmpeg(), &video, &cancel, &|| ()).unwrap();
+    assert!(rms(&sound) < 2.0);
+    assert!(!h.state.session_store().capture_path(&id).unwrap().exists());
+}
+
+/// Una sesión sin video se finaliza sin preparar ninguno.
+#[tokio::test]
+async fn a_session_without_video_finishes() {
+    let h = harness(Vec::new(), Duration::ZERO, None).await;
+    let (mut audio, id) = h.live_session().await;
+    push_windows(&mut audio, 0, 4).await;
+    send_json(&mut audio, json!({"type": "session.stop"})).await;
+    read_until_closed(&mut audio).await;
+    h.wait_idle().await;
+    assert_eq!(h.status(&id), SessionStatus::Finalized);
+    let store = h.state.session_store();
+    assert!(!store.capture_path(&id).unwrap().exists());
+    assert!(!store.video_path(&id).unwrap().exists());
 }
 
 // ─── Parada ordenada ─────────────────────────────────────────────────
@@ -1016,10 +1328,7 @@ async fn shutdown_gives_up_after_the_stall_cap_and_leaves_the_session_recoverabl
         store.load(&id).expect("ficha").status,
         SessionStatus::Finalized
     );
-    assert_eq!(
-        store.recover_unfinished().expect("recuperación"),
-        vec![id.clone()]
-    );
+    assert_eq!(store.recover_unfinished(), vec![id.clone()]);
     assert_eq!(
         store.load(&id).expect("ficha").status,
         SessionStatus::Recoverable
@@ -1085,7 +1394,7 @@ fn seed_review_session(harness: &ReviewHarness, id_text: &str, status: SessionSt
         })
         .unwrap();
     writer.append_original(&vec![1000i16; 48_000]).unwrap();
-    writer.finalize(status).unwrap();
+    writer.set_status(status).unwrap();
     let events = [
         r#"{"type":"segment.closed","segment_id":0,"start_sample":0,"end_sample":24000,"mode":"es","session_ms":500,"input_sample":24000,"live_output_bytes":0}"#,
         r#"{"type":"segment.transcribed","segment_id":0,"text":"hola","session_ms":510,"input_sample":24000,"live_output_bytes":0}"#,
@@ -1181,6 +1490,82 @@ async fn recovered_session_is_no_longer_offered_for_recovery() {
         review_request(&harness.state, Method::GET, "/app/api/sessions", None).await;
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(body["sessions"][0]["status"], "finalized");
+}
+
+/// Recuperar repite el cierre: si el video no se puede preparar, la sesión sigue
+/// recuperable con lo grabado, y mientras tanto no tiene video que mostrar ni
+/// admite versiones.
+#[tokio::test]
+async fn failed_recovery_keeps_the_recording() {
+    use axum::http::{Method, StatusCode};
+
+    let harness = review_state(engines(Duration::ZERO), script(128, &[]), missing_ffmpeg());
+    let id = seed_review_session(&harness, "sesion-a-medias", SessionStatus::Recoverable);
+    let store = harness.state.session_store();
+    std::fs::remove_file(store.video_path(&id).unwrap()).unwrap();
+    store
+        .open_video(&id)
+        .unwrap()
+        .append(0, b"grabado")
+        .unwrap();
+
+    for route in ["video", "alignment"] {
+        let uri = format!("/app/api/sessions/{id}/{route}");
+        let (status, body) = review_request(&harness.state, Method::GET, &uri, None).await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{route}: {body}");
+    }
+    let (status, body) = review_request(
+        &harness.state,
+        Method::POST,
+        "/app/api/generations",
+        Some(json!({
+            "session_id": id.as_str(), "selection": "session", "variants": ["original"]
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+
+    let (status, body) = review_request(
+        &harness.state,
+        Method::POST,
+        &format!("/app/api/sessions/{id}/recover"),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{body}");
+    assert_eq!(body["reason"], "io_error");
+    assert_eq!(store.load(&id).unwrap().status, SessionStatus::Recoverable);
+    assert_eq!(
+        std::fs::read(store.capture_path(&id).unwrap()).unwrap(),
+        b"grabado"
+    );
+    assert_eq!(harness.state.session_phase().label(), "idle");
+}
+
+/// La revisión usa la sincronización anotada al cerrar, sin volver a medirla.
+#[tokio::test]
+async fn review_uses_the_recorded_alignment() {
+    use axum::http::{Method, StatusCode};
+
+    let harness = review_state(engines(Duration::ZERO), script(128, &[]), missing_ffmpeg());
+    let id = seed_review_session(&harness, "sesion-alineada", SessionStatus::Finalized);
+    let store = harness.state.session_store();
+    store
+        .append_event(
+            &id,
+            &json!({"type": ALIGNMENT_EVENT, "offset_secs": 0.25, "drift_ppm": -3.0}),
+        )
+        .unwrap();
+    let (status, body) = review_request(
+        &harness.state,
+        Method::GET,
+        &format!("/app/api/sessions/{id}/alignment"),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["offset_secs"], 0.25);
+    assert_eq!(body["drift_ppm"], -3.0);
 }
 
 #[tokio::test]

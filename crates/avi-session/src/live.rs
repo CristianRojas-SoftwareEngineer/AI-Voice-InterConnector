@@ -114,7 +114,7 @@ struct Shared {
     /// lazo de tempo. El orden de locks es `Shared` primero y esta línea
     /// después; nunca al revés, y nunca se retiene durante la síntesis.
     timeline: Arc<crate::timeline::OutputTimeline>,
-    writer: Option<SessionWriter>,
+    writer: SessionWriter,
     sink: Arc<dyn SessionSink>,
     pending: VecDeque<Pending>,
     /// Segmento cuya salida ya anunció `output.started`.
@@ -141,10 +141,7 @@ impl Shared {
             fields.insert("input_sample".into(), json!(self.input_sample));
             fields.insert("live_output_bytes".into(), json!(self.live_output_bytes));
         }
-        let Some(writer) = self.writer.as_mut() else {
-            return;
-        };
-        if let Err(e) = writer.log(&event) {
+        if let Err(e) = self.writer.log(&event) {
             self.failure.get_or_insert(e);
         }
     }
@@ -245,12 +242,10 @@ impl PipelineSink for LiveSink {
                 {
                     pending.delivered_samples += pcm.len();
                 }
-                if let Some(writer) = shared.writer.as_mut() {
-                    match writer.append_live_output(&pcm) {
-                        Ok(bytes) => shared.live_output_bytes = bytes,
-                        Err(e) => {
-                            shared.failure.get_or_insert(e);
-                        }
+                match shared.writer.append_live_output(&pcm) {
+                    Ok(bytes) => shared.live_output_bytes = bytes,
+                    Err(e) => {
+                        shared.failure.get_or_insert(e);
                     }
                 }
                 shared.sink.audio(AudioOut {
@@ -446,7 +441,7 @@ impl LiveSession {
         let timeline = Arc::new(crate::timeline::OutputTimeline::new(Instant::now()));
         let shared = Arc::new(Mutex::new(Shared {
             timeline: timeline.clone(),
-            writer: Some(writer),
+            writer,
             sink,
             pending: VecDeque::new(),
             started: None,
@@ -577,9 +572,7 @@ impl LiveSession {
 
     /// Guarda la voz limpia y entrega al detector la señal para reconocer.
     fn accept(&mut self, clean: CleanInput) -> anyhow::Result<()> {
-        if let Some(writer) = lock(&self.shared).writer.as_mut() {
-            writer.append_original(&clean.voice)?;
-        }
+        lock(&self.shared).writer.append_original(&clean.voice)?;
         self.feed_16k(&clean.for_recognition)
     }
 
@@ -650,11 +643,25 @@ impl LiveSession {
         self.cancel.clone()
     }
 
-    /// Termina la sesión: vacía el limpiador, cierra la toma abierta y el
-    /// segmento abierto, vacía la cola, emite `session.draining` y
-    /// `session.ended` y finaliza el almacén.
+    /// Termina el audio de la sesión: vacía el limpiador, cierra la toma abierta
+    /// y el segmento abierto, vacía la cola y emite `session.draining` y
+    /// `session.ended`. La ficha queda en vaciado desde el principio, a la espera
+    /// de que se prepare el video definitivo; si algo falla queda como
+    /// recuperable.
     pub fn stop(mut self) -> anyhow::Result<SessionEnd> {
         self.stopped = true;
+        let shared = self.shared.clone();
+        let draining = lock(&shared).writer.set_status(SessionStatus::Draining);
+        let end = draining.and_then(|()| self.drain());
+        if end.is_err() {
+            if let Err(e) = lock(&shared).writer.set_status(SessionStatus::Recoverable) {
+                eprintln!("No se pudo marcar la sesión como recuperable: {e:#}");
+            }
+        }
+        end
+    }
+
+    fn drain(mut self) -> anyhow::Result<SessionEnd> {
         // El audio que el limpiador retiene es el final de la última frase: sale
         // antes de cerrarla.
         if let Some(input) = self.input.take() {
@@ -689,13 +696,10 @@ impl LiveSession {
             emitted: end.emitted,
             omitted: end.omitted,
         });
-        if let Some(failure) = shared.failure.take() {
-            return Err(failure);
+        match shared.failure.take() {
+            Some(failure) => Err(failure),
+            None => Ok(end),
         }
-        if let Some(writer) = shared.writer.take() {
-            writer.finalize(SessionStatus::Finalized)?;
-        }
-        Ok(end)
     }
 
     /// Registra un mensaje del navegador tal como llegó.
@@ -1228,6 +1232,14 @@ mod tests {
                 .collect()
         }
 
+        /// Estado publicado en la ficha.
+        fn status(&self) -> SessionStatus {
+            SessionStore::at(self.dir.path().to_path_buf())
+                .load(&self.id)
+                .unwrap()
+                .status
+        }
+
         /// Muestras guardadas en `original.pcm`.
         fn original(&self) -> Vec<i16> {
             let path = SessionStore::at(self.dir.path().to_path_buf()).original_path(&self.id);
@@ -1547,10 +1559,42 @@ mod tests {
             .map(|e| e["action"].as_str().unwrap())
             .collect();
         assert_eq!(takes, vec!["start", "end"]);
-        let meta = SessionStore::at(fx.dir.path().to_path_buf())
-            .load(&fx.id)
-            .unwrap();
-        assert_eq!(meta.status, SessionStatus::Finalized);
+        // Falta preparar el video: la sesión no se da por terminada.
+        assert_eq!(fx.status(), SessionStatus::Draining);
+    }
+
+    /// Si el cierre del audio falla, la sesión queda recuperable.
+    #[test]
+    fn a_failed_stop_leaves_the_session_recoverable() {
+        struct FailingEnd;
+        impl DenoiseModel for FailingEnd {
+            fn cleaner(&self) -> anyhow::Result<Box<dyn NoiseCleaner>> {
+                Ok(Box::new(FailingEnd))
+            }
+        }
+        impl NoiseCleaner for FailingEnd {
+            fn push(&mut self, _block: &[f32]) -> anyhow::Result<CleanAudio> {
+                Ok(CleanAudio {
+                    voice: Vec::new(),
+                    for_models: Vec::new(),
+                })
+            }
+
+            fn finish(self: Box<Self>) -> anyhow::Result<CleanAudio> {
+                anyhow::bail!("el limpiador falló al terminar")
+            }
+        }
+        let mut fx = fixture_with(
+            48_000,
+            OutputMode::Original,
+            Vec::new(),
+            ScriptedStt::new(&[]),
+            Arc::new(FailingEnd),
+        );
+        fx.push_windows(0, 4, 48_000);
+        assert_eq!(fx.status(), SessionStatus::Recording);
+        assert!(fx.stop().is_err());
+        assert_eq!(fx.status(), SessionStatus::Recoverable);
     }
 
     #[test]

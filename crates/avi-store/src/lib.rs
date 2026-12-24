@@ -1852,8 +1852,27 @@ fn video_extension(mime: &str) -> Result<&'static str> {
     }
 }
 
-fn video_file_name(meta: &SessionMeta) -> Result<String> {
-    Ok(format!("video.{}", video_extension(&meta.video_mime)?))
+/// Lo que graba el navegador, con el sonido del micrófono sin limpiar. Solo
+/// existe hasta que la sesión se cierra.
+const CAPTURE_STEM: &str = "capture";
+/// Video definitivo, con la voz limpia.
+const VIDEO_STEM: &str = "video";
+/// Video definitivo a medio preparar.
+const PENDING_VIDEO_STEM: &str = "video-pending";
+
+/// Nombre de un video de la sesión, con la extensión de su contenedor.
+fn video_file_name(stem: &str, meta: &SessionMeta) -> Result<String> {
+    Ok(format!("{stem}.{}", video_extension(&meta.video_mime)?))
+}
+
+/// Borra un archivo que puede no existir.
+fn remove_if_present(path: &Path) -> Result<()> {
+    match std::fs::remove_file(path) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+            Err(e).with_context(|| format!("no se pudo borrar {}", path.display()))
+        }
+        _ => Ok(()),
+    }
 }
 
 /// Publica `session.json` de forma atómica: un lector ve el contenido anterior o
@@ -1876,7 +1895,9 @@ fn samples_to_le_bytes(samples: &[i16]) -> Vec<u8> {
 
 /// Almacén de sesiones: una carpeta por sesión con archivos de solo añadir.
 /// Layout en disco: `<data_dir>/sessions/<id>/` con `session.json`,
-/// `original.pcm`, `video.<ext>`, `live-output.pcm` y `events.jsonl`.
+/// `original.pcm`, `live-output.pcm` y `events.jsonl`. Mientras se graba, el
+/// video va a `capture.<ext>`, con el sonido del micrófono; al cerrar la sesión
+/// lo sustituye `video.<ext>`, con la voz limpia.
 #[derive(Clone)]
 pub struct SessionStore {
     base_dir: PathBuf,
@@ -1923,7 +1944,7 @@ impl SessionStore {
     /// `session.json`. Falla si la sesión ya existe o si el tipo de video no está
     /// soportado.
     pub fn create(&self, meta: SessionMeta) -> Result<SessionWriter> {
-        let video_name = video_file_name(&meta)?;
+        let capture_name = video_file_name(CAPTURE_STEM, &meta)?;
         self.ensure_initialized()?;
         let dir = self.session_dir(&meta.id);
         std::fs::create_dir(&dir)
@@ -1936,7 +1957,7 @@ impl SessionStore {
                 .with_context(|| format!("no se pudo crear {name} de la sesión"))
         };
         let original = open(ORIGINAL_FILE)?;
-        open(&video_name)?;
+        open(&capture_name)?;
         let live_output = open(LIVE_OUTPUT_FILE)?;
         let events = open(EVENTS_FILE)?;
         publish_session_meta(&dir, &meta)?;
@@ -2023,11 +2044,58 @@ impl SessionStore {
         self.session_dir(id).join(EVENTS_FILE)
     }
 
-    /// Ruta del vídeo guardado de una sesión, según el tipo anunciado al
-    /// crearla; un tipo desconocido es un error, como al crearla.
+    /// Ruta del vídeo definitivo de una sesión, según el tipo anunciado al
+    /// crearla; un tipo desconocido es un error, como al crearla. El archivo solo
+    /// existe con la sesión cerrada y si se grabó vídeo.
     pub fn video_path(&self, id: &SessionId) -> Result<PathBuf> {
+        self.video_file(VIDEO_STEM, id)
+    }
+
+    /// Ruta de lo que graba el navegador mientras la sesión no se cierra.
+    pub fn capture_path(&self, id: &SessionId) -> Result<PathBuf> {
+        self.video_file(CAPTURE_STEM, id)
+    }
+
+    /// Ruta en la que se prepara el vídeo definitivo antes de publicarlo.
+    pub fn pending_video_path(&self, id: &SessionId) -> Result<PathBuf> {
+        self.video_file(PENDING_VIDEO_STEM, id)
+    }
+
+    fn video_file(&self, stem: &str, id: &SessionId) -> Result<PathBuf> {
         let meta = self.load(id)?;
-        Ok(self.session_dir(id).join(video_file_name(&meta)?))
+        Ok(self.session_dir(id).join(video_file_name(stem, &meta)?))
+    }
+
+    /// Da por definitivo el vídeo preparado en [`Self::pending_video_path`] y
+    /// borra la captura. El vídeo se vuelca a disco antes de tomar su nombre, y la
+    /// captura se borra después: un corte en cualquier punto deja la captura
+    /// completa o el vídeo completo.
+    pub fn publish_video(&self, id: &SessionId) -> Result<()> {
+        let pending = self.pending_video_path(id)?;
+        let video = self.video_path(id)?;
+        std::fs::OpenOptions::new()
+            .write(true)
+            .open(&pending)
+            .and_then(|file| file.sync_all())
+            .and_then(|()| std::fs::rename(&pending, &video))
+            .with_context(|| format!("no se pudo publicar {}", video.display()))?;
+        self.discard_capture(id)
+    }
+
+    /// Borra la captura del navegador y lo que quedara a medio preparar.
+    pub fn discard_capture(&self, id: &SessionId) -> Result<()> {
+        remove_if_present(&self.pending_video_path(id)?)?;
+        remove_if_present(&self.capture_path(id)?)
+    }
+
+    /// Anota un evento en el registro de una sesión sin escritor abierto.
+    pub fn append_event(&self, id: &SessionId, event: &serde_json::Value) -> Result<()> {
+        let path = self.events_path(id);
+        let mut events = std::fs::OpenOptions::new()
+            .append(true)
+            .open(&path)
+            .with_context(|| format!("no se pudo abrir {}", path.display()))?;
+        append_event(&mut events, event)
     }
 
     /// Líneas JSON legibles del registro de eventos de una sesión. La línea
@@ -2076,7 +2144,7 @@ impl SessionStore {
         Ok(meta)
     }
 
-    /// Abre el acceso de añadir al video de una sesión existente, aparte del
+    /// Abre el acceso de añadir a la captura de una sesión existente, aparte del
     /// `SessionWriter` que lleva el audio. Retoma donde quedó el último trozo
     /// anotado en `events.jsonl`: el siguiente número de secuencia sale de ese
     /// evento y el archivo se trunca a su tamaño acumulado, de modo que lo que
@@ -2084,11 +2152,11 @@ impl SessionStore {
     pub fn open_video(&self, id: &SessionId) -> Result<VideoAppender> {
         let meta = self.load(id)?;
         let dir = self.session_dir(id);
-        let video_path = dir.join(video_file_name(&meta)?);
+        let capture_path = dir.join(video_file_name(CAPTURE_STEM, &meta)?);
         let events_path = dir.join(EVENTS_FILE);
         let last = Self::last_video_chunk(&events_path)?;
         let (next_seq, video_bytes) = last.map_or((0, 0), |(seq, bytes)| (seq + 1, bytes));
-        Self::truncate_file(&video_path, video_bytes, true)?;
+        Self::truncate_file(&capture_path, video_bytes, true)?;
         let open = |path: &Path| {
             std::fs::OpenOptions::new()
                 .append(true)
@@ -2096,7 +2164,7 @@ impl SessionStore {
                 .with_context(|| format!("no se pudo abrir {}", path.display()))
         };
         Ok(VideoAppender {
-            video: open(&video_path)?,
+            video: open(&capture_path)?,
             events: open(&events_path)?,
             next_seq,
             video_bytes,
@@ -2131,14 +2199,11 @@ impl SessionStore {
         Ok(last)
     }
 
-    /// Recupera las sesiones que quedaron en `Recording` o `Draining` tras un
-    /// cierre inesperado y las marca `Recoverable`. Por sesión, en orden: descarta
-    /// la última línea de `events.jsonl` si está incompleta o no es JSON; trunca
-    /// el video al último `cumulative_bytes` anotado en un evento
-    /// `video.chunk_written` (o a 0 si no hay ninguno); trunca los PCM a un número
-    /// par de bytes; y publica el estado. Es idempotente. Devuelve los
-    /// identificadores recuperados.
-    pub fn recover_unfinished(&self) -> Result<Vec<SessionId>> {
+    /// Repara las sesiones que quedaron en `Recording` o `Draining` tras un cierre
+    /// inesperado y devuelve sus identificadores. Se llama al arrancar, cuando
+    /// ninguna está en marcha. Una sesión que no se puede reparar se omite con
+    /// aviso en el registro de errores, para que no impida reparar las demás.
+    pub fn recover_unfinished(&self) -> Vec<SessionId> {
         let mut recovered = Vec::new();
         for meta in self.list() {
             if !matches!(
@@ -2147,22 +2212,43 @@ impl SessionStore {
             ) {
                 continue;
             }
-            let dir = self.session_dir(&meta.id);
-            let chunk_bytes = Self::repair_events(&dir.join(EVENTS_FILE))?;
-            Self::truncate_file(&dir.join(video_file_name(&meta)?), chunk_bytes, true)?;
-            for name in [ORIGINAL_FILE, LIVE_OUTPUT_FILE] {
-                let path = dir.join(name);
-                let len = std::fs::metadata(&path)
-                    .with_context(|| format!("no se pudo leer {}", path.display()))?
-                    .len();
-                Self::truncate_file(&path, len & !1, false)?;
+            match self.repair(&meta.id) {
+                Ok(()) => recovered.push(meta.id),
+                Err(error) => eprintln!("No se pudo reparar la sesión '{}': {error:#}", meta.id),
             }
-            let mut fixed = meta;
-            fixed.status = SessionStatus::Recoverable;
-            publish_session_meta(&dir, &fixed)?;
-            recovered.push(fixed.id);
         }
-        Ok(recovered)
+        recovered
+    }
+
+    /// Deja legibles los archivos de una sesión interrumpida y la marca
+    /// `Recoverable`. En orden: descarta la última línea de `events.jsonl` si está
+    /// incompleta o no es JSON; borra el vídeo a medio preparar; si el definitivo
+    /// ya existe borra la captura y, si no, la trunca al último
+    /// `cumulative_bytes` anotado en un evento `video.chunk_written` (o a 0 si no
+    /// hay ninguno); y trunca los PCM a un número par de bytes. El vídeo
+    /// definitivo no se toca, tampoco el de las sesiones que nunca tuvieron
+    /// captura. Es idempotente.
+    pub fn repair(&self, id: &SessionId) -> Result<()> {
+        let dir = self.session_dir(id);
+        let chunk_bytes = Self::repair_events(&dir.join(EVENTS_FILE))?;
+        let capture = self.capture_path(id)?;
+        if self.video_path(id)?.try_exists()? {
+            self.discard_capture(id)?;
+        } else {
+            remove_if_present(&self.pending_video_path(id)?)?;
+            if capture.try_exists()? {
+                Self::truncate_file(&capture, chunk_bytes, true)?;
+            }
+        }
+        for name in [ORIGINAL_FILE, LIVE_OUTPUT_FILE] {
+            let path = dir.join(name);
+            let len = std::fs::metadata(&path)
+                .with_context(|| format!("no se pudo leer {}", path.display()))?
+                .len();
+            Self::truncate_file(&path, len & !1, false)?;
+        }
+        self.update_meta(id, |meta| meta.status = SessionStatus::Recoverable)?;
+        Ok(())
     }
 
     /// Deja `events.jsonl` sin su última línea si está incompleta o corrupta, y
@@ -2263,8 +2349,8 @@ impl SessionWriter {
         append_event(&mut self.events, event)
     }
 
-    /// Cierra la sesión publicando su estado final.
-    pub fn finalize(mut self, status: SessionStatus) -> Result<()> {
+    /// Publica el estado de la sesión.
+    pub fn set_status(&mut self, status: SessionStatus) -> Result<()> {
         self.meta.status = status;
         publish_session_meta(&self.dir, &self.meta)
     }
@@ -2288,7 +2374,7 @@ pub fn same_video_container(a: &str, b: &str) -> bool {
     }
 }
 
-/// Acceso de añadir al video de una sesión, independiente del `SessionWriter`.
+/// Acceso de añadir a la captura de una sesión, independiente del `SessionWriter`.
 /// Escribe en `events.jsonl` por un manejador propio abierto en modo añadir y
 /// con una sola escritura por línea, así que sus anotaciones se intercalan sin
 /// mezclarse con las del `SessionWriter`.
@@ -4164,12 +4250,13 @@ mod tests {
         for name in [
             "session.json",
             "original.pcm",
-            "video.webm",
+            "capture.webm",
             "live-output.pcm",
             "events.jsonl",
         ] {
             assert!(sdir.join(name).is_file(), "{name}");
         }
+        assert!(!store.video_path(&meta.id).unwrap().exists());
         assert!(store.create(meta.clone()).is_err(), "no se recrea");
 
         writer.append_original(&[1, -2]).unwrap();
@@ -4183,7 +4270,7 @@ mod tests {
             std::fs::read(sdir.join("original.pcm")).unwrap(),
             [1, 0, 0xFE, 0xFF]
         );
-        assert_eq!(std::fs::read(sdir.join("video.webm")).unwrap(), b"abcde");
+        assert_eq!(std::fs::read(sdir.join("capture.webm")).unwrap(), b"abcde");
         let events = std::fs::read_to_string(sdir.join("events.jsonl")).unwrap();
         assert_eq!(
             events,
@@ -4192,18 +4279,115 @@ mod tests {
              {\"type\":\"x\"}\n"
         );
 
-        writer.finalize(SessionStatus::Finalized).unwrap();
+        writer.set_status(SessionStatus::Draining).unwrap();
         assert_eq!(
             store.load(&meta.id).unwrap().status,
-            SessionStatus::Finalized
+            SessionStatus::Draining
         );
         let mut bad = session_meta("s2");
         bad.video_mime = "audio/ogg".to_string();
         assert!(store.create(bad).is_err());
     }
 
+    /// Publicar el vídeo preparado lo deja con su nombre definitivo y borra la
+    /// captura; el registro admite eventos sin escritor abierto.
+    #[test]
+    fn publishing_the_video_replaces_the_capture() {
+        let dir = temp_dir("session_publish");
+        let store = SessionStore::at(dir.join("sessions"));
+        let id = session_meta("s1").id;
+        drop(store.create(session_meta("s1")).unwrap());
+        store
+            .open_video(&id)
+            .unwrap()
+            .append(0, b"micro")
+            .expect("captura");
+        assert!(store.publish_video(&id).is_err(), "sin vídeo preparado");
+        assert!(store.capture_path(&id).unwrap().exists());
+
+        std::fs::write(store.pending_video_path(&id).unwrap(), b"limpio").unwrap();
+        store.publish_video(&id).unwrap();
+        assert_eq!(
+            std::fs::read(store.video_path(&id).unwrap()).unwrap(),
+            b"limpio"
+        );
+        assert!(!store.capture_path(&id).unwrap().exists());
+        assert!(!store.pending_video_path(&id).unwrap().exists());
+
+        store
+            .append_event(&id, &serde_json::json!({"type": "x"}))
+            .unwrap();
+        assert_eq!(store.event_lines(&id).unwrap().last().unwrap()["type"], "x");
+    }
+
+    /// Un corte antes de publicar el vídeo conserva la captura; uno posterior
+    /// conserva el vídeo publicado, que no se trunca. En los dos casos
+    /// desaparece lo que quedara a medio preparar.
+    #[test]
+    fn session_recovery_keeps_the_capture_or_the_published_video() {
+        let dir = temp_dir("session_recover_publish");
+        let store = SessionStore::at(dir.join("sessions"));
+        for (name, published) in [("antes", false), ("despues", true)] {
+            let id = session_meta(name).id;
+            drop(store.create(session_meta(name)).unwrap());
+            let mut video = store.open_video(&id).unwrap();
+            video.append(0, b"micro").unwrap();
+            drop(video);
+            std::fs::write(store.pending_video_path(&id).unwrap(), b"a medias").unwrap();
+            if published {
+                std::fs::write(store.video_path(&id).unwrap(), b"video limpio").unwrap();
+            }
+
+            assert_eq!(store.recover_unfinished(), vec![id.clone()]);
+            assert_eq!(
+                store.load(&id).unwrap().status,
+                SessionStatus::Recoverable,
+                "{name}"
+            );
+            assert!(!store.pending_video_path(&id).unwrap().exists(), "{name}");
+            let capture = std::fs::read(store.capture_path(&id).unwrap()).ok();
+            let video = std::fs::read(store.video_path(&id).unwrap()).ok();
+            if published {
+                assert_eq!((capture, video), (None, Some(b"video limpio".to_vec())));
+            } else {
+                assert_eq!((capture, video), (Some(b"micro".to_vec()), None));
+            }
+        }
+    }
+
+    /// Una sesión anterior guarda lo grabado como vídeo y no tiene captura: la
+    /// recuperación no toca ese vídeo. Una sesión irreparable no impide reparar
+    /// las demás.
+    #[test]
+    fn session_recovery_admits_sessions_without_capture_and_skips_broken_ones() {
+        let dir = temp_dir("session_recover_previous");
+        let store = SessionStore::at(dir.join("sessions"));
+        for name in ["a-rota", "b-anterior"] {
+            drop(store.create(session_meta(name)).unwrap());
+        }
+        let broken = session_meta("a-rota").id;
+        std::fs::remove_file(store.original_path(&broken)).unwrap();
+        let previous = session_meta("b-anterior").id;
+        std::fs::rename(
+            store.capture_path(&previous).unwrap(),
+            store.video_path(&previous).unwrap(),
+        )
+        .unwrap();
+        std::fs::write(store.video_path(&previous).unwrap(), b"grabado").unwrap();
+
+        assert_eq!(store.recover_unfinished(), vec![previous.clone()]);
+        assert_eq!(
+            std::fs::read(store.video_path(&previous).unwrap()).unwrap(),
+            b"grabado"
+        );
+        assert_eq!(
+            store.load(&broken).unwrap().status,
+            SessionStatus::Recording
+        );
+    }
+
     /// Tras un cierre inesperado se descarta la línea final incompleta, se
-    /// trunca el video al último tamaño anotado y los PCM a par; las sesiones
+    /// trunca la captura al último tamaño anotado y los PCM a par; las sesiones
     /// terminadas no se tocan.
     #[test]
     fn session_recovery_repairs_unfinished_sessions() {
@@ -4224,20 +4408,20 @@ mod tests {
             std::io::Write::write_all(&mut f, bytes).unwrap();
         };
         append("events.jsonl", b"{\"type\":\"video.chunk_wri");
-        append("video.webm", b"sobrante");
+        append("capture.webm", b"sobrante");
         append("original.pcm", &[9]);
         append("live-output.pcm", &[1, 2, 3]);
 
         let done = session_meta("done");
-        let done_writer = store.create(done.clone()).unwrap();
-        done_writer.finalize(SessionStatus::Finalized).unwrap();
+        let mut done_writer = store.create(done.clone()).unwrap();
+        done_writer.set_status(SessionStatus::Finalized).unwrap();
 
-        assert_eq!(store.recover_unfinished().unwrap(), vec![meta.id.clone()]);
+        assert_eq!(store.recover_unfinished(), vec![meta.id.clone()]);
         assert_eq!(
             std::fs::read_to_string(sdir.join("events.jsonl")).unwrap(),
             "{\"cumulative_bytes\":4,\"seq\":0,\"type\":\"video.chunk_written\"}\n"
         );
-        assert_eq!(std::fs::read(sdir.join("video.webm")).unwrap(), b"abcd");
+        assert_eq!(std::fs::read(sdir.join("capture.webm")).unwrap(), b"abcd");
         assert_eq!(std::fs::read(sdir.join("original.pcm")).unwrap().len(), 4);
         assert_eq!(
             std::fs::read(sdir.join("live-output.pcm")).unwrap().len(),
@@ -4251,11 +4435,11 @@ mod tests {
             store.load(&done.id).unwrap().status,
             SessionStatus::Finalized
         );
-        assert!(store.recover_unfinished().unwrap().is_empty());
+        assert!(store.recover_unfinished().is_empty());
     }
 
     /// Una línea final terminada en `\n` pero no JSON también se descarta, y sin
-    /// eventos de video el video queda vacío.
+    /// eventos de video la captura queda vacía.
     #[test]
     fn session_recovery_drops_corrupt_last_line_and_empties_video_without_events() {
         let dir = temp_dir("session_recover2");
@@ -4265,17 +4449,17 @@ mod tests {
         writer.log(&serde_json::json!({"type": "ok"})).unwrap();
         drop(writer);
         let sdir = store.session_dir(&meta.id);
-        std::fs::write(sdir.join("video.webm"), b"huerfano").unwrap();
+        std::fs::write(sdir.join("capture.webm"), b"huerfano").unwrap();
         let mut events = std::fs::read(sdir.join("events.jsonl")).unwrap();
         events.extend_from_slice(b"{roto\n");
         std::fs::write(sdir.join("events.jsonl"), events).unwrap();
 
-        store.recover_unfinished().unwrap();
+        assert_eq!(store.recover_unfinished().len(), 1);
         assert_eq!(
             std::fs::read_to_string(sdir.join("events.jsonl")).unwrap(),
             "{\"type\":\"ok\"}\n"
         );
-        assert!(std::fs::read(sdir.join("video.webm")).unwrap().is_empty());
+        assert!(std::fs::read(sdir.join("capture.webm")).unwrap().is_empty());
     }
 
     /// Listado ordenado, actualización de la ficha y borrado de sesiones.

@@ -705,7 +705,7 @@ mod tests {
             .unwrap();
         let mut writer = writer;
         writer.append_original(&vec![0i16; 144_000]).unwrap();
-        writer.finalize(SessionStatus::Finalized).unwrap();
+        writer.set_status(SessionStatus::Finalized).unwrap();
         (dir, store, id)
     }
 

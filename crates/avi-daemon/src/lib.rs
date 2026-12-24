@@ -120,8 +120,8 @@ pub struct DaemonState {
     graphic_port: std::sync::atomic::AtomicU16,
     /// Almacén de las sesiones en vivo.
     session_store: SessionStore,
-    /// Sesión en vivo activa, si la hay.
-    active_session: std::sync::Mutex<Option<app::ActiveSession>>,
+    /// Sesión en vivo activa, si la hay, y sesiones que se están cerrando.
+    live_sessions: std::sync::Mutex<app::LiveSessions>,
     /// Plazo del primer mensaje del canal de audio y control.
     session_handshake_timeout: std::time::Duration,
     /// Tiempo máximo sin progreso que la parada ordenada espera a que la sesión
@@ -395,7 +395,7 @@ impl DaemonState {
             graphic_token: app::GraphicToken::generate()?,
             graphic_port: std::sync::atomic::AtomicU16::new(0),
             session_store,
-            active_session: std::sync::Mutex::new(None),
+            live_sessions: std::sync::Mutex::default(),
             session_handshake_timeout: app::SESSION_HANDSHAKE_TIMEOUT,
             session_drain_stall_cap: app::SESSION_DRAIN_STALL_CAP,
             session_doubles: None,
@@ -2322,29 +2322,24 @@ async fn dub_handler(State(state): State<SharedState>, Json(payload): Json<Value
 /// Intervalo con el que la parada ordenada consulta el progreso de la sesión.
 const DRAIN_POLL: std::time::Duration = std::time::Duration::from_millis(50);
 
-/// Parada ordenada de la sesión en vivo: le pide detenerse, vaciar la salida
-/// pendiente y finalizar, y espera mientras su contador de progreso avance.
-/// Vuelve al terminar la sesión o cuando pasan `stall_cap` sin progreso; en ese
-/// caso la sesión queda sin finalizar y el siguiente arranque la recupera con
-/// `recover_unfinished`, que además repara sus archivos. Sin sesión activa
-/// vuelve de inmediato.
-async fn drain_active_session(state: &DaemonState, stall_cap: std::time::Duration) {
-    if !state.request_session_stop() {
-        return;
-    }
-    let mut last_progress = state.session_progress();
+/// Parada ordenada de las sesiones: pide a la activa detenerse y vaciar la salida
+/// pendiente, y espera a que terminen ella y los cierres en marcha mientras su
+/// progreso avance. Vuelve al terminar todas o cuando pasan `stall_cap` sin
+/// progreso; en ese caso quedan sin finalizar y el siguiente arranque las
+/// recupera con `recover_unfinished`, que además repara sus archivos. Sin
+/// sesiones vuelve de inmediato.
+async fn drain_sessions(state: &DaemonState, stall_cap: std::time::Duration) {
+    state.request_session_stop();
+    let mut last_progress = None;
     let mut last_change = std::time::Instant::now();
-    loop {
-        tokio::time::sleep(DRAIN_POLL).await;
-        let Some(progress) = state.session_progress() else {
-            return;
-        };
+    while let Some(progress) = state.session_progress() {
         if Some(progress) != last_progress {
             last_progress = Some(progress);
             last_change = std::time::Instant::now();
         } else if last_change.elapsed() >= stall_cap {
             return;
         }
+        tokio::time::sleep(DRAIN_POLL).await;
     }
 }
 
@@ -2365,7 +2360,7 @@ async fn shutdown_handler(State(state): State<SharedState>) -> impl IntoResponse
     if state.session_phase() != app::SessionPhase::Idle {
         let draining = state.clone();
         tokio::spawn(async move {
-            drain_active_session(&draining, draining.session_drain_stall_cap).await;
+            drain_sessions(&draining, draining.session_drain_stall_cap).await;
             draining.tts_engine.shutdown();
             draining.shutdown_notify.notify_one();
         });
@@ -2865,10 +2860,8 @@ async fn prepare_server(
     })?;
     avi_shared::diag_trace::mark("child.state_built");
     // Las sesiones que quedaron sin finalizar tras un cierre inesperado pasan a
-    // recuperables. Un fallo de E/S no impide servir: queda en el log.
-    if let Err(e) = state.session_store.recover_unfinished() {
-        eprintln!("aviso: no se pudieron recuperar las sesiones sin finalizar: {e}");
-    }
+    // recuperables. La que no se pueda reparar no impide servir: queda en el log.
+    state.session_store.recover_unfinished();
     Ok((listener, bound, Arc::new(state)))
 }
 
@@ -2992,15 +2985,15 @@ pub async fn run_daemon_server(
             tokio::select! {
                 _ = state.shutdown_notify.notified() => {}
                 _ = sigint.recv() => {
-                    drain_active_session(&state, state.session_drain_stall_cap).await;
+                    drain_sessions(&state, state.session_drain_stall_cap).await;
                     state.tts_engine.shutdown();
                 }
                 _ = sigterm.recv() => {
-                    drain_active_session(&state, state.session_drain_stall_cap).await;
+                    drain_sessions(&state, state.session_drain_stall_cap).await;
                     state.tts_engine.shutdown();
                 }
                 _ = sighup.recv() => {
-                    drain_active_session(&state, state.session_drain_stall_cap).await;
+                    drain_sessions(&state, state.session_drain_stall_cap).await;
                     state.tts_engine.shutdown();
                 }
             }
@@ -3010,7 +3003,7 @@ pub async fn run_daemon_server(
             tokio::select! {
                 _ = state.shutdown_notify.notified() => {}
                 _ = tokio::signal::ctrl_c() => {
-                    drain_active_session(&state, state.session_drain_stall_cap).await;
+                    drain_sessions(&state, state.session_drain_stall_cap).await;
                     state.tts_engine.shutdown();
                 }
             }

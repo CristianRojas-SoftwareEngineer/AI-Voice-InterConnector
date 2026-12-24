@@ -11,7 +11,6 @@
 //! vivo, revalidando al soltarla. Su cerrojo serializa la conservación, el
 //! descarte y la secuencia consulta+reserva+encolado.
 
-use std::io::Read as _;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
@@ -29,9 +28,9 @@ use avi_core::engine::VoiceActivityDetector;
 use avi_core::VoiceSelection;
 use avi_session::events::{InputLanguage, OutputMode};
 use avi_session::export::{
-    calibrate, check_selection, phrase_cut_warnings, plan_artificial_track, plan_live_track,
-    plan_original, render_mp4, resample_to_16k, segments_from_events, PhraseWarning,
-    SelectionBoundary, TrackPlan,
+    calibrate, check_selection, decode_video_audio, phrase_cut_warnings, plan_artificial_track,
+    plan_live_track, plan_original, read_pcm, recorded_calibration, render_mp4, resample_to_16k,
+    segments_from_events, PhraseWarning, SelectionBoundary, TrackPlan,
 };
 use avi_session::generation::{
     GenerationExecutor, GenerationJob, GenerationQueue, GenerationStage, GenerationVersion,
@@ -258,31 +257,33 @@ fn execute_generation(
         .session_store
         .video_path(&session_id)
         .map_err(|_| "io_error".to_string())?;
-    let (engines, ffmpeg_path) = match &state.generation_doubles {
-        Some(doubles) => (Some(doubles.engines.clone()), doubles.ffmpeg.clone()),
+    let engines = match &state.generation_doubles {
+        Some(doubles) => Some(doubles.engines.clone()),
         None => {
             #[cfg(feature = "native-stt")]
             let native_engines = Some(state.session_engines());
             #[cfg(not(feature = "native-stt"))]
             let native_engines = None;
-            (native_engines, bundled_ffmpeg()?)
+            native_engines
         }
     };
+    let ffmpeg_path = state.ffmpeg_path()?;
 
-    let original_native = read_pcm(&state.session_store.original_path(&session_id))?;
+    let original_native = session_pcm(&state.session_store.original_path(&session_id))?;
     let native_rate = meta.sample_rate;
+    let events = state
+        .session_store
+        .event_lines(&session_id)
+        .map_err(|_| "io_error".to_string())?;
     let calibration = align_video(
         &ffmpeg_path,
         &video_path,
+        &events,
         &original_native,
         native_rate,
         cancel,
     )?;
     report(GenerationStage::Prepared);
-    let events = state
-        .session_store
-        .event_lines(&session_id)
-        .map_err(|_| "io_error".to_string())?;
     let segments = segments_from_events(&events);
     let track: TrackPlan = match job.variant.as_str() {
         "original" => plan_original(
@@ -293,7 +294,7 @@ fn execute_generation(
         )
         .map_err(|error| error.reason().to_string())?,
         "live" => {
-            let live_output = read_pcm(&state.session_store.live_output_path(&session_id))?;
+            let live_output = session_pcm(&state.session_store.live_output_path(&session_id))?;
             plan_live_track(
                 &original_native,
                 &live_output,
@@ -357,107 +358,46 @@ fn execute_generation(
     .map_err(|error| error.reason().to_string())
 }
 
-/// FFmpeg instalado junto al programa.
-fn bundled_ffmpeg() -> Result<PathBuf, String> {
-    let name = if cfg!(windows) {
-        "ffmpeg.exe"
-    } else {
-        "ffmpeg"
-    };
-    avi_shared::paths::program_dir()
-        .map(|dir| dir.join(name))
-        .map_err(|_| "io_error".to_string())
+impl DaemonState {
+    /// FFmpeg instalado junto al programa, o el de las pruebas.
+    pub(super) fn ffmpeg_path(&self) -> Result<PathBuf, String> {
+        if let Some(doubles) = &self.generation_doubles {
+            return Ok(doubles.ffmpeg.clone());
+        }
+        let name = if cfg!(windows) {
+            "ffmpeg.exe"
+        } else {
+            "ffmpeg"
+        };
+        avi_shared::paths::program_dir()
+            .map(|dir| dir.join(name))
+            .map_err(|_| "io_error".to_string())
+    }
 }
 
-/// Desfase en segundos y deriva en ppm entre el audio original y el vídeo.
+/// Desfase en segundos y deriva en ppm entre el audio original y el vídeo: los
+/// que se anotaron al cerrar la sesión o, si es anterior a esa anotación, los que
+/// se miden ahora.
 fn align_video(
     ffmpeg: &Path,
     video: &Path,
+    events: &[Value],
     original_native: &[i16],
     native_rate: u32,
     cancel: &AtomicBool,
 ) -> Result<(f64, f64), String> {
-    if native_rate == 0 {
-        return Err("io_error".to_string());
+    if let Some(calibration) = recorded_calibration(events) {
+        return Ok(calibration);
     }
-    let video_audio = decode_video_audio(ffmpeg, video, cancel)?;
+    let video_audio = decode_video_audio(ffmpeg, video, cancel, &|| ())
+        .map_err(|error| error.reason().to_string())?;
     let original_16k = resample_to_16k(original_native, native_rate)
         .map_err(|error| error.reason().to_string())?;
-    calibrate(&original_16k, &video_audio).map_err(|error| error.reason().to_string())
+    calibrate(&original_16k, &video_audio).ok_or_else(|| "calibration_failed".to_string())
 }
 
-fn read_pcm(path: &Path) -> Result<Vec<i16>, String> {
-    let bytes = std::fs::read(path).map_err(|_| "io_error".to_string())?;
-    Ok(bytes
-        .chunks_exact(2)
-        .map(|chunk| i16::from_le_bytes([chunk[0], chunk[1]]))
-        .collect())
-}
-
-fn decode_video_audio(
-    ffmpeg: &Path,
-    video: &Path,
-    cancel: &AtomicBool,
-) -> Result<Vec<i16>, String> {
-    let mut child = std::process::Command::new(ffmpeg)
-        .args([
-            "-v",
-            "error",
-            "-i",
-            &video.to_string_lossy(),
-            "-f",
-            "s16le",
-            "-ac",
-            "1",
-            "-ar",
-            "16000",
-            "-acodec",
-            "pcm_s16le",
-            "-",
-        ])
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::null())
-        .spawn()
-        .map_err(|_| "ffmpeg_failed".to_string())?;
-    let mut stdout = child
-        .stdout
-        .take()
-        .ok_or_else(|| "ffmpeg_failed".to_string())?;
-    let mut bytes = Vec::new();
-    let mut buffer = [0u8; 8192];
-    loop {
-        if cancel.load(Ordering::SeqCst) {
-            if let Err(error) = child.kill() {
-                eprintln!("No se pudo detener FFmpeg: {error}");
-            }
-            if let Err(error) = child.wait() {
-                eprintln!("No se pudo esperar a FFmpeg: {error}");
-            }
-            return Err("interrupted".to_string());
-        }
-        match stdout.read(&mut buffer) {
-            Ok(0) => break,
-            Ok(count) => bytes.extend_from_slice(&buffer[..count]),
-            Err(_) => {
-                if let Err(error) = child.kill() {
-                    eprintln!("No se pudo detener FFmpeg: {error}");
-                }
-                if let Err(error) = child.wait() {
-                    eprintln!("No se pudo esperar a FFmpeg: {error}");
-                }
-                return Err("ffmpeg_failed".to_string());
-            }
-        }
-    }
-    let status = child.wait().map_err(|_| "ffmpeg_failed".to_string())?;
-    if !status.success() {
-        return Err("ffmpeg_failed".to_string());
-    }
-    Ok(bytes
-        .chunks_exact(2)
-        .map(|chunk| i16::from_le_bytes([chunk[0], chunk[1]]))
-        .collect())
+fn session_pcm(path: &Path) -> Result<Vec<i16>, String> {
+    read_pcm(path).map_err(|error| error.reason().to_string())
 }
 
 fn ok_json(value: Value) -> Response {
@@ -481,6 +421,15 @@ fn invalid_id() -> Response {
         StatusCode::NOT_FOUND,
         "invalid_identifier",
         "La sesión, la toma o la versión indicada no existe.",
+    )
+}
+
+/// La sesión se grabó sin vídeo o todavía no está cerrada.
+fn no_video_response() -> Response {
+    error_json(
+        StatusCode::NOT_FOUND,
+        "invalid_identifier",
+        "La sesión no tiene un vídeo disponible.",
     )
 }
 
@@ -714,7 +663,7 @@ async fn session_original(
         Ok(meta) => meta,
         Err(response) => return *response,
     };
-    let samples = match read_pcm(&state.session_store.original_path(&session_id)) {
+    let samples = match session_pcm(&state.session_store.original_path(&session_id)) {
         Ok(samples) => samples,
         Err(_) => return io_response(),
     };
@@ -739,19 +688,22 @@ async fn session_alignment(
         Ok(meta) => meta,
         Err(response) => return *response,
     };
+    let video = match state.session_store.video_path(&session_id) {
+        Ok(path) if path.is_file() => path,
+        Ok(_) => return no_video_response(),
+        Err(_) => return io_response(),
+    };
     let aligned = tokio::task::spawn_blocking(move || {
-        let ffmpeg = match &state.generation_doubles {
-            Some(doubles) => doubles.ffmpeg.clone(),
-            None => bundled_ffmpeg()?,
-        };
-        let video = state
+        let ffmpeg = state.ffmpeg_path()?;
+        let events = state
             .session_store
-            .video_path(&session_id)
+            .event_lines(&session_id)
             .map_err(|_| "io_error".to_string())?;
-        let original = read_pcm(&state.session_store.original_path(&session_id))?;
+        let original = session_pcm(&state.session_store.original_path(&session_id))?;
         align_video(
             &ffmpeg,
             &video,
+            &events,
             &original,
             meta.sample_rate,
             &AtomicBool::new(false),
@@ -821,6 +773,7 @@ async fn session_video(
     };
     let mut file = match tokio::fs::File::open(&path).await {
         Ok(file) => file,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return no_video_response(),
         Err(_) => return io_response(),
     };
     let len = match file.metadata().await {
@@ -915,7 +868,7 @@ fn phrase_warnings_for(
     let Some(mut detector) = detector_for_check(state) else {
         return Ok((Vec::new(), true));
     };
-    let original = read_pcm(&state.session_store.original_path(&meta.id))
+    let original = session_pcm(&state.session_store.original_path(&meta.id))
         .map_err(|_| Box::new(io_response()))?;
     let original_16k =
         resample_to_16k(&original, meta.sample_rate).map_err(|_| Box::new(io_response()))?;
@@ -1148,13 +1101,18 @@ async fn create_generations(State(state): State<Arc<DaemonState>>, body: Bytes) 
         Ok(meta) => meta,
         Err(response) => return *response,
     };
-    if !matches!(
-        meta.status,
-        SessionStatus::Finalized | SessionStatus::Recoverable
-    ) {
-        return conflict_response(
-            "La sesión aún se está grabando; termina la grabación para generar versiones.",
-        );
+    match meta.status {
+        SessionStatus::Finalized => {}
+        SessionStatus::Recoverable => {
+            return conflict_response(
+                "La sesión quedó interrumpida; recupérala para generar versiones.",
+            )
+        }
+        SessionStatus::Recording | SessionStatus::Draining => {
+            return conflict_response(
+                "La sesión aún no está lista; termina la grabación para generar versiones.",
+            )
+        }
     }
     let Some(selection) = body.get("selection").and_then(Value::as_str) else {
         return usage_response("Falta selection.");
@@ -1342,21 +1300,42 @@ async fn recover_session(
         Ok(value) => value,
         Err(response) => return *response,
     };
-    if state.session_phase().label() != "idle" || state.reserved_session_id().is_some() {
-        return engines_reserved_response();
+    let meta = match load_meta(&state, &session_id) {
+        Ok(meta) => meta,
+        Err(response) => return *response,
+    };
+    if meta.status != SessionStatus::Finalized {
+        if state.reserved_session_id().is_some() {
+            return engines_reserved_response();
+        }
+        let Some(closing) = state.begin_recovery(&session_id) else {
+            return engines_reserved_response();
+        };
+        // Recuperar repite el cierre que se interrumpió: la sesión queda guardada
+        // como las demás y la aplicación deja de preguntar por ella al abrirse.
+        let store = state.session_store.clone();
+        let id = session_id.clone();
+        let closed = tokio::task::spawn_blocking(move || {
+            store.repair(&id)?;
+            super::closing::run(&closing)
+        })
+        .await;
+        match closed {
+            Ok(Ok(())) => {}
+            Ok(Err(error)) => {
+                eprintln!("aviso: no se pudo recuperar la sesión {session_id}: {error:#}");
+                return error_json(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "io_error",
+                    "No se pudo preparar el vídeo de la sesión; lo grabado se conserva.",
+                );
+            }
+            Err(_) => return io_response(),
+        }
     }
-    if load_meta(&state, &session_id).is_err() {
-        return invalid_id();
-    }
-    if state.session_store.recover_unfinished().is_err() {
-        return io_response();
-    }
-    // Recuperar resuelve la interrupción: la sesión queda guardada como las
-    // demás y la aplicación deja de preguntar por ella al abrirse.
-    let Ok(meta) = state.session_store.update_meta(&session_id, |meta| {
-        meta.status = SessionStatus::Finalized;
-    }) else {
-        return io_response();
+    let meta = match load_meta(&state, &session_id) {
+        Ok(meta) => meta,
+        Err(response) => return *response,
     };
     match detail_json(&state, &meta) {
         Ok(detail) => ok_json(detail),

@@ -19,7 +19,8 @@
 //! sesión, de modo que el navegador reenvía desde el último confirmado y los
 //! duplicados se descartan. Un canal ya abierto sigue aceptando trozos hasta
 //! `video.end` aunque la sesión termine de vaciarse, para no perder la cola de
-//! la grabación.
+//! la grabación; su fin da paso al cierre de la sesión, y desde entonces no se
+//! puede abrir otro.
 
 use std::sync::Arc;
 
@@ -63,10 +64,10 @@ enum HandshakeEnd {
     Rejected(Failure),
 }
 
-/// Canal abierto: la reserva de la sesión y el acceso de añadir al video.
+/// Canal abierto: el acceso de añadir al video y la reserva de la sesión.
 struct Opened {
-    _claim: VideoChannelClaim,
     appender: VideoAppender,
+    claim: VideoChannelClaim,
 }
 
 fn unauthorized() -> Failure {
@@ -138,15 +139,13 @@ async fn open_channel(
     mime_type: &str,
 ) -> Result<Opened, Failure> {
     let id = SessionId::parse(session_id).map_err(|_| session_not_found(session_id))?;
-    let claim = state
-        .claim_video_channel(id.as_str())
-        .map_err(|e| match e {
-            VideoClaimError::NotFound => session_not_found(session_id),
-            VideoClaimError::Busy => Failure {
-                reason: "usage_error",
-                message: "La sesión ya tiene un canal de video abierto.".into(),
-            },
-        })?;
+    let claim = state.claim_video_channel(&id).map_err(|e| match e {
+        VideoClaimError::NotFound => session_not_found(session_id),
+        VideoClaimError::Busy => Failure {
+            reason: "usage_error",
+            message: "La sesión ya tiene un canal de video abierto.".into(),
+        },
+    })?;
     let store = state.session_store().clone();
     let mime_type = mime_type.to_string();
     let appender = tokio::task::spawn_blocking(move || {
@@ -172,10 +171,7 @@ async fn open_channel(
         reason: "daemon_error",
         message: format!("La apertura del video falló: {e}"),
     })??;
-    Ok(Opened {
-        _claim: claim,
-        appender,
-    })
+    Ok(Opened { appender, claim })
 }
 
 /// Envía un mensaje de error y cierra el socket.
@@ -198,8 +194,8 @@ async fn serve(state: Arc<DaemonState>, mut socket: WebSocket) {
         }
     };
     let Opened {
-        _claim: claim,
         mut appender,
+        claim,
     } = opened;
 
     loop {
@@ -277,5 +273,8 @@ async fn serve(state: Arc<DaemonState>, mut socket: WebSocket) {
             },
         }
     }
+    // Soltar la reserva puede empezar el cierre de la sesión, que borra la captura:
+    // el archivo tiene que estar ya cerrado, porque Windows no borra uno abierto.
+    drop(appender);
     drop(claim);
 }

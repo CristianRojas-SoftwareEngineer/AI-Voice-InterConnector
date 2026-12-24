@@ -14,6 +14,7 @@
 //! cabeceras `Access-Control-*`.
 
 mod api;
+mod closing;
 pub mod review;
 mod session_channel;
 mod video_channel;
@@ -23,6 +24,7 @@ pub(crate) use session_channel::SessionModels;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, MutexGuard, PoisonError};
 
+use avi_store::SessionId;
 use axum::extract::ws::rejection::WebSocketUpgradeRejection;
 use axum::extract::ws::{WebSocket, WebSocketUpgrade};
 use axum::extract::{Request, State};
@@ -234,7 +236,8 @@ pub enum SessionPhase {
     Idle,
     /// La sesión captura y procesa audio.
     Active,
-    /// La sesión se detiene: vacía la salida pendiente y se finaliza.
+    /// La sesión se detiene: vacía la salida pendiente, prepara su video y se
+    /// finaliza.
     Draining,
 }
 
@@ -249,11 +252,21 @@ impl SessionPhase {
     }
 }
 
-/// Registro de la sesión en vivo activa, que consultan la parada ordenada y el
-/// estado del daemon.
-pub(crate) struct ActiveSession {
+/// Sesiones que el daemon tiene entre manos, que consultan la parada ordenada y
+/// el estado del daemon. Una sesión activa pasa a cierre cuando termina su audio;
+/// desde entonces puede empezar otra.
+#[derive(Default)]
+pub(crate) struct LiveSessions {
+    /// La que captura o vacía su audio, si la hay.
+    active: Option<ActiveSession>,
+    /// Las que preparan su video definitivo o esperan a que termine de llegar.
+    closing: Vec<ClosingSession>,
+}
+
+/// Sesión que captura o vacía su audio.
+struct ActiveSession {
     /// Identificador de la sesión, el que el canal de video debe citar.
-    id: String,
+    id: SessionId,
     /// Hay un canal de video abierto para esta sesión.
     video_open: bool,
     /// Contador de progreso del recorrido de la sesión.
@@ -263,14 +276,75 @@ pub(crate) struct ActiveSession {
     phase: SessionPhase,
 }
 
+/// Sesión cuyo audio ya terminó y que aún no está finalizada.
+struct ClosingSession {
+    id: SessionId,
+    /// Contador de progreso del cierre.
+    progress: Arc<AtomicU64>,
+    /// El canal de video sigue abierto: el cierre empieza cuando termine.
+    awaiting_video: bool,
+}
+
 /// Mantiene registrada la sesión activa mientras viva; al soltarse la retira.
 pub(crate) struct ActiveSessionGuard {
     state: Arc<DaemonState>,
+    id: SessionId,
+}
+
+impl ActiveSessionGuard {
+    /// El audio terminó bien: la sesión pasa a cierre, que empieza ya si no queda
+    /// un canal de video abierto y, si queda, cuando se cierre.
+    fn begin_closing(self) {
+        let mut sessions = self.state.live_sessions();
+        let Some(active) = sessions.active.take() else {
+            return;
+        };
+        let session = ClosingSession {
+            id: active.id,
+            progress: Arc::default(),
+            awaiting_video: active.video_open,
+        };
+        let ready = (!session.awaiting_video).then(|| ClosingGuard::of(&self.state, &session));
+        sessions.closing.push(session);
+        drop(sessions);
+        if let Some(guard) = ready {
+            closing::spawn(guard);
+        }
+    }
+}
+
+/// Mantiene registrado un cierre en marcha; al soltarse lo retira.
+pub(crate) struct ClosingGuard {
+    state: Arc<DaemonState>,
+    id: SessionId,
+    progress: Arc<AtomicU64>,
+}
+
+impl ClosingGuard {
+    fn of(state: &Arc<DaemonState>, session: &ClosingSession) -> Self {
+        Self {
+            state: Arc::clone(state),
+            id: session.id.clone(),
+            progress: session.progress.clone(),
+        }
+    }
+}
+
+impl Drop for ClosingGuard {
+    fn drop(&mut self) {
+        self.state
+            .live_sessions()
+            .closing
+            .retain(|session| session.id != self.id);
+    }
 }
 
 impl Drop for ActiveSessionGuard {
     fn drop(&mut self) {
-        *self.state.active_session() = None;
+        let mut sessions = self.state.live_sessions();
+        if sessions.active.as_ref().is_some_and(|s| s.id == self.id) {
+            sessions.active = None;
+        }
     }
 }
 
@@ -282,28 +356,41 @@ pub(crate) enum VideoClaimError {
     Busy,
 }
 
-/// Reserva del canal de video de una sesión; al soltarse lo deja libre si la
-/// sesión sigue registrada.
+/// Reserva del canal de video de una sesión. Al soltarse lo deja libre si la
+/// sesión sigue capturando o vaciando su audio; si solo esperaba al video, empieza
+/// su cierre.
 pub(crate) struct VideoChannelClaim {
     state: Arc<DaemonState>,
-    id: String,
+    id: SessionId,
 }
 
 impl Drop for VideoChannelClaim {
     fn drop(&mut self) {
-        if let Some(session) = self.state.active_session().as_mut() {
-            if session.id == self.id {
-                session.video_open = false;
-            }
+        let mut sessions = self.state.live_sessions();
+        if let Some(active) = sessions.active.as_mut().filter(|s| s.id == self.id) {
+            active.video_open = false;
+            return;
+        }
+        let ready = sessions
+            .closing
+            .iter_mut()
+            .find(|session| session.id == self.id && session.awaiting_video)
+            .map(|session| {
+                session.awaiting_video = false;
+                ClosingGuard::of(&self.state, session)
+            });
+        drop(sessions);
+        if let Some(guard) = ready {
+            closing::spawn(guard);
         }
     }
 }
 
 impl DaemonState {
-    fn active_session(&self) -> MutexGuard<'_, Option<ActiveSession>> {
-        // El registro es un valor simple que nunca queda a medias: un hilo
-        // caído no lo invalida.
-        self.active_session
+    fn live_sessions(&self) -> MutexGuard<'_, LiveSessions> {
+        // Cada cambio del registro es una sola asignación que nunca queda a
+        // medias: un hilo caído no lo invalida.
+        self.live_sessions
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
     }
@@ -311,12 +398,12 @@ impl DaemonState {
     /// Registra la sesión en vivo que acaba de arrancar.
     pub(crate) fn register_session(
         self: &Arc<Self>,
-        id: String,
+        id: SessionId,
         progress: Arc<AtomicU64>,
         stop: Arc<Notify>,
     ) -> ActiveSessionGuard {
-        *self.active_session() = Some(ActiveSession {
-            id,
+        self.live_sessions().active = Some(ActiveSession {
+            id: id.clone(),
             video_open: false,
             progress,
             stop,
@@ -324,62 +411,84 @@ impl DaemonState {
         });
         ActiveSessionGuard {
             state: Arc::clone(self),
+            id,
         }
     }
 
-    /// Reserva el único canal de video de la sesión activa `id`, que puede estar
-    /// activa o en vaciado. La reserva se libera al soltar el resultado.
+    /// Reserva el único canal de video de la sesión `id`, que puede estar activa o
+    /// en vaciado, pero no en cierre. La reserva se libera al soltar el resultado.
     pub(crate) fn claim_video_channel(
         self: &Arc<Self>,
-        id: &str,
+        id: &SessionId,
     ) -> Result<VideoChannelClaim, VideoClaimError> {
-        let mut guard = self.active_session();
-        match guard.as_mut() {
-            Some(session) if session.id == id => {
+        let mut sessions = self.live_sessions();
+        match sessions.active.as_mut() {
+            Some(session) if session.id == *id => {
                 if session.video_open {
                     return Err(VideoClaimError::Busy);
                 }
                 session.video_open = true;
                 Ok(VideoChannelClaim {
                     state: Arc::clone(self),
-                    id: id.to_string(),
+                    id: id.clone(),
                 })
             }
             _ => Err(VideoClaimError::NotFound),
         }
     }
 
+    /// Registra el cierre de una sesión interrumpida que se recupera. `None` si
+    /// hay otra sesión activa o si esta ya se está cerrando.
+    pub(crate) fn begin_recovery(self: &Arc<Self>, id: &SessionId) -> Option<ClosingGuard> {
+        let mut sessions = self.live_sessions();
+        if sessions.active.is_some() || sessions.closing.iter().any(|s| s.id == *id) {
+            return None;
+        }
+        let session = ClosingSession {
+            id: id.clone(),
+            progress: Arc::default(),
+            awaiting_video: false,
+        };
+        let guard = ClosingGuard::of(self, &session);
+        sessions.closing.push(session);
+        Some(guard)
+    }
+
     /// Marca la sesión activa como en vaciado.
     pub(crate) fn mark_session_draining(&self) {
-        if let Some(session) = self.active_session().as_mut() {
+        if let Some(session) = self.live_sessions().active.as_mut() {
             session.phase = SessionPhase::Draining;
         }
     }
 
-    /// Fase de la sesión en vivo.
+    /// Fase de la sesión en vivo. Sin sesión activa sigue en vaciado mientras
+    /// quede algún cierre.
     pub fn session_phase(&self) -> SessionPhase {
-        self.active_session()
-            .as_ref()
-            .map_or(SessionPhase::Idle, |session| session.phase)
+        let sessions = self.live_sessions();
+        match &sessions.active {
+            Some(session) => session.phase,
+            None if sessions.closing.is_empty() => SessionPhase::Idle,
+            None => SessionPhase::Draining,
+        }
     }
 
-    /// Progreso del recorrido de la sesión activa: crece con cada segmento
-    /// completado y con cada bloque de audio emitido. `None` sin sesión.
+    /// Progreso de la sesión activa y de los cierres: cambia con cada segmento
+    /// completado, con cada bloque de audio emitido y con el avance de cada video
+    /// que se prepara. `None` si no hay ninguno.
     pub fn session_progress(&self) -> Option<u64> {
-        self.active_session()
-            .as_ref()
-            .map(|session| session.progress.load(Ordering::Relaxed))
+        let sessions = self.live_sessions();
+        let active = sessions.active.iter().map(|session| &session.progress);
+        let closing = sessions.closing.iter().map(|session| &session.progress);
+        active
+            .chain(closing)
+            .map(|progress| progress.load(Ordering::Relaxed))
+            .reduce(|total, progress| total + progress)
     }
 
-    /// Pide a la sesión activa que se detenga, vacíe y finalice. Devuelve
-    /// `false` si no hay sesión.
-    pub fn request_session_stop(&self) -> bool {
-        match self.active_session().as_ref() {
-            Some(session) => {
-                session.stop.notify_one();
-                true
-            }
-            None => false,
+    /// Pide a la sesión activa, si la hay, que se detenga y vacíe.
+    pub fn request_session_stop(&self) {
+        if let Some(session) = &self.live_sessions().active {
+            session.stop.notify_one();
         }
     }
 }

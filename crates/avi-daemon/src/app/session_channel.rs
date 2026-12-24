@@ -17,7 +17,8 @@
 //! sesión produce sale por un canal sin límite hacia la tarea que escribe en el
 //! socket, de modo que el hilo de la sesión nunca espera al navegador. Si el
 //! socket se corta sin `session.stop`, se detiene igual: se vacía la salida
-//! pendiente, se finaliza la sesión y se libera la reserva de los motores.
+//! pendiente, se libera la reserva de los motores y la sesión pasa a cierre, que
+//! prepara su video definitivo y la finaliza.
 
 use std::sync::Arc;
 
@@ -236,11 +237,11 @@ struct Running {
     stop_requested: Arc<Notify>,
 }
 
-/// Reserva de los motores y registro de la sesión; ambos se sueltan juntos al
-/// terminar la sesión.
+/// Registro de la sesión y reserva de los motores, que terminan con su audio: la
+/// sesión pasa a cierre y los motores quedan libres.
 struct Registration {
-    _active: ActiveSessionGuard,
-    _lease: SessionLease,
+    active: ActiveSessionGuard,
+    lease: SessionLease,
 }
 
 async fn serve(state: Arc<DaemonState>, mut socket: WebSocket) {
@@ -344,7 +345,7 @@ async fn serve(state: Arc<DaemonState>, mut socket: WebSocket) {
         }
     }
 
-    // Cualquier salida del bucle detiene la sesión: vacía, finaliza y libera.
+    // Cualquier salida del bucle detiene la sesión: vacía, libera y cierra.
     state.mark_session_draining();
     let (reply_tx, reply_rx) = oneshot::channel();
     if running.commands.send(Command::Stop(reply_tx)).await.is_ok() {
@@ -486,12 +487,8 @@ fn start_session(
 
     let stop_requested = Arc::new(Notify::new());
     let registration = Registration {
-        _active: state.register_session(
-            id.to_string(),
-            live.progress_counter(),
-            stop_requested.clone(),
-        ),
-        _lease: lease,
+        active: state.register_session(id.clone(), live.progress_counter(), stop_requested.clone()),
+        lease,
     };
     let (commands, receiver) = mpsc::channel(COMMAND_QUEUE);
     sink.message(ServerMessage::SessionReady {
@@ -513,8 +510,8 @@ fn start_session(
 }
 
 /// Hilo de la sesión: aplica las órdenes en el orden en que llegan. Al recibir
-/// `Stop`, o si el canal se cierra o la sesión falla, la detiene y suelta la
-/// reserva antes de responder.
+/// `Stop`, o si el canal se cierra o la sesión falla, la detiene, la pasa a cierre
+/// y suelta la reserva antes de responder.
 fn run_worker(
     mut live: LiveSession,
     registration: Registration,
@@ -561,7 +558,16 @@ fn run_worker(
         }
     }
     let end = live.stop();
-    drop(registration);
+    // La sesión deja de ser la activa antes de liberar los motores, para que otra
+    // pueda ocupar su lugar. Si el audio no terminó bien quedó recuperable, y su
+    // cierre se hace al recuperarla.
+    let Registration { active, lease } = registration;
+    if end.is_ok() {
+        active.begin_closing();
+    } else {
+        drop(active);
+    }
+    drop(lease);
     match reply {
         Some(sender) => {
             sender.send(end).ok();
