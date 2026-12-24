@@ -1,6 +1,6 @@
 # Especificación del MVP: sesión local de cámara y doblaje
 
-> Estado: alcance v1 congelado el 2026-12-21 y validado en Windows el 2026-12-23, con las mediciones en el [diseño técnico](GRAPHICAL_USER_INTERFACE_DESIGN.md#validación-en-windows-2026-12-23). Esta especificación es la única fuente del *qué* (alcance, requisitos y criterios de aceptación); el diseño técnico es la única fuente del *cómo vigente* y de la evidencia que lo respalda. Ante un conflicto, manda esta especificación sobre el comportamiento y se corrige el diseño; la transcripción de la conversación de origen que dio lugar a ambos documentos es solo historia y procedencia, sin autoridad normativa.
+> Estado: alcance v1 vigente y validado en Windows, con las mediciones en el [diseño técnico](GRAPHICAL_USER_INTERFACE_DESIGN.md#validación-en-windows). Esta especificación es la única fuente del *qué* (alcance, requisitos y criterios de aceptación); el diseño técnico es la única fuente del *cómo vigente* y de la evidencia que lo respalda. Ante un conflicto, manda esta especificación sobre el comportamiento y se corrige el diseño.
 
 ## Propósito
 
@@ -8,13 +8,13 @@ Permitir que una persona se grabe frente a una cámara y experimente con su voz 
 
 ## Alcance y restricciones
 
-La aplicación utiliza tecnología web para su interfaz gráfica, se abre en un navegador compatible ya instalado y ejecuta el procesamiento y almacenamiento en el equipo local. La interfaz gráfica requiere ese navegador como dependencia previamente instalada; el canal nativo no lo instala y la CLI no depende de él. El motor y cualquier VAD incorporado al proyecto se implementan en Rust. El MVP admite un único hablante y español e inglés como idiomas de entrada y salida. Los navegadores y versiones compatibles deben determinarse y validarse como parte del diseño de distribución.
+La aplicación utiliza tecnología web para su interfaz gráfica, se abre en un navegador compatible ya instalado y ejecuta el procesamiento y almacenamiento en el equipo local. La interfaz gráfica requiere ese navegador como dependencia previamente instalada; el canal nativo no lo instala y la CLI no depende de él. El motor y cualquier VAD incorporado al proyecto se implementan en Rust. El MVP admite un único hablante y español e inglés como idiomas de entrada y salida. Los navegadores compatibles son Chrome y Edge 159 o superior, validados en Windows (RF-28).
 
-Quedan fuera las videollamadas, la comunicación entre participantes, la identificación de varios hablantes, el SaaS y la cancelación de eco acústico. Para la demostración se utilizan audífonos. El diseño debe contemplar Windows, Linux y macOS, de acuerdo con el objetivo de equivalencia del proyecto. La demostración puede presentarse tras validarse en Windows; la compatibilidad gráfica en Linux y macOS permanecerá pendiente hasta que se valide allí. La disponibilidad de la demo en Windows no demuestra por sí sola la paridad multiplataforma.
+Quedan fuera las videollamadas, la comunicación entre participantes, la identificación de varios hablantes, el SaaS y la cancelación de eco acústico. Para la demostración se utilizan audífonos. El diseño contempla Windows, Linux y macOS, de acuerdo con el objetivo de equivalencia del proyecto. La compatibilidad gráfica en Linux y macOS permanece pendiente de validación allí; la disponibilidad de la demo en Windows no demuestra por sí sola la paridad multiplataforma.
 
-## Alcance v1 congelado (2026-12-21)
+## Alcance vigente
 
-- Plataforma de la demo: Windows, con Chrome 159.0.8154.108 y Edge 159.0.4402.72 como versiones mínimas validadas (RF-28). Linux y macOS quedan fuera de la afirmación de la demo hasta su propia validación.
+- Plataforma de la demo: Windows, con Chrome y Edge 159 o superior (RF-28); las compilaciones exactas validadas las registra el diseño técnico. Linux y macOS quedan fuera de la afirmación de la demo hasta su propia validación.
 - Un único hablante; idioma de entrada español o inglés, fijado antes de la sesión (RF-04); voz artificial `default` o propia durante toda la sesión y sus versiones derivadas (RF-01–RF-03).
 - La voz propia se crea desde el micrófono en WAV o subiendo un archivo FLAC, MP3, Ogg Vorbis o M4A, formatos que el motor de clonación ya acepta; la subida es parte del v1.
 - En vivo se procesa un solo modo a la vez (RF-24), con los cambios aplicados al segmento siguiente (RF-07) y captura de vídeo a 1280×720@30 según el diseño técnico.
@@ -143,4 +143,4 @@ Cada escenario debe comprobarse en la implementación integrada, en las platafor
 | CA-25 | Abrir la interfaz en Chrome o Edge: funciona. Abrirla en un navegador no soportado: muestra un mensaje claro y no inicia la sesión. | RF-28 |
 | CA-26 | Solicitar dos versiones de una toma: se generan una tras otra en el orden pedido. Mientras se genera la primera, solicitar una tercera la añade a la cola y la revisión sigue disponible. Abandonar la versión en curso libera los motores: la cola continúa o, si no quedan versiones, se puede iniciar una sesión. | RF-29 |
 
-La atribución de segmentos que cruzan una selección y la detección de frases cortadas siguen las reglas fijadas en el diseño. Los criterios de latencia son los de RNF-04. Lo que quede por medir o decidir se registra en el diseño técnico, en su sección «Registro de decisiones abiertas».
+La atribución de segmentos que cruzan una selección y la detección de frases cortadas siguen las reglas fijadas en el diseño. Los criterios de latencia y la puerta vigente son los de RNF-04 y del diseño técnico.
