@@ -5753,55 +5753,6 @@ mod tts {
 
     // ─── dub ───────────────────────────────────────────────────────────
 
-    /// Passthrough con denoise local: el texto transcrito confirma la ruta completa.
-    #[cfg(all(feature = "native-stt", feature = "native-denoise"))]
-    #[test]
-    #[ignore = "requiere Parakeet, DPDFNet y modelos/motor Qwen3-TTS"]
-    fn dub_audio_with_local_denoise_completes() {
-        require_parakeet();
-        avi_store::test_support::require_model(avi_shared::paths::DPDFNET_MODEL);
-        require_tts_base_model();
-        require_tts_binary();
-        require_audio_device();
-        let _guard = lock_tts();
-        let inst = IsolatedInstance::new("dub_denoise_direct");
-        avi_store::VoiceStore::at(inst.dir.join("voices"))
-            .ensure_initialized()
-            .unwrap();
-        let (code, actual) = run_json_env(
-            &[
-                "--json",
-                "speech",
-                "dub",
-                "--no-daemon",
-                "--denoise",
-                "--audio",
-                "crates/avi-stt/tests/assets/parakeet_sample_16k.wav",
-                "--source-language",
-                "es",
-                "--target-language",
-                "es",
-            ],
-            &inst.args(),
-        );
-        assert_eq!(code, 0, "{actual}");
-        assert_eq!(actual["status"], "dubbed");
-        assert!(!actual["text"]
-            .as_str()
-            .unwrap_or_default()
-            .trim()
-            .is_empty());
-        // En passthrough (es→es) el texto sintetizado es la propia transcripción.
-        let translated = actual["translated"]
-            .as_str()
-            .expect("translated debe existir");
-        assert!(
-            !translated.trim().is_empty(),
-            "`translated` no debe estar vacío"
-        );
-        assert_eq!(translated, actual["text"].as_str().unwrap());
-    }
-
     /// Passthrough es→es con `--audio`: exit 0, WAV válido y tasa de error de
     /// palabras ≤ 0.25 frente
     /// al texto transcrito (`text` es la transcripción y `translated` el texto
@@ -6160,6 +6111,42 @@ mod tts {
         assert!(header < error, "la cabecera va antes del error: {stderr}");
     }
 
+    /// Sin el modelo de limpieza, `speech transcribe` y `speech dub` fallan con
+    /// `model_missing` y lo nombran, aunque estén los demás: nunca siguen con el
+    /// audio sin limpiar.
+    #[cfg(feature = "native-stt")]
+    #[test]
+    fn recognition_without_the_cleaning_model_fails_naming_it() {
+        let inst = IsolatedInstance::new("missing_cleaning_model");
+        seed_pinned_models(
+            &inst.cache_dir(),
+            &["parakeet-tdt-v3", "qwen3-tts-0.6b-base"],
+        );
+        for command in [
+            &["speech", "transcribe"][..],
+            &["speech", "dub", "--target-language", "es"][..],
+        ] {
+            let mut args = vec!["--json"];
+            args.extend(command);
+            args.extend([
+                "--no-daemon",
+                "--source-language",
+                "es",
+                "--audio",
+                "crates/avi-stt/tests/assets/parakeet_sample_16k.wav",
+            ]);
+            let (code, actual) = run_json_env(&args, &inst.contract_args());
+            assert_eq!(code, 4, "{actual}");
+            assert_eq!(actual["reason"], "model_missing", "{actual}");
+            assert!(
+                actual["error"]
+                    .as_str()
+                    .is_some_and(|e| e.contains(avi_shared::paths::DPDFNET_MODEL)),
+                "{actual}"
+            );
+        }
+    }
+
     /// Una etiqueta ocupada en `speech synthesize` es un error de almacén: sigue
     /// saliendo sin línea de contexto.
     #[test]
@@ -6275,47 +6262,6 @@ mod tts {
         let qvoice = Path::new(speech);
         assert!(qvoice.is_file(), "reference.qvoice debe existir");
         assert_timbre_only_qvoice(qvoice);
-        let _ = avi_store::remove_voice(
-            &avi_store::VoiceStore::at(inst.dir.join("voices")),
-            &avi_store::SpeechStore::at(inst.dir.join("speech")),
-            &avi_store::VoiceName::parse(&name).unwrap(),
-        );
-    }
-
-    /// `voice clone --denoise` mantiene vivo el WAV limpio mientras el motor
-    /// clona: si el directorio temporal se liberara antes, el motor recibiría una
-    /// ruta inexistente y la orden fallaría con `voice_clone_failed`.
-    #[cfg(feature = "native-denoise")]
-    #[test]
-    #[ignore = "requiere el modelo Base de Qwen3-TTS, el binario del motor y DPDFNet"]
-    fn voice_clone_with_denoise_ok() {
-        require_tts_base_model();
-        require_tts_binary();
-        avi_store::test_support::require_model(avi_shared::paths::DPDFNET_MODEL);
-        let _guard = lock_tts();
-        let name = unique_label("clone_denoise");
-        let inst = IsolatedInstance::new("clone_denoise");
-        let (code, actual) = run_json_env(
-            &[
-                "--json",
-                "voice",
-                "clone",
-                "--no-daemon",
-                "--denoise",
-                "--name",
-                &name,
-                "--speech-reference",
-                "crates/avi-stt/tests/assets/parakeet_sample_16k.wav",
-            ],
-            &inst.args(),
-        );
-        assert_eq!(code, 0, "{actual}");
-        assert_clone_envelope_keys(&actual);
-        let speech = actual["speech"].as_str().expect("speech debe existir");
-        assert!(
-            Path::new(speech).is_file(),
-            "reference.qvoice debe existir tras limpiar y clonar"
-        );
         let _ = avi_store::remove_voice(
             &avi_store::VoiceStore::at(inst.dir.join("voices")),
             &avi_store::SpeechStore::at(inst.dir.join("speech")),
@@ -6650,14 +6596,17 @@ mod tts {
 
     /// La salida del motor durante el clonado va a
     /// `data/logs/qwen3-tts_*.log` y no a la terminal, y el error de un clonado
-    /// fallido cita esa ruta.
+    /// fallido cita esa ruta. El motor es falso; la muestra se limpia de verdad.
+    #[cfg(feature = "native-denoise")]
     #[test]
+    #[ignore = "requiere el modelo de limpieza y el modelo Base"]
     fn voice_clone_engine_output_goes_to_engine_log() {
+        require_tts_base_model();
+        avi_store::test_support::require_model(avi_shared::paths::DPDFNET_MODEL);
         let inst = IsolatedInstance::new("clone_engine_log");
-        seed_pinned_models(&inst.cache_dir(), &["qwen3-tts-0.6b-base"]);
         let engine = write_fake_engine(&inst.dir);
         let engine_path = engine.to_string_lossy().to_string();
-        let mut envs = inst.contract_args();
+        let mut envs = inst.args();
         envs.push(("QWEN3_TTS_BIN", engine_path.as_str()));
         let name = unique_label("clone");
         let output = bin_command()
@@ -6715,6 +6664,7 @@ mod tts {
     /// fichero de inmediato o traiga datos. Sale por sí mismo con código 1: no
     /// bloquea hasta fin de fichero, porque quien lo lanza espera a que termine
     /// con la tubería aún abierta. Devuelve la ruta del ejecutable.
+    #[cfg(feature = "native-denoise")]
     fn write_stdin_probe_engine(dir: &Path) -> PathBuf {
         #[cfg(windows)]
         {
@@ -6771,16 +6721,20 @@ mod tts {
     /// El clonado lanzado desde la CLI directa pasa `--watch-stdin` al motor y
     /// le deja la entrada estándar como una tubería abierta mientras corre: el
     /// vigía del motor interpreta el fin de fichero como orden de terminar, así
-    /// que una entrada nula o cerrada lo mataría al arrancar.
+    /// que una entrada nula o cerrada lo mataría al arrancar. El motor es falso;
+    /// la muestra se limpia de verdad.
+    #[cfg(feature = "native-denoise")]
     #[test]
+    #[ignore = "requiere el modelo de limpieza y el modelo Base"]
     fn voice_clone_passes_watch_stdin_and_keeps_open_pipe() {
+        require_tts_base_model();
+        avi_store::test_support::require_model(avi_shared::paths::DPDFNET_MODEL);
         let inst = IsolatedInstance::new("clone_watch_stdin");
-        seed_pinned_models(&inst.cache_dir(), &["qwen3-tts-0.6b-base"]);
         let engine = write_stdin_probe_engine(&inst.dir);
         let engine_path = engine.to_string_lossy().to_string();
         let report = inst.dir.join("engine_report.txt");
         let report_path = report.to_string_lossy().to_string();
-        let mut envs = inst.contract_args();
+        let mut envs = inst.args();
         envs.push(("QWEN3_TTS_BIN", engine_path.as_str()));
         envs.push(("AVI_FAKE_ENGINE_REPORT", report_path.as_str()));
         let name = unique_label("clone");
@@ -6910,10 +6864,9 @@ mod tts {
 
     /// Una referencia truncada pasa la validación: AVI la decodifica como el
     /// motor (fin de archivo inesperado como fin del audio) y el clonado
-    /// local sigue adelante hasta resolver el motor y su modelo base. En una
-    /// instalación aislada sin ninguno de los dos, eso es `model_missing`
-    /// (exit 4), no `invalid_audio`: el código prueba que la referencia
-    /// superó la validación.
+    /// local sigue adelante hasta la limpieza. En una instalación aislada sin
+    /// modelos falla ahí, no con `invalid_audio`: el código prueba que la
+    /// referencia superó la validación.
     #[test]
     fn voice_clone_truncated_wav_passes_validation() {
         let inst = IsolatedInstance::new("clone_truncated");
@@ -6933,8 +6886,22 @@ mod tts {
             ],
             &a,
         );
-        assert_eq!(code, 4, "sin motor ni modelo base → ExitCode::ModelMissing");
-        assert_eq!(actual["reason"], Value::String("model_missing".to_string()));
+        assert_eq!(
+            (code, actual["reason"].as_str()),
+            unavailable_cleaning(),
+            "{actual}"
+        );
+    }
+
+    /// Código y `reason` del clonado directo de una referencia válida en una
+    /// instalación sin modelos: la limpieza es lo primero que falta, y sin ella
+    /// no se llega al motor.
+    fn unavailable_cleaning() -> (i32, Option<&'static str>) {
+        if cfg!(feature = "native-denoise") {
+            (4, Some("model_missing"))
+        } else {
+            (1, Some("denoise_unsupported"))
+        }
     }
 
     /// Ruta versionada de una muestra de formato de referencia.
@@ -6947,8 +6914,8 @@ mod tts {
     }
 
     /// Cada formato aceptado de `tests/assets/reference-formats/` pasa la
-    /// validación de la referencia: sin motor ni modelo base en la instalación
-    /// aislada, el clonado termina en `model_missing`.
+    /// validación de la referencia y llega a la limpieza, que en la instalación
+    /// aislada no está disponible.
     #[test]
     fn voice_clone_accepted_reference_formats_pass_validation() {
         for sample in [
@@ -6977,12 +6944,8 @@ mod tts {
                 &a,
             );
             assert_eq!(
-                code, 4,
-                "{sample}: debe pasar la validación y faltar el modelo ({actual})"
-            );
-            assert_eq!(
-                actual["reason"],
-                Value::String("model_missing".to_string()),
+                (code, actual["reason"].as_str()),
+                unavailable_cleaning(),
                 "{sample}: {actual}"
             );
         }
@@ -12358,10 +12321,11 @@ fn synthesize_daemon_renders_phases_and_keeps_stderr_with_json() {
 }
 
 /// Eventos de un `/transcribe` que termina bien: `started`, el progreso de la
-/// transcripción y el `result` con `text`.
+/// limpieza y de la transcripción y el `result` con `text`.
 fn transcribe_ok_events(text: &str) -> Vec<Value> {
     vec![
         serde_json::json!({ "event": "started" }),
+        serde_json::json!({ "event": "progress", "stage": "denoise" }),
         serde_json::json!({ "event": "progress", "stage": "transcribe" }),
         serde_json::json!({ "event": "result", "text": text, "source_language": "es" }),
     ]
@@ -12372,6 +12336,7 @@ fn transcribe_ok_events(text: &str) -> Vec<Value> {
 fn transcribe_empty_events() -> Vec<Value> {
     vec![
         serde_json::json!({ "event": "started" }),
+        serde_json::json!({ "event": "progress", "stage": "denoise" }),
         serde_json::json!({ "event": "progress", "stage": "transcribe" }),
         serde_json::json!({
             "event": "error",
@@ -12379,32 +12344,6 @@ fn transcribe_empty_events() -> Vec<Value> {
             "message": "No se reconoció voz en el audio.",
         }),
     ]
-}
-
-/// Con `--denoise`, `speech transcribe` por daemon declara y pinta `denoising`
-/// como segunda etapa del recorrido, igual que en la vía local.
-#[cfg(feature = "native-denoise")]
-#[test]
-fn transcribe_daemon_with_denoise_renders_the_cleaning_stage() {
-    let events = vec![
-        serde_json::json!({ "event": "started" }),
-        serde_json::json!({ "event": "progress", "stage": "denoise" }),
-        serde_json::json!({ "event": "progress", "stage": "transcribe" }),
-        serde_json::json!({ "event": "result", "text": "Hola.", "source_language": "es" }),
-    ];
-    let (code, _stdout, stderr) =
-        transcribe_against_fake_daemon_with("transcribe-denoise", false, events, &["--denoise"]);
-    assert_eq!(code, 0, "{stderr}");
-    for expected in [
-        "  [1/3] ✓ Audio leído           <t>",
-        "  [2/3] ✓ Ruido eliminado       <t>",
-        "  [3/3] ✓ Audio transcrito      <t>",
-    ] {
-        assert!(
-            stderr.lines().any(|line| line == expected),
-            "falta `{expected}` en:\n{stderr}"
-        );
-    }
 }
 
 /// Con `--word-timestamps`, `speech transcribe --json` propaga `words` desde el
@@ -12605,9 +12544,10 @@ fn transcribe_daemon_renders_phases_and_keeps_stderr_with_json() {
     assert_eq!(lines[2], "", "{text_stderr}");
     for expected in [
         "Entrada",
-        "  [1/2] ✓ Audio leído        <t>",
+        "  [1/3] ✓ Audio leído           <t>",
+        "  [2/3] ✓ Ruido eliminado       <t>",
         "Texto",
-        "  [2/2] ✓ Audio transcrito   <t>",
+        "  [3/3] ✓ Audio transcrito      <t>",
         "        │ Transcripción: Hola, mi nombre es Cristian.",
         "✓ Transcripción completada en <t>",
         "  Entrada <t> · Texto <t>",
@@ -12649,7 +12589,11 @@ fn transcribe_daemon_renders_phases_and_keeps_stderr_with_json() {
         .collect();
     assert_eq!(
         stages,
-        [("reading", "input"), ("transcribing", "text")],
+        [
+            ("reading", "input"),
+            ("denoising", "input"),
+            ("transcribing", "text")
+        ],
         "{envelope}"
     );
 }
@@ -12664,7 +12608,7 @@ fn transcribe_daemon_empty_transcript_leaves_a_failed_stage() {
         transcribe_against_fake_daemon("transcribe-empty-text", false, events.clone());
     assert_eq!(code, 2, "{text_stderr}");
     let failed = text_stderr
-        .find("  [2/2] ✗ Transcribiendo…    <t>")
+        .find("  [3/3] ✗ Transcribiendo…       <t>")
         .unwrap_or_else(|| panic!("falta `✗ Transcribiendo…`:\n{text_stderr}"));
     let rule = text_stderr.find(&"─".repeat(50)).expect("separador");
     let error = text_stderr.find("Error:").expect("error");
@@ -12686,11 +12630,12 @@ fn transcribe_daemon_empty_transcript_leaves_a_failed_stage() {
     assert_eq!(transcribing["failed"], true, "{envelope}");
 }
 
-/// Eventos de un `/voices/clone` que termina bien: el stream anuncia el clonado
-/// y el guardado y cierra con el `result`.
+/// Eventos de un `/voices/clone` que termina bien: el stream anuncia la
+/// limpieza, el clonado y el guardado y cierra con el `result`.
 fn clone_ok_events() -> Vec<Value> {
     vec![
         serde_json::json!({ "event": "started", "voice": "t028-clone" }),
+        serde_json::json!({ "event": "progress", "stage": "denoise" }),
         serde_json::json!({ "event": "progress", "stage": "clone" }),
         serde_json::json!({ "event": "progress", "stage": "save" }),
         serde_json::json!({
@@ -12757,10 +12702,11 @@ fn voice_clone_daemon_renders_phases_and_warns_on_a_short_reference() {
     assert_eq!(lines[2], "", "{text_stderr}");
     for expected in [
         "Entrada",
-        "  [1/3] ✓ Audio leído        <t>",
+        "  [1/4] ✓ Audio leído           <t>",
+        "  [2/4] ✓ Ruido eliminado       <t>",
         "Voz",
-        "  [2/3] ✓ Voz clonada        <t>",
-        "  [3/3] ✓ Voz guardada       <t>",
+        "  [3/4] ✓ Voz clonada           <t>",
+        "  [4/4] ✓ Voz guardada          <t>",
         "✓ Voz t028-clone clonada en <t>",
         "  Entrada <t> · Voz <t>",
     ] {
@@ -12773,7 +12719,7 @@ fn voice_clone_daemon_renders_phases_and_warns_on_a_short_reference() {
     // de tiempos sustituye por `<t>` las duraciones `3,0 s` y `5 s`.
     let reading = lines
         .iter()
-        .position(|line| line.starts_with("  [1/3] ✓ Audio leído"))
+        .position(|line| line.starts_with("  [1/4] ✓ Audio leído"))
         .expect("etapa reading");
     assert!(
         lines[reading + 1].contains("⚠ La referencia dura <t>; se recomienda al menos <t> de habla continua para una huella de voz fiable."),
@@ -12819,6 +12765,7 @@ fn voice_clone_daemon_renders_phases_and_warns_on_a_short_reference() {
         stages,
         [
             ("reading", "input"),
+            ("denoising", "input"),
             ("cloning", "voice"),
             ("saving", "voice")
         ],
@@ -12838,46 +12785,13 @@ fn voice_clone_daemon_does_not_warn_with_a_long_enough_reference() {
     assert_eq!(envelope["warnings"], serde_json::json!([]), "{envelope}");
 }
 
-/// Con `--denoise`, `voice clone` por daemon declara y pinta `denoising` como
-/// segunda etapa de `Entrada`, igual que en la vía local.
-#[cfg(feature = "native-denoise")]
-#[test]
-fn voice_clone_daemon_with_denoise_renders_the_cleaning_stage() {
-    let events = vec![
-        serde_json::json!({ "event": "started", "voice": "t028-clone" }),
-        serde_json::json!({ "event": "progress", "stage": "denoise" }),
-        serde_json::json!({ "event": "progress", "stage": "clone" }),
-        serde_json::json!({ "event": "progress", "stage": "save" }),
-        serde_json::json!({
-            "event": "result",
-            "name": "t028-clone",
-            "speech": "voices/t028-clone/reference.qvoice",
-            "precomputed": true,
-            "removed_speech": [],
-        }),
-    ];
-    let (code, _stdout, stderr) =
-        clone_against_fake_daemon("clone-denoise", false, 6, events, &["--denoise"]);
-    assert_eq!(code, 0, "{stderr}");
-    for expected in [
-        "  [1/4] ✓ Audio leído           <t>",
-        "  [2/4] ✓ Ruido eliminado       <t>",
-        "  [3/4] ✓ Voz clonada           <t>",
-        "  [4/4] ✓ Voz guardada          <t>",
-    ] {
-        assert!(
-            stderr.lines().any(|line| line == expected),
-            "falta `{expected}` en:\n{stderr}"
-        );
-    }
-}
-
 /// Un error dentro del stream deja `✗` en la etapa viva, el separador y el
 /// error, y el stderr es el mismo con y sin `--json`.
 #[test]
 fn voice_clone_daemon_stream_error_leaves_a_failed_stage() {
     let events = vec![
         serde_json::json!({ "event": "started", "voice": "t028-clone" }),
+        serde_json::json!({ "event": "progress", "stage": "denoise" }),
         serde_json::json!({ "event": "progress", "stage": "clone" }),
         serde_json::json!({
             "event": "error",
@@ -12889,7 +12803,7 @@ fn voice_clone_daemon_stream_error_leaves_a_failed_stage() {
         clone_against_fake_daemon("clone-error-text", false, 6, events.clone(), &[]);
     assert_eq!(code, 1, "{text_stderr}");
     let failed = text_stderr
-        .find("  [2/3] ✗ Clonando la voz…   <t>")
+        .find("  [3/4] ✗ Clonando la voz…      <t>")
         .unwrap_or_else(|| panic!("falta `✗ Clonando la voz…`:\n{text_stderr}"));
     let rule = text_stderr.find(&"─".repeat(50)).expect("separador");
     let error = text_stderr.find("Error:").expect("error");
@@ -13010,6 +12924,7 @@ fn dub_against_fake_daemon_events(tag: &str, json: bool) -> (i32, String, String
     let dir = sandbox.path();
     let fake = FakeDaemon::start_events(vec![
         serde_json::json!({ "event": "started", "text_length": 4 }),
+        serde_json::json!({ "event": "progress", "stage": "denoise" }),
         serde_json::json!({ "event": "progress", "stage": "transcribe" }),
         serde_json::json!({ "event": "transcript", "text": "hola" }),
         serde_json::json!({ "event": "progress", "stage": "translate" }),
@@ -13059,15 +12974,16 @@ fn dub_daemon_renders_phases_and_keeps_stderr_with_json() {
     assert_eq!(lines[1], "Entrada → Texto → Voz", "{text_stderr}");
     for expected in [
         "Entrada",
-        "  [1/5] ✓ Audio leído        <t>",
+        "  [1/6] ✓ Audio leído           <t>",
+        "  [2/6] ✓ Ruido eliminado       <t>",
         "Texto",
-        "  [2/5] ✓ Audio transcrito   <t>",
+        "  [3/6] ✓ Audio transcrito      <t>",
         "        │ Transcripción: hola",
-        "  [3/5] ✓ Texto traducido    <t>",
+        "  [4/6] ✓ Texto traducido       <t>",
         "        │ Traducción: hello",
         "Voz",
-        "  [4/5] ✓ Audio sintetizado  <t>",
-        "  [5/5] ✓ Audio reproducido  <t>",
+        "  [5/6] ✓ Audio sintetizado     <t>",
+        "  [6/6] ✓ Audio reproducido     <t>",
         "✓ Doblaje completado en <t> · latencia <t>",
         "  Entrada <t> · Texto <t> · Voz <t>",
     ] {
@@ -13127,6 +13043,7 @@ fn dub_daemon_renders_phases_and_keeps_stderr_with_json() {
         numbered,
         [
             "reading",
+            "denoising",
             "transcribing",
             "translating",
             "synthesizing",
@@ -13362,7 +13279,7 @@ mod parity {
             transcribe_against_fake_daemon("parity-transcribe", true, events);
         assert_eq!(code, 0, "{stderr}");
         let envelope: Value = serde_json::from_str(stdout.trim()).expect("un único envelope");
-        assert_eq!(painted_stages(&stderr).len(), 2, "{stderr}");
+        assert_eq!(painted_stages(&stderr).len(), 3, "{stderr}");
         assert_stage_parity(&stderr, &envelope);
     }
 
@@ -13419,7 +13336,7 @@ mod parity {
             clone_against_fake_daemon("parity-clone", true, 8, clone_ok_events(), &[]);
         assert_eq!(code, 0, "{stderr}");
         let envelope: Value = serde_json::from_str(stdout.trim()).expect("un único envelope");
-        assert_eq!(painted_stages(&stderr).len(), 3, "{stderr}");
+        assert_eq!(painted_stages(&stderr).len(), 4, "{stderr}");
         assert_stage_parity(&stderr, &envelope);
     }
 

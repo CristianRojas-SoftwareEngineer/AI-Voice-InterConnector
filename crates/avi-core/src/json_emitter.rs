@@ -22,15 +22,15 @@ use std::sync::atomic::Ordering;
 pub const CLI_SCHEMA_VERSION: &str = "7";
 
 /// Versión del **protocolo del daemon** (NDJSON y cabecera `x-schema-version`); el
-/// valor vigente es `"8"`.
+/// valor vigente es `"9"`.
 ///
 /// Es un contrato independiente del envelope de la CLI y sube por sus propios
 /// cambios incompatibles, con la misma regla: retirar o renombrar una clave, o
 /// cambiar su significado, obliga a subirla; añadir una clave nueva no.
 ///
-/// En la versión 8, `/transcribe` responde con un stream NDJSON (`started`,
-/// `progress`, `result` o `error`).
-pub const DAEMON_SCHEMA_VERSION: &str = "8";
+/// En la versión 9, `/transcribe` y `/dub` reciben el audio a 48 kHz y todo
+/// audio que entra se limpia de ruido, sin campo para pedirlo.
+pub const DAEMON_SCHEMA_VERSION: &str = "9";
 
 /// Inserta `schema_version` en un objeto JSON sin imprimirlo.
 ///

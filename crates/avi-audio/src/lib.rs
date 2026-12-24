@@ -1259,12 +1259,10 @@ fn ensure_nonzero_sample_rate(spec: &hound::WavSpec) -> Result<(), WavLoadError>
     Ok(())
 }
 
-/// Cargar un WAV arbitrario (`hound`, cualquier tasa/canales/formato) y normalizarlo
-/// a PCM `i16` mono a 16 kHz, mismo formato que exige Parakeet y que produce
-/// `capture_mono_pcm(16_000, ...)` para el micrófono. Los fallos se devuelven como
-/// `WavLoadError`: `NotFound` si el archivo no existe, `Invalid` si no es un WAV
-/// válido o soportado (incluido un WAV truncado, cuyas muestras declaradas no están
-/// en el archivo) e `Io` para el resto de fallos de lectura.
+/// Carga un WAV arbitrario y lo normaliza a PCM `i16` mono a 16 kHz, la
+/// frecuencia que exige Parakeet. Lo usan las pruebas que entregan audio al
+/// reconocedor sin pasar por la limpieza de ruido.
+#[cfg(any(test, feature = "test-support"))]
 pub fn load_wav_16k_mono_pcm(path: impl AsRef<Path>) -> Result<Vec<i16>, WavLoadError> {
     load_wav_mono_pcm_at(path, 16_000)
 }
@@ -1287,11 +1285,13 @@ fn read_normalized_samples<R: std::io::Read>(
     }
 }
 
-/// Carga un WAV arbitrario y lo normaliza a PCM `i16` mono a 48 kHz, la tasa
-/// que exige DPDFNet. Lo usan las pruebas de diagnóstico de la sesión en vivo,
-/// que parten de lecturas reales grabadas a esa tasa o a 16 kHz; por eso vive
-/// tras `test-support`, como el resto de helpers de prueba.
-#[cfg(any(test, feature = "test-support"))]
+/// Carga un WAV arbitrario (`hound`, cualquier tasa, canales y formato) y lo
+/// normaliza a PCM `i16` mono a 48 kHz, la frecuencia a la que se limpia el
+/// ruido y la misma que produce `capture_mono_pcm(48_000, ...)` para el
+/// micrófono. Los fallos se devuelven como `WavLoadError`: `NotFound` si el
+/// archivo no existe, `Invalid` si no es un WAV válido o soportado (incluido un
+/// WAV truncado, cuyas muestras declaradas no están en el archivo) e `Io` para el
+/// resto de fallos de lectura.
 pub fn load_wav_48k_mono_pcm(path: impl AsRef<Path>) -> Result<Vec<i16>, WavLoadError> {
     load_wav_mono_pcm_at(path, 48_000)
 }

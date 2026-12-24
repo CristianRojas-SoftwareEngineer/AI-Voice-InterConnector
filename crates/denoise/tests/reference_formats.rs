@@ -6,36 +6,26 @@
 
 #![allow(clippy::disallowed_methods)]
 
-//! El denoise de una referencia de clonado acepta todos los formatos que
-//! admite el motor, no solo WAV: decodifica con el decodificador común y
-//! remuestrea a 48 kHz antes de limpiar.
+//! La limpieza de una muestra de voz acepta todos los formatos que admite el
+//! motor, no solo WAV: decodifica con el decodificador común y remuestrea a
+//! 48 kHz antes de limpiar.
 //!
 //! Usa el modelo DPDFNet real, así que corre en la puerta de recursos.
 
-use denoise::service::ServiceModels;
-use std::path::PathBuf;
+use denoise::service::clean_voice_sample;
+use std::path::Path;
 
 /// La limpieza de la muestra FLAC versionada produce un WAV de 24 kHz, mono y
-/// 16 bits, con una duración próxima al segundo original.
+/// 16 bits, con la duración del segundo original.
 #[test]
 #[ignore = "requiere el modelo DPDFNet provisionado por setup"]
-fn denoise_reference_accepts_flac() {
-    let sample = PathBuf::from(concat!(
+fn voice_sample_accepts_flac() {
+    let sample = Path::new(concat!(
         env!("CARGO_MANIFEST_DIR"),
         "/../../tests/assets/reference-formats/sample.flac"
     ));
-    assert!(sample.is_file(), "falta la muestra {sample:?}");
-
-    let work_dir =
-        std::env::temp_dir().join(format!("avi-denoise-flac-test-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&work_dir);
-    std::fs::create_dir_all(&work_dir).expect("crear el directorio de trabajo");
-    let output = work_dir.join("clean.wav");
-
-    let models = ServiceModels::resolve().expect("resolver el modelo de limpieza");
-    models
-        .denoise_reference_file(&sample, &output, 24_000, &work_dir)
-        .expect("limpiar la referencia FLAC");
+    let output = std::env::temp_dir().join(format!("avi-clean-flac-{}.wav", std::process::id()));
+    clean_voice_sample(sample, &output).expect("limpiar la muestra FLAC");
 
     let reader = hound::WavReader::open(&output).expect("abrir el WAV limpio");
     let spec = reader.spec();
@@ -47,6 +37,5 @@ fn denoise_reference_accepts_flac() {
         (21_600..=26_400).contains(&frames),
         "el WAV limpio debe durar ~1 s a 24 kHz; tiene {frames} tramas"
     );
-
-    let _ = std::fs::remove_dir_all(&work_dir);
+    let _ = std::fs::remove_file(&output);
 }

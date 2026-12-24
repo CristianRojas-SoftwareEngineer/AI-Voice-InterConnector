@@ -1483,10 +1483,6 @@ enum VoiceCommands {
         /// No pedir confirmación al borrar los audios sintetizados de la voz sobrescrita
         #[arg(long, short)]
         yes: bool,
-        /// Limpiar ruido de fondo en la referencia antes de clonar (solo con `native-denoise`).
-        #[cfg(feature = "native-denoise")]
-        #[arg(long)]
-        denoise: bool,
         #[command(flatten)]
         routing: Routing,
     },
@@ -1531,10 +1527,6 @@ enum SpeechCommands {
         /// Idioma hablado en el audio
         #[arg(long, value_parser = ["es", "en"])]
         source_language: String,
-        /// Limpiar ruido de fondo antes de transcribir (solo con `native-denoise`).
-        #[cfg(feature = "native-denoise")]
-        #[arg(long)]
-        denoise: bool,
         /// Incluir marcas de tiempo por palabra (`word`, `start_sec`, `end_sec`) en la salida JSON.
         #[arg(long)]
         word_timestamps: bool,
@@ -1607,10 +1599,6 @@ enum SpeechCommands {
         /// Override del muestreo (por defecto la temperatura de producción; 0 < t <= 2.0)
         #[arg(long)]
         temperature: Option<f32>,
-        /// Limpiar ruido de fondo antes de doblar (solo con `native-denoise`).
-        #[cfg(feature = "native-denoise")]
-        #[arg(long)]
-        denoise: bool,
         /// Capturar desde el micrófono (mutuamente excluyente con --audio)
         #[arg(long)]
         mic: bool,
@@ -2205,17 +2193,49 @@ fn phase_spec(id: &'static str, title: &'static str, stages: Vec<&'static Stage>
 }
 
 /// Fase `Entrada` de los comandos que parten de un audio: grabación con
-/// micrófono o lectura de un archivo y, con `denoise`, la limpieza de ruido.
-fn input_phase(mic: bool, denoise: bool) -> PhaseSpec {
-    let mut stages = vec![if mic {
+/// micrófono o lectura de un archivo y la limpieza de ruido.
+fn input_phase(mic: bool) -> PhaseSpec {
+    let source = if mic {
         &stage::CAPTURING
     } else {
         &stage::READING
-    }];
-    if denoise {
-        stages.push(&stage::DENOISING);
+    };
+    phase_spec("input", "Entrada", vec![source, &stage::DENOISING])
+}
+
+/// Limpia el ruido del audio de entrada, a 48 kHz, y lo devuelve a 16 kHz para
+/// reconocerlo. Un fallo termina el comando: nunca se sigue con el audio sin
+/// limpiar.
+#[cfg(feature = "native-stt")]
+fn clean_for_recognition(progress: &PhaseProgress, pcm48: &[i16]) -> Result<Vec<i16>, CliError> {
+    progress.phase(&stage::DENOISING);
+    progress
+        .while_running(|| denoise::service::clean_for_recognition(pcm48))
+        .map_err(|e| e.to_cli_error())
+}
+
+/// Limpia el ruido de la muestra de voz `input` y la escribe en `output`.
+fn clean_voice_sample(
+    progress: &PhaseProgress,
+    input: &std::path::Path,
+    output: &std::path::Path,
+) -> Result<(), CliError> {
+    progress.phase(&stage::DENOISING);
+    #[cfg(feature = "native-denoise")]
+    {
+        progress
+            .while_running(|| denoise::service::clean_voice_sample(input, output))
+            .map_err(|e| e.to_cli_error())
     }
-    phase_spec("input", "Entrada", stages)
+    #[cfg(not(feature = "native-denoise"))]
+    {
+        let _ = (input, output);
+        Err(CliError::new(
+            ExitCode::Error,
+            "denoise_unsupported",
+            "Este binario se compiló sin soporte de limpieza de ruido (feature 'native-denoise').",
+        ))
+    }
 }
 
 /// Fase `Texto` con la traducción, solo si el idioma de origen difiere del de
@@ -2624,20 +2644,8 @@ async fn handle_voice(json_mode: bool, action: VoiceCommands) -> Result<(), CliE
             duration,
             force,
             yes,
-            #[cfg(feature = "native-denoise")]
-            denoise,
             routing,
         } => {
-            let denoise = {
-                #[cfg(feature = "native-denoise")]
-                {
-                    denoise
-                }
-                #[cfg(not(feature = "native-denoise"))]
-                {
-                    false
-                }
-            };
             // El indicador nace antes de las validaciones, y el patrón de
             // bloque externo garantiza que se cierra en cualquier camino de
             // salida: éxito, error o cancelación.
@@ -2737,7 +2745,7 @@ async fn handle_voice(json_mode: bool, action: VoiceCommands) -> Result<(), CliE
                 // posterior no arrastre etapas.
                 progress.discard_stage();
                 avi_term::report::declare(Pipeline::new(vec![
-                    input_phase(mic, denoise),
+                    input_phase(mic),
                     phase_spec("voice", "Voz", vec![&stage::CLONING, &stage::SAVING_VOICE]),
                 ]));
                 // La cabecera va tras validar la invocación y el almacén, y
@@ -2778,7 +2786,7 @@ async fn handle_voice(json_mode: bool, action: VoiceCommands) -> Result<(), CliE
                     }
                 }
                 let (speech_path, daemon_audio, mic_scratch) = if mic {
-                    let capture_rate: u32 = if denoise { 48_000 } else { 24_000 };
+                    let capture_rate = avi_core::CLEANER_SAMPLE_RATE;
                     let mut pcm = capture_mic_with_progress(
                         &progress,
                         capture_rate,
@@ -2839,15 +2847,8 @@ async fn handle_voice(json_mode: bool, action: VoiceCommands) -> Result<(), CliE
                     let audio_bytes =
                         daemon_audio.expect("la ruta daemon siempre tiene la referencia");
                     let (cloned_name, cloned_speech, precomputed, removed_speech) =
-                        clone_via_daemon(
-                            &client,
-                            name.as_str(),
-                            &audio_bytes,
-                            force,
-                            denoise,
-                            &progress,
-                        )
-                        .await?;
+                        clone_via_daemon(&client, name.as_str(), &audio_bytes, force, &progress)
+                            .await?;
                     return Ok(Some((
                         cloned_name,
                         PathBuf::from(cloned_speech),
@@ -2857,39 +2858,12 @@ async fn handle_voice(json_mode: bool, action: VoiceCommands) -> Result<(), CliE
                 }
                 let _mic_scratch = mic_scratch;
                 let speech_path = speech_path.expect("ruta local");
-                // Limpieza de ruido de referencia (opt-in) antes del clonado
-                // directo. Resuelve el modelo y verifica integridad antes de
-                // convertir a 48 kHz; un modelo ausente falla con `model_missing`.
-                let speech_path = speech_path.to_path_buf();
-                // El WAV limpio vive en este directorio temporal, así que debe
-                // sobrevivir hasta que termine el clonado: si se suelta al salir
-                // del bloque, la ruta queda apuntando a un archivo borrado.
-                #[cfg(feature = "native-denoise")]
-                let (_denoise_scratch, speech_path) = if denoise {
-                    // La limpieza es trabajo de varios segundos: tiene su etapa
-                    // visible, que cierra la etapa siguiente.
-                    progress.phase(&stage::DENOISING);
-                    let work_dir =
-                        avi_process::scratch::tempdir("avi_clone_denoise_").map_err(|e| {
-                            CliError::new(ExitCode::Error, "io_error", format!("{e:#}"))
-                        })?;
-                    let cleaned_path = work_dir.path().join("reference_clean.wav");
-                    let models =
-                        denoise::service::ServiceModels::resolve().map_err(|e| e.to_cli_error())?;
-                    progress
-                        .while_running(|| {
-                            models.denoise_reference_file(
-                                speech_path.as_path(),
-                                &cleaned_path,
-                                24_000,
-                                work_dir.path(),
-                            )
-                        })
-                        .map_err(|e| e.to_cli_error())?;
-                    (Some(work_dir), cleaned_path)
-                } else {
-                    (None, speech_path)
-                };
+                // Vive hasta que termina el clonado, que lee de él la muestra
+                // limpia.
+                let clean_dir = avi_process::scratch::tempdir("avi_clone_denoise_")
+                    .map_err(|e| CliError::new(ExitCode::Error, "io_error", format!("{e:#}")))?;
+                let clean_path = clean_dir.path().join("reference_clean.wav");
+                clean_voice_sample(&progress, &speech_path, &clean_path)?;
 
                 progress.yield_line();
                 let engine_result = direct_tts_engine();
@@ -2910,9 +2884,7 @@ async fn handle_voice(json_mode: bool, action: VoiceCommands) -> Result<(), CliE
                 progress.phase_detail(&stage::CLONING, stage::CLONING_DETAIL);
                 progress.tick();
                 let cloned = progress
-                    .while_running(|| {
-                        avi_tts::clone_voice(model_dir, speech_path.as_path(), &tmp_qvoice)
-                    })
+                    .while_running(|| avi_tts::clone_voice(model_dir, &clean_path, &tmp_qvoice))
                     .and_then(|()| {
                         progress.phase(&stage::SAVING_VOICE);
                         avi_store::replace_voice(&voice_store, &speech_store, &name, &tmp_qvoice)
@@ -3521,7 +3493,7 @@ async fn capture_mic_with_progress(
     Ok(pcm)
 }
 
-/// Obtiene el PCM 16 kHz mono desde el micrófono o desde un WAV pintando la
+/// Obtiene el PCM 48 kHz mono, sin limpiar, desde el micrófono o desde un WAV pintando la
 /// etapa `CAPTURING` o `READING`, y lo valida con
 /// [`validate_acquired_pcm`] (vacío y límite de `max_secs` con el sujeto
 /// `subject`). Con `mic == false`, `audio` debe ser `Some`. Traduce los fallos
@@ -3538,18 +3510,19 @@ async fn acquire_pcm_with_progress(
     subject: &str,
 ) -> Result<Vec<i16>, CliError> {
     let pcm = if mic {
-        capture_mic_with_progress(progress, 16_000, duration, max_secs).await?
+        capture_mic_with_progress(progress, avi_core::CLEANER_SAMPLE_RATE, duration, max_secs)
+            .await?
     } else {
         progress.phase(&stage::READING);
         read_wav_pcm(audio.expect("validado arriba"))?
     };
-    validate_acquired_pcm(&pcm, 16_000, max_secs, subject)?;
+    validate_acquired_pcm(&pcm, avi_core::CLEANER_SAMPLE_RATE, max_secs, subject)?;
     Ok(pcm)
 }
 
-/// Lee un WAV como PCM 16 kHz mono y traduce los fallos al contrato.
+/// Lee un WAV como PCM 48 kHz mono y traduce los fallos al contrato.
 fn read_wav_pcm(path: &str) -> Result<Vec<i16>, CliError> {
-    avi_audio::load_wav_16k_mono_pcm(std::path::Path::new(path)).map_err(|e| {
+    avi_audio::load_wav_48k_mono_pcm(std::path::Path::new(path)).map_err(|e| {
         let error = match e {
             avi_audio::WavLoadError::NotFound => CliError::new(
                 ExitCode::NotFound,
@@ -4181,21 +4154,9 @@ async fn handle_speech(json_mode: bool, action: SpeechCommands) -> Result<(), Cl
             mic,
             duration,
             source_language,
-            #[cfg(feature = "native-denoise")]
-            denoise,
             word_timestamps,
             routing,
         } => {
-            let denoise = {
-                #[cfg(feature = "native-denoise")]
-                {
-                    denoise
-                }
-                #[cfg(not(feature = "native-denoise"))]
-                {
-                    false
-                }
-            };
             // Tope de duración antes de grabar: la captura pedida es `--duration` o,
             // sin ella, el techo de push-to-talk.
             if mic {
@@ -4251,7 +4212,7 @@ async fn handle_speech(json_mode: bool, action: SpeechCommands) -> Result<(), Cl
             // en las dos vías: el daemon emite eventos de limpieza y de
             // transcripción.
             avi_term::report::declare(Pipeline::new(vec![
-                input_phase(mic, denoise),
+                input_phase(mic),
                 phase_spec("text", "Texto", vec![&stage::TRANSCRIBING]),
             ]));
             // La cabecera va tras validar la invocación y antes del primer
@@ -4269,7 +4230,6 @@ async fn handle_speech(json_mode: bool, action: SpeechCommands) -> Result<(), Cl
                     mic,
                     duration,
                     &source_language,
-                    denoise,
                     word_timestamps,
                     &progress,
                 )
@@ -4312,32 +4272,7 @@ async fn handle_speech(json_mode: bool, action: SpeechCommands) -> Result<(), Cl
                     )
                     .await?;
 
-                    // Limpieza de ruido (opt-in) antes de STT: toma de turno,
-                    // 48 kHz, inferencia y vuelta a 16 kHz. El modelo se resuelve
-                    // y verifica antes del trabajo pesado; fallo de modelo es
-                    // `model_missing`, fallo de audio es `invalid_audio`.
-                    let pcm_for_stt = {
-                        #[cfg(feature = "native-denoise")]
-                        let denoised = if denoise {
-                            let work_dir = avi_process::scratch::tempdir("avi_transcribe_denoise_")
-                                .map_err(|e| {
-                                    CliError::new(ExitCode::Error, "io_error", format!("{e:#}"))
-                                })?;
-                            let models = denoise::service::ServiceModels::resolve()
-                                .map_err(|e| e.to_cli_error())?;
-                            progress.phase(&stage::DENOISING);
-                            progress
-                                .while_running(|| {
-                                    models.denoise_pcm16_mono(&pcm, 16_000, work_dir.path())
-                                })
-                                .map_err(|e| e.to_cli_error())?
-                        } else {
-                            pcm.clone()
-                        };
-                        #[cfg(not(feature = "native-denoise"))]
-                        let denoised = pcm;
-                        denoised
-                    };
+                    let pcm = clean_for_recognition(&progress, &pcm)?;
                     progress.phase(&stage::TRANSCRIBING);
                     // La carga del modelo también cuenta en la etapa y deja
                     // avanzar su contador.
@@ -4362,7 +4297,7 @@ async fn handle_speech(json_mode: bool, action: SpeechCommands) -> Result<(), Cl
                         avi_core::engine::transcribe_complete(
                             &*engine,
                             detector.as_deref_mut(),
-                            pcm_for_stt,
+                            pcm,
                             language,
                         )
                     })
@@ -4748,20 +4683,8 @@ async fn handle_speech(json_mode: bool, action: SpeechCommands) -> Result<(), Cl
             source_language,
             target_language,
             temperature,
-            #[cfg(feature = "native-denoise")]
-            denoise,
             routing,
         } => {
-            let denoise = {
-                #[cfg(feature = "native-denoise")]
-                {
-                    denoise
-                }
-                #[cfg(not(feature = "native-denoise"))]
-                {
-                    false
-                }
-            };
             // El cliente y el daemon comparten el directorio de datos, así que
             // una voz inexistente se rechaza antes de abrir el micrófono o leer
             // el audio, en las dos rutas; el daemon conserva su propia
@@ -4821,7 +4744,7 @@ async fn handle_speech(json_mode: bool, action: SpeechCommands) -> Result<(), Cl
                     text_stages.push(&stage::TRANSLATING);
                 }
                 avi_term::report::declare(Pipeline::new(vec![
-                    input_phase(mic, denoise),
+                    input_phase(mic),
                     phase_spec("text", "Texto", text_stages),
                     phase_spec("voice", "Voz", vec![&stage::SYNTHESIZING, &stage::PLAYING]),
                 ]));
@@ -4846,7 +4769,6 @@ async fn handle_speech(json_mode: bool, action: SpeechCommands) -> Result<(), Cl
                         &source_language,
                         &target_language,
                         temperature,
-                        denoise,
                         voice.as_str(),
                     )
                     .await;
@@ -4879,33 +4801,8 @@ async fn handle_speech(json_mode: bool, action: SpeechCommands) -> Result<(), Cl
                         "El audio del doblaje",
                     )
                     .await?;
-                    let pcm_for_stt = {
-                        #[cfg(feature = "native-denoise")]
-                        let denoised = if denoise {
-                            let work_dir = avi_process::scratch::tempdir("avi_dub_denoise_")
-                                .map_err(|e| {
-                                    CliError::new(ExitCode::Error, "io_error", format!("{e:#}"))
-                                })?;
-                            let models = denoise::service::ServiceModels::resolve()
-                                .map_err(|e| e.to_cli_error())?;
-                            progress.phase(&stage::DENOISING);
-                            progress
-                                .while_running(|| {
-                                    models.denoise_pcm16_mono(&pcm, 16_000, work_dir.path())
-                                })
-                                .map_err(|e| e.to_cli_error())?
-                        } else {
-                            pcm.clone()
-                        };
-                        #[cfg(feature = "native-denoise")]
-                        {
-                            denoised
-                        }
-                        #[cfg(not(feature = "native-denoise"))]
-                        {
-                            pcm
-                        }
-                    };
+                    #[cfg(feature = "native-stt")]
+                    let pcm = clean_for_recognition(&progress, &pcm)?;
                     progress.phase(&stage::TRANSCRIBING);
                     progress.tick();
                     // La carga del modelo también cuenta en la etapa y deja
@@ -4921,7 +4818,7 @@ async fn handle_speech(json_mode: bool, action: SpeechCommands) -> Result<(), Cl
                             .expect("el analizador solo admite es o en"),
                         &target_language,
                         voice.as_str(),
-                        pcm_for_stt,
+                        pcm,
                         progress.clone(),
                     )
                 }
@@ -7381,8 +7278,8 @@ fn words_protocol_error(message: &str) -> CliError {
     CliError::new(ExitCode::Error, "daemon_error", message)
 }
 
-/// POST /transcribe al daemon: codifica PCM i16 LE 16 kHz mono a base64, consume
-/// el stream NDJSON (`started` → limpieza opcional → `transcribe` → `result`) y
+/// POST /transcribe al daemon: codifica PCM i16 LE 48 kHz mono a base64, consume
+/// el stream NDJSON (`started` → `denoise` → `transcribe` → `result`) y
 /// devuelve el texto transcrito y, con `word_timestamps`, las marcas por palabra;
 /// el handler emite el envelope local.
 #[allow(clippy::too_many_arguments)]
@@ -7392,7 +7289,6 @@ async fn transcribe_via_daemon(
     mic: bool,
     duration: Option<u64>,
     source_language: &str,
-    denoise: bool,
     word_timestamps: bool,
     progress: &PhaseProgress,
 ) -> Result<avi_core::engine::TranscriptWithWords, CliError> {
@@ -7415,9 +7311,6 @@ async fn transcribe_via_daemon(
     let audio_b64 = base64::engine::general_purpose::STANDARD.encode(&bytes);
     let mut payload =
         serde_json::json!({ "audio_b64": audio_b64, "source_language": source_language });
-    if denoise {
-        payload["denoise"] = serde_json::json!(true);
-    }
     if word_timestamps {
         payload["word_timestamps"] = serde_json::json!(true);
     }
@@ -8008,7 +7901,7 @@ fn process_stream_line(line: &str) -> Result<Option<Value>, CliError> {
 /// etapa: `queued`, `warming`, `loading_voice` y `synthesis` son la misma etapa
 /// `SYNTHESIZING` con distinto detalle (esperando turno, calentando el motor,
 /// cargando la voz o ninguno al sintetizar), de modo que la espera comparte el
-/// reloj de la síntesis; `denoise_queue` se conserva; `denoise` → `DENOISING`,
+/// reloj de la síntesis; `denoise` → `DENOISING`,
 /// `clone` → `CLONING` (con su aviso de duración como detalle), `save` →
 /// `SAVING_VOICE` (solo lo emite `/voices/clone`), `transcribe` →
 /// `TRANSCRIBING`, `translate` → `TRANSLATING`; el evento `started` → `STARTED`.
@@ -8023,7 +7916,6 @@ fn stream_event_phase(ev: &Value) -> Option<(&'static Stage, Option<&'static str
                 Some(stage::SYNTHESIS_LOADING_VOICE_DETAIL),
             )),
             Some("synthesis") => Some((&stage::SYNTHESIZING, None)),
-            Some("denoise_queue") => Some((&stage::DENOISE_QUEUE, None)),
             Some("denoise") => Some((&stage::DENOISING, None)),
             Some("clone") => Some((&stage::CLONING, Some(stage::CLONING_DETAIL))),
             Some("save") => Some((&stage::SAVING_VOICE, None)),
@@ -8260,20 +8152,16 @@ async fn clone_via_daemon(
     name: &str,
     audio_bytes: &[u8],
     force: bool,
-    denoise: bool,
     progress: &PhaseProgress,
 ) -> Result<(String, String, bool, Vec<String>), CliError> {
     // La etapa de clonación la abre el stream del daemon.
     progress.phase(&stage::STARTED);
     let audio_b64 = base64::engine::general_purpose::STANDARD.encode(audio_bytes);
-    let mut payload = serde_json::json!({
+    let payload = serde_json::json!({
         "name": name,
         "audio_b64": audio_b64,
         "force": force,
     });
-    if denoise {
-        payload["denoise"] = serde_json::json!(true);
-    }
     // El envío solo espera las cabeceras (el daemon valida barato y
     // responde 200 de inmediato); el trabajo pesado se consume como stream con
     // inactividad 1500 ms + failsafe `REQUEST_FAILSAFE` hasta el evento final.
@@ -8478,7 +8366,6 @@ async fn dub_via_daemon(
     source_language: &str,
     target_language: &str,
     temperature: Option<f32>,
-    denoise: bool,
     voice: &str,
 ) -> Result<DubOutcome, CliError> {
     // Captura/lectura PCM y encode a base64 para POST /dub
@@ -8504,9 +8391,6 @@ async fn dub_via_daemon(
     });
     if let Some(t) = temperature {
         payload["temperature"] = serde_json::json!(t);
-    }
-    if denoise {
-        payload["denoise"] = serde_json::json!(true);
     }
     // El envío espera las cabeceras (respuesta 200 inmediata tras
     // validar barato); el pipeline se consume como stream con inactividad
@@ -10389,7 +10273,6 @@ mod tests {
                 Some(stage::SYNTHESIS_LOADING_VOICE_DETAIL),
             ),
             ("synthesis", &stage::SYNTHESIZING, None),
-            ("denoise_queue", &stage::DENOISE_QUEUE, None),
             ("denoise", &stage::DENOISING, None),
             ("clone", &stage::CLONING, Some(stage::CLONING_DETAIL)),
             ("save", &stage::SAVING_VOICE, None),
@@ -10431,7 +10314,6 @@ mod tests {
         let all = [
             &stage::VALIDATING,
             &stage::STARTED,
-            &stage::DENOISE_QUEUE,
             &stage::SAVING_AUDIO,
             &stage::SAVING_VOICE,
             &stage::CHECKING,
@@ -11379,7 +11261,7 @@ mod tests {
             acquire_pcm_with_progress(&progress, Some(&path), false, None, 10, "El audio")
                 .await
                 .expect("lectura válida");
-        assert_eq!(acquired.len(), pcm.len());
+        assert_eq!(acquired.len(), 3 * pcm.len(), "de 16 a 48 kHz");
     }
 
     /// El ayudante completo rechaza un WAV vacío y uno que supera el límite.

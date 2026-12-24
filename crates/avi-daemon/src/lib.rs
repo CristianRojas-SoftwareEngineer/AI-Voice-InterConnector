@@ -16,7 +16,7 @@ use axum::{
 };
 use serde_json::{json, Value};
 use std::net::SocketAddr;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use tokio::net::TcpListener;
 use tokio::sync::Mutex;
@@ -24,17 +24,14 @@ use tokio::sync::Mutex;
 mod app;
 #[cfg(feature = "app")]
 mod assets;
-#[cfg(feature = "native-denoise")]
-mod denoise_adapter;
 #[cfg(feature = "native-stt")]
 mod engines;
 pub mod registry;
 pub mod reservation;
 pub mod spawn;
-#[cfg(feature = "native-denoise")]
-use denoise_adapter::{DenoiseGate, GateBegin, DENOISE_QUEUE_TIMEOUT};
 /// Familia de los logs por arranque del daemon (`daemon_<pid>_<ms>.log`).
 pub const DAEMON_LOG_FAMILY: &str = "daemon";
+use avi_core::exit_codes::{CliError, ExitCode};
 use avi_core::json_emitter;
 use avi_store::{ModelStore, SessionStore, SpeechStore, VoiceName, VoiceStore};
 #[cfg(feature = "native-stt")]
@@ -137,10 +134,6 @@ pub struct DaemonState {
     generation_doubles: Option<GenerationDoubles>,
     /// Servicio de generación: posee la cola y la reserva de sus trabajos.
     pub generation: Arc<app::review::GenerationService>,
-    /// Admisión del preprocesamiento DPDFNet: una inferencia activa y a lo
-    /// sumo una solicitud esperando 30 s. Solo existe con `native-denoise`.
-    #[cfg(feature = "native-denoise")]
-    denoise_gate: Arc<DenoiseGate>,
 }
 
 /// Motores y detector de actividad vocal que sustituyen a los residentes en una
@@ -409,8 +402,6 @@ impl DaemonState {
             session_doubles: None,
             generation_doubles: None,
             generation,
-            #[cfg(feature = "native-denoise")]
-            denoise_gate: DenoiseGate::new(),
         })
     }
 
@@ -1143,10 +1134,10 @@ async fn synthesize_handler(
 
 /// POST /transcribe — transcripción de audio (PCM int16 base64)
 ///
-/// El campo es `audio_b64`; el audio es PCM i16 little-endian 16 kHz mono. Las
-/// validaciones baratas responden en JSON plano; el resto es un stream NDJSON
-/// (`started`, `progress`/`heartbeat` y un `result` con `text` y
-/// `source_language`, o un `error`).
+/// El campo es `audio_b64`; el audio es PCM i16 little-endian 48 kHz mono, que se
+/// limpia de ruido antes de reconocerlo. Las validaciones baratas responden en
+/// JSON plano; el resto es un stream NDJSON (`started`, `progress`/`heartbeat` y
+/// un `result` con `text` y `source_language`, o un `error`).
 #[cfg(feature = "native-stt")]
 async fn transcribe_handler(
     State(state): State<SharedState>,
@@ -1187,18 +1178,10 @@ async fn transcribe_handler(
         }
     };
 
-    let denoise = match optional_denoise(&payload) {
-        Ok(denoise) => denoise,
-        Err(e) => return input_error_response(e.reason, e.message),
-    };
     let word_timestamps = match optional_bool_field(&payload, "word_timestamps") {
         Ok(enabled) => enabled,
         Err(e) => return input_error_response(e.reason, e.message),
     };
-    #[cfg(not(feature = "native-denoise"))]
-    if denoise {
-        return denoise_unsupported_response();
-    }
 
     // El audio se transcribe entero, de una sola pasada.
     if state.inference_engines.is_none() {
@@ -1206,19 +1189,6 @@ async fn transcribe_handler(
             "status": "error", "reason": "daemon_error", "message": "El estado de contrato no puede transcribir."
         })))).into_response();
     }
-
-    // Admisión de la limpieza antes de convertir a 48 kHz o reservar buffers
-    // grandes: un turno libre pasa directo, el único esperador espera como
-    // máximo `DENOISE_QUEUE_TIMEOUT` y el resto recibe 503 sin iniciar DSP.
-    #[cfg(feature = "native-denoise")]
-    let denoise_admission = if denoise {
-        match state.denoise_gate.begin() {
-            GateBegin::Busy => return denoise_busy_response(),
-            other => Some(other),
-        }
-    } else {
-        None
-    };
 
     // Stream NDJSON: las validaciones baratas ya pasaron en JSON plano;
     // `started` inmediato, latidos durante la limpieza y la inferencia, y un
@@ -1228,79 +1198,9 @@ async fn transcribe_handler(
         // La reserva vive hasta que termina el trabajo del stream.
         let _lease = lease;
         emit_ndjson(&tx, json!({ "event": "started" })).await;
-        #[cfg(feature = "native-denoise")]
-        let pcm = match denoise_admission {
-            None => pcm,
-            Some(admission) => {
-                let permit = match admission {
-                    GateBegin::Acquired(permit) => permit,
-                    GateBegin::Waiting(waiter) => {
-                        let wait = tokio::spawn(async move {
-                            waiter.wait_timeout(DENOISE_QUEUE_TIMEOUT).await
-                        });
-                        match with_heartbeats(&tx, "denoise_queue", wait).await {
-                            None => return,
-                            Some(Ok(Ok(permit))) => permit,
-                            Some(Ok(Err(_))) | Some(Err(_)) => {
-                                emit_ndjson(
-                                    &tx,
-                                    json!({
-                                        "event": "error",
-                                        "reason": "denoise_busy",
-                                        "message": "La limpieza de ruido está ocupada; reintenta cuando termine la solicitud en curso.",
-                                    }),
-                                )
-                                .await;
-                                return;
-                            }
-                        }
-                    }
-                    GateBegin::Busy => {
-                        unreachable!("la saturación se respondió antes del stream")
-                    }
-                };
-                let work = tokio::task::spawn_blocking(move || -> anyhow::Result<Vec<i16>> {
-                    let dir = avi_process::scratch::tempdir("avi_daemon_stt_denoise_")?;
-                    let models =
-                        denoise::service::ServiceModels::resolve().map_err(anyhow::Error::from)?;
-                    let cleaned = models
-                        .denoise_pcm16_mono(&pcm, 16_000, dir.path())
-                        .map_err(anyhow::Error::from)?;
-                    drop(permit);
-                    Ok(cleaned)
-                });
-                match with_heartbeats(&tx, "denoise", work).await {
-                    None => return,
-                    Some(Ok(Ok(cleaned))) => cleaned,
-                    Some(Ok(Err(e))) => {
-                        let reason = e
-                            .downcast_ref::<denoise::errors::E>()
-                            .map_or("io_error", |e| denoise_failure(e).0);
-                        emit_ndjson(
-                            &tx,
-                            json!({
-                                "event": "error",
-                                "reason": reason,
-                                "message": e.to_string(),
-                            }),
-                        )
-                        .await;
-                        return;
-                    }
-                    Some(Err(join_err)) => {
-                        emit_ndjson(
-                            &tx,
-                            json!({
-                                "event": "error",
-                                "reason": "denoise_failed",
-                                "message": format!("El hilo de limpieza falló: {}", join_err),
-                            }),
-                        )
-                        .await;
-                        return;
-                    }
-                }
-            }
+        let clean = move || clean_for_recognition(&pcm);
+        let Some(pcm) = clean_stage(&tx, json!({}), clean).await else {
+            return;
         };
 
         let stt_state = state.clone();
@@ -1412,6 +1312,7 @@ impl InputError {
 
 /// Campo opcional booleano: ausente equivale a `false`; cualquier valor que no
 /// sea booleano es error de entrada, nunca una conversión implícita.
+#[cfg(feature = "native-stt")]
 fn optional_bool_field(body: &Value, field: &str) -> Result<bool, InputError> {
     match body.get(field) {
         None => Ok(false),
@@ -1421,23 +1322,59 @@ fn optional_bool_field(body: &Value, field: &str) -> Result<bool, InputError> {
     }
 }
 
-fn optional_denoise(body: &Value) -> Result<bool, InputError> {
-    optional_bool_field(body, "denoise")
+/// Limpia el ruido de PCM a 48 kHz y lo devuelve a 16 kHz, listo para reconocer.
+#[cfg(feature = "native-stt")]
+fn clean_for_recognition(pcm48: &[i16]) -> Result<Vec<i16>, CliError> {
+    denoise::service::clean_for_recognition(pcm48).map_err(|e| e.to_cli_error())
 }
 
-/// Respuesta de un build sin `native-denoise` ante `denoise: true`: no se omite
-/// la limpieza en silencio. Con la feature activa no hay ruta que la use.
-#[cfg(not(feature = "native-denoise"))]
-fn denoise_unsupported_response() -> Response {
-    (
-        StatusCode::NOT_IMPLEMENTED,
-        Json(with_sv(json!({
-            "status": "error",
-            "reason": "denoise_unsupported",
-            "message": "Este binario se compiló sin soporte de limpieza de ruido (feature 'native-denoise').",
-        }))),
-    )
-        .into_response()
+/// Limpia el ruido de la muestra de voz `input` y la escribe en `output`.
+fn clean_voice_sample(input: &Path, output: &Path) -> Result<(), CliError> {
+    #[cfg(feature = "native-denoise")]
+    {
+        denoise::service::clean_voice_sample(input, output).map_err(|e| e.to_cli_error())
+    }
+    #[cfg(not(feature = "native-denoise"))]
+    {
+        let _ = (input, output);
+        Err(CliError::new(
+            ExitCode::Error,
+            "denoise_unsupported",
+            "Este binario se compiló sin soporte de limpieza de ruido (feature 'native-denoise').",
+        ))
+    }
+}
+
+/// Etapa `denoise` de una petición, con latidos mientras `clean` trabaja.
+///
+/// Devuelve `None` si el cliente se desconectó o si la limpieza falló, con el
+/// evento `error` ya emitido: ninguna ruta continúa con el audio sin limpiar.
+/// `event` son los campos que la ruta pone en todos sus eventos.
+async fn clean_stage<T: Send + 'static>(
+    tx: &tokio::sync::mpsc::Sender<String>,
+    mut event: Value,
+    clean: impl FnOnce() -> Result<T, CliError> + Send + 'static,
+) -> Option<T> {
+    let work = tokio::task::spawn_blocking(clean);
+    let error = match with_heartbeats(tx, "denoise", work).await? {
+        Ok(Ok(audio)) => return Some(audio),
+        Ok(Err(e)) => e,
+        Err(join_err) => CliError::new(
+            ExitCode::Error,
+            "denoise_failed",
+            format!("El hilo de limpieza falló: {join_err}"),
+        ),
+    };
+    // El detalle es texto de biblioteca: va al registro del daemon y nunca al
+    // evento.
+    if let Some(detail) = &error.detail {
+        eprintln!("[daemon] {}: {}", error.reason, detail);
+    }
+    event["event"] = json!("error");
+    event["reason"] = json!(error.reason);
+    event["message"] = json!(error.message);
+    emit_ndjson(tx, event).await;
+    None
 }
 
 /// Rechazo inmediato de una petición que usa los motores mientras una sesión en
@@ -1452,50 +1389,6 @@ fn engines_reserved_response() -> Response {
         }))),
     )
         .into_response()
-}
-
-/// Respuesta de saturación de la admisión DPDFNet, sin iniciar DSP ni publicar
-/// resultado. Solo tiene ruta con la feature activa.
-#[cfg(feature = "native-denoise")]
-fn denoise_busy_response() -> Response {
-    (
-        StatusCode::SERVICE_UNAVAILABLE,
-        Json(with_sv(json!({
-            "status": "error",
-            "reason": "denoise_busy",
-            "message": "La limpieza de ruido está ocupada; reintenta cuando termine la solicitud en curso.",
-        }))),
-    )
-        .into_response()
-}
-
-/// Traduce un error del motor DSP a `reason` y estado HTTP del contrato.
-#[cfg(feature = "native-denoise")]
-fn denoise_failure(e: &denoise::errors::E) -> (&'static str, StatusCode) {
-    let reason = e.reason();
-    let status = match reason {
-        "model_missing" => StatusCode::NOT_FOUND,
-        "invalid_audio" | "output_exists" => StatusCode::BAD_REQUEST,
-        _ => StatusCode::INTERNAL_SERVER_ERROR,
-    };
-    (reason, status)
-}
-
-/// Clasifica errores tipados de Denoise y de la referencia; los demás fallos
-/// usan el contrato genérico. La referencia llega validada por decodificación
-/// antes del clonado, así que un `ReferenceError` aquí solo puede venir de la
-/// etapa de limpieza.
-fn classify_denoise_or_reference_error(e: &anyhow::Error) -> &'static str {
-    #[cfg(feature = "native-denoise")]
-    if let Some(denoise_error) = e.downcast_ref::<denoise::errors::E>() {
-        return denoise_failure(denoise_error).0;
-    }
-
-    match e.downcast_ref::<avi_audio::reference::ReferenceError>() {
-        Some(avi_audio::reference::ReferenceError::Invalid(_)) => "invalid_audio",
-        Some(avi_audio::reference::ReferenceError::Io(_)) => "io_error",
-        _ => "voice_clone_failed",
-    }
 }
 
 /// Campo de texto obligatorio de la petición; ausente o de otro tipo es error de uso.
@@ -1572,7 +1465,7 @@ pub fn validate_transcribe_input(body: &Value) -> Result<Vec<i16>, InputError> {
         .ok_or_else(|| InputError {
             reason: "usage_error",
             message:
-                "La petición no incluye el campo 'audio_b64' (PCM int16 little-endian 16 kHz mono)."
+                "La petición no incluye el campo 'audio_b64' (PCM int16 little-endian 48 kHz mono)."
                     .to_string(),
         })?;
 
@@ -1591,12 +1484,13 @@ pub fn validate_transcribe_input(body: &Value) -> Result<Vec<i16>, InputError> {
         });
     }
 
-    if audio_bytes.len() / 2 > avi_core::MAX_TRANSCRIBE_AUDIO_SECS as usize * 16_000 {
+    let rate = avi_core::CLEANER_SAMPLE_RATE as usize;
+    if audio_bytes.len() / 2 > avi_core::MAX_TRANSCRIBE_AUDIO_SECS as usize * rate {
         return Err(InputError {
             reason: "audio_too_long",
             message: format!(
                 "El audio de la transcripción dura {} s y el máximo es {} s.",
-                (audio_bytes.len() / 2).div_ceil(16_000),
+                (audio_bytes.len() / 2).div_ceil(rate),
                 avi_core::MAX_TRANSCRIBE_AUDIO_SECS
             ),
         });
@@ -1825,8 +1719,8 @@ async fn voices_clone_handler(
 }
 
 /// Clonado de voz común a la ruta de la CLI y a la gráfica. `payload` aporta
-/// `name`, `force` y `denoise`; `audio` entrega los bytes del WAV de referencia
-/// y se invoca tras las validaciones de nombre, `force` y colisión, de modo que
+/// `name` y `force`; `audio` entrega los bytes del audio de referencia, que se
+/// limpia de ruido antes de clonar, y se invoca tras las validaciones de nombre, `force` y colisión, de modo que
 /// el orden de los rechazos no depende de dónde venga el audio. La reserva de
 /// motores `lease` vive hasta que termina el trabajo del stream.
 fn clone_voice_response(
@@ -1879,25 +1773,6 @@ fn clone_voice_response(
             }
         },
     };
-    // `denoise` es opcional (ausente = sin limpiar); si viene, debe ser booleano.
-    let denoise = match optional_denoise(payload) {
-        Ok(denoise) => denoise,
-        Err(e) => {
-            return (
-                StatusCode::BAD_REQUEST,
-                Json(with_sv(json!({
-                    "error": "usage_error",
-                    "reason": e.reason,
-                    "message": e.message,
-                }))),
-            )
-                .into_response();
-        }
-    };
-    #[cfg(not(feature = "native-denoise"))]
-    if denoise {
-        return denoise_unsupported_response();
-    }
     let voice_exists = match state.voice_store.exists(&name) {
         Ok(found) => found,
         Err(e) => {
@@ -1964,18 +1839,6 @@ fn clone_voice_response(
                 .into_response();
         }
     };
-    // Admisión DPDFNet antes de crear la referencia o cualquier buffer
-    // grande. Un turno libre pasa directo; el único esperador espera como
-    // máximo 30 s; el resto recibe 503 sin iniciar DSP.
-    #[cfg(feature = "native-denoise")]
-    let denoise_admission = if denoise {
-        match state.denoise_gate.begin() {
-            GateBegin::Busy => return denoise_busy_response(),
-            other => Some(other),
-        }
-    } else {
-        None
-    };
     // Directorio de trabajo con dueño: contiene la referencia de audio y el
     // `.qvoice` parcial, y se borra al soltarse por cualquier camino de salida.
     // Cuelga del scratch del daemon, cuyo barrido recoge el residuo si el proceso muere.
@@ -2006,35 +1869,6 @@ fn clone_voice_response(
         // La reserva vive hasta que termina el trabajo del stream.
         let _lease = lease;
         emit_ndjson(&tx, json!({ "event": "started", "name": name })).await;
-        #[cfg(feature = "native-denoise")]
-        let mut permit = match denoise_admission {
-            None => None,
-            Some(GateBegin::Acquired(permit)) => Some(permit),
-            Some(GateBegin::Waiting(waiter)) => {
-                let wait =
-                    tokio::spawn(async move { waiter.wait_timeout(DENOISE_QUEUE_TIMEOUT).await });
-                match with_heartbeats(&tx, "denoise_queue", wait).await {
-                    None => return,
-                    Some(Ok(Ok(permit))) => Some(permit),
-                    Some(Ok(Err(_))) | Some(Err(_)) => {
-                        emit_ndjson(
-                            &tx,
-                            json!({
-                                "event": "error",
-                                "name": name,
-                                "reason": "denoise_busy",
-                                "message": "La limpieza de ruido está ocupada; reintenta cuando termine la solicitud en curso.",
-                            }),
-                        )
-                        .await;
-                        return;
-                    }
-                }
-            }
-            Some(GateBegin::Busy) => unreachable!("la saturación se respondió antes del stream"),
-        };
-        // El WAV de referencia se escribe solo con el turno tomado: la espera
-        // en cola no reserva audio ni temporales de 48 kHz.
         if let Err(e) = std::fs::write(&tmp_wav, &audio_bytes) {
             emit_ndjson(
                 &tx,
@@ -2050,65 +1884,18 @@ fn clone_voice_response(
         }
         let event_name = name.clone();
         let clone_qvoice = tmp_qvoice.clone();
-        // Etapa `denoise`: la limpieza corre aparte del clonado para que el
-        // cliente vea cada etapa. Devuelve el directorio de trabajo (que debe
-        // seguir vivo) y la ruta de la referencia limpia.
-        #[cfg(feature = "native-denoise")]
-        let (work_dir, source) = if let Some(permit) = permit.take() {
-            let denoise_input = tmp_wav.clone();
-            let denoise_work = tokio::task::spawn_blocking(move || {
-                // Modelo resuelto y verificado antes de convertir: un fallo de
-                // modelo no deja audio sin limpiar ni lanza el clonado.
-                let clean = work_dir.path().join("reference_clean.wav");
-                let models = denoise::service::ServiceModels::resolve()?;
-                models
-                    .denoise_reference_file(&denoise_input, &clean, 24_000, work_dir.path())
-                    .map_err(anyhow::Error::from)?;
-                // El turno cubre solo la inferencia DSP; el clonado TTS puede
-                // durar minutos y no debe bloquear la limpieza de otras rutas.
-                drop(permit);
-                anyhow::Ok((work_dir, clean))
-            });
-            match with_heartbeats(&tx, "denoise", denoise_work).await {
-                // Cliente desconectado: el hilo bloqueante conserva el
-                // directorio de trabajo y lo borra al retornar.
-                None => return,
-                Some(Ok(Ok(v))) => v,
-                Some(Ok(Err(e))) => {
-                    // Un fallo de DPDFNet (modelo ausente, audio inválido, E/S)
-                    // se clasifica con su propio reason; una referencia
-                    // ilegible se clasifica igual que en transcripción.
-                    emit_ndjson(
-                        &tx,
-                        json!({
-                            "event": "error",
-                            "name": event_name,
-                            "reason": classify_denoise_or_reference_error(&e),
-                            "message": e.to_string(),
-                        }),
-                    )
-                    .await;
-                    return;
-                }
-                Some(Err(join_err)) => {
-                    emit_ndjson(
-                        &tx,
-                        json!({
-                            "event": "error",
-                            "name": event_name,
-                            "reason": "denoise_failed",
-                            "message": format!("El hilo de limpieza falló: {}", join_err),
-                        }),
-                    )
-                    .await;
-                    return;
-                }
-            }
-        } else {
-            (work_dir, tmp_wav.clone())
+        // La limpieza corre aparte del clonado para que el cliente vea cada
+        // etapa. Devuelve el directorio de trabajo, que debe seguir vivo.
+        let clean = move || {
+            let source = work_dir.path().join("reference_clean.wav");
+            clean_voice_sample(&tmp_wav, &source)?;
+            Ok((work_dir, source))
         };
-        #[cfg(not(feature = "native-denoise"))]
-        let source = tmp_wav.clone();
+        let Some((work_dir, source)) =
+            clean_stage(&tx, json!({ "name": event_name.clone() }), clean).await
+        else {
+            return;
+        };
         let clone_work = tokio::task::spawn_blocking(move || {
             avi_tts::clone_voice(&base_model_dir, &source, &clone_qvoice).map(|()| (work_dir, name))
         });
@@ -2121,15 +1908,12 @@ fn clone_voice_response(
             }
             Some(Ok(Ok(v))) => v,
             Some(Ok(Err(e))) => {
-                // Un fallo del clonado o de una referencia ilegible se clasifica
-                // igual que en transcripción.
-                let reason = classify_denoise_or_reference_error(&e);
                 emit_ndjson(
                     &tx,
                     json!({
                         "event": "error",
                         "name": event_name,
-                        "reason": reason,
+                        "reason": "voice_clone_failed",
                         "message": e.to_string(),
                     }),
                 )
@@ -2317,25 +2101,15 @@ async fn dub_handler(State(state): State<SharedState>, Json(payload): Json<Value
         Ok(fields) => fields,
         Err(e) => return input_error_response(e.reason, e.message),
     };
-    // `denoise` es opcional (ausente = sin limpiar); si viene, debe ser booleano.
-    #[cfg(feature = "native-stt")]
-    let denoise = match optional_denoise(&payload) {
-        Ok(denoise) => denoise,
-        Err(e) => return input_error_response(e.reason, e.message),
-    };
-    #[cfg(all(feature = "native-stt", not(feature = "native-denoise")))]
-    if denoise {
-        return denoise_unsupported_response();
-    }
     // Validaciones baratas ANTES del stream (JSON plano con los códigos de
     // siempre; `started` solo se emite cuando el trabajo pesado va a arrancar).
     // Los chequeos por parámetros (par, CT2, feature, modelo, voz) corren antes
     // de transcribir: con varios fallos a la vez gana el más barato de detectar,
     // y cada fallo conserva su código.
-    // Duración máxima del audio (PCM 16 kHz mono): se rechaza antes de arrancar
+    // Duración máxima del audio (PCM 48 kHz mono): se rechaza antes de arrancar
     // cualquier trabajo pesado.
     #[cfg(feature = "native-stt")]
-    if pcm.len() as u64 > avi_core::MAX_DUB_AUDIO_SECS * 16_000 {
+    if pcm.len() as u64 > avi_core::MAX_DUB_AUDIO_SECS * u64::from(avi_core::CLEANER_SAMPLE_RATE) {
         return (
             StatusCode::BAD_REQUEST,
             Json(with_sv(json!({
@@ -2343,7 +2117,7 @@ async fn dub_handler(State(state): State<SharedState>, Json(payload): Json<Value
                 "reason": "audio_too_long",
                 "message": format!(
                     "El audio del doblaje dura {} s y el máximo es {} s.",
-                    (pcm.len() as u64).div_ceil(16_000),
+                    (pcm.len() as u64).div_ceil(u64::from(avi_core::CLEANER_SAMPLE_RATE)),
                     avi_core::MAX_DUB_AUDIO_SECS
                 ),
             }))),
@@ -2435,103 +2209,6 @@ async fn dub_handler(State(state): State<SharedState>, Json(payload): Json<Value
             // La reserva vive hasta que termina el trabajo del stream.
             let _lease = lease;
             emit_ndjson(&tx, json!({ "event": "started", "voice": voice })).await;
-            // Limpieza de ruido DPDFNet (opt-in) antes de STT: toma de turno,
-            // conversión a 48 kHz, inferencia y vuelta a 16 kHz. El turno cubre
-            // solo la inferencia DSP; se suelta antes de transcribir. Esta fase
-            // emite heartbeats para que el cliente no la confunda con un atasco.
-            #[cfg(feature = "native-denoise")]
-            let pcm = if denoise {
-                let permit = match state.denoise_gate.begin() {
-                    GateBegin::Acquired(permit) => permit,
-                    GateBegin::Waiting(waiter) => {
-                        // La espera del turno emite latidos para que el cliente
-                        // no la confunda con un atasco.
-                        let wait = tokio::spawn(async move {
-                            waiter.wait_timeout(DENOISE_QUEUE_TIMEOUT).await
-                        });
-                        match with_heartbeats(&tx, "denoise_queue", wait).await {
-                            None => return,
-                            Some(Ok(Ok(permit))) => permit,
-                            Some(Ok(Err(_))) | Some(Err(_)) => {
-                                emit_ndjson(
-                                &tx,
-                                json!({
-                                    "event": "error",
-                                    "reason": "denoise_busy",
-                                    "message": "La limpieza de ruido está ocupada; reintenta cuando termine la solicitud en curso.",
-                                }),
-                            )
-                            .await;
-                                return;
-                            }
-                        }
-                    }
-                    GateBegin::Busy => {
-                        emit_ndjson(
-                            &tx,
-                            json!({
-                                "event": "error",
-                                "reason": "denoise_busy",
-                                "message": "La limpieza de ruido está ocupada; reintenta cuando termine la solicitud en curso.",
-                            }),
-                        )
-                        .await;
-                        return;
-                    }
-                };
-                let work = tokio::task::spawn_blocking(move || -> anyhow::Result<Vec<i16>> {
-                    let dir = avi_process::scratch::tempdir("avi_daemon_dub_denoise_")?;
-                    let models =
-                        denoise::service::ServiceModels::resolve().map_err(anyhow::Error::from)?;
-                    let cleaned = models
-                        .denoise_pcm16_mono(&pcm, 16_000, dir.path())
-                        .map_err(anyhow::Error::from)?;
-                    drop(permit);
-                    Ok(cleaned)
-                });
-                match with_heartbeats(&tx, "denoise", work).await {
-                    None => return,
-                    Some(Ok(Ok(cleaned))) => cleaned,
-                    Some(Ok(Err(e))) => {
-                        if let Some(e) = e.downcast_ref::<denoise::errors::E>() {
-                            emit_ndjson(
-                                &tx,
-                                json!({
-                                    "event": "error",
-                                    "reason": denoise_failure(e).0,
-                                    "message": e.to_string(),
-                                }),
-                            )
-                            .await;
-                            return;
-                        }
-                        emit_ndjson(
-                            &tx,
-                            json!({
-                                "event": "error",
-                                "reason": "io_error",
-                                "message": e.to_string(),
-                            }),
-                        )
-                        .await;
-                        return;
-                    }
-                    Some(Err(join_err)) => {
-                        emit_ndjson(
-                            &tx,
-                            json!({
-                                "event": "error",
-                                "reason": "denoise_failed",
-                                "message": format!("El hilo de limpieza falló: {}", join_err),
-                            }),
-                        )
-                        .await;
-                        return;
-                    }
-                }
-            } else {
-                pcm
-            };
             // Sin motores de inferencia (estado de contrato) no hay con qué
             // transcribir.
             if state.inference_engines.is_none() {
@@ -2539,6 +2216,10 @@ async fn dub_handler(State(state): State<SharedState>, Json(payload): Json<Value
                 emit_ndjson(&tx, json!({"event": "error", "reason": "daemon_error", "message": "El estado de contrato no puede transcribir."})).await;
                 return;
             }
+            let clean = move || clean_for_recognition(&pcm);
+            let Some(pcm) = clean_stage(&tx, json!({}), clean).await else {
+                return;
+            };
             // El audio completo es un único segmento del recorrido voz a voz
             // (transcribir, traducir, sintetizar). Cada fase se anuncia con
             // latidos desde los motores con fases, y la salida llega al cliente
@@ -2717,6 +2398,10 @@ async fn shutdown_handler(State(state): State<SharedState>) -> impl IntoResponse
 /// dentro del tope de duración.
 const CLONE_REFERENCE_BYTES_PER_SEC: u64 = 96_000 * 2 * 4;
 
+/// Bytes por segundo del audio de `/transcribe` y `/dub`: PCM mono de 16 bits a
+/// la frecuencia a la que se limpia.
+const INPUT_AUDIO_BYTES_PER_SEC: u64 = avi_core::CLEANER_SAMPLE_RATE as u64 * 2;
+
 /// Construye el `Router` de Axum a partir de un `Arc<DaemonState>` ya construido
 /// externamente. Lo comparten el arranque (`prepare_server`, con el estado de
 /// producción) y las pruebas de integración, que inyectan un estado con rutas de
@@ -2735,7 +2420,7 @@ pub fn build_router_with_state(state: Arc<DaemonState>) -> Router {
             "/dub",
             post(dub_handler).layer(DefaultBodyLimit::max(avi_core::body_limit_for(
                 avi_core::MAX_DUB_AUDIO_SECS,
-                32_000,
+                INPUT_AUDIO_BYTES_PER_SEC,
             ))),
         )
         .route("/synthesize", post(synthesize_handler))
@@ -2747,10 +2432,9 @@ pub fn build_router_with_state(state: Arc<DaemonState>) -> Router {
     #[cfg(feature = "native-stt")]
     let router = router.route(
         "/transcribe",
-        // PCM de 16 kHz, mono, 16 bits: 32000 bytes por segundo.
         post(transcribe_handler).layer(DefaultBodyLimit::max(avi_core::body_limit_for(
             avi_core::MAX_TRANSCRIBE_AUDIO_SECS,
-            32_000,
+            INPUT_AUDIO_BYTES_PER_SEC,
         ))),
     );
     #[cfg(feature = "native-translation")]
@@ -4360,8 +4044,9 @@ mod tests {
         let (state, _dir) = test_state();
         let state = Arc::new(state);
         let app = build_router_with_state(state);
-        // 41 s de silencio PCM 16 kHz mono (i16 little-endian).
-        let silence = vec![0u8; 41 * 16_000 * 2];
+        // 35 s de silencio PCM 48 kHz mono (i16 little-endian): más que el tope,
+        // pero dentro del límite de cuerpo.
+        let silence = vec![0u8; 35 * 48_000 * 2];
         let body = json!({
             "audio_b64": base64::engine::general_purpose::STANDARD.encode(silence),
             "voice": "default",
@@ -4405,15 +4090,15 @@ mod tests {
     /// Un audio de exactamente 300 s (el tope de transcripción) se acepta.
     #[test]
     fn validate_transcribe_accepts_audio_at_limit() {
-        let body = silence_transcribe_body(300 * 16_000);
+        let body = silence_transcribe_body(300 * 48_000);
         let result = validate_transcribe_input(&body);
-        assert_eq!(result.map(|pcm| pcm.len()).ok(), Some(300 * 16_000));
+        assert_eq!(result.map(|pcm| pcm.len()).ok(), Some(300 * 48_000));
     }
 
     /// Una sola muestra por encima de los 300 s se rechaza como `audio_too_long`.
     #[test]
     fn validate_transcribe_rejects_audio_over_limit() {
-        let body = silence_transcribe_body(300 * 16_000 + 1);
+        let body = silence_transcribe_body(300 * 48_000 + 1);
         let result = validate_transcribe_input(&body);
         assert_eq!(result.err().map(|e| e.reason), Some("audio_too_long"));
     }
@@ -5009,7 +4694,7 @@ mod tests {
     #[tokio::test]
     async fn dub_rejects_body_over_limit() {
         use base64::Engine;
-        let pcm = vec![0u8; 100 * 32_000]; // 100 s supera el tope de duración con holgura
+        let pcm = vec![0u8; 100 * 96_000]; // 100 s supera el tope de duración con holgura
         let audio_b64 = base64::engine::general_purpose::STANDARD.encode(&pcm);
         let (status, _) = post_json(
             "/dub",
@@ -5024,7 +4709,7 @@ mod tests {
     #[tokio::test]
     async fn dub_accepts_audio_at_the_duration_limit() {
         use base64::Engine;
-        let pcm = vec![0u8; avi_core::MAX_DUB_AUDIO_SECS as usize * 32_000];
+        let pcm = vec![0u8; avi_core::MAX_DUB_AUDIO_SECS as usize * 96_000];
         let audio_b64 = base64::engine::general_purpose::STANDARD.encode(&pcm);
         let (status, _) = post_json(
             "/dub",

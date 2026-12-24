@@ -591,12 +591,12 @@ async fn transcribe_long_audio_transcribes_in_one_pass() {
     ];
     let mut pcm: Vec<i16> = Vec::new();
     for wav in corpus {
-        let seg = avi_audio::load_wav_16k_mono_pcm(assets.join(wav))
+        let seg = avi_audio::load_wav_48k_mono_pcm(assets.join(wav))
             .expect("el WAV corpus debe cargarse");
         pcm.extend_from_slice(&seg);
     }
     assert!(
-        pcm.len() > 240_000,
+        pcm.len() > 720_000,
         "el audio concatenado debe superar los 15 s de una sola pasada"
     );
 
@@ -635,7 +635,7 @@ async fn transcribe_long_audio_transcribes_in_one_pass() {
     }
 }
 
-/// Audio de ~80 s de voz real (PCM 16 kHz mono, ~3,4 MB de cuerpo en base64):
+/// Audio de ~80 s de voz real (PCM 48 kHz mono, ~10 MB de cuerpo en base64):
 /// supera el límite de cuerpo por defecto de 2 MiB pero cabe en el tope de
 /// transcripción de 300 s, así que `/transcribe` debe procesarlo y responder 200
 /// con texto. Se usa voz y no silencio porque un audio sin voz emite el evento
@@ -645,12 +645,12 @@ async fn transcribe_long_audio_transcribes_in_one_pass() {
 #[ignore = "requiere Parakeet"]
 async fn transcribe_audio_over_default_body_limit_is_accepted() {
     let state = resource_state();
-    let sample = avi_audio::load_wav_16k_mono_pcm(
+    let sample = avi_audio::load_wav_48k_mono_pcm(
         PathBuf::from(env!("CARGO_MANIFEST_DIR"))
             .join("../avi-stt/tests/assets/parakeet_sample_16k.wav"),
     )
     .expect("el WAV de muestra debe cargarse");
-    let target_samples = 80 * 16_000;
+    let target_samples = 80 * 48_000;
     let mut pcm: Vec<i16> = Vec::with_capacity(target_samples + sample.len());
     while pcm.len() < target_samples {
         pcm.extend_from_slice(&sample);
@@ -682,15 +682,15 @@ async fn transcribe_audio_over_default_body_limit_is_accepted() {
     );
 }
 
-/// El orden de eventos de `/transcribe` sin limpieza: `started`, `progress`
-/// de `transcribe` (con latidos del mismo `stage`) y `result` con el texto y el
+/// El orden de eventos de `/transcribe`: `started`, `progress` de `denoise` y de
+/// `transcribe` (con latidos del mismo `stage`) y `result` con el texto y el
 /// idioma de origen.
 #[cfg(feature = "native-stt")]
 #[tokio::test]
-#[ignore = "requiere Parakeet"]
-async fn transcribe_emits_started_transcribe_result_in_order() {
+#[ignore = "requiere Parakeet y el modelo de limpieza"]
+async fn transcribe_emits_started_denoise_transcribe_result_in_order() {
     let state = resource_state();
-    let pcm = avi_audio::load_wav_16k_mono_pcm(
+    let pcm = avi_audio::load_wav_48k_mono_pcm(
         PathBuf::from(env!("CARGO_MANIFEST_DIR"))
             .join("../avi-stt/tests/assets/parakeet_sample_16k.wav"),
     )
@@ -710,52 +710,68 @@ async fn transcribe_emits_started_transcribe_result_in_order() {
     assert_eq!(status, StatusCode::OK);
     let events = ndjson_events(&bytes);
     assert_eq!(events.first().unwrap()["event"], "started");
-    assert_eq!(events[1]["event"], "progress");
-    assert_eq!(events[1]["stage"], "transcribe");
-    for middle in &events[2..events.len() - 1] {
-        assert_eq!(middle["event"], "heartbeat", "stream: {events:?}");
-        assert_eq!(middle["stage"], "transcribe");
+    let mut stage = "";
+    let mut stages = Vec::new();
+    for middle in &events[1..events.len() - 1] {
+        if middle["event"] == "progress" {
+            stage = middle["stage"].as_str().unwrap();
+            stages.push(stage);
+        } else {
+            assert_eq!(middle["event"], "heartbeat", "stream: {events:?}");
+            assert_eq!(middle["stage"], stage);
+        }
     }
+    assert_eq!(stages, ["denoise", "transcribe"], "stream: {events:?}");
     let result = events.last().unwrap();
     assert_eq!(result["event"], "result");
     assert_eq!(result["source_language"], "es");
     assert!(result["text"].is_string());
 }
 
-/// Con limpieza, `denoise` precede a `transcribe`: `started`, `progress`
-/// `denoise` y luego `progress` `transcribe` y `result`.
-#[cfg(all(feature = "native-stt", feature = "native-denoise"))]
+/// Un audio con ruido da por el servicio el mismo texto que por el comando
+/// directo, que limpia y reconoce con las mismas funciones en su propio proceso.
+#[cfg(feature = "native-stt")]
 #[tokio::test]
-#[ignore = "requiere Parakeet y el modelo de limpieza"]
-async fn transcribe_with_denoise_emits_denoise_before_transcribe() {
-    let state = resource_state();
-    let pcm = avi_audio::load_wav_16k_mono_pcm(
-        PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("../avi-stt/tests/assets/parakeet_sample_16k.wav"),
+#[ignore = "requiere Parakeet, Silero VAD y el modelo de limpieza"]
+async fn transcribe_gives_the_same_text_as_the_direct_command() {
+    use avi_core::VadModel;
+    let pcm = avi_audio::load_wav_48k_mono_pcm(
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../denoise/tests/data/voz_noisy.wav"),
     )
-    .expect("el WAV de muestra debe cargarse");
+    .expect("el WAV con ruido debe cargarse");
+    let store = avi_store::ModelStore::new().expect("almacén de modelos");
+    let engine =
+        avi_stt::ParakeetEngine::new(store.model_dir(avi_shared::paths::TRANSCRIPTION_MODEL))
+            .expect("el modelo Parakeet debe cargar");
+    let vad = avi_stt::SileroVadModel::new(
+        store
+            .model_dir(avi_shared::paths::SILERO_VAD_MODEL)
+            .join(avi_shared::paths::SILERO_VAD_MODEL_FILE),
+    )
+    .expect("el modelo Silero debe cargar");
+    let mut detector = vad.detector().expect("detector");
+    let direct = avi_core::engine::transcribe_complete(
+        &engine,
+        Some(detector.as_mut()),
+        denoise::service::clean_for_recognition(&pcm).expect("limpieza"),
+        avi_core::engine::InputLanguage::Es,
+    )
+    .expect("transcripción directa");
+
     let audio_bytes: Vec<u8> = pcm.iter().flat_map(|s| s.to_le_bytes()).collect();
-    let (status, bytes) = send_to(
-        state,
+    let (_status, bytes) = send_to(
+        resource_state(),
         post_json(
             "/transcribe",
             serde_json::json!({
                 "audio_b64": base64::engine::general_purpose::STANDARD.encode(&audio_bytes),
                 "source_language": "es",
-                "denoise": true,
             }),
         ),
     )
     .await;
-    assert_eq!(status, StatusCode::OK);
     let events = ndjson_events(&bytes);
-    let stages: Vec<&str> = events
-        .iter()
-        .filter(|e| e["event"] == "progress")
-        .map(|e| e["stage"].as_str().unwrap())
-        .collect();
-    assert_eq!(stages, ["denoise", "transcribe"], "stream: {events:?}");
-    assert_eq!(events.last().unwrap()["event"], "result");
+    assert_eq!(events.last().unwrap()["text"], direct.text, "{events:?}");
 }
 
 /// Un audio sin voz (3 s de ceros) emite un evento `error` con
@@ -946,11 +962,12 @@ async fn voices_clone_started_event_names_the_voice_without_human_text() {
     );
 }
 
-/// Sin limpieza, un clonado que falla emite `started`, el `progress` de
-/// `clone` y el `error` final; nunca `denoise` ni `save`, que solo se anuncian
-/// cuando esa etapa empieza.
+/// Un binario sin limpieza de ruido no clona: emite `started`, el `progress` de
+/// `denoise` y el `error` `denoise_unsupported`, y nunca llega a `clone` con la
+/// muestra sin limpiar.
+#[cfg(not(feature = "native-denoise"))]
 #[tokio::test]
-async fn voices_clone_without_denoise_emits_started_clone_then_error() {
+async fn voices_clone_without_the_cleaning_support_fails_before_cloning() {
     let tmp = tempfile::Builder::new()
         .prefix("avi_daemon_clone_order_")
         .tempdir()
@@ -985,11 +1002,14 @@ async fn voices_clone_without_denoise_emits_started_clone_then_error() {
         sequence,
         [
             ("started", None),
-            ("progress", Some("clone")),
+            ("progress", Some("denoise")),
             ("error", None)
         ],
         "stream: {events:?}"
     );
+    let error = events.last().unwrap();
+    assert_eq!(error["reason"], "denoise_unsupported");
+    assert_eq!(error["name"], "orden_clonacion");
 }
 
 /// Las validaciones baratas de `/transcribe` responden en JSON plano y con el
@@ -1003,7 +1023,7 @@ async fn transcribe_cheap_validations_answer_before_the_stream() {
         (avi_core::MAX_TRANSCRIBE_AUDIO_SECS
             as usize
             + 1)
-            * 16_000
+            * 48_000
             * 2
     ]);
     for (body, reason) in [
@@ -1254,64 +1274,14 @@ async fn voices_clone_daemon_precomputed_true() {
             );
         }
     }
-    // Sin limpieza solo se anuncian el clonado y el guardado, en ese orden.
-    let stages: Vec<&str> = events
-        .iter()
-        .filter(|e| e["event"] == "progress")
-        .map(|e| e["stage"].as_str().unwrap())
-        .collect();
-    assert_eq!(stages, ["clone", "save"], "stream: {events:?}");
-    let state = clone_state();
-    let _ = avi_store::remove_voice(&state.voice_store, &state.speech_store, &vn(&name));
-}
-
-/// Con `denoise`, el clonado anuncia sus etapas en el orden `denoise`, `clone`,
-/// `save` y termina en `result`.
-#[cfg(feature = "native-denoise")]
-#[tokio::test]
-#[ignore = "requiere el modelo Base de clonado, el modelo de limpieza y el binario del motor"]
-async fn voices_clone_with_denoise_emits_denoise_clone_save_result_in_order() {
-    require_base_model();
-    let _engine = engine_exclusive().await;
-    require_clone_binary();
-    let wav = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../avi-stt/tests/assets/parakeet_sample_16k.wav");
-    let audio_bytes = std::fs::read(&wav).expect("el WAV de muestra debe leerse");
-    let name = format!("clone_denoise_{}", std::process::id());
-    let (status, bytes) = send_to(
-        clone_state(),
-        post_json(
-            "/voices/clone",
-            serde_json::json!({
-                "name": name,
-                "force": true,
-                "denoise": true,
-                "audio_b64": base64::engine::general_purpose::STANDARD.encode(&audio_bytes),
-            }),
-        ),
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK);
-    let events = ndjson_events(&bytes);
-    // La precarga en segundo plano arranca el motor residente: se espera y se
-    // detiene antes de las aserciones para que no sobreviva a la prueba.
-    let state = clone_state();
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(300);
-    while matches!(*state.warm.read().unwrap(), WarmState::Warming) {
-        assert!(
-            std::time::Instant::now() < deadline,
-            "la precarga del clon no terminó en 300 s"
-        );
-        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
-    }
-    state.tts_engine.shutdown();
+    // La limpieza, el clonado y el guardado se anuncian en ese orden.
     let stages: Vec<&str> = events
         .iter()
         .filter(|e| e["event"] == "progress")
         .map(|e| e["stage"].as_str().unwrap())
         .collect();
     assert_eq!(stages, ["denoise", "clone", "save"], "stream: {events:?}");
-    assert_eq!(events.last().unwrap()["event"], "result");
+    let state = clone_state();
     let _ = avi_store::remove_voice(&state.voice_store, &state.speech_store, &vn(&name));
 }
 
@@ -1803,83 +1773,65 @@ async fn voices_clone_non_boolean_force_returns_usage_error() {
     assert_eq!(actual["reason"], Value::String("usage_error".to_string()));
 }
 
-/// `/dub` procesa el mismo PCM ruidoso con y sin Denoise, transcribe, traduce
-/// y entrega el audio doblado por eventos `audio` en ambos casos.
+/// `/dub` limpia un PCM ruidoso, lo transcribe, lo traduce y entrega el audio
+/// doblado por eventos `audio`.
 /// Usa el router con motores reales, no un proceso daemon HTTP independiente.
-#[cfg(all(
-    feature = "native-stt",
-    feature = "native-translation",
-    feature = "native-denoise"
-))]
+#[cfg(all(feature = "native-stt", feature = "native-translation"))]
 #[tokio::test]
 #[ignore = "requiere Parakeet, DPDFNet y el binario del motor Qwen3-TTS"]
-async fn dub_control_and_denoise_deliver_audio_events() {
+async fn dub_cleans_the_audio_and_delivers_audio_events() {
     let _registry = lock_registry().await;
     let _engine = engine_exclusive().await;
     require_clone_binary();
     let state = resource_state();
     let input =
         PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../denoise/tests/data/voz_noisy.wav");
-    let pcm = avi_audio::load_wav_16k_mono_pcm(input).expect("WAV ruidoso válido");
+    let pcm = avi_audio::load_wav_48k_mono_pcm(input).expect("WAV ruidoso válido");
     let audio: Vec<u8> = pcm.iter().flat_map(|s| s.to_le_bytes()).collect();
-    for denoise in [false, true] {
-        let (status, bytes) = send_to(
-            state.clone(),
-            post_json(
-                "/dub",
-                serde_json::json!({
-                    "audio_b64": base64::engine::general_purpose::STANDARD.encode(&audio),
-                    "source_language": "es",
-                    "target_language": "en",
-                    "voice": "default",
-                    "denoise": denoise,
-                }),
-            ),
-        )
-        .await;
-        assert_eq!(
-            status,
-            StatusCode::OK,
-            "respuesta: {}",
-            String::from_utf8_lossy(&bytes)
-        );
-        let events = ndjson_events(&bytes);
-        let result = events.last().expect("debe haber evento final");
-        assert_eq!(result["event"], "result", "evento final: {result:?}");
-        assert_eq!(result["status"], "dubbed");
-        assert!(!result["text"].as_str().unwrap_or("").is_empty());
-        assert!(!result["translated"].as_str().unwrap_or("").is_empty());
-        if denoise {
-            assert!(
-                events
-                    .iter()
-                    .any(|event| { event["event"] == "heartbeat" && event["stage"] == "denoise" }),
-                "Denoise prolongado debe mantener vivo el stream"
-            );
-        }
-        let pcm = delivered_pcm(&events);
-        assert!(!pcm.is_empty(), "el doblaje no debe estar vacío");
-    }
+    let (status, bytes) = send_to(
+        state,
+        post_json(
+            "/dub",
+            serde_json::json!({
+                "audio_b64": base64::engine::general_purpose::STANDARD.encode(&audio),
+                "source_language": "es",
+                "target_language": "en",
+                "voice": "default",
+            }),
+        ),
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::OK,
+        "respuesta: {}",
+        String::from_utf8_lossy(&bytes)
+    );
+    let events = ndjson_events(&bytes);
+    let result = events.last().expect("debe haber evento final");
+    assert_eq!(result["event"], "result", "evento final: {result:?}");
+    assert_eq!(result["status"], "dubbed");
+    assert!(!result["text"].as_str().unwrap_or("").is_empty());
+    assert!(!result["translated"].as_str().unwrap_or("").is_empty());
+    let first_stage = events.iter().find(|event| event["event"] == "progress");
+    assert_eq!(first_stage.unwrap()["stage"], "denoise", "{events:?}");
+    let pcm = delivered_pcm(&events);
+    assert!(!pcm.is_empty(), "el doblaje no debe estar vacío");
 }
 
-/// Con dos doblajes con limpieza a la vez, el que espera su turno anuncia
-/// `progress` de `denoise_queue` (con latidos mientras espera) y termina en
-/// `result`, igual que el que tomó el turno.
-#[cfg(all(
-    feature = "native-stt",
-    feature = "native-translation",
-    feature = "native-denoise"
-))]
+/// Dos doblajes a la vez limpian cada uno su audio sin esperarse, y los dos
+/// terminan en `result`.
+#[cfg(all(feature = "native-stt", feature = "native-translation"))]
 #[tokio::test]
 #[ignore = "requiere Parakeet, DPDFNet y el binario del motor Qwen3-TTS"]
-async fn dub_waiting_for_the_denoise_turn_announces_denoise_queue() {
+async fn simultaneous_dubs_clean_their_audio_and_finish() {
     let _registry = lock_registry().await;
     let _engine = engine_exclusive().await;
     require_clone_binary();
     let state = resource_state();
     let input =
         PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../denoise/tests/data/voz_noisy.wav");
-    let pcm = avi_audio::load_wav_16k_mono_pcm(input).expect("WAV ruidoso válido");
+    let pcm = avi_audio::load_wav_48k_mono_pcm(input).expect("WAV ruidoso válido");
     let audio: Vec<u8> = pcm.iter().flat_map(|s| s.to_le_bytes()).collect();
     let request = || {
         post_json(
@@ -1889,7 +1841,6 @@ async fn dub_waiting_for_the_denoise_turn_announces_denoise_queue() {
                 "source_language": "es",
                 "target_language": "es",
                 "voice": "default",
-                "denoise": true,
             }),
         )
     };
@@ -1900,15 +1851,6 @@ async fn dub_waiting_for_the_denoise_turn_announces_denoise_queue() {
     assert_eq!(status_a, StatusCode::OK);
     assert_eq!(status_b, StatusCode::OK);
     let streams = [ndjson_events(&bytes_a), ndjson_events(&bytes_b)];
-    let queued = streams
-        .iter()
-        .filter(|events| {
-            events
-                .iter()
-                .any(|e| e["event"] == "progress" && e["stage"] == "denoise_queue")
-        })
-        .count();
-    assert_eq!(queued, 1, "solo el segundo doblaje espera turno");
     for events in &streams {
         assert_eq!(events.last().unwrap()["event"], "result", "{events:?}");
     }
@@ -2235,7 +2177,7 @@ async fn dub_emits_transcript_and_translation_in_order() {
     state.tts_engine.base_model_dir = Some(missing);
     prepare_shared_env();
     let assets = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../avi-stt/tests/assets");
-    let pcm = avi_audio::load_wav_16k_mono_pcm(assets.join("corpus_responses_16k.wav"))
+    let pcm = avi_audio::load_wav_48k_mono_pcm(assets.join("corpus_responses_16k.wav"))
         .expect("el WAV corpus debe cargarse");
     let audio: Vec<u8> = pcm.iter().flat_map(|s| s.to_le_bytes()).collect();
     let (status, bytes) = send_to(
@@ -2380,7 +2322,7 @@ async fn dub_disconnect_cancels_the_engine_work() {
     require_clone_binary();
     require_base_model();
     let assets = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../avi-stt/tests/assets");
-    let pcm = avi_audio::load_wav_16k_mono_pcm(assets.join("corpus_responses_16k.wav"))
+    let pcm = avi_audio::load_wav_48k_mono_pcm(assets.join("corpus_responses_16k.wav"))
         .expect("el WAV corpus debe cargarse");
     let audio: Vec<u8> = pcm.iter().flat_map(|s| s.to_le_bytes()).collect();
     let response = build_router_with_state(state.clone())
@@ -2542,55 +2484,4 @@ async fn synthesize_without_engine_is_model_missing() {
         .expect("cada línea debe ser JSON");
     assert_eq!(last["event"], "error", "evento final: {last:?}");
     assert_eq!(last["reason"], "model_missing", "evento final: {last:?}");
-}
-
-/// `denoise` debe ser booleano: cualquier otro valor es `usage_error` (400)
-/// en `/transcribe`, `/voices/clone` y `/dub`, con o sin `native-denoise`.
-#[cfg(feature = "native-stt")]
-#[tokio::test]
-async fn denoise_non_boolean_is_usage_error() {
-    for (path, body) in [
-        (
-            "/transcribe",
-            serde_json::json!({
-                "audio_b64": "AQACAA==",
-                "source_language": "es",
-                "denoise": "si",
-            }),
-        ),
-        (
-            "/voices/clone",
-            serde_json::json!({ "name": "v", "audio_b64": "AAAA", "denoise": "si" }),
-        ),
-        (
-            "/dub",
-            serde_json::json!({
-                "audio_b64": "AQACAA==",
-                "source_language": "es",
-                "target_language": "es",
-                "voice": "v",
-                "denoise": "si",
-            }),
-        ),
-    ] {
-        let (status, bytes) = send(post_json(path, body)).await;
-        assert_eq!(status, StatusCode::BAD_REQUEST, "path: {path}");
-        let actual: Value = serde_json::from_slice(&bytes).expect("respuesta JSON");
-        assert_eq!(actual["reason"], "usage_error", "path: {path}");
-    }
-}
-
-/// Sin `native-denoise`, `denoise: true` en `/voices/clone` responde 501
-/// `denoise_unsupported` y nunca omite la limpieza en silencio.
-#[cfg(not(feature = "native-denoise"))]
-#[tokio::test]
-async fn denoise_true_without_feature_is_unsupported() {
-    let (status, bytes) = send(post_json(
-        "/voices/clone",
-        serde_json::json!({ "name": "v", "audio_b64": "AAAA", "denoise": true }),
-    ))
-    .await;
-    assert_eq!(status, StatusCode::NOT_IMPLEMENTED);
-    let actual: Value = serde_json::from_slice(&bytes).expect("respuesta JSON");
-    assert_eq!(actual["reason"], "denoise_unsupported");
 }

@@ -46,11 +46,6 @@ const fn permanent(label: &'static str, active: &'static str, done: Option<&'sta
 
 pub const VALIDATING: Stage = transient("validating", "Validando…", None);
 pub const STARTED: Stage = transient("started", "Enviando al daemon…", None);
-pub const DENOISE_QUEUE: Stage = transient(
-    "denoise_queue",
-    "Esperando turno para eliminar el ruido…",
-    None,
-);
 /// Guardado del audio sintetizado (`speech synthesize`).
 pub const SAVING_AUDIO: Stage = transient("saving", "Guardando…", Some("Audio guardado"));
 /// Guardado de la voz clonada (`voice clone`).
@@ -117,11 +112,10 @@ mod tests {
     use super::*;
 
     /// Todas las etapas del catálogo.
-    fn all() -> [Stage; 31] {
+    fn all() -> [Stage; 30] {
         [
             VALIDATING,
             STARTED,
-            DENOISE_QUEUE,
             SAVING_AUDIO,
             SAVING_VOICE,
             CHECKING,
@@ -204,7 +198,6 @@ mod tests {
             [
                 "validating",
                 "started",
-                "denoise_queue",
                 "saving",
                 "saving",
                 "checking",
@@ -219,14 +212,7 @@ mod tests {
             .collect();
         assert_eq!(
             without_done,
-            [
-                "validating",
-                "started",
-                "denoise_queue",
-                "checking",
-                "removing",
-                "draining"
-            ]
+            ["validating", "started", "checking", "removing", "draining"]
         );
     }
 

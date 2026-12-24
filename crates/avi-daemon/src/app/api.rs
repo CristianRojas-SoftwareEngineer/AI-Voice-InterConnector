@@ -79,7 +79,7 @@ fn optional_bool(
 
 /// POST /app/api/voices — clona una voz desde una referencia de audio.
 /// El cuerpo es la referencia de audio en binario, en un formato admitido
-/// (WAV, FLAC, MP3, Ogg Vorbis o M4A); `name` (obligatorio), `force` y `denoise`
+/// (WAV, FLAC, MP3, Ogg Vorbis o M4A); `name` (obligatorio) y `force`
 /// (`true`/`false`) viajan en la query. La respuesta es el stream NDJSON del
 /// clonado de la CLI.
 async fn clone_voice(
@@ -91,12 +91,10 @@ async fn clone_voice(
         return engines_reserved_response();
     };
     let mut payload = json!({ "name": query.get("name").cloned().unwrap_or_default() });
-    for key in ["force", "denoise"] {
-        match optional_bool(&query, key) {
-            Ok(Some(value)) => payload[key] = Value::Bool(value),
-            Ok(None) => {}
-            Err(response) => return *response,
-        }
+    match optional_bool(&query, "force") {
+        Ok(Some(value)) => payload["force"] = Value::Bool(value),
+        Ok(None) => {}
+        Err(response) => return *response,
     }
     clone_voice_response(state, lease, &payload, || Ok(body.to_vec()))
 }

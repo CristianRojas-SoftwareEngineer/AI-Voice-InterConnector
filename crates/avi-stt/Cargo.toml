@@ -35,7 +35,7 @@ native-stt = ["dep:ort", "avi-shared/native-ort"]
 [dev-dependencies]
 # Normalización de WAV a PCM 16 kHz mono, reutilizado por el test de paridad
 # de ParakeetEngine.
-avi-audio = { path = "../avi-audio" }
+avi-audio = { path = "../avi-audio", features = ["test-support"] }
 # Carpeta de los modelos reales que cargan las pruebas.
 avi-store = { path = "../avi-store", features = ["test-support"] }
 # Solo para los tests: distancia entre palabras con la que se mide la fidelidad

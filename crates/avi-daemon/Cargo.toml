@@ -44,13 +44,13 @@ rust-embed = { version = "8.14", optional = true, features = ["debug-embed"] }
 libc = "0.2"
 
 [features]
-# Activa la superficie STT del daemon; encadena el motor Parakeet de avi-stt.
-native-stt = ["avi-stt/native-stt"]
+# Activa la superficie STT del daemon; encadena el motor Parakeet de avi-stt y la
+# limpieza de ruido, porque todo audio se limpia antes de reconocerlo.
+native-stt = ["avi-stt/native-stt", "native-denoise"]
 # Activa la superficie de traducción CT2 residente; encadena el motor Ct2 de avi-translation.
 native-translation = ["avi-translation/native-translation"]
-# Activa la superficie de limpieza de ruido DPDFNet del daemon; encadena el
-# crate `denoise` y expone la puerta de concurrencia para clonado, `dub` y
-# `transcribe`.
+# Activa la limpieza de ruido DPDFNet del daemon; encadena el crate `denoise`. Sin
+# ella no se puede clonar, porque la muestra de voz se limpia siempre.
 native-denoise = ["denoise"]
 # Incrusta la interfaz gráfica compilada en `web/dist/` y sirve sus rutas bajo `/app`.
 app = ["dep:rust-embed"]
