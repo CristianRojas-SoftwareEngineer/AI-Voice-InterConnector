@@ -21,17 +21,32 @@ declare module "node:child_process" {
   export function spawnSync(
     command: string,
     args: string[],
-    options: unknown,
+    options: { encoding: "utf8" },
   ): { stdout: string; stderr: string; status: number | null };
+  export function spawnSync(
+    command: string,
+    args: string[],
+    options: { maxBuffer: number },
+  ): { stdout: Buffer; status: number | null };
+}
+
+/** Los métodos de `Buffer` que se usan sobre muestras de 16 bits. */
+interface Buffer {
+  readonly length: number;
+  indexOf(text: string): number;
+  readInt16LE(offset: number): number;
+  writeInt16LE(value: number, offset: number): number;
 }
 
 declare module "node:fs" {
   export function copyFileSync(src: string, dest: string): void;
   export function existsSync(path: string): boolean;
   export function mkdtempSync(prefix: string): string;
+  export function readFileSync(path: string): Buffer;
   export function readFileSync(path: string, encoding: string): string;
   export function readdirSync(path: string): string[];
   export function rmSync(path: string, options: unknown): void;
+  export function writeFileSync(path: string, data: Buffer): void;
 }
 
 declare module "node:os" {

@@ -2,20 +2,22 @@
 // y el modo inicial, y comprobar el navegador antes de la sesión.
 //
 // La voz propia se crea grabando una muestra por micrófono (decodificada,
-// reducida a mono de 16 kHz y recodificada a WAV PCM16) o subiendo un archivo
-// de audio tal cual. Abajo se listan las sesiones guardadas para reabrirlas
-// en revisión; el botón de inicio entrega la elección a la pantalla de
-// captura sin abrir dispositivos todavía.
+// reducida a mono de 48 kHz y recodificada a WAV PCM16) o subiendo un archivo
+// de audio tal cual; en los dos casos el servicio le quita el ruido. Abajo se
+// listan las sesiones guardadas para reabrirlas en revisión, recuperándolas
+// antes si quedaron interrumpidas; el botón de inicio entrega la elección a la
+// pantalla de captura sin abrir dispositivos todavía.
 
 import { useEffect, useRef, useState } from "preact/hooks";
 import type { CaptureParams } from "../audio/capture";
-import { useDevicePermission } from "../audio/devices";
+import { UNPROCESSED_AUDIO, useDevicePermission } from "../audio/devices";
 import { encodeWavPcm16Mono } from "../audio/pcm";
 import {
   ApiError,
   cloneVoice,
   listSessions,
   listVoices,
+  recoverSession,
   type ApiConfig,
   type SessionSummary,
 } from "../protocol/api";
@@ -32,8 +34,16 @@ interface PrepareProps {
 }
 
 const RECORD_MAX_MS = 30_000;
-const SAMPLE_RATE = 16_000;
+/** La frecuencia a la que el servicio limpia la muestra. */
+const SAMPLE_RATE = 48_000;
 const ACCEPTED_AUDIO = ".wav,.flac,.mp3,.ogg,.m4a,audio/*";
+
+/** Sesiones que se pueden abrir: las que aún se preparan se esperan en revisión. */
+const LISTED_STATUS: Record<string, string> = {
+  finalized: "",
+  draining: ", preparándose",
+  recoverable: ", interrumpida",
+};
 
 const MODE_HINTS: Record<OutputMode, string> = {
   original: "Tu voz, sin doblar",
@@ -41,7 +51,7 @@ const MODE_HINTS: Record<OutputMode, string> = {
   en: "Con la voz elegida",
 };
 
-/** Muestra grabada como WAV mono de 16 kHz; el navegador promedia los canales. */
+/** Muestra grabada como WAV mono de 48 kHz; el navegador promedia los canales. */
 async function sampleToWav(recorded: Blob): Promise<ArrayBuffer> {
   // Un contexto sin salida decodifica ya a la frecuencia pedida.
   const decoder = new OfflineAudioContext(1, 1, SAMPLE_RATE);
@@ -81,6 +91,8 @@ type Phase = "idle" | "recording" | "processing" | "cloning";
 export function Prepare({ config, onStart, onOpenSession }: PrepareProps) {
   const [savedSessions, setSavedSessions] = useState<SessionSummary[] | null>(null);
   const [sessionsFailed, setSessionsFailed] = useState(false);
+  const [recovering, setRecovering] = useState<string | null>(null);
+  const [recoverError, setRecoverError] = useState<{ id: string; message: string } | null>(null);
   const [createdVoice, setCreatedVoice] = useState("");
   const [voices, setVoices] = useState<string[]>(["default"]);
   const [selectedVoice, setSelectedVoice] = useState("default");
@@ -115,9 +127,7 @@ export function Prepare({ config, onStart, onOpenSession }: PrepareProps) {
       .then((sessions) =>
         setSavedSessions(
           sessions
-            .filter(
-              (session) => session.status === "finalized" || session.status === "recoverable",
-            )
+            .filter((session) => session.status in LISTED_STATUS)
             .sort((a, b) => b.created_at.localeCompare(a.created_at)),
         ),
       )
@@ -182,7 +192,7 @@ export function Prepare({ config, onStart, onOpenSession }: PrepareProps) {
     }
     let stream: MediaStream;
     try {
-      stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      stream = await navigator.mediaDevices.getUserMedia({ audio: UNPROCESSED_AUDIO });
     } catch {
       setErrorMessage(
         "No se pudo abrir el micrófono; concede el permiso de micrófono y vuelve a intentarlo.",
@@ -240,6 +250,23 @@ export function Prepare({ config, onStart, onOpenSession }: PrepareProps) {
     }
     const audio = await file.arrayBuffer();
     await runClone(name, audio, false);
+  };
+
+  // Una sesión interrumpida no tiene aún su vídeo: se recupera antes de abrirla.
+  const openSession = async (session: SessionSummary) => {
+    if (session.status === "recoverable") {
+      setRecoverError(null);
+      setRecovering(session.id);
+      try {
+        await recoverSession(config, session.id);
+      } catch (error) {
+        setRecoverError({ id: session.id, message: errorText(error) });
+        return;
+      } finally {
+        setRecovering(null);
+      }
+    }
+    onOpenSession?.(session.id);
   };
 
   const startSession = () => {
@@ -443,17 +470,23 @@ export function Prepare({ config, onStart, onOpenSession }: PrepareProps) {
                     <p class="muted small">
                       {LANGUAGE_LABELS[session.input_language] ?? session.input_language}
                       {session.keep ? ", conservada" : ""}
-                      {session.status === "recoverable" ? ", interrumpida" : ""}
+                      {LISTED_STATUS[session.status]}
                     </p>
+                    {recoverError?.id === session.id && (
+                      <p role="alert" class="notice error">
+                        {recoverError.message}
+                      </p>
+                    )}
                   </div>
                   <button
                     type="button"
                     class="compact"
                     data-testid={`open-session-${session.id}`}
                     aria-label={`Revisar la sesión del ${formatDate(session.created_at)}`}
-                    onClick={() => onOpenSession?.(session.id)}
+                    disabled={recovering !== null}
+                    onClick={() => void openSession(session)}
                   >
-                    Revisar
+                    {recovering === session.id ? "Recuperando…" : "Revisar"}
                   </button>
                 </li>
               ))}

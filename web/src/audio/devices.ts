@@ -5,6 +5,16 @@ import { useEffect, useState } from "preact/hooks";
 /** Motivo por el que no se pudieron abrir la cámara y el micrófono. */
 export type DeviceProblem = "blocked" | "dismissed" | "system" | "missing" | "busy" | "unknown";
 
+/**
+ * Micrófono sin los procesos de sonido del navegador: el ruido lo quita el
+ * servicio, y limpiar dos veces deforma la voz.
+ */
+export const UNPROCESSED_AUDIO: MediaTrackConstraints = {
+  echoCancellation: false,
+  noiseSuppression: false,
+  autoGainControl: false,
+};
+
 export type Device = "camera" | "microphone";
 
 export interface DevicePermission {

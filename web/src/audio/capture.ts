@@ -32,7 +32,7 @@ import type {
 } from "../protocol/messages";
 import { WORKLET_SOURCE } from "./captureWorklet";
 import { PlayedClock } from "./clock";
-import { deviceProblem, type DeviceProblem } from "./devices";
+import { deviceProblem, UNPROCESSED_AUDIO, type DeviceProblem } from "./devices";
 import { PlaybackQueue } from "./playback";
 import { VideoRecorder } from "./videoRecorder";
 
@@ -260,11 +260,7 @@ export class CaptureController {
           height: { ideal: 720 },
           frameRate: { ideal: 30 },
         },
-        audio: {
-          echoCancellation: false,
-          noiseSuppression: false,
-          autoGainControl: false,
-        },
+        audio: UNPROCESSED_AUDIO,
       });
     } catch (error) {
       this.deviceProblem = await deviceProblem(error);

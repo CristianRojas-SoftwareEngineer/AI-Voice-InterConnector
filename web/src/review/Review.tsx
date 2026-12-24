@@ -13,6 +13,7 @@ import {
   getSessionDetail,
   keepSession,
   listGenerations,
+  recoverSession,
   retryGeneration,
   type ApiConfig,
   type BoundaryDecision,
@@ -71,6 +72,9 @@ const STATUS_LABELS: Record<GenerationStatus, string> = {
 
 const UNALIGNED: SessionAlignment = { offset_secs: 0, drift_ppm: 0 };
 
+/** Cada cuánto se pregunta si la sesión ya está lista. */
+const PREPARING_POLL_MS = 500;
+
 const REASON_LABELS: Record<string, string> = {
   interrupted: "se interrumpió al cerrarse la aplicación",
   selection_crosses_segment: "el corte parte una frase; crea un fragmento ajustado",
@@ -84,6 +88,8 @@ const REASON_LABELS: Record<string, string> = {
 
 export function Review({ config, sessionId, videoWarning, onDiscarded, onExit }: ReviewProps) {
   const [detail, setDetail] = useState<SessionDetail | null>(null);
+  const [waiting, setWaiting] = useState<"preparing" | "interrupted" | null>(null);
+  const [attempt, setAttempt] = useState(0);
   const [elements, setElements] = useState<ReviewElement[]>([]);
   const [versions, setVersions] = useState<GenerationVersion[]>([]);
   const [requestedGids, setRequestedGids] = useState<string[]>([]);
@@ -121,25 +127,54 @@ export function Review({ config, sessionId, videoWarning, onDiscarded, onExit }:
     }
   }, [config, sessionId]);
 
+  // Al terminar la captura, el servicio aún prepara el vídeo con la voz limpia:
+  // se pregunta hasta que la sesión esté lista o quede interrumpida.
   useEffect(() => {
     let cancelled = false;
-    void (async () => {
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    const load = async () => {
       try {
         const loaded = await getSessionDetail(config, sessionId);
         if (cancelled) return;
+        if (loaded.status === "recording" || loaded.status === "draining") {
+          setWaiting("preparing");
+          timer = setTimeout(() => void load(), PREPARING_POLL_MS);
+          return;
+        }
+        if (loaded.status === "recoverable") {
+          setWaiting("interrupted");
+          return;
+        }
         setDetail(loaded);
         setElements(buildElements(loaded));
         setVersions(await listGenerations(config));
       } catch (error) {
         if (!cancelled) setMessage(errorText(error));
       }
-    })();
+    };
+    void load();
     return () => {
       cancelled = true;
+      if (timer !== null) clearTimeout(timer);
     };
-  }, [config, sessionId]);
+  }, [config, sessionId, attempt]);
+
+  const recover = async () => {
+    setMessage("");
+    setWaiting("preparing");
+    try {
+      await recoverSession(config, sessionId);
+      setAttempt((prev) => prev + 1);
+    } catch (error) {
+      setWaiting("interrupted");
+      setMessage(errorText(error));
+    }
+  };
+
+  const ready = detail !== null;
 
   useEffect(() => {
+    if (!ready) return;
     let objectUrl: string | null = null;
     let cancelled = false;
     void (async () => {
@@ -161,9 +196,10 @@ export function Review({ config, sessionId, videoWarning, onDiscarded, onExit }:
       setVideoUrl(null);
       setVideoFailed(false);
     };
-  }, [config, sessionId]);
+  }, [config, sessionId, ready]);
 
   useEffect(() => {
+    if (!ready) return;
     let cancelled = false;
     getSessionAlignment(config, sessionId)
       .then((found) => {
@@ -177,7 +213,7 @@ export function Review({ config, sessionId, videoWarning, onDiscarded, onExit }:
       setAlignment(UNALIGNED);
       setAlignmentFailed(false);
     };
-  }, [config, sessionId]);
+  }, [config, sessionId, ready]);
 
   const ownVersions = versions.filter((version) => version.session_id === sessionId);
   const liveOwn = ownVersions.some(
@@ -348,21 +384,38 @@ export function Review({ config, sessionId, videoWarning, onDiscarded, onExit }:
   };
 
   if (!detail) {
+    const interrupted = waiting === "interrupted";
     return (
       <section class="screen" data-screen="review">
         <h1>Revisa tu sesión</h1>
-        {message ? (
+        {message && (
           <p role="alert" class="notice error">
             {message}
           </p>
-        ) : (
-          <p class="busy">Cargando la sesión…</p>
         )}
-        {message && onExit && (
+        {interrupted && !message && (
+          <p role="alert" class="notice error">
+            La sesión no terminó de prepararse. Lo que grabaste está guardado: recupérala para
+            revisarla.
+          </p>
+        )}
+        {!interrupted && !message && (
+          <p role="status" class="busy" data-testid="session-preparing">
+            {waiting === "preparing" ? "Preparando la sesión…" : "Cargando la sesión…"}
+          </p>
+        )}
+        {(interrupted || message) && (
           <div class="row">
-            <button type="button" onClick={onExit}>
-              Volver al inicio
-            </button>
+            {onExit && (
+              <button type="button" onClick={onExit}>
+                Volver al inicio
+              </button>
+            )}
+            {interrupted && (
+              <button type="button" class="primary" onClick={() => void recover()}>
+                Recuperar la sesión
+              </button>
+            )}
           </div>
         )}
       </section>
@@ -499,7 +552,7 @@ export function Review({ config, sessionId, videoWarning, onDiscarded, onExit }:
                 </p>
               )}
             </div>
-            {alignmentFailed && (
+            {alignmentFailed && !videoFailed && (
               <p class="muted small">
                 No se pudo sincronizar esta sesión: la onda puede ir unas décimas por delante del
                 vídeo.

@@ -22,6 +22,7 @@ export function Recover({ config, onRecovered, onExit }: RecoverProps) {
   const [sessions, setSessions] = useState<SessionSummary[]>([]);
   const [message, setMessage] = useState("");
   const [forceFor, setForceFor] = useState<string | null>(null);
+  const [recovering, setRecovering] = useState<string | null>(null);
 
   const reload = async () => {
     try {
@@ -45,6 +46,20 @@ export function Recover({ config, onRecovered, onExit }: RecoverProps) {
     } catch (error) {
       if (error instanceof ApiError && error.status === 409) setForceFor(sessionId);
       setMessage(errorText(error));
+    }
+  };
+
+  // Recuperar prepara el vídeo de la sesión, que puede tardar unos segundos.
+  const recover = async (sessionId: string) => {
+    setMessage("");
+    setRecovering(sessionId);
+    try {
+      await recoverSession(config, sessionId);
+      onRecovered(sessionId);
+    } catch (error) {
+      setMessage(errorText(error));
+    } finally {
+      setRecovering(null);
     }
   };
 
@@ -87,6 +102,7 @@ export function Recover({ config, onRecovered, onExit }: RecoverProps) {
                   <button
                     type="button"
                     class="danger compact"
+                    disabled={recovering !== null}
                     onClick={() => void discard(session.id, forceFor === session.id)}
                   >
                     {forceFor === session.id ? "Descartar igualmente" : "Descartar"}
@@ -95,13 +111,10 @@ export function Recover({ config, onRecovered, onExit }: RecoverProps) {
                     type="button"
                     class="primary compact"
                     data-testid={`recover-${session.id}`}
-                    onClick={() => {
-                      recoverSession(config, session.id)
-                        .then(() => onRecovered(session.id))
-                        .catch((error: unknown) => setMessage(errorText(error)));
-                    }}
+                    disabled={recovering !== null}
+                    onClick={() => void recover(session.id)}
                   >
-                    Recuperar
+                    {recovering === session.id ? "Recuperando…" : "Recuperar"}
                   </button>
                 </div>
               </li>

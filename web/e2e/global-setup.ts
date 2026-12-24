@@ -121,6 +121,7 @@ export default async function globalSetup(config: FullConfig) {
   const dataDir = mkdtempSync(join(tmpdir(), "avi-e2e-data-"));
   const videosDir = mkdtempSync(join(tmpdir(), "avi-e2e-videos-"));
   process.env.AVI_E2E_VIDEOS_DIR = videosDir;
+  process.env.AVI_E2E_DATA_DIR = dataDir;
   const daemonEnv: NodeJS.ProcessEnv = {
     ...env,
     AVI_DATA_DIR: dataDir,
