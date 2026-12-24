@@ -20,7 +20,7 @@ use std::path::{Path, PathBuf};
 use crate::publish::git;
 use crate::{
     last_tag, promote_changelog_text, render_source_offer, source_offer_inputs_at, today_iso,
-    validate_changelog_text,
+    validate_changelog_text, CURATOR_MARKER,
 };
 
 /// Los seis archivos del corte, en el orden en que se escriben.
@@ -128,7 +128,7 @@ pub(crate) fn check_curated(changelog: &str) -> Result<()> {
         .ok_or_else(|| anyhow!("no se pudo localizar la cabecera ## [No publicado]"))?;
     let after = &changelog[pos + heading.len()..];
     let body_end = after.find("\n## [").unwrap_or(after.len());
-    if after[..body_end].contains("<!-- TODO: curar") {
+    if after[..body_end].contains(CURATOR_MARKER) {
         bail!(
             "la sección ## [No publicado] conserva marcadores `<!-- TODO: curar -->`: cúrala antes del corte"
         );

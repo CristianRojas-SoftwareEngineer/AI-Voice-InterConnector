@@ -883,7 +883,7 @@ fn promote_changelog_text(text: &str, version: &str, last: &str, date: &str) -> 
     // y exigir que esté curado (sin marcadores TODO).
     let after_heading = &text[heading_pos + unreleased_heading.len()..];
     let body_end = after_heading.find("\n## [").unwrap_or(after_heading.len());
-    if after_heading[..body_end].contains("<!-- TODO: curar") {
+    if after_heading[..body_end].contains(CURATOR_MARKER) {
         anyhow::bail!(
             "la sección ## [No publicado] conserva marcadores `<!-- TODO: curar -->`: cúrala antes de promover"
         );
@@ -922,7 +922,8 @@ fn promote_changelog_text(text: &str, version: &str, last: &str, date: &str) -> 
     Ok(result)
 }
 
-/// Fecha actual como YYYY-MM-DD, obtenida con el comando `date`. Falla si el
+/// Fecha actual como YYYY-MM-DD, obtenida con el comando `date`: el corte exige
+/// un `date` GNU en el `PATH` del host (Git Bash/MSYS2 en Windows). Falla si el
 /// comando no existe, sale con error o no devuelve una fecha con ese formato.
 fn today_iso() -> Result<String> {
     let out = std::process::Command::new("date")
@@ -951,6 +952,11 @@ fn parse_iso_date(text: &str) -> Result<String> {
 /// Genera el ancla de GitHub para la cabecera `## [version] — date`: el slugger
 /// descarta corchetes, puntos y la raya, conserva los guiones de la fecha y
 /// convierte cada espacio en `-` (de ahí el doble guion).
+/// Marcador que deja una sección del CHANGELOG sin curar. Es el único literal
+/// que buscan las tres puertas de curación (promoción, validación del corte y
+/// comprobación previa en `cut::check_curated`): si cambia, cambia aquí.
+pub(crate) const CURATOR_MARKER: &str = "<!-- TODO: curar";
+
 fn slug(version: &str, date: &str) -> String {
     let v = version.replace('.', "");
     format!("{}--{}", v, date)
@@ -1014,7 +1020,7 @@ fn validate_changelog_text(text: &str, version: &str) -> Result<()> {
     // 4) La sección de la versión no conserva marcadores TODO.
     let after_heading = &text[heading_pos + heading.len()..];
     let section_end = after_heading.find("\n## [").unwrap_or(after_heading.len());
-    if after_heading[..section_end].contains("<!-- TODO: curar") {
+    if after_heading[..section_end].contains(CURATOR_MARKER) {
         anyhow::bail!(
             "la sección [{}] conserva marcadores `<!-- TODO: curar -->`: cúrala antes del corte",
             version
