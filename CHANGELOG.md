@@ -8,6 +8,7 @@ y el proyecto adhiere a [Versionado Semántico](https://semver.org/lang/es/), co
 
 ## Tabla de contenidos
 
+- [No publicado](#no-publicado)
 - [0.53.2 — 2026-12-24](#0532--2026-12-24)
 - [0.53.1 — 2026-12-23](#0531--2026-12-23)
 - [0.53.0 — 2026-12-23](#0530--2026-12-23)
@@ -150,6 +151,27 @@ y el proyecto adhiere a [Versionado Semántico](https://semver.org/lang/es/), co
 - [0.2.0 — 2026-07-08](#020--2026-07-08)
 - [0.1.1 — 2026-07-07](#011--2026-07-07)
 - [0.1.0 — 2026-07-03](#010--2026-07-03)
+
+## [No publicado]
+
+La CLI, el daemon y las herramientas de desarrollo comparten la resolución de modelos, la escritura atómica de registros y la ayuda en español. Las pruebas de captura y de opciones de limpieza de audio ejercitan el código que usa el producto.
+
+### Corregido
+
+- En Linux y macOS, heredar `SUDO_USER` sin ejecutar como superusuario ya no impide instalar, desinstalar ni limpiar.
+- `AVI_CACHE_DIR` aísla también la caché de Xet aunque el entorno defina `HF_HOME`.
+- La recuperación recoge los temporales del recibo y del diario de instalación que deja un proceso terminando de forma inesperada.
+- En Windows, la desinstalación conserva los separadores del `PATH` ajenos a la entrada del programa y no reescribe el valor si esa entrada no está.
+- La grabación de una muestra para clonar una voz cierra el contexto de audio al terminar.
+
+### Cambiado
+
+- La transcripción y el doblaje locales comprueban que estén todos los archivos exigidos por los modelos antes de cargarlos.
+- La puerta de pruebas usa el FFmpeg fijado tanto en la suite ordinaria como en las pruebas con recursos y en el recorrido de navegador.
+
+### Notas de release
+
+- Las fichas de sesión deben incluir todos los campos vigentes. Las fichas incompletas de compilaciones de desarrollo no se cargan ni se migran. El cambio no borra sus archivos ni los MP4 exportados.
 
 ## [0.53.2] — 2026-12-24
 

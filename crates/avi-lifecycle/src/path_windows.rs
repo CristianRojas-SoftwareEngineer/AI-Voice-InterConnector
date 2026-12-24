@@ -208,8 +208,7 @@ pub fn plan_revert(actual: Option<&RawPath>, entry: &Path) -> Plan {
     let remaining: Vec<&str> = raw
         .value
         .split(';')
-        .filter(|s| !s.is_empty())
-        .filter(|s| !crate::canonical_path_entry_matches(Path::new(s), entry))
+        .filter(|s| s.is_empty() || !crate::canonical_path_entry_matches(Path::new(s), entry))
         .collect();
     let value = remaining.join(";");
     let changed = value != raw.value;
@@ -247,7 +246,11 @@ pub fn integrate(subkey: &str, entry: &Path) -> anyhow::Result<Outcome> {
 /// canónica, conservando el tipo y las demás entradas, y vuelve a difundir
 /// `WM_SETTINGCHANGE` si escribió.
 pub fn revert(subkey: &str, entry: &Path) -> anyhow::Result<Outcome> {
-    let plan = plan_revert(read_path(subkey)?.as_ref(), entry);
+    apply(subkey, plan_revert(read_path(subkey)?.as_ref(), entry))
+}
+
+/// Escribe el valor de `plan` y difunde el cambio, solo si hay algo que cambiar.
+fn apply(subkey: &str, plan: Plan) -> anyhow::Result<Outcome> {
     if plan.changed {
         write_path(subkey, &plan.value, plan.kind)?;
     }
@@ -315,6 +318,25 @@ pub fn create_key_for_test(subkey: &str, value: &str, kind: u32) -> anyhow::Resu
 
 /// Borra una clave creada por [`create_key_for_test`].
 ///
+    #[test]
+    fn path_windows_revert_preserves_empty_entries() {
+        let entry = Path::new(r"C:\AVI");
+        let untouched = r"C:\Windows;;%USERPROFILE%\bin;";
+        for (value, changed) in [
+            (untouched, false),
+            (r"C:\Windows;;C:\AVI;%USERPROFILE%\bin;", true),
+        ] {
+            let actual = RawPath {
+                value: value.to_string(),
+                kind: REG_EXPAND_SZ,
+            };
+            let plan = plan_revert(Some(&actual), entry);
+            assert_eq!(plan.value, untouched);
+            assert_eq!(plan.changed, changed);
+            assert_eq!(plan.kind, actual.kind);
+        }
+    }
+
 /// El registro de Windows no tiene borrado recursivo, así que la clave de prueba
 /// tiene que quedar vacía de subclaves antes; el módulo no ofrece borrar en
 /// cascada porque no necesita esa capacidad para nada y sería un poder que el

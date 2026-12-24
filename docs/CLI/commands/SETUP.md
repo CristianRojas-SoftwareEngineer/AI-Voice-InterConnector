@@ -78,7 +78,7 @@ El espacio en disco coincide con la descarga: `hf-hub` publica cada archivo de `
 
 **Dónde se descargan.** A la **caché exclusiva de la aplicación**, no a la caché HF del usuario: `models_cache_dir()` ([`paths.rs`](../../../crates/avi-shared/src/paths.rs)); la ruta por sistema operativo está en la [arquitectura](../../DESIGN.md#arquitectura). La razón es que el borrado pueda ser de directorio entero sin tocar nada ajeno. **Si el usuario define `HF_HUB_CACHE` o `HF_HOME`, esa raíz pasa a ser compartida** y se respeta su elección: entonces `cleanup --model` limita el alcance a lo atribuible a la aplicación (solo los repos fijados y sus bloqueos, nunca `xet` ni el `.locks` completo) y `doctor` lo dice con `models.shared_root`.
 
-**`HF_XET_CACHE` no se decide en dos sitios.** Toda la provisión pasa por `ModelStore::new()`, que ya la fija al subdirectorio `xet` de la raíz de modelos antes de construir el cliente. Fijarla también desde el motor duplicaría la decisión.
+**Caché de Xet.** En una raíz exclusiva, `ModelStore::new()` fija `HF_XET_CACHE` al subdirectorio `xet` de esa raíz antes de construir el cliente. `AVI_CACHE_DIR` mantiene ese aislamiento aun con `HF_HOME` o `HF_HUB_CACHE` definidos. Si se usa una raíz compartida, la aplicación no cambia `HF_XET_CACHE`.
 
 ---
 
