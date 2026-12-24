@@ -47,6 +47,18 @@ const MAX_TOKENS_PER_STEP: usize = 10;
 /// Cuadros de 80 ms sin texto tras los que el decodificador empieza de nuevo:
 /// 2 s, más que las pausas dentro de una frase.
 const RESET_AFTER_FRAMES: usize = 25;
+/// Cuadros sin texto tras los que se revisa si el decodificador calló por poco:
+/// 0,96 s.
+const RECONSIDER_AFTER_FRAMES: usize = 12;
+/// Probabilidad desde la que una pieza que perdió frente al silencio merece
+/// revisarse. Con 0,05 se inventaba texto en tramos con solo ruido.
+const NEAR_MISS_PROBABILITY: f32 = 0.1;
+/// Piezas que deben seguir a la recuperada, y su probabilidad media, para dar
+/// por creíble el texto recuperado.
+const CREDIBLE_TOKENS: usize = 4;
+const CREDIBLE_PROBABILITY: f32 = 0.6;
+/// Tope de piezas que se prueban antes de decidir.
+const MAX_RECOVERED_TOKENS: usize = 24;
 
 /// Fila del idioma en la entrada `language` del codificador.
 fn language_index(language: InputLanguage) -> i64 {
@@ -183,65 +195,184 @@ struct EmittedToken {
 /// Logits y los dos estados recurrentes que devuelve el decodificador.
 type DecoderStep = (Vec<f32>, Vec<f32>, Vec<f32>);
 
-/// Decodificación TDT voraz de `enc_len` cuadros.
+/// Punto de la decodificación: el cuadro que toca leer, el último token escrito
+/// y los estados recurrentes.
+struct Position {
+    frame: usize,
+    last: usize,
+    s1: Vec<f32>,
+    s2: Vec<f32>,
+    /// Tokens ya escritos en este cuadro.
+    in_frame: usize,
+}
+
+/// Lo que da la lectura de un cuadro.
+enum Reading {
+    /// Token escrito y su probabilidad.
+    Text(EmittedToken, f32),
+    /// Silencio, con la pieza de texto que estuvo más cerca de escribirse.
+    Silence(NearMiss),
+}
+
+/// Pieza que perdió frente al silencio y el punto desde el que se seguiría si
+/// se hubiera escrito.
+struct NearMiss {
+    probability: f32,
+    token: EmittedToken,
+    next: Position,
+}
+
+impl Position {
+    /// Principio de un audio, o de una frase tras una pausa larga.
+    fn fresh(frame: usize, blank: usize) -> Self {
+        let state = || vec![0f32; (PRED_LAYERS * PRED_HIDDEN) as usize];
+        Self {
+            frame,
+            last: blank,
+            s1: state(),
+            s2: state(),
+            in_frame: 0,
+        }
+    }
+
+    /// Lee el cuadro y avanza con la opción más probable.
+    ///
+    /// `run` ejecuta el decodificador sobre un cuadro: recibe el cuadro, el
+    /// último token y los dos estados recurrentes. Los logits traen primero los
+    /// `vocab_size` tokens y después las duraciones.
+    fn read(
+        &mut self,
+        enc_len: usize,
+        vocab_size: usize,
+        blank: usize,
+        run: &mut impl FnMut(usize, usize, &[f32], &[f32]) -> anyhow::Result<DecoderStep>,
+    ) -> anyhow::Result<Reading> {
+        let (mut logits, s1, s2) = run(self.frame, self.last, &self.s1, &self.s2)?;
+        let (token_logits, duration_logits) = logits.split_at_mut(vocab_size);
+        let token = argmax(token_logits).context("logits de token vacíos")?;
+        let step = argmax(duration_logits).context("logits de duración vacíos")?;
+        // Fin del token en cuadros: `frame + step`, con `step = 0` para un
+        // token que comparte cuadro con el siguiente (su fin coincide con su
+        // inicio; la agrupación extiende el fin de la palabra con el máximo de
+        // sus piezas). Forzar `max(step, 1)` daría a cada token con duración
+        // cero un cuadro entero de más.
+        let emitted = |id, step: usize| EmittedToken {
+            id,
+            start: self.frame,
+            end: (self.frame + step).min(enc_len),
+        };
+        if token != blank {
+            let text = Reading::Text(emitted(token, step), probability(token_logits, token));
+            self.last = token;
+            self.s1 = s1;
+            self.s2 = s2;
+            self.in_frame += 1;
+            if step > 0 || self.in_frame >= MAX_TOKENS_PER_STEP {
+                self.frame += step.max(1);
+                self.in_frame = 0;
+            }
+            return Ok(text);
+        }
+        let silence = token_logits[blank];
+        token_logits[blank] = f32::NEG_INFINITY;
+        let piece = argmax(token_logits).context("vocabulario sin piezas de texto")?;
+        token_logits[blank] = silence;
+        let step = step.max(1);
+        let near_miss = NearMiss {
+            probability: probability(token_logits, piece),
+            token: emitted(piece, step),
+            next: Position {
+                frame: self.frame + step,
+                last: piece,
+                s1,
+                s2,
+                in_frame: 0,
+            },
+        };
+        self.frame += step;
+        self.in_frame = 0;
+        Ok(Reading::Silence(near_miss))
+    }
+}
+
+/// Decodificación TDT voraz de `enc_len` cuadros; `run` es el de
+/// [`Position::read`].
 ///
-/// `run` ejecuta el decodificador sobre un cuadro: recibe el cuadro, el último
-/// token y los dos estados recurrentes. Los logits traen primero los
-/// `vocab_size` tokens y después las duraciones.
+/// La decodificación voraz no revisa lo que decide, y eso pierde frases enteras
+/// por dos causas:
 ///
-/// Tras [`RESET_AFTER_FRAMES`] cuadros sin texto se empieza de nuevo, como al
-/// principio de un audio. Si arrastra el estado de antes de una pausa, el
-/// decodificador puede callar durante frases enteras que el codificador sí
-/// entendió.
+/// - Si la primera sílaba pierde por muy poco frente al silencio, el
+///   decodificador calla hasta la frase siguiente. Tras
+///   [`RECONSIDER_AFTER_FRAMES`] cuadros sin texto se vuelve al cuadro en que
+///   una pieza estuvo más cerca de escribirse y se sigue desde ella, una sola
+///   vez. Si lo que sale es creíble, se conserva.
+/// - Si arrastra el estado de antes de una pausa, puede callar durante frases
+///   que el codificador sí entendió. Tras [`RESET_AFTER_FRAMES`] cuadros sin
+///   texto se empieza de nuevo, como al principio de un audio.
 fn greedy_tdt(
     enc_len: usize,
     vocab_size: usize,
     blank: usize,
     mut run: impl FnMut(usize, usize, &[f32], &[f32]) -> anyhow::Result<DecoderStep>,
 ) -> anyhow::Result<Vec<EmittedToken>> {
-    let fresh = || vec![0f32; (PRED_LAYERS * PRED_HIDDEN) as usize];
-    let (mut s1, mut s2) = (fresh(), fresh());
-    let mut last = blank;
+    let mut position = Position::fresh(0, blank);
     let mut tokens: Vec<EmittedToken> = Vec::new();
     let mut text_end = 0usize;
-    let mut t = 0usize;
-    let mut emitted = 0usize;
-    while t < enc_len {
-        let (logits, state1, state2) = run(t, last, &s1, &s2)?;
-        let (token_logits, duration_logits) = logits.split_at(vocab_size);
-        let token = argmax(token_logits).context("logits de token vacíos")?;
-        let step = argmax(duration_logits).context("logits de duración vacíos")?;
-        if token != blank {
-            // Fin del token en cuadros: `t + step`, con `step = 0` para un
-            // token que comparte cuadro con el siguiente (su fin coincide
-            // con su inicio; la agrupación extiende el fin de la palabra
-            // con el máximo de sus piezas). Forzar `max(step, 1)` daría a
-            // cada token con duración cero un cuadro entero de más.
-            tokens.push(EmittedToken {
-                id: token,
-                start: t,
-                end: (t + step).min(enc_len),
-            });
-            text_end = t + step.max(1);
-            last = token;
-            s1 = state1;
-            s2 = state2;
-            emitted += 1;
+    let mut near_miss: Option<NearMiss> = None;
+    while position.frame < enc_len {
+        match position.read(enc_len, vocab_size, blank, &mut run)? {
+            Reading::Text(token, _) => {
+                text_end = token.end.max(token.start + 1);
+                tokens.push(token);
+                near_miss = None;
+            }
+            Reading::Silence(miss) => {
+                let best = near_miss.as_ref().map_or(0.0, |best| best.probability);
+                if miss.probability >= NEAR_MISS_PROBABILITY && miss.probability > best {
+                    near_miss = Some(miss);
+                }
+            }
         }
-        if step > 0 {
-            t += step;
-            emitted = 0;
-        } else if token == blank || emitted >= MAX_TOKENS_PER_STEP {
-            t += 1;
-            emitted = 0;
+        let silent = position.frame >= text_end + RECONSIDER_AFTER_FRAMES;
+        // El margen tras la pieza evita gastar el único intento antes de que
+        // aparezca otra más probable.
+        if let Some(miss) = near_miss.take_if(|miss| {
+            silent && position.frame >= miss.token.start + RECONSIDER_AFTER_FRAMES / 2
+        }) {
+            let limit = enc_len.min(miss.token.start + 2 * RECONSIDER_AFTER_FRAMES);
+            let mut next = miss.next;
+            let mut recovered = vec![miss.token];
+            let mut confidence = 0.0;
+            while next.frame < limit && recovered.len() < MAX_RECOVERED_TOKENS {
+                if let Reading::Text(token, probability) =
+                    next.read(enc_len, vocab_size, blank, &mut run)?
+                {
+                    recovered.push(token);
+                    confidence += probability;
+                }
+            }
+            let following = recovered.len() - 1;
+            if following >= CREDIBLE_TOKENS && confidence / following as f32 >= CREDIBLE_PROBABILITY
+            {
+                text_end = recovered
+                    .last()
+                    .map_or(text_end, |token| token.end.max(token.start + 1));
+                tokens.append(&mut recovered);
+                position = next;
+            }
         }
-        if last != blank && t >= text_end + RESET_AFTER_FRAMES {
-            last = blank;
-            s1 = fresh();
-            s2 = fresh();
+        if position.last != blank && position.frame >= text_end + RESET_AFTER_FRAMES {
+            position = Position::fresh(position.frame, blank);
         }
     }
     Ok(tokens)
+}
+
+/// Probabilidad del token `index` entre todos los del vocabulario.
+fn probability(token_logits: &[f32], index: usize) -> f32 {
+    let max = token_logits.iter().copied().fold(f32::MIN, f32::max);
+    let total: f32 = token_logits.iter().map(|logit| (logit - max).exp()).sum();
+    (token_logits[index] - max).exp() / total
 }
 
 /// Redondea segundos a milisegundos para que las marcas temporales sean estables.
@@ -595,6 +726,75 @@ mod tests {
         let tokens = greedy_tdt(frames, 3, 2, silent_after_text(0, &mut starts)).unwrap();
         assert_eq!(tokens.len(), 1);
         assert_eq!(starts, [0]);
+    }
+
+    /// Decodificador simulado de una frase cuyo arranque se pierde por poco. En
+    /// el cuadro 2 la pieza 0 tiene probabilidad `start` y el blanco (2) gana.
+    /// Solo si se escribe esa pieza le siguen `pieces` piezas 1, una por cuadro
+    /// y con probabilidad `following`. En el cuadro 40 empieza otra frase.
+    fn narrowly_lost_start(
+        start: f32,
+        pieces: usize,
+        following: f32,
+        frames: &mut Vec<usize>,
+    ) -> impl FnMut(usize, usize, &[f32], &[f32]) -> anyhow::Result<DecoderStep> + '_ {
+        move |t, last, s1, s2| {
+            frames.push(t);
+            let probabilities = if last == 2 && t == 2 {
+                [start, 0.01, 0.99 - start]
+            } else if (last != 2 && t <= 2 + pieces) || t == 40 {
+                [0.01, following, 0.99 - following]
+            } else {
+                [0.0001, 0.0001, 0.9998]
+            };
+            let mut logits: Vec<f32> = probabilities.iter().map(|p: &f32| p.ln()).collect();
+            // Duración de un cuadro.
+            logits.extend([0.0, 1.0, 0.0, 0.0, 0.0]);
+            Ok((logits, vec![1.0; s1.len()], vec![1.0; s2.len()]))
+        }
+    }
+
+    fn written(tokens: &[EmittedToken]) -> Vec<(usize, usize)> {
+        tokens.iter().map(|t| (t.id, t.start)).collect()
+    }
+
+    #[test]
+    fn decoder_recovers_a_sentence_whose_start_was_narrowly_lost() {
+        let mut frames = Vec::new();
+        let tokens = greedy_tdt(60, 3, 2, narrowly_lost_start(0.4, 5, 0.9, &mut frames)).unwrap();
+        assert_eq!(
+            written(&tokens),
+            [(0, 2), (1, 3), (1, 4), (1, 5), (1, 6), (1, 7), (1, 40)]
+        );
+    }
+
+    #[test]
+    fn decoder_keeps_recovered_tokens_in_time_order_and_inside_the_audio() {
+        let mut frames = Vec::new();
+        let tokens = greedy_tdt(41, 3, 2, narrowly_lost_start(0.4, 8, 0.9, &mut frames)).unwrap();
+        assert!(tokens.windows(2).all(|w| w[0].end <= w[1].start));
+        assert!(tokens.iter().all(|t| t.start < t.end && t.end <= 41));
+    }
+
+    #[test]
+    fn decoder_does_not_revisit_a_real_silence() {
+        let mut frames = Vec::new();
+        let tokens = greedy_tdt(60, 3, 2, narrowly_lost_start(0.05, 5, 0.9, &mut frames)).unwrap();
+        assert_eq!(written(&tokens), [(1, 40)]);
+        assert_eq!(frames, (0..60).collect::<Vec<_>>());
+    }
+
+    /// Una pieza dudosa que no lleva a un texto creíble, por corto o por
+    /// inseguro, se descarta y se prueba una sola vez.
+    #[test]
+    fn decoder_discards_a_start_that_leads_nowhere() {
+        for (pieces, following) in [(3, 0.9), (5, 0.55)] {
+            let mut frames = Vec::new();
+            let decoder = narrowly_lost_start(0.4, pieces, following, &mut frames);
+            let tokens = greedy_tdt(60, 3, 2, decoder).unwrap();
+            assert_eq!(written(&tokens), [(1, 40)], "{pieces} {following}");
+            assert_eq!(frames.iter().filter(|t| **t == 3).count(), 2);
+        }
     }
 
     #[test]

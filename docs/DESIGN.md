@@ -164,7 +164,10 @@ Subsistema `crates/avi-stt` que transcribe WAV vía `speech transcribe` (audio�
 
 El reconocedor recibe el idioma que se habla en todos sus usos: `speech transcribe`, `speech dub`, el daemon y la sesión en vivo. El modelo original de NVIDIA no lo admite y lo elige solo en las últimas capas del codificador; con ruido de sala o audios largos escribía en inglés grabaciones en español. El modelo que fija el programa tiene una entrada `language` que lo corrige solo en los tramos que se alejan del idioma indicado. La ficha del modelo explica cómo se midió.
 
-El decodificador empieza de nuevo tras 2 s sin texto. Si arrastra el estado de antes de una pausa, puede callar durante frases enteras que el codificador sí entendió.
+El decodificador elige en cada cuadro la opción más probable y no revisa lo que decide. Eso pierde frases enteras por dos causas, y cada una tiene su corrección:
+
+- **Arranque perdido por poco.** Si la primera sílaba pierde por muy poco frente al silencio, el decodificador calla hasta la frase siguiente. Tras 0,96 s sin texto vuelve al cuadro en que una pieza estuvo más cerca de escribirse, si su probabilidad llegó a 0,1, y sigue desde ella una sola vez. Conserva lo que sale si a esa pieza le siguen al menos 4 con una probabilidad media de 0,6. Con umbrales más bajos se inventaba texto en tramos con solo ruido.
+- **Estado arrastrado tras una pausa.** Con el estado de antes de una pausa puede callar durante frases que el codificador sí entendió. Tras 2 s sin texto empieza de nuevo, como al principio de un audio.
 
 Con `--word-timestamps`, el resultado conserva además `words: [{word, start_sec, end_sec}]`. El motor reconstruye las palabras a partir de los tokens SentencePiece (el separador `▁` marca el inicio de palabra) y de los frames del encoder TDT, expresando los tiempos en segundos desde el inicio del audio. El texto completo sigue siendo la salida principal; las marcas permiten alinear texto y audio para subtítulos, resaltados, búsqueda o análisis. Con texto, `words` nunca es vacía.
 
