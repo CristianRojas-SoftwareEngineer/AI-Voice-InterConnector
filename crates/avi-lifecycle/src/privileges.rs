@@ -19,11 +19,11 @@
 //!   la instalación se hará en el perfil de la cuenta que ejecuta, que es lo que
 //!   evita el diagnóstico de "no aparece en el PATH".
 //!
-//! **La decisión es una función pura.** `decide_unix` recibe el uid y el valor de
-//! `SUDO_USER` y devuelve el motivo, o `None` si se puede seguir. Así la regla se
-//! afirma en cualquier plataforma y en cualquier momento, sin
-//! depender de estar dentro de un contenedor, elevada o no. Lo que sí es de
-//! plataforma son las dos lecturas que la alimentan.
+//! **La decisión es una función pura.** `is_sudo` recibe si el proceso es
+//! superusuario y el valor de `SUDO_USER`. Así la regla se afirma en cualquier
+//! plataforma y en cualquier momento, sin depender de estar dentro de un
+//! contenedor, elevada o no. Lo que sí es de plataforma son las dos lecturas que
+//! la alimentan.
 
 use crate::LifecycleError;
 
@@ -34,8 +34,8 @@ pub struct Report {
     /// El proceso se ejecuta con privilegios de superusuario: en Unix,
     /// `euid == 0`; en Windows, el token está elevado.
     pub elevated: bool,
-    /// La elevated vino de `sudo` (`SUDO_USER` definido), no del modo root
-    /// propio de un contenedor. Solo tiene sentido en Unix.
+    /// La elevación vino de `sudo` (superusuario con `SUDO_USER` definido), no
+    /// del modo root propio de un contenedor. Siempre `false` en Windows.
     pub via_sudo: bool,
     /// Aviso para stderr. `None` cuando no hay nada que avisar.
     pub warning: Option<String>,
@@ -43,12 +43,14 @@ pub struct Report {
 
 /// Inspecciona el proceso actual sin abortar nada.
 ///
-/// Es la forma de la que usan las operaciones que solo avisan (Windows) y la que
+/// Es la forma que usan las operaciones que solo avisan (Windows) y la que
 /// precede a la comprobación de las que abortan, para poder ordenar los avisos.
 pub fn inspect() -> Report {
+    let elevated = elevated();
+    let sudo_user = std::env::var("SUDO_USER").ok();
     let mut report = Report {
-        elevated: elevated(),
-        via_sudo: via_sudo(),
+        elevated,
+        via_sudo: cfg!(unix) && is_sudo(elevated, sudo_user.as_deref()),
         warning: None,
     };
     report.warning = warning_for(&report);
@@ -65,23 +67,18 @@ pub fn ensure_per_user() -> Result<Report, LifecycleError> {
     Ok(report)
 }
 
-/// Regla de Unix como función pura: con `uid == 0` y `SUDO_USER` definido la
-/// operación se aborta; en cualquier otro caso se permite.
+/// Regla de Unix como función pura: es `sudo` un superusuario con `SUDO_USER`
+/// definido, y nada más.
 ///
-/// El motivo de la asimetría es el del comentario del módulo: root sin
-/// `SUDO_USER` es el contenedor, donde root es el usuario real y abortar dejaría
-/// la imagen sin poder instalar nada. `sudo` es lo que convierte a root en
-/// *otra* persona, y esa es la condición que hay que rechazar.
-pub fn decide_unix(uid: u32, sudo_user: Option<&str>) -> Option<String> {
-    if uid == 0 && sudo_user.is_some_and(|user| !user.is_empty()) {
-        Some(sudo_message())
-    } else {
-        None
-    }
+/// Root sin `SUDO_USER` es el contenedor, donde root es el usuario real y
+/// abortar dejaría la imagen sin poder instalar nada. `SUDO_USER` sin ser root es
+/// una variable heredada en la sesión de un usuario normal. `sudo` es lo que
+/// convierte a root en *otra* persona, y esa es la condición que hay que rechazar.
+fn is_sudo(superuser: bool, sudo_user: Option<&str>) -> bool {
+    superuser && sudo_user.is_some_and(|user| !user.is_empty())
 }
 
-/// Mensaje de rechazo de `sudo`. Vive aparte porque aparece tanto en el
-/// veredicto puro como en el error, y las dos rutas deben decir lo mismo.
+/// Mensaje de rechazo de `sudo`.
 fn sudo_message() -> String {
     format!(
         "{} se instala por usuario, no en el sistema: con `sudo` el programa \
@@ -125,19 +122,8 @@ fn elevated() -> bool {
     }
 }
 
-/// ¿La ejecución elevada vino de `sudo`? Solo Unix: en Windows no hay `sudo` y
-/// el aviso no aborta, así que la distinción no se necesita.
-fn via_sudo() -> bool {
-    if !cfg!(unix) {
-        return false;
-    }
-    std::env::var("SUDO_USER").is_ok_and(|user| !user.is_empty())
-}
-
 /// Detección de elevación en Windows con `GetTokenInformation` y
-/// `TokenElevation`, la consulta del token del proceso. Sin crate nuevo: `windows-sys`
-/// expone `Win32_Security` y `Win32_System_Threading`, y las dos features ya
-/// están declaradas.
+/// `TokenElevation`, la consulta del token del proceso.
 #[cfg(windows)]
 fn windows_elevated() -> bool {
     use windows_sys::Win32::Foundation::{CloseHandle, HANDLE};
@@ -173,49 +159,39 @@ mod tests {
     use super::*;
 
     /// La regla afirmada como tabla y no como caso: se enumera toda la
-    /// combinación de uid y `SUDO_USER` y se dice qué hace cada una.
+    /// combinación de superusuario y `SUDO_USER` y se dice qué hace cada una.
     #[test]
     fn privileges_abort_under_sudo_and_allow_plain_root() {
-        assert_eq!(
-            decide_unix(0, Some("ana")),
-            Some(sudo_message()),
+        assert!(
+            is_sudo(true, Some("ana")),
             "root con SUDO_USER es `sudo` y aborta"
         );
-        assert_eq!(
-            decide_unix(0, Some("")),
-            None,
+        assert!(
+            !is_sudo(true, Some("")),
             "SUDO_USER vacío no es una elevación: es root del contenedor"
         );
-        assert_eq!(
-            decide_unix(0, None),
-            None,
+        assert!(
+            !is_sudo(true, None),
             "root sin SUDO_USER es el caso de los contenedores y se permite"
         );
-        assert_eq!(
-            decide_unix(1000, Some("ana")),
-            None,
+        assert!(
+            !is_sudo(false, Some("ana")),
             "un usuario normal puede heredar SUDO_USER del entorno sin estar elevado"
         );
-        assert_eq!(decide_unix(1000, None), None);
+        assert!(!is_sudo(false, None));
 
         // El mensaje explica el porqué, no solo el qué: sin esto el
         // usuario ve un rechazo sin motivo y concluye que el programa no funciona.
-        let message = decide_unix(0, Some("ana")).expect("sudo aborta");
+        let message = sudo_message();
         assert!(message.contains("por usuario"), "{message}");
         assert!(message.contains("perfil de root"), "{message}");
         assert!(message.contains("sin elevación"), "{message}");
 
-        // `inspect` no inventa elevación donde no la hay: la puerta de CI corre
-        // sin `sudo`, así que aquí se afirma el caso real de la máquina.
+        // El caso real de la máquina: el veredicto de la operación es el de la
+        // regla, con el `reason` del contrato cuando se rechaza.
         let report = inspect();
-        assert_eq!(
-            report.via_sudo,
-            decide_unix(u32::MAX, None).is_some(),
-            "`via_sudo` solo puede venir de SUDO_USER"
-        );
+        assert!(!report.via_sudo || (cfg!(unix) && report.elevated));
         if report.via_sudo {
-            // Si esta máquina estuviera elevada con `sudo`, `ensure_per_user`
-            // tiene que rechazarla: es el contrato de la operación.
             let err = ensure_per_user().expect_err("con sudo se aborta");
             assert_eq!(err.reason, "sudo_not_supported");
         } else {
