@@ -525,8 +525,10 @@ const QWEN3_TTS_SNAPSHOT_FILES: &[&str] = &[
 /// eligió: `HF_HUB_CACHE` o, en su defecto, `HF_HOME/hub`. `None` significa
 /// que rige la raíz de modelos exclusiva de la aplicación.
 ///
-/// `HF_HUB_CACHE` tiene precedencia porque es la que nombra la caché de `hub`
-/// directamente; `HF_HOME` es la convención y su caché vive en `hub/` dentro.
+/// `AVI_CACHE_DIR` manda sobre las dos: es la reubicación de la aplicación y
+/// vuelve exclusiva la raíz de modelos. `HF_HUB_CACHE` tiene precedencia sobre
+/// `HF_HOME` porque es la que nombra la caché de `hub` directamente; `HF_HOME` es
+/// la convención y su caché vive en `hub/` dentro.
 pub fn shared_hf_root() -> Option<PathBuf> {
     if let Some(dir) = relocated_dir("HF_HUB_CACHE") {
         return Some(dir);
@@ -544,6 +546,9 @@ pub fn models_root_is_shared() -> bool {
 /// Nombre de la hoja de modelos dentro del contenedor de caché.
 pub const MODELS_SUBDIR: &str = "models";
 
+    if relocated_dir("AVI_CACHE_DIR").is_some() {
+        return None;
+    }
 /// Nombre de la hoja de temporales de la aplicación dentro del contenedor de
 /// caché.
 pub const SCRATCH_SUBDIR: &str = "tmp";
@@ -568,16 +573,6 @@ pub fn cache_container() -> io::Result<PathBuf> {
     }
 }
 
-/// Raíz de modelos compartida que rige, si rige: la caché HF elegida por el
-/// usuario, salvo que `AVI_CACHE_DIR` reubique la aplicación, que manda sobre
-/// las variables de HuggingFace.
-fn effective_shared_root() -> Option<PathBuf> {
-    if relocated_dir("AVI_CACHE_DIR").is_some() {
-        return None;
-    }
-    shared_hf_root()
-}
-
 /// Raíz de modelos: caché regenerable y **exclusiva de la aplicación** por
 /// defecto, la hoja `models` del contenedor de caché. Snapshots, locks y `xet`
 /// cuelgan todos de ella, y es la única ubicación de modelos que existe.
@@ -591,7 +586,7 @@ fn effective_shared_root() -> Option<PathBuf> {
 /// (`HF_HUB_CACHE` o `HF_HOME`), la raíz es esa y su contenido es compartido.
 /// En cualquier otro caso es `<contenedor de caché>/models`.
 pub fn models_cache_dir() -> io::Result<PathBuf> {
-    if let Some(shared) = effective_shared_root() {
+    if let Some(shared) = shared_hf_root() {
         return Ok(shared);
     }
     Ok(cache_container()?.join(MODELS_SUBDIR))
@@ -651,32 +646,10 @@ pub fn ownership_tree() -> io::Result<Vec<OwnershipNode>> {
     tree.push(node(cache_container()?, NodeKind::Container));
     tree.push(node(cache_container()?.join(MODELS_SUBDIR), NodeKind::Leaf));
     tree.push(node(scratch_root()?, NodeKind::Leaf));
-    if let Some(shared) = effective_shared_root() {
+    if let Some(shared) = shared_hf_root() {
         tree.push(node(shared, NodeKind::External));
     }
     Ok(tree)
-}
-
-/// Directorio de la caché `xet` (shard-cache) del proceso que provisiona
-/// modelos.
-///
-/// En la raíz de modelos exclusiva cuelga de ella, y `ModelStore::new()` fija
-/// `HF_XET_CACHE` a este mismo sitio para que el borrado sea de directorio
-/// entero. En la raíz compartida la variable es del usuario y no se toca, así
-/// que se devuelve la cadena real que resuelve `xet-runtime`: `HF_XET_CACHE` →
-/// `HF_HOME/xet` → `XDG_CACHE_HOME/huggingface/xet` →
-/// `~/.cache/huggingface/xet`.
-pub fn xet_cache_dir() -> io::Result<PathBuf> {
-    if models_root_is_shared() {
-        if let Some(dir) = relocated_dir("HF_XET_CACHE") {
-            return Ok(dir);
-        }
-        if let Some(home) = relocated_dir("HF_HOME") {
-            return Ok(home.join("xet"));
-        }
-        return Ok(cache_home()?.join("huggingface").join("xet"));
-    }
-    Ok(models_cache_dir()?.join(MODELS_XET_SUBDIR))
 }
 
 // Las pruebas cuelgan sus raíces simuladas del temporal del sistema: no son

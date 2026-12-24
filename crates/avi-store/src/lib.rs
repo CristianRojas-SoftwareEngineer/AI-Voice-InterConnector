@@ -14,7 +14,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use avi_shared::paths::{
-    data_dir, models_cache_dir, models_root_is_shared, MODELS_XET_SUBDIR, MODEL_REVISIONS,
+    data_dir, models_cache_dir, models_root_is_shared, ModelPin, MODELS_XET_SUBDIR,
 };
 
 /// Magia con la que abre todo perfil de voz (`.qvoice`): los cuatro primeros
@@ -2519,7 +2519,7 @@ pub mod test_support {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use avi_shared::paths::{bin_dir, install_dir, shared_hf_root, xet_cache_dir, APP_NAME};
+    use avi_shared::paths::{bin_dir, install_dir, shared_hf_root, APP_NAME};
     use std::sync::Mutex;
 
     /// Serializa los tests que manipulan variables de entorno (estado global
@@ -3143,7 +3143,6 @@ mod tests {
             !rendered.contains("huggingface"),
             "la raíz por defecto no puede ser la caché HF: {rendered}"
         );
-        assert_eq!(xet_cache_dir().unwrap(), root.join(MODELS_XET_SUBDIR));
 
         env_restore(saved);
     }
@@ -3186,8 +3185,8 @@ mod tests {
             PathBuf::from("/isolated_root").join("models")
         );
         assert!(
-            models_root_is_shared(),
-            "reubicar no cambia la propiedad: el contenido sigue siendo compartido"
+            !models_root_is_shared(),
+            "la raíz reubicada es de la aplicación aunque haya una caché HF"
         );
 
         env_restore(saved);
@@ -3257,9 +3256,9 @@ mod tests {
     }
 
     /// `xet` cuelga de la raíz de modelos exclusiva y `ModelStore::new()` la
-    /// fija en `HF_XET_CACHE` porque es la única palanca disponible. Con raíz
-    /// compartida la variable es del usuario y no se toca: `xet` sigue la
-    /// cadena real de `xet-runtime` y queda fuera de cualquier borrado.
+    /// fija en `HF_XET_CACHE` porque es la única palanca disponible; también si
+    /// `AVI_CACHE_DIR` reubica la aplicación con una caché HF definida. Con raíz
+    /// compartida la variable es del usuario y no se toca.
     #[test]
     fn xet_resolves_inside_exclusive_models_root() {
         let _guard = ENV_LOCK.lock().unwrap();
@@ -3281,9 +3280,6 @@ mod tests {
         }
 
         let root = models_cache_dir().unwrap();
-        assert_eq!(xet_cache_dir().unwrap(), root.join(MODELS_XET_SUBDIR));
-        assert!(xet_cache_dir().unwrap().starts_with(&root));
-
         let _store = ModelStore::new().unwrap();
         assert_eq!(
             std::env::var("HF_XET_CACHE").ok(),
@@ -3297,7 +3293,6 @@ mod tests {
             models_cache_dir().unwrap(),
             PathBuf::from("/hf_home_custom").join("hub")
         );
-        assert_eq!(xet_cache_dir().unwrap(), PathBuf::from("/user_xet"));
         let _store = ModelStore::new().unwrap();
         assert_eq!(
             std::env::var("HF_XET_CACHE").ok(),
@@ -3305,11 +3300,16 @@ mod tests {
             "con raíz compartida la variable es del usuario y no se toca"
         );
 
-        std::env::remove_var("HF_XET_CACHE");
+        std::env::set_var("AVI_CACHE_DIR", "/isolated_root");
+        let _store = ModelStore::new().unwrap();
         assert_eq!(
-            xet_cache_dir().unwrap(),
-            PathBuf::from("/hf_home_custom").join("xet"),
-            "sin HF_XET_CACHE, `xet-runtime` cae a HF_HOME/xet"
+            std::env::var_os("HF_XET_CACHE").map(PathBuf::from),
+            Some(
+                PathBuf::from("/isolated_root")
+                    .join("models")
+                    .join(MODELS_XET_SUBDIR)
+            ),
+            "reubicada, la aplicación no escribe en la caché HF del usuario"
         );
 
         env_restore(saved);
