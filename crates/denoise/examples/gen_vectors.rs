@@ -4,9 +4,12 @@
 // Copyright (c) 2026 Cristián Rojas Arredondo.
 // SPDX-License-Identifier: MPL-2.0
 
-//! Generador de vectores de test deterministas para `test_golden`.
+//! Generador de los vectores de test deterministas de `test_golden`.
 //!
-//! Ejecutar con `cargo run --release --example gen_vectors -- <dir_eval>`.
+//! - `cargo run --release --example gen_vectors -- <dir_eval>` genera los dos pares y
+//!   sus referencias a partir del conjunto de evaluación.
+//! - Sin argumentos regenera solo las referencias, sobre los pares ya congelados.
+//!
 //! Nunca se ejecuta en `cargo test` ni CI (preserva el congelado).
 //!
 //! Los vectores usan voz real extraída del conjunto de evaluación de DPDFNet
@@ -14,9 +17,9 @@
 //! lo clasifica como tono tonal y lo suprime, con lo que la aserción de mejora
 //! de SI-SDR mediría supresión de tono en lugar de mejora de voz.
 
-use denoise::df::denoise_wav;
+use denoise::df::{denoise_wav, PostFilter, GATE_CRUSH_DB};
+use denoise::models::resolve_model;
 use hound::{WavReader, WavSpec, WavWriter};
-use std::fs;
 use std::path::{Path, PathBuf};
 
 /// Longitud de los clips en muestras a 48 kHz.
@@ -110,7 +113,7 @@ fn build_pair(
     clean_src: &Path,
     noise_src: &Path,
     snr_db: f32,
-) -> anyhow::Result<(std::path::PathBuf, std::path::PathBuf)> {
+) -> anyhow::Result<()> {
     let n = secs * SR as usize;
     let clean = read_wav_mono_f32(clean_src)?;
     let noise = read_wav_mono_f32(noise_src)?;
@@ -123,8 +126,8 @@ fn build_pair(
         );
     }
 
-    // Elegimos la ventana de `secs` con mayor energia de voz, para no caer en
-    // tramos silenciosos que darian vectores degenerados.
+    // Elegimos la ventana de `secs` con mayor energía de voz, para no caer en
+    // tramos silenciosos que darían vectores degenerados.
     let windows = clean.len() - n + 1;
     let stride = 480.max(windows / 200);
     let mut best_start = 0usize;
@@ -143,81 +146,60 @@ fn build_pair(
     }
     let clean_slice = clean[best_start..best_start + n].to_vec();
 
-    // El ruido se toma de la misma posicion relativa en su clip.
-    let noise_start = (best_start / clean.len() * noise.len()).min(noise.len().saturating_sub(n));
-    let noise_slice = noise[noise_start..(noise_start + n).min(noise.len())].to_vec();
+    // El ruido se toma desde el principio de su clip.
+    let noise_slice = &noise[..n.min(noise.len())];
 
-    let clean_path = data_dir.join(format!("{}_clean.wav", tag));
-    let noisy_path = data_dir.join(format!("{}_noisy.wav", tag));
-
-    write_wav(&clean_path, &to_i16(&clean_slice))?;
     write_wav(
-        &noisy_path,
-        &mix_at_snr(&clean_slice, &noise_slice, snr_db)?,
+        &data_dir.join(format!("{tag}_clean.wav")),
+        &to_i16(&clean_slice),
     )?;
-    Ok((clean_path, noisy_path))
+    write_wav(
+        &data_dir.join(format!("{tag}_noisy.wav")),
+        &mix_at_snr(&clean_slice, noise_slice, snr_db)?,
+    )
 }
 
 fn main() -> anyhow::Result<()> {
-    let data_dir = Path::new("tests/data");
-    fs::create_dir_all(data_dir)?;
+    let data_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data");
 
-    // Directorio del conjunto de evaluación de DPDFNet (Ceva-IP/DPDFNet_EvalSet,
-    // Apache 2.0) descargado como herramienta de un solo uso. Los vectores
-    // resultantes quedan congelados en tests/data y no lo requieren en runtime.
-    let eval_dir = std::env::args()
-        .nth(1)
-        .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../bench/eval"));
-
-    let clean_short = eval_dir.join("Clean/spanish_street_snr10_rt60none_0_mixture_clean.wav");
-    let noisy_short = eval_dir.join("Noisy/spanish_street_snr0_rt60none_0_mixture_noisy.wav");
-
-    if !clean_short.exists() || !noisy_short.exists() {
-        anyhow::bail!(
- "Faltan las fuentes de voz real en {}. Uso: cargo run --example gen_vectors -- <dir_eval>",
- eval_dir.display()
- );
+    // El conjunto de evaluación de DPDFNet solo hace falta para rehacer los pares: los
+    // vectores resultantes quedan congelados en `tests/data`.
+    if let Some(eval_dir) = std::env::args().nth(1).map(PathBuf::from) {
+        // Par corto a SNR 0 dB: el test golden exige mejora >= 5 dB, que con una mezcla
+        // suave a 10 dB no se alcanza (el modelo ya parte de 10 dB).
+        build_pair(
+            &data_dir,
+            "voz",
+            SHORT_SECS,
+            &eval_dir.join("Clean/spanish_street_snr10_rt60none_0_mixture_clean.wav"),
+            &eval_dir.join("Noisy/spanish_street_snr0_rt60none_0_mixture_noisy.wav"),
+            0.0,
+        )?;
+        // Par largo, sobre un clip fuente más largo que la ventana pedida.
+        build_pair(
+            &data_dir,
+            "voz65s",
+            LONG_SECS,
+            &eval_dir.join("Clean/spanish_subway_snr10_rt60none_0_mixture_clean.wav"),
+            &eval_dir.join("Noisy/spanish_subway_snr10_rt60none_0_mixture_noisy.wav"),
+            10.0,
+        )?;
+        println!("Pares generados en {}", data_dir.display());
     }
 
-    println!("Generando vectores deterministas en {:?}...", data_dir);
-
-    // Par corto 3s a SNR 0 dB: el test golden exige mejora >= 5 dB, que con
-    // una mezcla suave a 10 dB no se alcanza (el modelo ya parte de 10 dB).
-    let (_voice_3s, mix_3s) =
-        build_pair(data_dir, "voz", SHORT_SECS, &clean_short, &noisy_short, 0.0)?;
-    println!(
-        " -> Generado voz_clean.wav y voz_noisy.wav ({})",
-        SHORT_SECS
-    );
-    let ref_3s = data_dir.join("referencia_dpdfnet.wav");
-    println!(" -> Procesando referencia_dpdfnet.wav...");
-    denoise_wav(&mix_3s, &ref_3s, |cur, tot| {
-        print!("\r Progreso {}s: {:.1}s / {:.1}s", SHORT_SECS, cur, tot);
-    })?;
-    println!("\n -> referencia_dpdfnet.wav creada.");
-
-    // Par largo 65s, sobre un clip fuente mas largo que la ventana pedida.
-    let (_voice_65s, mix_65s) = build_pair(
-        data_dir,
-        "voz65s",
-        LONG_SECS,
-        &eval_dir.join("Clean/spanish_subway_snr10_rt60none_0_mixture_clean.wav"),
-        &eval_dir.join("Noisy/spanish_subway_snr10_rt60none_0_mixture_noisy.wav"),
-        10.0,
-    )?;
-    println!(
-        " -> Generado voz65s_clean.wav y voz65s_noisy.wav ({})",
-        LONG_SECS
-    );
-
-    let ref_65s = data_dir.join("referencia65s_dpdfnet.wav");
-    println!(" -> Procesando referencia65s_dpdfnet.wav...");
-    denoise_wav(&mix_65s, &ref_65s, |cur, tot| {
-        print!("\r Progreso {}s: {:.1}s / {:.1}s", LONG_SECS, cur, tot);
-    })?;
-    println!("\n -> referencia65s_dpdfnet.wav creada.");
-
-    println!("¡Vectores generados exitosamente!");
+    let model = resolve_model()?;
+    let post = PostFilter {
+        dry_blend: 0.0,
+        pause_gate_db: GATE_CRUSH_DB,
+        highpass: false,
+    };
+    for (mix, reference) in [
+        ("voz_noisy.wav", "referencia_dpdfnet.wav"),
+        ("voz65s_noisy.wav", "referencia65s_dpdfnet.wav"),
+    ] {
+        let output = data_dir.join(reference);
+        denoise_wav(&data_dir.join(mix), &output, &model, post, &|_, _| {}, None)?;
+        println!("Referencia generada: {}", output.display());
+    }
     Ok(())
 }

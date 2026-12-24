@@ -12,22 +12,45 @@
 //! antepone) y el modelo DPDFNet provisionado por `setup`.
 //! Ejecutar con `cargo test --release --test test_audio_pipeline -- --ignored`.
 
+#[path = "common/ffmpeg.rs"]
+mod ffmpeg;
+
 use denoise::errors::E;
-use denoise::ffmpeg_io::{find_ffmpeg, probe, verify_output_lightweight, StreamKind};
-use denoise::models::AviModelsProvider;
+use denoise::ffmpeg_io::{probe, verify_output_lightweight, StreamKind};
+use denoise::models::resolve_model;
 use denoise::pipeline::{clean_file, PipelineParams, ProcessStatus};
-use denoise::preset::AudioBitrate;
+use denoise::preset::Preset;
+use ffmpeg::pinned_ffmpeg;
 use hound::WavReader;
-use std::cell::RefCell;
+use std::cell::Cell;
 use std::fs;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+
+/// Parámetros de las pruebas: preset `default`, sobrescribiendo la salida.
+fn params<'a>(
+    ffmpeg: &'a Path,
+    input: &'a Path,
+    output: &'a Path,
+    cancel_flag: &'a AtomicBool,
+) -> PipelineParams<'a> {
+    PipelineParams {
+        ffmpeg,
+        input,
+        output,
+        egress: Preset::Default.egress_params(),
+        resolve_model,
+        overwrite: true,
+        skip_existing: false,
+        verbose: false,
+        cancel_flag,
+    }
+}
 
 #[test]
 #[ignore = "requiere ffmpeg y modelo DPDFNet aprovisionado"]
 fn test_audio_wav_pipeline_e2e() {
-    let ffmpeg = find_ffmpeg().expect("falta el FFmpeg fijado en PATH: ejecútalo con `cargo xtask resource-gate` o antepón al PATH la carpeta que imprime `cargo xtask ffmpeg`");
+    let ffmpeg = pinned_ffmpeg();
     let input = Path::new("tests/data/voz_noisy.wav");
     assert!(
         input.exists(),
@@ -40,45 +63,19 @@ fn test_audio_wav_pipeline_e2e() {
     let output = tmp_dir.join("voz_denoised.wav");
 
     let probe_in = probe(&ffmpeg, input).expect("Probe del WAV de entrada");
-    assert!(!probe_in.has_video);
-    assert!(probe_in.has_audio);
     assert_eq!(probe_in.stream_kind, StreamKind::Audio);
 
-    let provider = AviModelsProvider;
-    let params = PipelineParams {
-        ffmpeg: &ffmpeg,
-        input,
-        output: &output,
-        audio_bitrate: AudioBitrate::Fixed192,
-        dry_blend: 0.0,
-        pause_gate_db: -25.0,
-        highpass: false,
-        stereo: false,
-        target_lufs: None,
-        models_provider: &provider,
-        overwrite: true,
-        skip_existing: false,
-        verbose: false,
-        cancel_flag: None,
-    };
-
-    // `clean_file` recibe un `Fn`: la telemetría del test usa interior mutabilidad.
-    let progress = RefCell::new((0u32, Vec::<String>::new()));
-    let status = clean_file(&params, |pct, msg| {
-        let mut state = progress.borrow_mut();
-        state.0 = pct;
-        state.1.push(msg.to_string());
+    let running = AtomicBool::new(false);
+    // `clean_file` recibe un `Fn`: el avance se guarda en una celda.
+    let last_pct = Cell::new(0);
+    let status = clean_file(&params(&ffmpeg, input, &output, &running), |pct| {
+        assert!(pct >= last_pct.get(), "el progreso no retrocede");
+        last_pct.set(pct);
     })
     .expect("El pipeline de audio debe completarse");
-    let (last_pct, messages) = progress.into_inner();
 
     assert_eq!(status, ProcessStatus::Ok);
-    assert_eq!(last_pct, 100, "El progreso debe alcanzar 100%");
-    assert!(
-        messages.iter().any(|m| m == "empaquetando audio"),
-        "El pipeline de audio debe reportar la fase de empaquetado: {:?}",
-        messages
-    );
+    assert_eq!(last_pct.get(), 100, "El progreso debe alcanzar 100%");
 
     // Salida WAV válida, reproducible y con la duración esperada
     let meta = fs::metadata(&output).expect("La salida WAV debe existir");
@@ -131,7 +128,7 @@ fn test_audio_wav_pipeline_e2e() {
 #[test]
 #[ignore = "requiere ffmpeg y modelo DPDFNet aprovisionado"]
 fn test_audio_wav_cancel_during_dsp_preserves_output() {
-    let ffmpeg = find_ffmpeg().expect("falta el FFmpeg fijado en PATH: ejecútalo con `cargo xtask resource-gate` o antepón al PATH la carpeta que imprime `cargo xtask ffmpeg`");
+    let ffmpeg = pinned_ffmpeg();
     let input = Path::new("tests/data/voz_noisy.wav");
     assert!(input.exists(), "falta tests/data/voz_noisy.wav");
     let tmp_dir = std::env::temp_dir().join(format!("denoise_cancel_e2e_{}", std::process::id()));
@@ -140,34 +137,19 @@ fn test_audio_wav_cancel_during_dsp_preserves_output() {
     let output = tmp_dir.join("voz_denoised.wav");
     let original = b"salida anterior";
     fs::write(&output, original).expect("crear salida preexistente");
-    let flag = Arc::new(AtomicBool::new(false));
-    let provider = AviModelsProvider;
-    let params = PipelineParams {
-        ffmpeg: &ffmpeg,
-        input,
-        output: &output,
-        audio_bitrate: AudioBitrate::Fixed192,
-        dry_blend: 0.0,
-        pause_gate_db: -25.0,
-        highpass: false,
-        stereo: false,
-        target_lufs: None,
-        models_provider: &provider,
-        overwrite: true,
-        skip_existing: false,
-        verbose: false,
-        cancel_flag: Some(flag.clone()),
-    };
-    let saw_dsp_progress = std::cell::Cell::new(false);
-    let result = clean_file(&params, |pct, msg| {
-        if msg == "procesando DSP" && pct > 6 {
-            saw_dsp_progress.set(true);
+    let flag = AtomicBool::new(false);
+    // La inferencia informa del 6 al 80 %.
+    let last_pct = Cell::new(0);
+    let result = clean_file(&params(&ffmpeg, input, &output, &flag), |pct| {
+        last_pct.set(pct);
+        if pct > 6 {
             flag.store(true, Ordering::SeqCst);
         }
     });
     assert!(
-        saw_dsp_progress.get(),
-        "la señal debe activarse durante la inferencia"
+        (7..80).contains(&last_pct.get()),
+        "la señal debe activarse durante la inferencia: {} %",
+        last_pct.get()
     );
     assert!(
         matches!(result, Err(E::ECancelled)),

@@ -14,10 +14,23 @@
 #[path = "common/si_sdr.rs"]
 mod si_sdr;
 
-use denoise::df::denoise_wav;
+use denoise::df::{denoise_wav, PostFilter, GATE_CRUSH_DB};
+use denoise::models::resolve_model;
 use hound::WavReader;
 use std::fs;
 use std::path::Path;
+
+/// Limpia `input` con el modelo provisionado y solo el gate de pausa, como las
+/// referencias congeladas.
+fn denoise(input: &Path, output: &Path) {
+    let post = PostFilter {
+        dry_blend: 0.0,
+        pause_gate_db: GATE_CRUSH_DB,
+        highpass: false,
+    };
+    let model = resolve_model().expect("el modelo DPDFNet está provisionado");
+    denoise_wav(input, output, &model, post, &|_, _| {}, None).expect("limpieza del WAV");
+}
 
 fn read_wav_f32(path: &Path) -> Vec<f32> {
     let mut reader = WavReader::open(path).expect("Abrir archivo WAV de test");
@@ -46,10 +59,7 @@ fn test_golden_3s() {
         "tests/data/referencia_dpdfnet.wav debe existir"
     );
 
-    denoise_wav(&mix_path, &out_path, |cur, tot| {
-        eprintln!("test_golden_3s avance: {:.1}s / {:.1}s", cur, tot);
-    })
-    .expect("Ejecución denoise_wav 3s");
+    denoise(&mix_path, &out_path);
 
     let clean = read_wav_f32(&voice_path);
     let mix = read_wav_f32(&mix_path);
@@ -106,10 +116,7 @@ fn test_golden_65s() {
         "tests/data/referencia65s_dpdfnet.wav debe existir"
     );
 
-    denoise_wav(&mix_path, &out_path, |cur, tot| {
-        eprintln!("test_golden_65s avance: {:.1}s / {:.1}s", cur, tot);
-    })
-    .expect("Ejecución denoise_wav 65s");
+    denoise(&mix_path, &out_path);
 
     let clean = read_wav_f32(&voice_path);
     let mix = read_wav_f32(&mix_path);

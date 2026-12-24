@@ -249,9 +249,6 @@ fn test_intra_batch_collision_dedup() {
         resolved[2].output,
         PathBuf::from("/workspace/a_denoised_2.mp4")
     );
-    assert!(!resolved[0].is_duplicate_adjusted);
-    assert!(resolved[1].is_duplicate_adjusted);
-    assert!(resolved[2].is_duplicate_adjusted);
 }
 
 #[test]

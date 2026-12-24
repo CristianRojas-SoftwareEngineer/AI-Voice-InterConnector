@@ -7,8 +7,9 @@
 //! Módulo `cli.rs` — parseo clap, expansión de entradas, resolución de salidas y reporte.
 
 use crate::errors::E;
-use crate::ffmpeg_io::{resolve_audio_bitrate, verify_ffmpeg};
-use crate::preset::{AudioBitrate, EgressParams, Preset, DEFAULT_PARAMS};
+use crate::ffmpeg_io::{find_bundled_ffmpeg, resolve_audio_bitrate, verify_ffmpeg};
+use crate::models::{resolve_model, ModelPaths};
+use crate::preset::{AudioBitrate, EgressParams, Preset};
 use avi_core::exit_codes::{CliError, ExitCode};
 use avi_core::json_emitter::emit_raw_json;
 use avi_term::progress::PhaseProgress;
@@ -19,7 +20,6 @@ use serde_json::json;
 use std::collections::HashSet;
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
 
 /// Extensiones de video soportadas (case-insensitive).
 pub const VIDEO_EXTENSIONS: &[&str] = &["mp4", "mov", "mkv", "webm", "avi"];
@@ -99,10 +99,6 @@ pub struct Cli {
     #[arg(long = "dry-run")]
     pub dry_run: bool,
 
-    /// Emitir un único envelope JSON por stdout; en AVI lo activa el `--json` global
-    #[arg(skip)]
-    pub json: bool,
-
     /// Salida detallada de depuración a stderr
     #[arg(long = "verbose")]
     pub verbose: bool,
@@ -113,7 +109,6 @@ pub struct Cli {
 pub struct ResolvedItem {
     pub input: PathBuf,
     pub output: PathBuf,
-    pub is_duplicate_adjusted: bool,
 }
 
 /// Estado de un item tras simulación o ejecución.
@@ -457,7 +452,6 @@ pub fn resolve_outputs(
         return Ok(vec![ResolvedItem {
             input: input.clone(),
             output: out_path,
-            is_duplicate_adjusted: false,
         }]);
     }
 
@@ -505,7 +499,6 @@ pub fn resolve_outputs(
         };
 
         let mut candidate_out = out_dir.join(&filename);
-        let mut is_adjusted = false;
 
         // resolver colisiones intra-lote con _1, _2...
         let mut key = dedup_key(&candidate_out);
@@ -518,7 +511,6 @@ pub fn resolve_outputs(
                 if !used_outputs.contains(&alt_key) {
                     candidate_out = alt_path;
                     key = alt_key;
-                    is_adjusted = true;
                     line::warn(format!(
                         "La salida de {} coincide con otra del lote y se renombra a {}",
                         input.display(),
@@ -535,7 +527,6 @@ pub fn resolve_outputs(
         resolved_list.push(ResolvedItem {
             input: input.clone(),
             output: candidate_out,
-            is_duplicate_adjusted: is_adjusted,
         });
     }
 
@@ -547,12 +538,7 @@ pub fn resolve_outputs(
 /// envelope `planned` con `files`, `summary` y `context`, sin etapas. La
 /// cabecera y el cierre `Simulación completada` salen por stderr en los dos
 /// modos.
-pub fn run_dry_run(
-    items: &[ResolvedItem],
-    overwrite: bool,
-    skip_existing: bool,
-    json_mode: bool,
-) -> Result<(), E> {
+fn run_dry_run(items: &[ResolvedItem], overwrite: bool, skip_existing: bool, json_mode: bool) {
     line::context_with(
         &format!(
             "Eliminación de ruido · {}",
@@ -607,32 +593,21 @@ pub fn run_dry_run(
     if json_mode {
         emit_raw_json(json!({ "status": "planned", "files": files, "summary": summary }));
     }
-
-    Ok(())
 }
 
-/// Ejecuta la CLI de archivos. El llamador decide cómo resolver ffmpeg; el
-/// subcomando de AVI solo usa el ejecutable integrado. `studio_default` activa
-/// la receta `studio` cuando no se pasa `--preset` (contrato del subcomando
-/// AVI); `cancel_flag` conecta la cancelación con el handler del llamador, que
-/// la CLI raíz ya instaló y la biblioteca no debe duplicar.
+/// Ejecuta la CLI de archivos con el FFmpeg integrado. `cancel_flag` conecta la
+/// cancelación con el handler del llamador, que la CLI raíz ya instaló y la
+/// biblioteca no debe duplicar.
 ///
 /// Un `Err` es un error de validación previo al lote: no se escribió ninguna
 /// línea y el llamador lo presenta. Los fallos dentro del lote salen como
 /// [`BatchOutcome::Failed`], porque el lote ya escribió sus líneas.
-pub fn execute<F>(
+pub fn execute(
     cli: Cli,
     json_mode: bool,
-    studio_default: bool,
-    resolve_ffmpeg: F,
-    cancel_flag: Option<Arc<AtomicBool>>,
-) -> Result<BatchOutcome, CliError>
-where
-    F: Fn() -> Result<PathBuf, E>,
-{
-    // Resolver parámetros de empaquetado/post-procesamiento con precedencia:
-    // defaults → preset → flags individuales.
-    let egress = resolve_egress_params_with(&cli, studio_default);
+    cancel_flag: &AtomicBool,
+) -> Result<BatchOutcome, CliError> {
+    let egress = resolve_egress_params(&cli);
 
     // Validar bitrate explícito estructuralmente (64-320)
     if let AudioBitrate::Explicit(bitrate) = egress.audio_bitrate {
@@ -719,26 +694,18 @@ where
 
     // Dry run
     if cli.dry_run {
-        run_dry_run(&resolved, cli.overwrite, cli.skip_existing, json_mode)
-            .map_err(|e| e.to_cli_error())?;
+        run_dry_run(&resolved, cli.overwrite, cli.skip_existing, json_mode);
         return Ok(BatchOutcome::Done);
     }
 
     // Localizar y verificar ffmpeg
-    let ffmpeg_bin = resolve_ffmpeg().map_err(|e| e.to_cli_error())?;
+    let ffmpeg_bin = find_bundled_ffmpeg().map_err(|e| e.to_cli_error())?;
     verify_ffmpeg(&ffmpeg_bin).map_err(|e| e.to_cli_error())?;
-
-    let models_provider = crate::models::AviModelsProvider;
 
     let params = BatchParams {
         ffmpeg: &ffmpeg_bin,
-        models_provider: &models_provider,
-        audio_bitrate: egress.audio_bitrate,
-        dry_blend: egress.dry_blend,
-        pause_gate_db: egress.pause_gate_db,
-        highpass: egress.highpass,
-        stereo: egress.stereo,
-        target_lufs: egress.target_lufs,
+        resolve_model,
+        egress,
         overwrite: cli.overwrite,
         skip_existing: cli.skip_existing,
         json_mode,
@@ -749,43 +716,13 @@ where
     Ok(process_batch(&resolved, &params))
 }
 
-/// Resuelve los parámetros con los valores por defecto (sin preset).
-pub fn resolve_egress_params(cli: &Cli) -> EgressParams {
-    resolve_egress_params_with(cli, false)
-}
-
-/// Resuelve los parámetros de empaquetado y post-procesamiento (egress)
-/// con la precedencia: **defaults → preset → flags individuales**.
+/// Resuelve los parámetros de empaquetado y post-procesamiento (egress): los del
+/// preset, que sin `--preset` es `studio`, con las flags individuales encima.
 ///
-/// Con `studio_default`, la ausencia de `--preset` equivale a `studio`, que es
-/// el contrato del subcomando de archivos de AVI. `--preset default` sigue
-/// recuperando los valores originales.
-pub fn resolve_egress_params_with(cli: &Cli, studio_default: bool) -> EgressParams {
-    // 1. Valores por defecto.
-    let mut p = EgressParams {
-        audio_bitrate: DEFAULT_PARAMS.audio_bitrate,
-        highpass: DEFAULT_PARAMS.highpass,
-        target_lufs: DEFAULT_PARAMS.target_lufs,
-        pause_gate_db: DEFAULT_PARAMS.pause_gate_db,
-        dry_blend: DEFAULT_PARAMS.dry_blend,
-        stereo: DEFAULT_PARAMS.stereo,
-    };
-
-    // 2. Valores del preset (explícito o `studio` por omisión en AVI).
-    let preset = cli.preset.or(studio_default.then_some(Preset::Studio));
-    if let Some(preset) = preset {
-        let pp = preset.egress_params();
-        p.audio_bitrate = pp.audio_bitrate;
-        p.highpass = pp.highpass;
-        p.target_lufs = pp.target_lufs;
-        p.pause_gate_db = pp.pause_gate_db;
-        p.dry_blend = pp.dry_blend;
-        p.stereo = pp.stereo;
-    }
-
-    // 3. Flags individuales (si el usuario las pasa explícitamente).
-    // Los booleans se combinan con OR ya que no hay forma limpia de anular
-    // un booleano del preset en v1 (limitación documentada).
+/// `--highpass` y `--stereo` solo activan: no hay flag que apague lo que activa el
+/// preset.
+pub fn resolve_egress_params(cli: &Cli) -> EgressParams {
+    let mut p = cli.preset.unwrap_or(Preset::Studio).egress_params();
     if let Some(v) = cli.audio_bitrate {
         p.audio_bitrate = AudioBitrate::Explicit(v);
     }
@@ -814,18 +751,14 @@ pub fn resolve_egress_params_with(cli: &Cli, studio_default: bool) -> EgressPara
 /// Parámetros de ejecución para el procesamiento de lotes.
 pub struct BatchParams<'a> {
     pub ffmpeg: &'a Path,
-    pub models_provider: &'a dyn crate::models::ModelsProvider,
-    pub audio_bitrate: AudioBitrate,
-    pub dry_blend: f32,
-    pub pause_gate_db: f64,
-    pub highpass: bool,
-    pub stereo: bool,
-    pub target_lufs: Option<f64>,
+    /// Resuelve y verifica el modelo provisionado.
+    pub resolve_model: fn() -> Result<ModelPaths, E>,
+    pub egress: EgressParams,
     pub overwrite: bool,
     pub skip_existing: bool,
     pub json_mode: bool,
     pub verbose: bool,
-    pub cancel_flag: Option<Arc<AtomicBool>>,
+    pub cancel_flag: &'a AtomicBool,
 }
 
 /// Nombre de un archivo sin su carpeta, para las líneas de texto.
@@ -882,10 +815,8 @@ pub fn process_batch(items: &[ResolvedItem], params: &BatchParams) -> BatchOutco
     };
 
     for item in items {
-        if let Some(flag) = &params.cancel_flag {
-            if flag.load(Ordering::SeqCst) {
-                return BatchOutcome::Cancelled;
-            }
+        if params.cancel_flag.load(Ordering::SeqCst) {
+            return BatchOutcome::Cancelled;
         }
 
         let in_str = item.input.display().to_string();
@@ -899,33 +830,21 @@ pub fn process_batch(items: &[ResolvedItem], params: &BatchParams) -> BatchOutco
         }
 
         let start_time = std::time::Instant::now();
-        let cancel_flag_clone = params.cancel_flag.clone();
-
         let pipe_params = crate::pipeline::PipelineParams {
             ffmpeg: params.ffmpeg,
             input: &item.input,
             output: &item.output,
-            audio_bitrate: params.audio_bitrate,
-            dry_blend: params.dry_blend,
-            pause_gate_db: params.pause_gate_db,
-            highpass: params.highpass,
-            stereo: params.stereo,
-            target_lufs: params.target_lufs,
-            models_provider: params.models_provider,
+            egress: params.egress,
+            resolve_model: params.resolve_model,
             overwrite: params.overwrite,
             skip_existing: params.skip_existing,
             verbose: params.verbose,
-            cancel_flag: cancel_flag_clone,
+            cancel_flag: params.cancel_flag,
         };
 
         let run = || {
-            crate::pipeline::clean_file(&pipe_params, |pct, _message| {
-                // `skipped` lo emite el pipeline antes de devolver
-                // `Skipped`; ese caso no abre etapa y no se pinta.
-                if !expects_skip {
-                    progress
-                        .live_detail(&stage::DENOISING, &format!("eliminando el ruido · {pct} %"));
-                }
+            crate::pipeline::clean_file(&pipe_params, |pct| {
+                progress.live_detail(&stage::DENOISING, &format!("eliminando el ruido · {pct} %"));
             })
         };
         // El repintado periódico mantiene el tiempo y el latido sin terminal

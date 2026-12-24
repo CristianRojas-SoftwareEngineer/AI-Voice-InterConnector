@@ -6,8 +6,6 @@
 
 //! Módulo `df` — Orquestación principal del DSP de DPDFNet.
 //!
-//! Submódulos: `stft`, `net`.
-//!
 //! DPDFNet 48 kHz opera como grafo único stateful: la normalización de features
 //! (ERB y spec) ocurre dentro del ONNX, por lo que este módulo no calcula bandas
 //! ERB. El pipeline es STFT -> frames al modelo encadenando estado -> iSTFT
@@ -22,48 +20,39 @@ use crate::df::filter::{apply_highpass, HIGHPASS_CUTOFF_HZ};
 use crate::df::net::{DpdfNetSession, ORT_CACHE};
 use crate::df::stft::{StftHelper, SR};
 use crate::errors::E;
-use crate::models::{AviModelsProvider, ModelsProvider};
+use crate::models::ModelPaths;
 use hound::{WavReader, WavSpec, WavWriter};
 use std::f32::consts::PI;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
-
-/// Procesa un archivo WAV mono 48kHz PCM16 eliminando ruido con DPDFNet.
-pub fn denoise_wav(in_wav: &Path, out_wav: &Path, progress_cb: impl Fn(f64, f64)) -> Result<(), E> {
-    let provider = AviModelsProvider;
-    denoise_wav_with_params(
-        in_wav,
-        out_wav,
-        &provider,
-        0.0,
-        GATE_CRUSH_DB,
-        false,
-        &progress_cb,
-        None,
-    )
-}
 
 /// Constante canónica de atenuación de pausas en dB (-25 dB).
 pub const GATE_CRUSH_DB: f64 = -25.0;
 
-/// Procesa un archivo WAV con proveedor, dry-blend, atenuación de pause gate
-/// y filtro pasa-altos opcional configurables.
-#[allow(clippy::too_many_arguments)]
-pub fn denoise_wav_with_params(
+/// Post-procesado que se aplica a la salida del modelo.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PostFilter {
+    /// Fracción de mezcla con el audio original (0.0 = 100% limpio).
+    pub dry_blend: f32,
+    /// Atenuación de las pausas sin voz en dB; 0 desactiva el gate.
+    pub pause_gate_db: f64,
+    /// Filtro pasa-altos a 70 Hz.
+    pub highpass: bool,
+}
+
+/// Elimina el ruido de un WAV PCM16 a 48 kHz, mono o estéreo, con DPDFNet y escribe
+/// el resultado con los mismos canales. Cada canal se procesa por separado.
+///
+/// `progress_cb` recibe los segundos procesados y el total. `cancel_flag` se mira en
+/// cada avance: con la bandera puesta termina en `ECancelled`.
+pub fn denoise_wav(
     in_wav: &Path,
     out_wav: &Path,
-    provider: &dyn ModelsProvider,
-    dry_blend: f32,
-    pause_gate_db: f64,
-    highpass: bool,
+    model: &ModelPaths,
+    post: PostFilter,
     progress_cb: &dyn Fn(f64, f64),
-    cancel_flag: Option<Arc<AtomicBool>>,
+    cancel_flag: Option<&AtomicBool>,
 ) -> Result<(), E> {
-    // 1. Cargar y verificar modelos
-    let model_paths = provider.ensure_models()?;
-
-    // 2. Leer audio de entrada con hound
     let mut reader = WavReader::open(in_wav)
         .map_err(|e| E::EInvalidInput(format!("Error abriendo WAV: {}", e)))?;
     let spec = reader.spec();
@@ -77,147 +66,79 @@ pub fn denoise_wav_with_params(
         return Err(E::EInvalidInput("WAV de entrada está vacío".to_string()));
     }
 
-    let num_channels = spec.channels;
-    if num_channels != 1 && num_channels != 2 {
+    if !matches!(spec.channels, 1 | 2) {
         return Err(E::EInvalidInput(format!(
             "Número de canales no soportado: {} (se requiere mono o estéreo)",
-            num_channels
+            spec.channels
         )));
     }
+    let channels = usize::from(spec.channels);
+    let num_frames = samples_raw.len() / channels;
+    let total_duration_secs = num_frames as f64 / (SR as f64);
 
-    // 3. Inicializar DSP helper y sesión ONNX
     let stft_helper = StftHelper::new();
-
     let mut cache_guard = ORT_CACHE.lock().unwrap();
     if cache_guard.is_none() {
-        *cache_guard = Some(DpdfNetSession::load(&model_paths)?);
+        *cache_guard = Some(DpdfNetSession::load(model)?);
     }
     let session = cache_guard.as_mut().unwrap();
 
-    if num_channels == 1 {
-        let total_samples = samples_raw.len();
-        let total_duration_secs = total_samples as f64 / (SR as f64);
-        let samples_f32: Vec<f32> = samples_raw.iter().map(|&s| (s as f32) / 32768.0).collect();
-
-        let merged_samples = process_channel_samples(
-            &samples_f32,
-            session,
-            &stft_helper,
-            highpass,
-            pause_gate_db,
-            dry_blend,
-            total_duration_secs,
-            progress_cb,
-            cancel_flag.clone(),
-        )?;
-
-        // Escribir WAV mono PCM16
-        let mut writer = WavWriter::create(
-            out_wav,
-            WavSpec {
-                channels: 1,
-                sample_rate: spec.sample_rate,
-                bits_per_sample: 16,
-                sample_format: hound::SampleFormat::Int,
-            },
-        )
-        .map_err(|e| E::EIo(std::io::Error::other(e)))?;
-
-        for &sample in &merged_samples {
-            let val_i16 = (sample * 32768.0).round().clamp(-32768.0, 32767.0) as i16;
-            writer
-                .write_sample(val_i16)
-                .map_err(|e| E::EIo(std::io::Error::other(e)))?;
-        }
-        writer
-            .finalize()
-            .map_err(|e| E::EIo(std::io::Error::other(e)))?;
-    } else {
-        // Estéreo (2 canales)
-        let num_frames = samples_raw.len() / 2;
-        let total_duration_secs = num_frames as f64 / (SR as f64);
-
-        let mut samples_l = Vec::with_capacity(num_frames);
-        let mut samples_r = Vec::with_capacity(num_frames);
-        for chunk in samples_raw.chunks_exact(2) {
-            samples_l.push((chunk[0] as f32) / 32768.0);
-            samples_r.push((chunk[1] as f32) / 32768.0);
-        }
-
-        // Progreso canal L (0% a 50%)
-        let cb_l = |cur: f64, tot: f64| {
-            progress_cb(cur * 0.5, tot);
+    let mut cleaned = Vec::with_capacity(channels);
+    for channel in 0..channels {
+        let samples: Vec<f32> = samples_raw
+            .chunks_exact(channels)
+            .map(|frame| f32::from(frame[channel]) / 32768.0)
+            .collect();
+        // Cada canal cubre su parte del progreso total.
+        let channel_progress = |done: f64, total: f64| {
+            progress_cb(
+                (total * channel as f64 + done) / channels as f64,
+                total_duration_secs,
+            );
         };
-        let out_l = process_channel_samples(
-            &samples_l,
+        cleaned.push(process_channel_samples(
+            &samples,
             session,
             &stft_helper,
-            highpass,
-            pause_gate_db,
-            dry_blend,
+            post,
             total_duration_secs,
-            &cb_l,
-            cancel_flag.clone(),
-        )?;
-
-        // Progreso canal R (50% a 100%)
-        let cb_r = |cur: f64, tot: f64| {
-            progress_cb(total_duration_secs * 0.5 + cur * 0.5, tot);
-        };
-        let out_r = process_channel_samples(
-            &samples_r,
-            session,
-            &stft_helper,
-            highpass,
-            pause_gate_db,
-            dry_blend,
-            total_duration_secs,
-            &cb_r,
-            cancel_flag.clone(),
-        )?;
-
-        // Escribir WAV estéreo PCM16 intercalado
-        let mut writer = WavWriter::create(
-            out_wav,
-            WavSpec {
-                channels: 2,
-                sample_rate: spec.sample_rate,
-                bits_per_sample: 16,
-                sample_format: hound::SampleFormat::Int,
-            },
-        )
-        .map_err(|e| E::EIo(std::io::Error::other(e)))?;
-
-        for i in 0..num_frames {
-            let val_l = (out_l[i] * 32768.0).round().clamp(-32768.0, 32767.0) as i16;
-            let val_r = (out_r[i] * 32768.0).round().clamp(-32768.0, 32767.0) as i16;
-            writer
-                .write_sample(val_l)
-                .map_err(|e| E::EIo(std::io::Error::other(e)))?;
-            writer
-                .write_sample(val_r)
-                .map_err(|e| E::EIo(std::io::Error::other(e)))?;
-        }
-        writer
-            .finalize()
-            .map_err(|e| E::EIo(std::io::Error::other(e)))?;
+            &channel_progress,
+            cancel_flag,
+        )?);
     }
 
-    Ok(())
+    let mut writer = WavWriter::create(
+        out_wav,
+        WavSpec {
+            channels: spec.channels,
+            sample_rate: spec.sample_rate,
+            bits_per_sample: 16,
+            sample_format: hound::SampleFormat::Int,
+        },
+    )
+    .map_err(|e| E::EIo(std::io::Error::other(e)))?;
+    for frame in 0..num_frames {
+        for samples in &cleaned {
+            let value = (samples[frame] * 32768.0).round().clamp(-32768.0, 32767.0) as i16;
+            writer
+                .write_sample(value)
+                .map_err(|e| E::EIo(std::io::Error::other(e)))?;
+        }
+    }
+    writer
+        .finalize()
+        .map_err(|e| E::EIo(std::io::Error::other(e)))
 }
 
 /// Procesa las muestras de un único canal a través del pipeline STFT -> inferencia -> iSTFT -> post-filtros.
-#[allow(clippy::too_many_arguments)]
 fn process_channel_samples(
     samples_f32: &[f32],
     session: &mut DpdfNetSession,
     stft_helper: &StftHelper,
-    highpass: bool,
-    pause_gate_db: f64,
-    dry_blend: f32,
+    post: PostFilter,
     total_duration_secs: f64,
     progress_cb: &dyn Fn(f64, f64),
-    cancel_flag: Option<Arc<AtomicBool>>,
+    cancel_flag: Option<&AtomicBool>,
 ) -> Result<Vec<f32>, E> {
     let total_samples = samples_f32.len();
     let padded = stft_helper.pad_signal(samples_f32);
@@ -243,10 +164,7 @@ fn process_channel_samples(
         },
         |frames_done, total_f| {
             if frames_done % step == 0 || frames_done == total_f {
-                if cancel_flag
-                    .as_ref()
-                    .is_some_and(|flag| flag.load(Ordering::SeqCst))
-                {
+                if cancel_flag.is_some_and(|flag| flag.load(Ordering::SeqCst)) {
                     return Err(E::ECancelled);
                 }
                 let done_secs = frames_done as f64 / total_f as f64 * total_duration_secs;
@@ -258,16 +176,16 @@ fn process_channel_samples(
 
     // Post-filtrado pasa-altos opcional
     let mut merged_samples: Vec<f32> = synthesized;
-    if highpass {
+    if post.highpass {
         apply_highpass(&mut merged_samples, SR, HIGHPASS_CUTOFF_HZ);
     }
 
     // Pause gate
-    apply_pause_gate(&mut merged_samples, pause_gate_db);
+    apply_pause_gate(&mut merged_samples, post.pause_gate_db);
 
     // Dry blend opcional
-    if dry_blend > 0.0 {
-        let dry_factor = dry_blend.clamp(0.0, 1.0);
+    if post.dry_blend > 0.0 {
+        let dry_factor = post.dry_blend.clamp(0.0, 1.0);
         let wet_factor = 1.0 - dry_factor;
         for (wet, &dry) in merged_samples.iter_mut().zip(samples_f32) {
             *wet = *wet * wet_factor + dry * dry_factor;
@@ -301,7 +219,7 @@ const GATE_ZCR_FRICATIVE_THRESHOLD: f64 = 0.22;
 /// Muestras del fundido raised-cosine centrado en cada transición de ganancia.
 const GATE_FADE: usize = GATE_FRAME;
 
-/// Aplica el gate de pausa validado (R3c) a la señal ya sintetizada, justo
+/// Aplica el gate de pausa a la señal ya sintetizada, justo
 /// antes de cuantizar a PCM16: atenúa `crush_db` donde no hay voz y deja
 /// el resto intacto. Si `crush_db >= 0.0`, el gate se desactiva por completo.
 fn apply_pause_gate(samples: &mut [f32], crush_db: f64) {

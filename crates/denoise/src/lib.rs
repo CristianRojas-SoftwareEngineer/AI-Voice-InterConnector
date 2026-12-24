@@ -4,7 +4,9 @@
 // Copyright (c) 2026 Cristián Rojas Arredondo.
 // SPDX-License-Identifier: MPL-2.0
 
-/// Módulos públicos de `denoise` — lib accesible desde tests de integración.
+//! Limpieza de ruido con DPDFNet: la CLI de archivos (`speech denoise`) y el
+//! servicio que usan la transcripción, el doblaje y la clonación de voz.
+
 pub mod cli;
 pub mod df;
 pub mod errors;
@@ -13,9 +15,3 @@ pub mod models;
 pub mod pipeline;
 pub mod preset;
 pub mod service;
-
-// Re-exporta la abstracción canónica de medios.
-pub use ffmpeg_io::{ProbeResult, StreamKind};
-
-// Re-exporta los tipos canónicos de presets de calidad.
-pub use preset::{EgressParams, Preset};

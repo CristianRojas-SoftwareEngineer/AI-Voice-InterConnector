@@ -19,9 +19,9 @@
 //! opera a 48 kHz y el resultado se entrega directamente en la tasa solicitada
 //! (`output_rate` / `sample_rate`) para evitar conversiones redundantes.
 
-use crate::df::denoise_wav_with_params;
+use crate::df::{denoise_wav, PostFilter};
 use crate::errors::E;
-use crate::models::{AviModelsProvider, ModelPaths, ModelsProvider};
+use crate::models::{resolve_model, ModelPaths};
 use hound::{SampleFormat, WavSpec, WavWriter};
 use std::path::Path;
 
@@ -29,7 +29,7 @@ use std::path::Path;
 /// artefacto entre la resolución y la inferencia del mismo trabajo.
 #[derive(Clone, Debug)]
 pub struct ServiceModels {
-    paths: ModelPaths,
+    model: ModelPaths,
 }
 
 impl ServiceModels {
@@ -38,8 +38,9 @@ impl ServiceModels {
     /// `EModelMissing` y el llamante las convierte en error de modelo antes del
     /// trabajo pesado y sin continuar con audio sin limpiar.
     pub fn resolve() -> Result<Self, E> {
-        let paths = AviModelsProvider.ensure_models()?;
-        Ok(Self { paths })
+        Ok(Self {
+            model: resolve_model()?,
+        })
     }
 
     /// Limpia un audio de referencia en cualquier formato admitido (WAV, FLAC,
@@ -118,19 +119,12 @@ impl ServiceModels {
         let in_wav = work_dir.join("denoise.in.wav");
         write_wav16_mono(&in_wav, 48_000, pcm48)?;
 
-        let provider = ResolvedProvider {
-            paths: self.paths.clone(),
+        let post = PostFilter {
+            dry_blend: 0.0,
+            pause_gate_db: 0.0,
+            highpass: false,
         };
-        let result = denoise_wav_with_params(
-            &in_wav,
-            output,
-            &provider,
-            0.0,
-            0.0,
-            false,
-            &|_, _| {},
-            None,
-        );
+        let result = denoise_wav(&in_wav, output, &self.model, post, &|_, _| {}, None);
         let _ = std::fs::remove_file(&in_wav);
         result
     }
@@ -143,18 +137,6 @@ fn ensure_supported_rate(sample_rate: u32) -> Result<(), E> {
         )));
     }
     Ok(())
-}
-
-/// Proveedor que devuelve el modelo ya resuelto y verificado por
-/// `ServiceModels::resolve`: evita un segundo hash dentro de cada inferencia.
-struct ResolvedProvider {
-    paths: ModelPaths,
-}
-
-impl ModelsProvider for ResolvedProvider {
-    fn ensure_models(&self) -> Result<ModelPaths, E> {
-        Ok(self.paths.clone())
-    }
 }
 
 fn map_reference_error(e: avi_audio::reference::ReferenceError) -> E {

@@ -19,27 +19,12 @@ pub enum StreamKind {
     Audio,
 }
 
-/// Resultado del análisis probe con ffmpeg.
+/// Resultado del análisis probe con ffmpeg de un medio con audio.
 #[derive(Debug, Clone)]
 pub struct ProbeResult {
-    pub has_audio: bool,
-    pub has_video: bool,
     pub duration: f64,
     pub channels: u16,
     pub stream_kind: StreamKind,
-}
-
-/// Encuentra `ffmpeg` en `PATH` (usando `PATHEXT` en Windows). Solo lo usan los
-/// tests de integración; la CLI de AVI resuelve exclusivamente el ejecutable
-/// integrado.
-pub fn find_ffmpeg() -> Result<PathBuf, E> {
-    match which::which("ffmpeg") {
-        Ok(path) => Ok(path),
-        Err(_) => Err(E::EFfmpegNotFound(
-            "ffmpeg no encontrado en PATH. Para la CLI de AVI, reinstala el paquete con el FFmpeg integrado."
-                .to_string(),
-        )),
-    }
 }
 
 /// Resuelve el FFmpeg integrado en el mismo directorio que el ejecutable de
@@ -149,7 +134,20 @@ fn is_mov_mp4(path: &Path) -> bool {
     )
 }
 
-/// Analiza el contenedor de entrada mediante `ffmpeg -hide_banner -i`.
+/// Duración en segundos que `ffmpeg -i` declara para un contenedor, si la declara.
+fn container_duration(stderr: &str) -> Option<f64> {
+    let pattern = Regex::new(r"Duration:\s*(\d+):(\d+):(\d+(?:\.\d+)?)").unwrap();
+    let captures = pattern.captures(stderr)?;
+    let part = |index: usize| -> f64 {
+        captures
+            .get(index)
+            .map_or(0.0, |m| m.as_str().parse().unwrap_or(0.0))
+    };
+    Some(part(1) * 3600.0 + part(2) * 60.0 + part(3))
+}
+
+/// Analiza el contenedor de entrada mediante `ffmpeg -hide_banner -i`. Falla si el
+/// medio no tiene audio.
 pub fn probe(ffmpeg: &Path, input: &Path) -> Result<ProbeResult, E> {
     if !input.exists() {
         return Err(E::EInvalidInput(format!(
@@ -179,77 +177,42 @@ pub fn probe(ffmpeg: &Path, input: &Path) -> Result<ProbeResult, E> {
 
     let stderr = String::from_utf8_lossy(&output.stderr).to_string();
 
-    // Parsear duración del contenedor
-    let re_dur = Regex::new(r"Duration:\s*(\d+):(\d+):(\d+(?:\.\d+)?)").unwrap();
-    let duration = if let Some(caps) = re_dur.captures(&stderr) {
-        let h: f64 = caps
-            .get(1)
-            .map_or(0.0, |m| m.as_str().parse().unwrap_or(0.0));
-        let m: f64 = caps
-            .get(2)
-            .map_or(0.0, |m| m.as_str().parse().unwrap_or(0.0));
-        let s: f64 = caps
-            .get(3)
-            .map_or(0.0, |m| m.as_str().parse().unwrap_or(0.0));
-        h * 3600.0 + m * 60.0 + s
-    } else {
-        0.0
-    };
-
     let has_video = has_real_video_stream(&stderr);
-    let has_audio = stderr.contains("Audio:");
-
-    // validaciones probe
-    if !has_video && !has_audio {
-        return Err(E::EInvalidInput(format!(
-            "El archivo {} está dañado o no es un audio ni un video reconocible.",
-            input.display()
-        )));
-    }
-
-    if has_video && !has_audio {
-        return Err(E::ENoAudio);
-    }
-
-    let stream_kind = if has_video {
-        StreamKind::Video
-    } else {
-        StreamKind::Audio
-    };
-
-    let channels = if has_audio {
-        let re_chan = Regex::new(r"Audio:.*?(mono|stereo|(\d+)\s*channels?)").unwrap();
-        if let Some(caps) = re_chan.captures(&stderr) {
-            if let Some(m) = caps.get(1) {
-                let s = m.as_str();
-                if s == "mono" {
-                    1
-                } else if s == "stereo" {
-                    2
-                } else if let Some(digits) = caps.get(2) {
-                    digits.as_str().parse::<u16>().unwrap_or(2).clamp(1, 2)
-                } else {
-                    2
-                }
-            } else {
-                2
-            }
-        } else if stderr.contains("stereo") {
-            2
+    if !stderr.contains("Audio:") {
+        return Err(if has_video {
+            E::ENoAudio
         } else {
-            1
-        }
-    } else {
-        0
-    };
+            E::EInvalidInput(format!(
+                "El archivo {} está dañado o no es un audio ni un video reconocible.",
+                input.display()
+            ))
+        });
+    }
 
     Ok(ProbeResult {
-        has_audio,
-        has_video,
-        duration,
-        channels,
-        stream_kind,
+        duration: container_duration(&stderr).unwrap_or(0.0),
+        channels: audio_channels(&stderr),
+        stream_kind: if has_video {
+            StreamKind::Video
+        } else {
+            StreamKind::Audio
+        },
     })
+}
+
+/// Canales de la primera pista de audio, acotados a mono o estéreo, que son los que
+/// admite el DSP.
+fn audio_channels(stderr: &str) -> u16 {
+    let pattern = Regex::new(r"Audio:.*?(mono|stereo|(\d+)\s*channels?)").unwrap();
+    match pattern.captures(stderr) {
+        Some(captures) => match (&captures[1], captures.get(2)) {
+            ("mono", _) => 1,
+            (_, Some(digits)) => digits.as_str().parse::<u16>().unwrap_or(2).clamp(1, 2),
+            _ => 2,
+        },
+        None if stderr.contains("stereo") => 2,
+        None => 1,
+    }
 }
 
 /// Extrae la primera pista de audio a WAV 48kHz PCM16 con la cantidad de canales especificada:
@@ -543,30 +506,38 @@ pub fn verify_output_lightweight(
         return Ok(false);
     }
 
-    let re_dur = Regex::new(r"Duration:\s*(\d+):(\d+):(\d+(?:\.\d+)?)").unwrap();
-    if let Some(caps) = re_dur.captures(&stderr) {
-        let h: f64 = caps
-            .get(1)
-            .map_or(0.0, |m| m.as_str().parse().unwrap_or(0.0));
-        let m: f64 = caps
-            .get(2)
-            .map_or(0.0, |m| m.as_str().parse().unwrap_or(0.0));
-        let s: f64 = caps
-            .get(3)
-            .map_or(0.0, |m| m.as_str().parse().unwrap_or(0.0));
-        let actual_dur = h * 3600.0 + m * 60.0 + s;
-        if (actual_dur - expected_dur).abs() > 0.5 {
-            return Ok(false);
-        }
-    }
-
-    Ok(true)
+    Ok(container_duration(&stderr).is_none_or(|actual| (actual - expected_dur).abs() <= 0.5))
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{has_real_video_stream, resolve_audio_bitrate, version_major, MIN_FFMPEG_MAJOR};
+    use super::{
+        audio_channels, container_duration, has_real_video_stream, resolve_audio_bitrate,
+        version_major, MIN_FFMPEG_MAJOR,
+    };
     use crate::preset::AudioBitrate;
+
+    /// La duración y los canales salen de las líneas que imprime `ffmpeg -i`.
+    #[test]
+    fn test_container_duration_and_channels() {
+        let line = |audio: &str| {
+            format!("  Duration: 01:02:03.50, start: 0.0\n  Stream #0:0: Audio: {audio}, s16")
+        };
+        assert_eq!(
+            container_duration(&line("aac, 48000 Hz, mono")),
+            Some(3723.5)
+        );
+        assert_eq!(container_duration("Duration: N/A"), None);
+        for (audio, channels) in [
+            ("aac, 48000 Hz, mono", 1),
+            ("aac, 48000 Hz, stereo", 2),
+            ("pcm_s16le, 48000 Hz, 1 channels", 1),
+            ("pcm_s16le, 48000 Hz, 6 channels", 2),
+            ("aac, 48000 Hz, 5.1", 1),
+        ] {
+            assert_eq!(audio_channels(&line(audio)), channels, "{audio}");
+        }
+    }
 
     #[test]
     fn test_version_major_recognizes_every_bundled_artifact() {

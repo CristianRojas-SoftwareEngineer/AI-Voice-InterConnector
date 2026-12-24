@@ -13,8 +13,12 @@
 //! (`cargo xtask resource-gate` lo antepone), con los códecs de la matriz
 //! (`libmp3lame`, `aac`, `flac`, `libvorbis`, `libopus`).
 
-use denoise::ffmpeg_io::{encode_audio, find_ffmpeg, probe, verify_output_lightweight, StreamKind};
+#[path = "common/ffmpeg.rs"]
+mod ffmpeg;
+
+use denoise::ffmpeg_io::{encode_audio, probe, verify_output_lightweight, StreamKind};
 use denoise::preset::AudioBitrate;
+use ffmpeg::pinned_ffmpeg;
 use hound::{WavSpec, WavWriter};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -90,7 +94,7 @@ fn assert_decodable(ffmpeg: &Path, path: &Path) {
 
 #[test]
 fn test_encode_audio_codec_matrix() {
-    let ffmpeg = find_ffmpeg().expect("falta el FFmpeg fijado en PATH: ejecútalo con `cargo xtask resource-gate` o antepón al PATH la carpeta que imprime `cargo xtask ffmpeg`");
+    let ffmpeg = pinned_ffmpeg();
     let tmp_dir = std::env::temp_dir().join("denoise_audio_egress");
     let _ = fs::remove_dir_all(&tmp_dir);
     fs::create_dir_all(&tmp_dir).expect("Crear directorio temporal del test");
@@ -126,13 +130,11 @@ fn test_encode_audio_codec_matrix() {
 
         let probed = probe(&ffmpeg, &out_part)
             .unwrap_or_else(|e| panic!("probe falló para .{}: {:?}", ext, e));
-        assert!(
-            probed.has_audio,
-            "La salida .{} no tiene stream de audio",
-            ext
+        assert_eq!(
+            probed.stream_kind,
+            StreamKind::Audio,
+            "La salida .{ext} no debe tener video"
         );
-        assert!(!probed.has_video, "La salida .{} no debe tener video", ext);
-        assert_eq!(probed.stream_kind, StreamKind::Audio);
 
         let codec = audio_codec_tag(&ffmpeg, &out_part);
         assert!(
@@ -159,7 +161,7 @@ fn test_encode_audio_codec_matrix() {
 
 #[test]
 fn test_studio_loudnorm_forces_48k_lossy() {
-    let ffmpeg = find_ffmpeg().expect("falta el FFmpeg fijado en PATH: ejecútalo con `cargo xtask resource-gate` o antepón al PATH la carpeta que imprime `cargo xtask ffmpeg`");
+    let ffmpeg = pinned_ffmpeg();
     let tmp_dir = std::env::temp_dir().join("denoise_audio_egress_studio");
     let _ = fs::remove_dir_all(&tmp_dir);
     fs::create_dir_all(&tmp_dir).expect("Crear directorio temporal del test");

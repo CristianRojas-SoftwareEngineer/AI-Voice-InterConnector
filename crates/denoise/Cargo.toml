@@ -44,7 +44,6 @@ avi-core = { path = "../avi-core" }
 avi-term = { path = "../avi-term" }
 rustfft = "6"
 hound = "3"
-which = "4"
 thiserror = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
@@ -56,3 +55,5 @@ regex = "1"
 avi-term = { path = "../avi-term", features = ["test-support"] }
 anyhow = "1"
 sha2 = "0.10"
+# Localiza en el `PATH` el FFmpeg fijado del repositorio.
+which = "4"

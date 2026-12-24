@@ -10,10 +10,14 @@
 //!
 //! Ejecutar con `cargo test -- --ignored`.
 
+#[path = "common/ffmpeg.rs"]
+mod ffmpeg;
+
 use denoise::ffmpeg_io::{
-    extract_audio48k, find_ffmpeg, probe, remux_video, verify_output_lightweight, StreamKind,
+    extract_audio48k, probe, remux_video, verify_output_lightweight, StreamKind,
 };
 use denoise::preset::AudioBitrate;
+use ffmpeg::pinned_ffmpeg;
 use hound::{WavSpec, WavWriter};
 use sha2::{Digest, Sha256};
 use std::fs;
@@ -95,7 +99,7 @@ fn extract_video_stream_hash(ffmpeg: &Path, video_path: &Path) -> Vec<u8> {
 #[test]
 #[ignore = "requiere ffmpeg"]
 fn test_remux_video_copy() {
-    let ffmpeg = find_ffmpeg().expect("falta el FFmpeg fijado en PATH: ejecútalo con `cargo xtask resource-gate` o antepón al PATH la carpeta que imprime `cargo xtask ffmpeg`");
+    let ffmpeg = pinned_ffmpeg();
     let temp_dir = std::env::temp_dir();
     let fixture_path = temp_dir.join("test_remux_in.mp4");
     let clean_wav_path = temp_dir.join("test_remux_clean.wav");
@@ -105,8 +109,7 @@ fn test_remux_video_copy() {
     generate_dummy_wav(&clean_wav_path, 3);
 
     let probe_in = probe(&ffmpeg, &fixture_path).expect("Probe de entrada");
-    assert!(probe_in.has_video);
-    assert!(probe_in.has_audio);
+    assert_eq!(probe_in.stream_kind, StreamKind::Video);
 
     let in_hash = extract_video_stream_hash(&ffmpeg, &fixture_path);
 
@@ -143,7 +146,7 @@ fn test_remux_video_copy() {
 #[test]
 #[ignore = "requiere ffmpeg"]
 fn test_remux_container_duration() {
-    let ffmpeg = find_ffmpeg().expect("falta el FFmpeg fijado en PATH: ejecútalo con `cargo xtask resource-gate` o antepón al PATH la carpeta que imprime `cargo xtask ffmpeg`");
+    let ffmpeg = pinned_ffmpeg();
     let temp_dir = std::env::temp_dir();
     let fixture_path = temp_dir.join("test_remux_dur_in.mp4");
     let clean_wav_path = temp_dir.join("test_remux_dur_clean.wav");
@@ -184,7 +187,7 @@ fn test_remux_container_duration() {
 #[test]
 #[ignore = "requiere ffmpeg"]
 fn test_remux_mov_mp4_editlist_sync() {
-    let ffmpeg = find_ffmpeg().expect("falta el FFmpeg fijado en PATH: ejecútalo con `cargo xtask resource-gate` o antepón al PATH la carpeta que imprime `cargo xtask ffmpeg`");
+    let ffmpeg = pinned_ffmpeg();
     let temp_dir = std::env::temp_dir();
     let fixture_path = temp_dir.join("test_remux_elst_in.mp4");
     let clean_wav_path = temp_dir.join("test_remux_elst_clean.wav");
@@ -194,8 +197,7 @@ fn test_remux_mov_mp4_editlist_sync() {
     generate_dummy_wav(&clean_wav_path, 3);
 
     let probe_in = probe(&ffmpeg, &fixture_path).expect("Probe de MP4");
-    assert!(probe_in.has_video);
-    assert!(probe_in.has_audio);
+    assert_eq!(probe_in.stream_kind, StreamKind::Video);
 
     extract_audio48k(&ffmpeg, &fixture_path, &clean_wav_path, 1)
         .expect("Extracción con ignore_editlist");

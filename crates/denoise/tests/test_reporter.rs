@@ -4,44 +4,10 @@
 // Copyright (c) 2026 Cristián Rojas Arredondo.
 // SPDX-License-Identifier: MPL-2.0
 
-//! Test de reportería — verifica el orden [i/N], el resultado por archivo del
-//! envelope único y el resumen.
+//! Test de reportería — verifica el resultado por archivo del envelope único y el
+//! resumen.
 
-use denoise::cli::{BatchSummary, FileReport, ItemStatus, ResolvedItem};
-use std::path::PathBuf;
-
-#[test]
-fn test_reporting_order() {
-    let items = [
-        ResolvedItem {
-            input: PathBuf::from("video1.mp4"),
-            output: PathBuf::from("video1_denoised.mp4"),
-            is_duplicate_adjusted: false,
-        },
-        ResolvedItem {
-            input: PathBuf::from("video2.mp4"),
-            output: PathBuf::from("video2_denoised.mp4"),
-            is_duplicate_adjusted: false,
-        },
-        ResolvedItem {
-            input: PathBuf::from("video3.mp4"),
-            output: PathBuf::from("video3_denoised.mp4"),
-            is_duplicate_adjusted: false,
-        },
-    ];
-
-    assert_eq!(items.len(), 3);
-    for (i, item) in items.iter().enumerate() {
-        let header = format!(
-            "[{}/{}] {} -> {}",
-            i + 1,
-            items.len(),
-            item.input.display(),
-            item.output.display()
-        );
-        assert!(header.starts_with(&format!("[{}/3]", i + 1)));
-    }
-}
+use denoise::cli::{BatchSummary, FileReport, ItemStatus};
 
 #[test]
 fn test_file_report_is_parseable() {
