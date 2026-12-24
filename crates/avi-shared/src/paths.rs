@@ -354,13 +354,14 @@ pub const MODEL_REVISIONS: &[ModelPin] = &[
     // STT Parakeet TDT 0.6B v3 int8 (CC-BY 4.0), derivado propio de la
     // exportación ONNX de istupakov y publicado en un repo propio. Sus pesos van
     // sin signo: con los de la exportación, ONNX Runtime desborda en los x86-64
-    // sin VNNI y el reconocedor devuelve texto sin sentido. El repo incluye el
-    // guion que lo reproduce byte a byte.
+    // sin VNNI y el reconocedor devuelve texto sin sentido. Su codificador
+    // recibe el idioma hablado, que el modelo original elige solo y a veces
+    // mal. El repo incluye el guion que lo reproduce byte a byte.
     ModelPin {
         name: "parakeet-tdt-v3",
         repo: "CristianRojaas/parakeet-tdt-0.6b-v3-onnx-int8",
-        revision: "d9c9243e2b48ce54c3d467938bc34800169dec6e",
-        approx_bytes: 660_060_274,
+        revision: "6ef325bacbdbe0353e8f6b4a4cc641f0e00afa72",
+        approx_bytes: 660_289_683,
         files: &[
             "encoder-model.int8.onnx",
             "decoder_joint-model.int8.onnx",

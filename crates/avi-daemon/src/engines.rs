@@ -24,8 +24,8 @@ use std::time::{Duration, Instant};
 
 use anyhow::Context;
 use avi_core::engine::{
-    SpeechSynthesizer, SttEngine, SynthesisRequest, SynthesisStep, TranslationEngine,
-    VoiceSelection,
+    InputLanguage, SpeechSynthesizer, SttEngine, SynthesisRequest, SynthesisStep,
+    TranslationEngine, VoiceSelection,
 };
 use avi_core::exit_codes::{CliError, ExitCode};
 use avi_session::events::OutputStatus;
@@ -69,13 +69,14 @@ impl SttEngine for DaemonStt {
     fn transcribe(
         &self,
         audio_pcm: &[i16],
+        language: InputLanguage,
     ) -> anyhow::Result<avi_core::engine::TranscriptWithWords> {
         let engines = self
             .0
             .inference_engines
             .as_ref()
             .context("El estado de contrato no puede transcribir.")?;
-        engines.stt_engine.transcribe(audio_pcm)
+        engines.stt_engine.transcribe(audio_pcm, language)
     }
 }
 
@@ -218,13 +219,14 @@ impl SttEngine for PhasedStt {
     fn transcribe(
         &self,
         audio_pcm: &[i16],
+        language: InputLanguage,
     ) -> anyhow::Result<avi_core::engine::TranscriptWithWords> {
         let inner = self.inner.clone();
         let pcm = audio_pcm.to_vec();
         let work = self
             .phases
             .runtime
-            .spawn_blocking(move || inner.transcribe(&pcm));
+            .spawn_blocking(move || inner.transcribe(&pcm, language));
         let joined = self.phases.runtime.block_on(crate::with_heartbeats(
             &self.phases.tx,
             "transcribe",

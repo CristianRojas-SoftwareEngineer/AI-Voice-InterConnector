@@ -92,9 +92,8 @@ pub struct DaemonState {
     pub model_store: ModelStore,
     /// Motor TTS nativo (Qwen3-TTS), con ciclo de vida persistente entre peticiones.
     pub tts_engine: Qwen3TtsEngine,
-    /// Motor STT nativo (Parakeet TDT v3 int8 vía ort). Parakeet no necesita
-    /// chunking VAD: su RTF (~0.11 en audio largo) es lineal y no degrada con
-    /// la duración, por lo que `transcribe_handler` transcribe de una sola vez.
+    /// Motor STT nativo (Parakeet TDT v3 int8 vía ort). `transcribe_handler`
+    /// le entrega el audio entero, de una sola vez.
     /// Los motores de inferencia están presentes juntos en producción y ausentes
     /// juntos en los estados usados para probar validaciones sin inferencia.
     #[cfg(any(feature = "native-stt", feature = "native-translation"))]
@@ -1170,8 +1169,8 @@ async fn transcribe_handler(
         }
     };
 
-    // El idioma de origen es obligatorio y válido aunque el motor no lo use:
-    // Parakeet autodetecta el idioma del audio.
+    // El reconocedor necesita el idioma: sin él, puede escribir en inglés un
+    // audio en español.
     let source_language = match required_language(&payload, "source_language") {
         Ok(language) => language.to_string(),
         Err(e) => {
@@ -1200,8 +1199,7 @@ async fn transcribe_handler(
         return denoise_unsupported_response();
     }
 
-    // Parakeet no necesita chunking VAD (no degrada con la duración de audio);
-    // se transcribe de una sola pasada.
+    // El audio se transcribe entero, de una sola pasada.
     if state.inference_engines.is_none() {
         return (StatusCode::INTERNAL_SERVER_ERROR, Json(with_sv(json!({
             "status": "error", "reason": "daemon_error", "message": "El estado de contrato no puede transcribir."
@@ -1305,6 +1303,7 @@ async fn transcribe_handler(
         };
 
         let stt_state = state.clone();
+        let language = input_language(&source_language);
         let stt_work = tokio::task::spawn_blocking(move || {
             let engines = stt_state.inference_engines.as_ref()?;
             #[cfg(feature = "native-stt")]
@@ -1318,6 +1317,7 @@ async fn transcribe_handler(
                 &engines.stt_engine,
                 detector.as_deref_mut(),
                 pcm,
+                language,
             ))
         });
         match with_heartbeats(&tx, "transcribe", stt_work).await {

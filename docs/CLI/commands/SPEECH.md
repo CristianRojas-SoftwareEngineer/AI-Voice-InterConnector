@@ -150,7 +150,7 @@ ai-voice-interconnector speech transcribe (--audio <archivo.wav> | --mic) [--dur
 | `--audio` | string | — | Ruta del WAV a transcribir. Forma con `--mic` un grupo obligatorio y excluyente |
 | `--mic` | flag | `false` | Captura desde el micrófono en vez de leer un archivo |
 | `--duration` | u64 | — | Duración fija de grabación en segundos, mayor que cero (el parser rechaza el 0 con exit 2 `usage_error`). Solo válido con `--mic` (el parser lo declara incompatible con `--audio`): con `--audio` sale con exit 2 `usage_error` |
-| `--source-language` | `es`\|`en` | — | Obligatorio. Idioma hablado en el audio |
+| `--source-language` | `es`\|`en` | — | Obligatorio. Idioma hablado en el audio. Orienta al reconocedor: si no es el que se habla, el texto puede salir mezclado |
 | `--denoise` | flag | `false` | Limpia el audio antes de transcribir; requiere `native-denoise` y el modelo DPDFNet provisionado |
 | `--word-timestamps` | flag | `false` | Añade `words: [{word, start_sec, end_sec}]` al contrato `--json` y al evento `result` del daemon. Cada entrada es una palabra con su inicio y fin en segundos; con texto, `words` nunca es vacía |
 | `--daemon` / `--no-daemon` | flag | — | Despacho tri-modal; mutuamente excluyentes |
@@ -202,7 +202,7 @@ Despacho:
  con `avi_core::engine::transcribe_speech`, la misma función que usa el daemon;
  `--word-timestamps` solo decide si `words` se serializa.
 
-`ParakeetEngine` solo transcribe, nunca traduce: el idioma declarado selecciona el modelo y la respuesta, pero la transcripción es directa sin traducción intermedia.
+`ParakeetEngine` solo transcribe, nunca traduce. Recibe el idioma declarado porque el reconocedor, sin él, puede escribir en inglés un audio en español.
 
 Un audio en el que el motor no reconoce voz no es un éxito con texto vacío: en
 las dos vías (directa y daemon) sale con exit 2 `empty_transcript`, con el

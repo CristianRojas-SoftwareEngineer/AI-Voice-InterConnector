@@ -11,6 +11,7 @@
 
 use std::time::Instant;
 
+use avi_core::engine::InputLanguage::{En, Es};
 use avi_core::engine::SttEngine;
 
 /// Benchmark opt-in de latencia y calidad del motor STT (Parakeet TDT v3 int8
@@ -36,25 +37,21 @@ fn benchmark_latency_quality() {
     );
     let assets = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/assets");
     let files = [
-        (
-            "parakeet_sample_16k.wav",
-            "Hello, how are you?",
-            "parakeet_sample_16k.reference.txt",
-        ),
+        ("parakeet_sample_16k.wav", "Hello, how are you?", En),
         (
             "corpus_synthesis_16k.wav",
             "Sistema de síntesis de voz completamente local con clonación de voz en español latinoamericano.",
-            "corpus_synthesis_16k.reference.txt",
+            Es,
         ),
         (
             "corpus_watermark_16k.wav",
             "Recuerda que el audio no contiene marca de agua que lo identifique.",
-            "corpus_watermark_16k.reference.txt",
+            Es,
         ),
         (
             "corpus_responses_16k.wav",
             "Las respuestas dirigidas al usuario deben estar en espejo.",
-            "corpus_responses_16k.reference.txt",
+            Es,
         ),
     ];
 
@@ -62,20 +59,23 @@ fn benchmark_latency_quality() {
     let engine = avi_stt::ParakeetEngine::new(model_dir).expect("cargar Parakeet int8");
     println!("CARGA_MODELO_MS={}", t0.elapsed().as_millis());
 
-    for (name, expected, _fixture) in files {
+    for (name, expected, language) in files {
         let path = format!("{assets}/{name}");
         let pcm = avi_audio::load_wav_16k_mono_pcm(&path).expect("wav valido");
         let duration_s = pcm.len() as f64 / 16000.0;
 
         for _ in 0..2 {
-            let _ = engine.transcribe(&pcm).expect("warmup");
+            let _ = engine.transcribe(&pcm, language).expect("warmup");
         }
 
         let mut samples_ms = Vec::new();
         let mut text = String::new();
         for _ in 0..5 {
             let t = Instant::now();
-            text = engine.transcribe(&pcm).expect("transcripcion").text;
+            text = engine
+                .transcribe(&pcm, language)
+                .expect("transcripcion")
+                .text;
             samples_ms.push(t.elapsed().as_secs_f64() * 1000.0);
         }
 

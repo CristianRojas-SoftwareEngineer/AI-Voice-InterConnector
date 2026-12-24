@@ -19,7 +19,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
-use avi_core::engine::{SttEngine, TranslationEngine};
+use avi_core::engine::{InputLanguage, SttEngine, TranslationEngine};
 use avi_core::{
     SpeechSynthesizer, SynthesisRequest, SynthesisStep, VadModel, VoiceActivityDetector,
 };
@@ -94,6 +94,7 @@ impl SttEngine for FixedStt {
     fn transcribe(
         &self,
         audio_pcm: &[i16],
+        _language: InputLanguage,
     ) -> anyhow::Result<avi_core::engine::TranscriptWithWords> {
         std::thread::sleep(self.0);
         let text = "hola".to_string();

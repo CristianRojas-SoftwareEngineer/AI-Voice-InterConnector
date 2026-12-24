@@ -405,6 +405,7 @@ impl LiveSession {
                 .detector()
                 .context("no se pudo crear el detector del hilo de segmentación")?,
             stt,
+            language: config.input_language,
             pipeline,
             shared: shared.clone(),
             native_rate: config.native_sample_rate,
@@ -670,6 +671,8 @@ struct SegmentationWorker {
     /// recorte lo resetea por fragmento.
     detector: Box<dyn VoiceActivityDetector>,
     stt: Arc<dyn SttEngine>,
+    /// Idioma que se habla en la sesión.
+    language: InputLanguage,
     pipeline: SegmentPipeline,
     shared: Arc<Mutex<Shared>>,
     native_rate: u32,
@@ -847,7 +850,7 @@ impl SegmentationWorker {
         // fragmento que termina en el onset de la palabra siguiente puede
         // vaciar la decodificación entera aunque empiece bien.
         ensure_trailing_silence(&mut shortened.pcm);
-        transcribe_speech(self.stt.as_ref(), &shortened.pcm).map(|t| {
+        transcribe_speech(self.stt.as_ref(), &shortened.pcm, self.language).map(|t| {
             (
                 t.words
                     .into_iter()

@@ -162,6 +162,10 @@ Subsistema `crates/avi-translation` que traduce `es<->en` antes de la síntesis 
 
 Subsistema `crates/avi-stt` que transcribe WAV vía `speech transcribe` (audio→texto). Usa `ParakeetEngine` vía `ort` `load-dynamic` (ONNX Runtime 1.28.0) con 4 artefactos acotados (`encoder-model.int8.onnx`, `decoder_joint-model.int8.onnx`, `nemo128.onnx`, `vocab.txt`), incluido por defecto (setup base).
 
+El reconocedor recibe el idioma que se habla en todos sus usos: `speech transcribe`, `speech dub`, el daemon y la sesión en vivo. El modelo original de NVIDIA no lo admite y lo elige solo en las últimas capas del codificador; con ruido de sala o audios largos escribía en inglés grabaciones en español. El modelo que fija el programa tiene una entrada `language` que lo corrige solo en los tramos que se alejan del idioma indicado. La ficha del modelo explica cómo se midió.
+
+El decodificador empieza de nuevo tras 2 s sin texto. Si arrastra el estado de antes de una pausa, puede callar durante frases enteras que el codificador sí entendió.
+
 Con `--word-timestamps`, el resultado conserva además `words: [{word, start_sec, end_sec}]`. El motor reconstruye las palabras a partir de los tokens SentencePiece (el separador `▁` marca el inicio de palabra) y de los frames del encoder TDT, expresando los tiempos en segundos desde el inicio del audio. El texto completo sigue siendo la salida principal; las marcas permiten alinear texto y audio para subtítulos, resaltados, búsqueda o análisis. Con texto, `words` nunca es vacía.
 
 ## Limpieza de audio y vídeo por CLI

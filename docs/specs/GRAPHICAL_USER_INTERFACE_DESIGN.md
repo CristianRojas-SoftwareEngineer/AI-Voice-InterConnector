@@ -727,7 +727,26 @@ La traducción dejó después de descartar oraciones, de modo que hay más texto
 
 El resultado depende de que el equipo no tenga otra carga. Un intento anterior se descartó porque se lanzaron órdenes de diagnóstico durante la medición: frenaron la síntesis y la primera repetición llegó a un p95 de 11,33 s, por encima del límite. Consultar el escritorio por acceso remoto durante la medición válida no lo impidió.
 
-**Audio que empieza en plena voz.** De 238 recortes de 1,5 a 3,5 s de lecturas humanas que empezaban a mitad de una frase, 138 salieron vacíos con el modelo adoptado y 141 con el anterior. Anteponer 512 ms de silencio recupera 87 de los 138, con texto correcto. Un archivo completo se reintenta así solo cuando sale vacío y hay voz detectada; hacerlo siempre provoca cambios de idioma. En la sesión en vivo no se reintenta, porque la ventana siguiente repite el audio: hacerlo subía de 12 a 15 los errores de las grabaciones reales.
+**Audio que empieza en plena voz.** De 238 recortes de 1,5 a 3,5 s de lecturas humanas que empezaban a mitad de una frase, 138 salieron vacíos con el modelo adoptado y 141 con el anterior. Anteponer 512 ms de silencio recupera 87 de los 138, con texto correcto. Un archivo completo se reintenta así solo cuando sale vacío y hay voz detectada, para no alterar los que ya se reconocen bien. En la sesión en vivo no se reintenta, porque la ventana siguiente repite el audio: hacerlo subía de 12 a 15 los errores de las grabaciones reales.
+
+**Idioma y frases omitidas (2026-12-23).** Con el modelo adoptado, un archivo largo en español podía salir en inglés y uno en inglés perder frases enteras. Son dos causas independientes, y las dos están en el modelo original de NVIDIA: ejecutado en PyTorch, sin convertir ni comprimir, comete los mismos errores.
+
+- **El idioma se decide en las capas 20 a 23 del codificador.** Hasta la 19, el español se representa bien; con ruido de sala o más audio, las últimas capas se van al inglés y el texto sale medio traducido («the apariencias», «an hermano suyo»). El programa sabía el idioma, pero no se lo decía al reconocedor. Ahora el modelo lo recibe y corrige solo los tramos que se alejan de él.
+- **Las frases se perdían en el decodificador.** Tras una pausa arrastraba su estado y callaba. Ahora empieza de nuevo tras 2 s sin texto.
+
+El modelo de la 0.52.0 no se iba al inglés porque su compresión anulaba casi todos los canales de tres capas y lo oía peor. Palabras erróneas, con grabaciones no usadas para elegir la corrección:
+
+| Conjunto | 0.52.0 | 0.53.0 | Vigente |
+|---|---:|---:|---:|
+| 40 lecturas en español de 20 personas, con ruido de sala | 9,87 % | 25,99 % | 4,87 % |
+| De ellas, con texto en inglés | 1 | 10 | 0 |
+| Las mismas lecturas, sin ruido | 5,24 % | 4,87 % | 4,11 % |
+| Cuatro lecturas del mantenedor, dos por idioma (errores de 835 palabras) | 81 | 200 | 23 |
+| Lectura en español corta (FLEURS, 600 grabaciones) | — | 3,39 % | 3,39 % |
+
+Limitar cuánto audio atiende el codificador, limpiar el ruido o forzar el idioma al escribir no lo corregían.
+
+En vivo se repitieron las frases cortas, las dos lecturas reales y seis minutos de habla continua de inglés a español con Edge grabando: **CUMPLE**, con cero incidencias, Δ +0,30 s y p95 de 5,20 s. Los cortes afectan al 0 % de las palabras de español a inglés y al 0,77 % de inglés a español (una palabra). Reconocer cuesta un 6,6 % más de tiempo. El modelo se comprobó también en Linux x64 y ARM, macOS ARM y Windows con Intel.
 
 **Pendientes diagnosticados, con su solución estructural propuesta:**
 
@@ -769,7 +788,7 @@ Otros dos recorridos en Chrome no se completaron: la sonda se detuvo a los 11 y 
 - Las sesiones reales del mantenedor duraron unos 4 minutos y no 10 por idioma. La estabilidad en sesiones más largas se apoya en la sesión de 12 minutos, con la lectura en inglés del mantenedor repetida como micrófono; cada repetición de la puerta con el corpus dura de 5 a 6 minutos.
 - La puerta con el corpus usó una cámara simulada (1280×720 a 30 fps, VP9) y no la real, por decisión del mantenedor: así se repite sin ocuparlo, y la codificación del navegador, que es la carga que compite con el doblaje, es comparable.
 - El desfase se midió comparando imagen y sonido entre la grabación y el video exportado, sin palmadas: no depende de una marca manual y da un valor en cada tramo.
-- La voz real es de un solo hablante, el mantenedor. Con otras voces no hay medición.
+- La voz real de las sesiones es de un solo hablante, el mantenedor. Con otras voces solo está medido el reconocedor.
 
 ## Cómo se lee este documento
 

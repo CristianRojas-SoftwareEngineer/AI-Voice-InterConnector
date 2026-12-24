@@ -44,13 +44,7 @@ pub enum OutputMode {
 }
 
 /// Idioma que habla el usuario en la entrada.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-pub enum InputLanguage {
-    #[serde(rename = "es")]
-    Es,
-    #[serde(rename = "en")]
-    En,
-}
+pub use avi_core::engine::InputLanguage;
 
 /// Acción de una marca de toma.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

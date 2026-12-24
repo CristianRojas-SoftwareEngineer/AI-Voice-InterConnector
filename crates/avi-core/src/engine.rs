@@ -37,11 +37,46 @@ pub struct TranscriptWithWords {
     pub words: Vec<WordTimestamp>,
 }
 
+/// Idioma que se habla en el audio de entrada.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum InputLanguage {
+    #[serde(rename = "es")]
+    Es,
+    #[serde(rename = "en")]
+    En,
+}
+
+impl InputLanguage {
+    /// Idioma de un código `es` o `en`; `None` si es otro.
+    pub fn from_code(code: &str) -> Option<Self> {
+        match code {
+            "es" => Some(Self::Es),
+            "en" => Some(Self::En),
+            _ => None,
+        }
+    }
+
+    /// Código del idioma: `es` o `en`.
+    pub fn code(self) -> &'static str {
+        match self {
+            Self::Es => "es",
+            Self::En => "en",
+        }
+    }
+}
+
 pub trait SttEngine: Send + Sync {
     /// Transcribe el audio devolviendo el texto y las marcas temporales por
     /// palabra. Las marcas permiten alinear texto y audio en subtítulos,
     /// resaltados, búsqueda o análisis.
-    fn transcribe(&self, audio_pcm: &[i16]) -> anyhow::Result<TranscriptWithWords>;
+    ///
+    /// `language` es el idioma que se habla: sin él, el reconocedor lo elige
+    /// solo y puede escribir en inglés un audio en español.
+    fn transcribe(
+        &self,
+        audio_pcm: &[i16],
+        language: InputLanguage,
+    ) -> anyhow::Result<TranscriptWithWords>;
 }
 
 fn map_stt_result(
@@ -107,8 +142,9 @@ fn empty_transcript() -> CliError {
 pub fn transcribe_speech(
     engine: &dyn SttEngine,
     pcm: &[i16],
+    language: InputLanguage,
 ) -> Result<TranscriptWithWords, CliError> {
-    map_stt_result(engine.transcribe(pcm))
+    map_stt_result(engine.transcribe(pcm, language))
 }
 
 /// Probabilidad mínima, inclusive, con que una ventana se tiene por voz al
@@ -149,8 +185,8 @@ pub fn leading_voice_offset(pcm: &[i16], detector: &mut dyn VoiceActivityDetecto
 /// Silencio que se garantiza tras la última voz de un audio completo antes
 /// de entregarlo al reconocedor, en muestras a 16 kHz (600 ms). Un archivo
 /// que termina justo al final de una palabra, o a mitad de ella porque ahí
-/// se acaba la fuente, se transcribe en el idioma equivocado o deja la
-/// última palabra a medias sin este silencio.
+/// se acaba la fuente, puede dejar la última palabra a medias sin este
+/// silencio.
 pub const TRAILING_SILENCE_SAMPLES: usize = 9_600;
 
 /// Añade el silencio final garantizado a un audio completo que ya se va a
@@ -170,12 +206,13 @@ const RETRY_LEADING_SILENCE_SAMPLES: usize = 8_192;
 /// Un audio corto que empieza en plena voz puede salir vacío. Si el detector
 /// encontró voz, se reintenta una vez con silencio antepuesto, que recupera
 /// unas seis de cada diez de esas transcripciones. No se antepone siempre
-/// porque ese silencio puede hacer que el reconocedor cambie de idioma. La
-/// sesión en vivo no usa esta función: su ventana siguiente repite el audio.
+/// para no alterar los audios que ya se reconocen bien. La sesión en vivo no
+/// usa esta función: su ventana siguiente repite el audio.
 pub fn transcribe_complete(
     engine: &dyn SttEngine,
     detector: Option<&mut (dyn VoiceActivityDetector + 'static)>,
     mut pcm: Vec<i16>,
+    language: InputLanguage,
 ) -> Result<TranscriptWithWords, CliError> {
     let detects_voice = detector.is_some();
     let trim = detector.map_or(0, |detector| leading_voice_offset(&pcm, detector));
@@ -186,11 +223,11 @@ pub fn transcribe_complete(
     ensure_trailing_silence(&mut pcm);
     let voice_start = trim as f64 / 16_000.0;
     let mut origin = voice_start;
-    let mut outcome = transcribe_speech(engine, &pcm);
+    let mut outcome = transcribe_speech(engine, &pcm, language);
     if detects_voice && matches!(&outcome, Err(e) if e.reason == "empty_transcript") {
         pcm.splice(0..0, [0; RETRY_LEADING_SILENCE_SAMPLES]);
         origin -= RETRY_LEADING_SILENCE_SAMPLES as f64 / 16_000.0;
-        outcome = transcribe_speech(engine, &pcm);
+        outcome = transcribe_speech(engine, &pcm, language);
     }
     outcome.map(|mut transcript| {
         for word in &mut transcript.words {
@@ -516,7 +553,11 @@ mod tests {
     struct FakeStt(FakeOutcome);
 
     impl SttEngine for FakeStt {
-        fn transcribe(&self, _audio_pcm: &[i16]) -> anyhow::Result<TranscriptWithWords> {
+        fn transcribe(
+            &self,
+            _audio_pcm: &[i16],
+            _language: InputLanguage,
+        ) -> anyhow::Result<TranscriptWithWords> {
             match &self.0 {
                 FakeOutcome::Words(text) => Ok(TranscriptWithWords {
                     text: text.to_string(),
@@ -544,7 +585,8 @@ mod tests {
     #[test]
     fn empty_or_blank_text_is_empty_transcript_without_detail() {
         for text in ["", "  \n"] {
-            let err = transcribe_speech(&FakeStt(FakeOutcome::Words(text)), &[0; 16]).unwrap_err();
+            let engine = FakeStt(FakeOutcome::Words(text));
+            let err = transcribe_speech(&engine, &[0; 16], InputLanguage::Es).unwrap_err();
             assert_eq!(err.code, ExitCode::InvalidInput);
             assert_eq!(err.reason, "empty_transcript");
             assert_eq!(err.message, "No se reconoció voz en el audio.");
@@ -554,8 +596,8 @@ mod tests {
 
     #[test]
     fn engine_failure_is_transcription_failed_with_chained_cause_in_detail() {
-        let err = transcribe_speech(&FakeStt(FakeOutcome::Failure("causa interna")), &[0; 16])
-            .unwrap_err();
+        let engine = FakeStt(FakeOutcome::Failure("causa interna"));
+        let err = transcribe_speech(&engine, &[0; 16], InputLanguage::Es).unwrap_err();
         assert_eq!(err.code, ExitCode::TranscriptionFailed);
         assert_eq!(err.reason, "transcription_failed");
         assert_eq!(err.message, "No se pudo transcribir el audio.");
@@ -570,8 +612,8 @@ mod tests {
 
     #[test]
     fn normal_text_passes_through_untouched() {
-        let out =
-            transcribe_speech(&FakeStt(FakeOutcome::Words(" hola mundo ")), &[0; 16]).unwrap();
+        let engine = FakeStt(FakeOutcome::Words(" hola mundo "));
+        let out = transcribe_speech(&engine, &[0; 16], InputLanguage::Es).unwrap();
         assert_eq!(out.text, " hola mundo ");
         assert_eq!(
             out.words
@@ -588,7 +630,11 @@ mod tests {
     fn typed_cli_error_from_the_engine_is_preserved() {
         struct Unsupported;
         impl SttEngine for Unsupported {
-            fn transcribe(&self, _audio_pcm: &[i16]) -> anyhow::Result<TranscriptWithWords> {
+            fn transcribe(
+                &self,
+                _audio_pcm: &[i16],
+                _language: InputLanguage,
+            ) -> anyhow::Result<TranscriptWithWords> {
                 Err(CliError::new(
                     ExitCode::Error,
                     "stt_unsupported",
@@ -597,7 +643,7 @@ mod tests {
                 .into())
             }
         }
-        let err = transcribe_speech(&Unsupported, &[0; 16]).unwrap_err();
+        let err = transcribe_speech(&Unsupported, &[0; 16], InputLanguage::Es).unwrap_err();
         assert_eq!(err.reason, "stt_unsupported");
         assert_eq!(err.code, ExitCode::Error);
         assert_eq!(
@@ -681,16 +727,21 @@ mod tests {
     }
 
     /// Motor falso que no reconoce nada salvo en audios que empiezan con el
-    /// silencio del reintento, y anota el largo de cada audio recibido.
-    struct EmptyWithoutLeadingSilence(std::sync::Mutex<Vec<usize>>);
+    /// silencio del reintento, y anota el largo y el idioma de cada llamada.
+    struct EmptyWithoutLeadingSilence(std::sync::Mutex<Vec<(usize, InputLanguage)>>);
 
     impl SttEngine for EmptyWithoutLeadingSilence {
-        fn transcribe(&self, pcm: &[i16]) -> anyhow::Result<TranscriptWithWords> {
-            self.0.lock().unwrap().push(pcm.len());
+        fn transcribe(
+            &self,
+            pcm: &[i16],
+            language: InputLanguage,
+        ) -> anyhow::Result<TranscriptWithWords> {
+            self.0.lock().unwrap().push((pcm.len(), language));
             let padded = pcm[..RETRY_LEADING_SILENCE_SAMPLES.min(pcm.len())]
                 .iter()
                 .all(|s| *s == 0);
-            FakeStt(FakeOutcome::Words(if padded { "hola mundo" } else { "" })).transcribe(pcm)
+            FakeStt(FakeOutcome::Words(if padded { "hola mundo" } else { "" }))
+                .transcribe(pcm, language)
         }
     }
 
@@ -698,15 +749,20 @@ mod tests {
     fn complete_audio_with_voice_is_retried_once_when_it_comes_out_empty() {
         // Una ventana sin voz (4 muestras) y después voz: la primera llamada
         // sale vacía y el reintento lleva el silencio antepuesto. Las marcas
-        // vuelven al tiempo original sin bajar del inicio de la voz.
+        // vuelven al tiempo original sin bajar del inicio de la voz. Las dos
+        // llamadas reciben el idioma pedido.
         let engine = EmptyWithoutLeadingSilence(Default::default());
         let mut vad = ScriptedVad::new(&[0.1, 0.9]);
-        let out = transcribe_complete(&engine, Some(&mut vad), vec![7; 20_000]).unwrap();
+        let language = InputLanguage::En;
+        let out = transcribe_complete(&engine, Some(&mut vad), vec![7; 20_000], language).unwrap();
         assert_eq!(out.text, "hola mundo");
         let first = 20_000 - 4 + TRAILING_SILENCE_SAMPLES;
         assert_eq!(
             *engine.0.lock().unwrap(),
-            [first, first + RETRY_LEADING_SILENCE_SAMPLES]
+            [
+                (first, language),
+                (first + RETRY_LEADING_SILENCE_SAMPLES, language)
+            ]
         );
         let voice_start = 4.0 / 16_000.0;
         assert_eq!(out.words[0].start_sec, voice_start);
@@ -718,11 +774,13 @@ mod tests {
         // Sin detector no consta que haya voz, y sin voz detectada no se
         // llega a transcribir.
         let engine = EmptyWithoutLeadingSilence(Default::default());
-        let err = transcribe_complete(&engine, None, vec![7; 20_000]).unwrap_err();
+        let language = InputLanguage::Es;
+        let err = transcribe_complete(&engine, None, vec![7; 20_000], language).unwrap_err();
         assert_eq!(err.reason, "empty_transcript");
         assert_eq!(engine.0.lock().unwrap().len(), 1);
         let mut silent = ScriptedVad::new(&[0.1, 0.1]);
-        let err = transcribe_complete(&engine, Some(&mut silent), vec![7; 8]).unwrap_err();
+        let err =
+            transcribe_complete(&engine, Some(&mut silent), vec![7; 8], language).unwrap_err();
         assert_eq!(err.reason, "empty_transcript");
         assert_eq!(engine.0.lock().unwrap().len(), 1);
     }
@@ -738,8 +796,8 @@ mod tests {
 
     #[test]
     fn text_without_words_is_transcription_failed_with_cause_in_detail() {
-        let err =
-            transcribe_speech(&FakeStt(FakeOutcome::NoWords("hola mundo")), &[0; 16]).unwrap_err();
+        let engine = FakeStt(FakeOutcome::NoWords("hola mundo"));
+        let err = transcribe_speech(&engine, &[0; 16], InputLanguage::Es).unwrap_err();
         assert_eq!(err.code, ExitCode::TranscriptionFailed);
         assert_eq!(err.reason, "transcription_failed");
         assert_eq!(err.message, "No se pudo transcribir el audio.");

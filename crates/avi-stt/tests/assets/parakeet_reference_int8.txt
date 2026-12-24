@@ -1,17 +1,18 @@
 # Dorado de la referencia int8 del decodificador TDT.
-# Procedencia: CristianRojaas/parakeet-tdt-0.6b-v3-onnx-int8 rev d9c9243e2b48ce54c3d467938bc34800169dec6e;
-# sha256 encoder 16ed1915..., decoder_joint 4182e087..., nemo128 ccf3ec81..., vocab d5854467...
-# Referencia: decodificador voraz independiente en Python (onnxruntime 1.28.0), contrastado el 2026-12-23
-# con onnx-asr 0.13.0 int8: texto exacto en los 4 audios y marcas a un maximo de un frame. Periodo fijo de 80 ms.
-# Formato por audio: linea «audio <stem>», linea «texto <texto exacto>», una linea por palabra
+# Procedencia: CristianRojaas/parakeet-tdt-0.6b-v3-onnx-int8 rev 6ef325bacbdbe0353e8f6b4a4cc641f0e00afa72;
+# sha256 encoder 5fdac8d3..., decoder_joint 4182e087..., nemo128 ccf3ec81..., vocab d5854467...
+# Referencia: decodificador voraz independiente en Python (onnxruntime 1.28.0), 2026-12-23. Periodo fijo de 80 ms.
+# `human_reading_with_noise_16k`: lectura humana de «La Edad de Oro» de José Martí (LibriVox, dominio publico)
+# con ruido generado. Sin el idioma, el modelo la escribe en ingles: «But after much millions of a yeah...».
+# Formato por audio: linea «audio <idioma> <stem>», linea «texto <texto exacto>», una linea por palabra
 # «palabra <inicio_s> <fin_s> <palabra>». Las marcas admiten +-1 frame (80 ms) entre versiones de ORT.
-audio parakeet_sample_16k
+audio en parakeet_sample_16k
 texto Hello, how are you?
 palabra 0.320 1.600 Hello,
 palabra 1.600 1.920 how
 palabra 1.920 2.240 are
 palabra 2.240 2.800 you?
-audio corpus_responses_16k
+audio es corpus_responses_16k
 texto Las respuestas dirigidas al usuario deben estar en espajo.
 palabra 0.320 0.640 Las
 palabra 0.640 1.280 respuestas
@@ -22,7 +23,7 @@ palabra 2.560 3.040 deben
 palabra 3.040 3.280 estar
 palabra 3.280 3.440 en
 palabra 3.440 4.560 espajo.
-audio corpus_watermark_16k
+audio es corpus_watermark_16k
 texto Jejeje, recuerda que el audio no contiene marca de agua que lo identifique.
 palabra 0.400 1.760 Jejeje,
 palabra 1.760 2.480 recuerda
@@ -37,19 +38,53 @@ palabra 4.640 5.040 agua
 palabra 5.040 5.200 que
 palabra 5.200 5.440 lo
 palabra 5.440 6.400 identifique.
-audio corpus_synthesis_16k
+audio es corpus_synthesis_16k
 texto Sistema de esténtesis de voz completamente local con clonacin de voz en espato latinoamericano.
 palabra 0.320 0.960 Sistema
 palabra 0.960 1.120 de
-palabra 1.120 1.920 esténtesis
+palabra 1.120 2.000 esténtesis
 palabra 2.000 2.240 de
 palabra 2.240 2.640 voz
 palabra 2.640 3.200 completamente
 palabra 3.200 3.680 local
 palabra 3.680 3.920 con
-palabra 3.920 4.720 clonacin
-palabra 4.800 4.801 de
-palabra 4.960 5.360 voz
+palabra 3.920 4.640 clonacin
+palabra 4.720 4.721 de
+palabra 4.880 5.360 voz
 palabra 5.360 5.600 en
 palabra 5.600 6.240 espato
 palabra 6.240 7.840 latinoamericano.
+audio es human_reading_with_noise_16k
+texto Pero hace muchos miles de años, los hombres no vivían así, ni había países de sesenta millones de habitantes, como hay hoy. En aquellos tiempos, no había libros que contasen las cosas.
+palabra 0.000 0.320 Pero
+palabra 0.560 0.880 hace
+palabra 0.880 1.280 muchos
+palabra 1.280 1.600 miles
+palabra 1.600 1.760 de
+palabra 1.760 2.160 años,
+palabra 2.160 2.320 los
+palabra 2.320 2.720 hombres
+palabra 2.720 2.880 no
+palabra 2.880 3.360 vivían
+palabra 3.360 4.000 así,
+palabra 4.000 4.160 ni
+palabra 4.400 4.720 había
+palabra 4.720 5.200 países
+palabra 5.200 5.360 de
+palabra 5.360 5.840 sesenta
+palabra 5.840 6.240 millones
+palabra 6.240 6.320 de
+palabra 6.320 7.120 habitantes,
+palabra 7.120 7.360 como
+palabra 7.360 7.680 hay
+palabra 7.680 8.400 hoy.
+palabra 8.400 8.640 En
+palabra 8.640 9.200 aquellos
+palabra 9.200 9.600 tiempos,
+palabra 9.600 9.840 no
+palabra 9.840 10.080 había
+palabra 10.080 10.480 libros
+palabra 10.480 10.720 que
+palabra 10.720 11.280 contasen
+palabra 11.280 11.520 las
+palabra 11.520 12.080 cosas.

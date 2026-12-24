@@ -235,10 +235,18 @@ impl SegmentPipeline {
             None => None,
         };
         let stage_cancel = cancel.clone();
+        let language = config.input_language;
         let transcription = std::thread::Builder::new()
             .name("avi-session-transcription".to_string())
             .spawn(move || {
-                transcription_stage(job_rx, text_tx, stt.as_ref(), &stage_cancel, detector)
+                transcription_stage(
+                    job_rx,
+                    text_tx,
+                    stt.as_ref(),
+                    language,
+                    &stage_cancel,
+                    detector,
+                )
             })
             .context("no se pudo arrancar el hilo de transcripción")?;
 
@@ -317,6 +325,7 @@ fn transcription_stage(
     jobs: Receiver<SegmentJob>,
     texts: Sender<Transcribed>,
     stt: &dyn SttEngine,
+    language: InputLanguage,
     cancel: &AtomicBool,
     mut detector: Option<Box<dyn VoiceActivityDetector>>,
 ) {
@@ -336,7 +345,7 @@ fn transcription_stage(
         } else {
             let result = match job.input {
                 SegmentInput::Audio(audio) => {
-                    transcribe_complete(stt, detector.as_deref_mut(), audio)
+                    transcribe_complete(stt, detector.as_deref_mut(), audio, language)
                 }
                 SegmentInput::Transcribed(transcript) => Ok(transcript),
             };
@@ -829,6 +838,7 @@ pub(crate) mod test_doubles {
         fn transcribe(
             &self,
             audio_pcm: &[i16],
+            _language: InputLanguage,
         ) -> anyhow::Result<avi_core::engine::TranscriptWithWords> {
             let text = match self.0.lock().unwrap().pop_front() {
                 Some(Ok(text)) => text,
@@ -1328,6 +1338,43 @@ mod tests {
         );
         // Dos segmentos completados y cuatro bloques de audio.
         assert_eq!(progress, 6);
+    }
+
+    /// El reconocedor recibe el idioma de la sesión con cada audio.
+    #[test]
+    fn transcription_receives_the_session_language() {
+        struct LanguageProbe(Mutex<Vec<InputLanguage>>);
+        impl SttEngine for LanguageProbe {
+            fn transcribe(
+                &self,
+                _audio_pcm: &[i16],
+                language: InputLanguage,
+            ) -> anyhow::Result<TranscriptWithWords> {
+                self.0.lock().unwrap().push(language);
+                anyhow::bail!("solo interesa el idioma")
+            }
+        }
+        for language in [InputLanguage::Es, InputLanguage::En] {
+            let probe = Arc::new(LanguageProbe(Mutex::default()));
+            let mut pipeline = SegmentPipeline::start(
+                PipelineConfig {
+                    input_language: language,
+                    voice: voice(),
+                    translation_mode: TranslationMode::BySentences,
+                    natural_rate: false,
+                },
+                SessionEngines {
+                    stt: probe.clone(),
+                    ..engines(ScriptedStt::new(&[]))
+                },
+                Arc::new(crate::timeline::NoQueue),
+                Arc::new(Collector::default()),
+            )
+            .unwrap();
+            pipeline.submit(job(0, OutputMode::Es)).unwrap();
+            pipeline.finish().unwrap();
+            assert_eq!(*probe.0.lock().unwrap(), [language]);
+        }
     }
 
     #[test]

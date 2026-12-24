@@ -25,7 +25,7 @@ pub use silero::SileroVadModel;
 #[cfg(all(test, feature = "native-stt"))]
 mod tests {
     use crate::{EngineHolder, ParakeetEngine};
-    use avi_core::engine::{levenshtein_words, normalize_text, SttEngine};
+    use avi_core::engine::{levenshtein_words, normalize_text, InputLanguage, SttEngine};
 
     /// Un lock envenenado por un pánico con el guard vivo se recupera: la
     /// siguiente toma devuelve el guard con el valor intacto en vez de fallar
@@ -81,7 +81,7 @@ mod tests {
             .expect("el WAV fixture debe cargarse");
 
         let outcome = engine
-            .transcribe(&pcm)
+            .transcribe(&pcm, InputLanguage::En)
             .expect("transcribe debe ejecutar sobre el modelo cargado");
         assert!(
             !outcome.text.trim().is_empty(),
@@ -183,6 +183,7 @@ mod tests {
                         .join("parakeet_sample_16k.wav"),
                 )
                 .unwrap_or_else(|_| panic!("el WAV fixture parakeet_sample_16k.wav debe cargarse")),
+                InputLanguage::En,
             )
             .expect("la transcripción debe completarse")
             .text;
@@ -217,7 +218,7 @@ mod tests {
             let pcm = avi_audio::load_wav_16k_mono_pcm(&wav_path)
                 .unwrap_or_else(|_| panic!("el WAV fixture {wav} debe cargarse"));
             let actual = engine
-                .transcribe(&pcm)
+                .transcribe(&pcm, InputLanguage::Es)
                 .expect("la transcripción debe completarse")
                 .text
                 .trim()
@@ -285,8 +286,8 @@ mod tests {
     /// Regresión de fidelidad contra la referencia int8 (`parakeet_reference_int8.txt`).
     ///
     /// El dorado se generó con un decodificador independiente en Python sobre
-    /// el modelo del pin, contrastado con `onnx-asr`: texto exacto en los 4
-    /// audios fijados. Esta prueba fija esa equivalencia sin acoplar el
+    /// el modelo del pin, con el idioma indicado: texto exacto en los audios
+    /// fijados. Esta prueba fija esa equivalencia sin acoplar el
     /// producto a Python: texto y palabras exactos; marcas dentro de ±80 ms
     /// (un frame), porque los frames de token pueden desplazarse un frame
     /// entre versiones de ONNX Runtime sin que cambie la secuencia.
@@ -300,9 +301,10 @@ mod tests {
         let golden_text = std::fs::read_to_string(assets.join("parakeet_reference_int8.txt"))
             .expect("el dorado de referencia debe existir");
 
-        // Formato: «audio <stem>», «texto <texto exacto>», una línea
+        // Formato: «audio <idioma> <stem>», «texto <texto exacto>», una línea
         // «palabra <inicio_s> <fin_s> <palabra>» por palabra; `#` comenta.
         struct GoldenAudio {
+            language: InputLanguage,
             stem: String,
             text: String,
             words: Vec<(f64, f64, String)>,
@@ -310,8 +312,10 @@ mod tests {
         let mut audios: Vec<GoldenAudio> = Vec::new();
         for line in golden_text.lines() {
             if let Some(rest) = line.strip_prefix("audio ") {
+                let (language, stem) = rest.trim().split_once(' ').expect("idioma y audio");
                 audios.push(GoldenAudio {
-                    stem: rest.trim().to_string(),
+                    language: InputLanguage::from_code(language).expect("idioma del dorado"),
+                    stem: stem.to_string(),
                     text: String::new(),
                     words: Vec::new(),
                 });
@@ -332,6 +336,7 @@ mod tests {
         assert!(!audios.is_empty(), "el dorado debe listar audios");
 
         for GoldenAudio {
+            language,
             stem,
             text: expected_text,
             words: expected_words,
@@ -339,7 +344,7 @@ mod tests {
         {
             let pcm = read_wav_i16_raw(&assets.join(format!("{stem}.wav")));
             let outcome = engine
-                .transcribe(&pcm)
+                .transcribe(&pcm, *language)
                 .expect("la transcripción debe completarse");
             assert_eq!(
                 outcome.text, *expected_text,

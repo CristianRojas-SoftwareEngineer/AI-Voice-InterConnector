@@ -8,6 +8,7 @@ y el proyecto adhiere a [Versionado Semántico](https://semver.org/lang/es/), co
 
 ## Tabla de contenidos
 
+- [No publicado](#no-publicado)
 - [0.53.0 — 2026-12-23](#0530--2026-12-23)
 - [0.52.0 — 2026-12-06](#0520--2026-12-06)
 - [0.51.0 — 2026-12-02](#0510--2026-12-02)
@@ -148,6 +149,21 @@ y el proyecto adhiere a [Versionado Semántico](https://semver.org/lang/es/), co
 - [0.2.0 — 2026-07-08](#020--2026-07-08)
 - [0.1.1 — 2026-07-07](#011--2026-07-07)
 - [0.1.0 — 2026-07-03](#010--2026-07-03)
+
+## [No publicado]
+
+La 0.53.0 podía escribir en inglés un audio hablado en español y saltarse frases enteras después de una pausa, sobre todo en archivos largos o con ruido de fondo. Esta versión corrige las dos cosas en la transcripción, el doblaje y la sesión en vivo.
+
+### Corregido
+
+- El reconocedor respeta el idioma indicado. Lo elegía solo, y con ruido de sala o audios largos podía escribir «And portals of columns, but after many years…» donde se leía «Y portales de columnas, pero hace muchos miles de años…». En 40 lecturas en español de 20 personas, con ruido de sala, el inglés aparecía en 10 y ahora en ninguna; las palabras erróneas bajan de 25,99 % a 4,87 %.
+- El reconocedor ya no omite frases enteras tras una pausa. En una lectura en inglés de cuatro minutos fallaban 71 de 270 palabras; ahora fallan 10.
+
+### Cambiado
+
+- El modelo de reconocimiento se descarga de nuevo, unos 660 MB, y el anterior se borra. `self update` lo hace solo; si instalas de otra forma, ejecuta `setup`.
+- El idioma indicado (`--source-language`, `source_language` y el de entrada de la sesión en vivo) llega ahora al reconocedor. Debe ser el que se habla: si es otro, el texto puede salir mezclado.
+- Reconocer un audio tarda un 6,6 % más que en la 0.53.0: 8 s de audio pasan de 348 a 371 ms en el equipo de referencia.
 
 ## [0.53.0] — 2026-12-23
 
@@ -4512,6 +4528,5 @@ estado con el que nace el producto.
 [0.49.0]: https://github.com/CristianRojas-SoftwareEngineer/AI-Voice-InterConnector/compare/v0.48.0...v0.49.0
 [0.50.0]: https://github.com/CristianRojas-SoftwareEngineer/AI-Voice-InterConnector/compare/v0.49.0...v0.50.0
 [0.51.0]: https://github.com/CristianRojas-SoftwareEngineer/AI-Voice-InterConnector/compare/v0.50.0...v0.51.0
-[No publicado]: https://github.com/CristianRojas-SoftwareEngineer/AI-Voice-InterConnector/compare/v0.52.0...HEAD
 [0.52.0]: https://github.com/CristianRojas-SoftwareEngineer/AI-Voice-InterConnector/compare/v0.51.0...v0.52.0
 [0.53.0]: https://github.com/CristianRojas-SoftwareEngineer/AI-Voice-InterConnector/compare/v0.52.0...v0.53.0

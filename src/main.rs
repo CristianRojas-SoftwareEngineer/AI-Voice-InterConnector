@@ -7,6 +7,7 @@
 #![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]
 
 use avi_audio as audio;
+use avi_core::engine::InputLanguage;
 use avi_core::exit_codes::{CliError, ExitCode};
 use avi_core::json_emitter::emit_raw_json;
 use avi_daemon as daemon;
@@ -1026,6 +1027,7 @@ impl avi_core::engine::SttEngine for UnsupportedDubStt {
     fn transcribe(
         &self,
         _audio_pcm: &[i16],
+        _language: InputLanguage,
     ) -> anyhow::Result<avi_core::engine::TranscriptWithWords> {
         Err(CliError::new(
             ExitCode::Error,
@@ -4588,11 +4590,14 @@ async fn handle_speech(json_mode: bool, action: SpeechCommands) -> Result<(), Cl
                             .ok()
                         })
                         .and_then(|model| avi_core::VadModel::detector(&model).ok());
+                    let language = InputLanguage::from_code(&source_language)
+                        .expect("el analizador solo admite es o en");
                     progress.while_running(|| {
                         avi_core::engine::transcribe_complete(
                             &*engine,
                             detector.as_deref_mut(),
                             pcm_for_stt,
+                            language,
                         )
                     })
                 }
@@ -5151,14 +5156,10 @@ async fn handle_speech(json_mode: bool, action: SpeechCommands) -> Result<(), Cl
                     let engines = progress.while_running(|| {
                         local_dub_engines(&source_language, &voice, temperature, stt_dir.clone())
                     })?;
-                    let input_language = if source_language == "es" {
-                        avi_session::events::InputLanguage::Es
-                    } else {
-                        avi_session::events::InputLanguage::En
-                    };
                     run_local_dub(
                         engines,
-                        input_language,
+                        InputLanguage::from_code(&source_language)
+                            .expect("el analizador solo admite es o en"),
                         &target_language,
                         voice.as_str(),
                         pcm_for_stt,
@@ -9610,6 +9611,7 @@ mod tests {
         fn transcribe(
             &self,
             _audio_pcm: &[i16],
+            _language: InputLanguage,
         ) -> anyhow::Result<avi_core::engine::TranscriptWithWords> {
             Ok(avi_core::engine::TranscriptWithWords {
                 text: self.0.to_string(),

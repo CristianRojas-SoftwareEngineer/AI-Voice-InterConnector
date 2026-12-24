@@ -73,7 +73,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use avi_core::engine::SttEngine;
+use avi_core::engine::{InputLanguage, SttEngine};
 use avi_core::{normalize_text, SpeechSynthesizer, SynthesisRequest, VoiceSelection};
 use avi_daemon::DaemonState;
 use avi_session::events::{AudioIn, AudioOut};
@@ -146,9 +146,10 @@ impl SttEngine for RecordingStt {
     fn transcribe(
         &self,
         audio_pcm: &[i16],
+        language: InputLanguage,
     ) -> anyhow::Result<avi_core::engine::TranscriptWithWords> {
         let started = Instant::now();
-        let result = self.inner.transcribe(audio_pcm);
+        let result = self.inner.transcribe(audio_pcm, language);
         self.recorder
             .stt_calls
             .lock()
@@ -260,10 +261,11 @@ struct UncutTranscriber {
     stt: Arc<dyn SttEngine>,
     /// La entrada enviada, a 16 kHz.
     audio16: Vec<i16>,
+    language: InputLanguage,
 }
 
 impl UncutTranscriber {
-    fn new(engines: &Arc<DaemonState>, audio48: &[i16]) -> Self {
+    fn new(engines: &Arc<DaemonState>, audio48: &[i16], language: &str) -> Self {
         let samples: Vec<f32> = audio48.iter().map(|s| f32::from(*s) / 32768.0).collect();
         let audio16 = avi_audio::resample_antialias(&samples, NATIVE_RATE, 16_000)
             .expect("remuestreo a 16 kHz")
@@ -273,6 +275,7 @@ impl UncutTranscriber {
         Self {
             stt: engines.session_engines().stt,
             audio16,
+            language: InputLanguage::from_code(language).expect("idioma del audio"),
         }
     }
 
@@ -284,7 +287,7 @@ impl UncutTranscriber {
         let from = center.saturating_sub(UNCUT_REACH_SAMPLES_16K);
         let to = (center + UNCUT_REACH_SAMPLES_16K).min(self.audio16.len());
         self.stt
-            .transcribe(&self.audio16[from..to])
+            .transcribe(&self.audio16[from..to], self.language)
             .map(|outcome| outcome.text)
             .expect("el reconocedor sin cortar debe transcribir para atribuir la unión")
     }
@@ -1827,7 +1830,7 @@ async fn live_session_gate_synthetic_corpus() {
             .unwrap();
         let label = format!("{language}→{mode} {variant}");
         let mut results = Vec::new();
-        let uncut = UncutTranscriber::new(&rig.engines, audio);
+        let uncut = UncutTranscriber::new(&rig.engines, audio, language);
         for index in 0..REPETITIONS {
             let log = run_repetition(&rig, audio, language, mode).await;
             let metrics = compute(&log, source, language, &|native| uncut.transcribe(native));
@@ -1957,7 +1960,7 @@ async fn live_session_gate_real_voice() {
     print_cpu_baseline(&cpu_baseline().await);
     println!("{TABLE_HEADER}");
     let mut results = Vec::new();
-    let uncut = UncutTranscriber::new(&rig.engines, &audio);
+    let uncut = UncutTranscriber::new(&rig.engines, &audio, language);
     for index in 0..REPETITIONS {
         let log = run_repetition(&rig, &audio, language, mode).await;
         let mut metrics = compute(&log, &source, language, &|native| uncut.transcribe(native));

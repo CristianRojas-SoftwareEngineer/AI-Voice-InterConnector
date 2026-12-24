@@ -439,7 +439,7 @@ fn start_session(
         .session_store
         .create(SessionMeta {
             id: id.clone(),
-            input_language: language_code(params.input_language).to_string(),
+            input_language: params.input_language.code().to_string(),
             voice: voice.to_string(),
             voice_sha256,
             status: SessionStatus::Recording,
@@ -505,13 +505,6 @@ fn start_session(
         commands,
         stop_requested,
     })
-}
-
-fn language_code(language: InputLanguage) -> &'static str {
-    match language {
-        InputLanguage::Es => "es",
-        InputLanguage::En => "en",
-    }
 }
 
 /// Hilo de la sesión: aplica las órdenes en el orden en que llegan. Al recibir

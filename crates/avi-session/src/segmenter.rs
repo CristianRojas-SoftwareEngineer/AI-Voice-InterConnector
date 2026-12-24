@@ -18,10 +18,9 @@
 //! el fin de la pausa, para que el reconocedor oiga cómo continúa la voz y
 //! puntúe bien su última palabra, y empieza en un corte de pausa pasado
 //! elegido para que el tramo incluya al menos 1 s de voz antes de la pieza
-//! cuando la sesión ya la tiene: empezar en la pausa justo antes de una
-//! palabra, sin voz previa en el tramo, puede salir transcrito en otro
-//! idioma aunque la sesión hable un solo idioma, porque el reconocedor juzga
-//! cada tramo desde cero y nadie le indica el idioma. Empezar en una pausa
+//! cuando la sesión ya la tiene: sin voz previa en el tramo, el reconocedor
+//! puede fundir palabras o no dar ninguna, porque juzga cada tramo desde
+//! cero. Empezar en una pausa
 //! deja además cada pieza anterior completa dentro del tramo, que es lo que
 //! la alineación por texto supone al quitar el audio previo. Si el fin
 //! previsto cae dentro de una racha de voz, el tramo retrocede al inicio de
@@ -59,7 +58,7 @@ const TURN_MIN_WINDOWS: u32 = 32;
 const RIGHT_AUDIO_MS: u64 = 600;
 /// Voz previa mínima que debe incluir la ventana de una pieza, contada solo
 /// en ventanas de voz entre el corte elegido y la pieza. Sin ella, el
-/// reconocedor cambia de idioma o funde palabras.
+/// reconocedor funde palabras.
 const PRIOR_MIN_MS: u64 = 1_000;
 /// Una palabra que empieza cuando la voz ya paró pertenece a la pieza
 /// siguiente: el reconocedor marca a veces el inicio de la palabra que vuelve

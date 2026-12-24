@@ -232,6 +232,7 @@ dependencies = [
  "anyhow",
  "avi-term",
  "num_cpus",
+ "serde",
  "serde_json",
  "thiserror 1.0.69",
 ]

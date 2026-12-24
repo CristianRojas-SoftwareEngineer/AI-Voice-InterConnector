@@ -4274,16 +4274,19 @@ mod tts {
     }
 
     /// Tasa de error de palabras (por palabras normalizadas, Levenshtein) del
-    /// WAV frente al texto fuente, vía Parakeet TDT v3 (ort/ONNX Runtime).
+    /// WAV en español frente al texto fuente, vía Parakeet TDT v3 (ort/ONNX
+    /// Runtime).
     #[cfg(feature = "native-stt")]
     fn word_error_rate_vs_text(path: &Path, text: &str) -> f64 {
-        word_error_rate_and_transcript(path, text).0
+        word_error_rate_and_transcript(path, text, "es").0
     }
 
-    /// Tasa de error de palabras del WAV frente al texto fuente junto con la
-    /// transcripción obtenida; Parakeet autodetecta el idioma del audio.
+    /// Tasa de error de palabras del WAV, hablado en `language` (`es` o `en`),
+    /// frente al texto fuente junto con la transcripción obtenida.
     #[cfg(feature = "native-stt")]
-    fn word_error_rate_and_transcript(path: &Path, text: &str) -> (f64, String) {
+    fn word_error_rate_and_transcript(path: &Path, text: &str, language: &str) -> (f64, String) {
+        let language =
+            avi_core::engine::InputLanguage::from_code(language).expect("idioma del audio");
         let pcm = avi_audio::load_wav_16k_mono_pcm(path.to_string_lossy().as_ref())
             .unwrap_or_else(|e| panic!("no se pudo cargar {} a 16k: {}", path.display(), e));
         let snapshot = avi_store::ModelStore::new()
@@ -4294,7 +4297,7 @@ mod tts {
             .get_or_try_init(&snapshot)
             .expect("el modelo Parakeet TDT v3 debe existir");
         let transcribed = engine
-            .transcribe(&pcm)
+            .transcribe(&pcm, language)
             .expect("la transcripción no debe fallar")
             .text;
         let a = normalize(&transcribed);
@@ -4566,7 +4569,8 @@ mod tts {
         valid_wav_24k(audio_path);
         let reader = hound::WavReader::open(audio_path).expect("WAV legible");
         let secs = f64::from(reader.duration()) / f64::from(reader.spec().sample_rate);
-        let (word_error_rate, transcript) = word_error_rate_and_transcript(audio_path, text);
+        let (word_error_rate, transcript) =
+            word_error_rate_and_transcript(audio_path, text, language);
         eprintln!(
             "[matriz] voz={voice} idioma={language} duración={secs:.2}s TASA_ERROR_PALABRAS={word_error_rate:.3} \
              transcripción={transcript:?}"

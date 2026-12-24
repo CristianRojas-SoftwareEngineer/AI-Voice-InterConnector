@@ -312,8 +312,8 @@ fn execute_generation(
             } else {
                 OutputMode::En
             };
-            let input_language =
-                parse_input_language(&meta.input_language).ok_or_else(|| "io_error".to_string())?;
+            let input_language = InputLanguage::from_code(&meta.input_language)
+                .ok_or_else(|| "io_error".to_string())?;
             plan_artificial_track(
                 &segments,
                 &events,
@@ -384,14 +384,6 @@ fn align_video(
     let original_16k = resample_to_16k(original_native, native_rate)
         .map_err(|error| error.reason().to_string())?;
     calibrate(&original_16k, &video_audio).map_err(|error| error.reason().to_string())
-}
-
-fn parse_input_language(value: &str) -> Option<InputLanguage> {
-    match value {
-        "es" => Some(InputLanguage::Es),
-        "en" => Some(InputLanguage::En),
-        _ => None,
-    }
 }
 
 fn read_pcm(path: &Path) -> Result<Vec<i16>, String> {

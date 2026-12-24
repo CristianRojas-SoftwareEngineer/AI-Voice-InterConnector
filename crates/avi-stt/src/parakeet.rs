@@ -23,6 +23,9 @@
 //! - Los estados recurrentes del predictor LSTM se extraen por nombre
 //!   `output_states_1` / `output_states_2` (hay un `prednet_lengths` intermedio
 //!   que se ignora).
+//! - El codificador recibe el idioma hablado en `language` (0 español, 1
+//!   inglés). El modelo original no lo admite y elige el idioma en sus últimas
+//!   capas: con ruido de sala o audios largos escribía español en inglés.
 
 use std::path::Path;
 
@@ -31,7 +34,7 @@ use ort::inputs;
 use ort::session::builder::GraphOptimizationLevel;
 use ort::session::Session;
 
-use avi_core::engine::{SttEngine, TranscriptWithWords, WordTimestamp};
+use avi_core::engine::{InputLanguage, SttEngine, TranscriptWithWords, WordTimestamp};
 
 /// Hilos intra-op de cada sesión ONNX del reconocedor.
 const STT_THREADS: usize = 4;
@@ -41,6 +44,17 @@ const PRED_LAYERS: i64 = 2;
 const PRED_HIDDEN: i64 = 640;
 /// Tope de tokens emitidos por frame antes de avanzar (max_tokens_per_step de NeMo).
 const MAX_TOKENS_PER_STEP: usize = 10;
+/// Cuadros de 80 ms sin texto tras los que el decodificador empieza de nuevo:
+/// 2 s, más que las pausas dentro de una frase.
+const RESET_AFTER_FRAMES: usize = 25;
+
+/// Fila del idioma en la entrada `language` del codificador.
+fn language_index(language: InputLanguage) -> i64 {
+    match language {
+        InputLanguage::Es => 0,
+        InputLanguage::En => 1,
+    }
+}
 
 /// Motor STT real sobre el export ONNX int8 de Parakeet TDT 0.6B v3.
 ///
@@ -149,9 +163,85 @@ impl Default for EngineHolder {
 }
 
 impl SttEngine for ParakeetEngine {
-    fn transcribe(&self, audio_pcm: &[i16]) -> anyhow::Result<TranscriptWithWords> {
-        self.decode_tdt(audio_pcm)
+    fn transcribe(
+        &self,
+        audio_pcm: &[i16],
+        language: InputLanguage,
+    ) -> anyhow::Result<TranscriptWithWords> {
+        self.decode_tdt(audio_pcm, language)
     }
+}
+
+/// Token emitido por el decodificador con su primer cuadro y su fin.
+#[derive(Debug, PartialEq)]
+struct EmittedToken {
+    id: usize,
+    start: usize,
+    end: usize,
+}
+
+/// Logits y los dos estados recurrentes que devuelve el decodificador.
+type DecoderStep = (Vec<f32>, Vec<f32>, Vec<f32>);
+
+/// Decodificación TDT voraz de `enc_len` cuadros.
+///
+/// `run` ejecuta el decodificador sobre un cuadro: recibe el cuadro, el último
+/// token y los dos estados recurrentes. Los logits traen primero los
+/// `vocab_size` tokens y después las duraciones.
+///
+/// Tras [`RESET_AFTER_FRAMES`] cuadros sin texto se empieza de nuevo, como al
+/// principio de un audio. Si arrastra el estado de antes de una pausa, el
+/// decodificador puede callar durante frases enteras que el codificador sí
+/// entendió.
+fn greedy_tdt(
+    enc_len: usize,
+    vocab_size: usize,
+    blank: usize,
+    mut run: impl FnMut(usize, usize, &[f32], &[f32]) -> anyhow::Result<DecoderStep>,
+) -> anyhow::Result<Vec<EmittedToken>> {
+    let fresh = || vec![0f32; (PRED_LAYERS * PRED_HIDDEN) as usize];
+    let (mut s1, mut s2) = (fresh(), fresh());
+    let mut last = blank;
+    let mut tokens: Vec<EmittedToken> = Vec::new();
+    let mut text_end = 0usize;
+    let mut t = 0usize;
+    let mut emitted = 0usize;
+    while t < enc_len {
+        let (logits, state1, state2) = run(t, last, &s1, &s2)?;
+        let (token_logits, duration_logits) = logits.split_at(vocab_size);
+        let token = argmax(token_logits).context("logits de token vacíos")?;
+        let step = argmax(duration_logits).context("logits de duración vacíos")?;
+        if token != blank {
+            // Fin del token en cuadros: `t + step`, con `step = 0` para un
+            // token que comparte cuadro con el siguiente (su fin coincide
+            // con su inicio; la agrupación extiende el fin de la palabra
+            // con el máximo de sus piezas). Forzar `max(step, 1)` daría a
+            // cada token con duración cero un cuadro entero de más.
+            tokens.push(EmittedToken {
+                id: token,
+                start: t,
+                end: (t + step).min(enc_len),
+            });
+            text_end = t + step.max(1);
+            last = token;
+            s1 = state1;
+            s2 = state2;
+            emitted += 1;
+        }
+        if step > 0 {
+            t += step;
+            emitted = 0;
+        } else if token == blank || emitted >= MAX_TOKENS_PER_STEP {
+            t += 1;
+            emitted = 0;
+        }
+        if last != blank && t >= text_end + RESET_AFTER_FRAMES {
+            last = blank;
+            s1 = fresh();
+            s2 = fresh();
+        }
+    }
+    Ok(tokens)
 }
 
 /// Redondea segundos a milisegundos para que las marcas temporales sean estables.
@@ -225,7 +315,11 @@ fn group_word_timestamps(
 impl ParakeetEngine {
     /// Decodifica el audio con el cabezal TDT. Conserva los tokens emitidos y
     /// sus frames para reconstruir las marcas por palabra.
-    fn decode_tdt(&self, audio_pcm: &[i16]) -> anyhow::Result<TranscriptWithWords> {
+    fn decode_tdt(
+        &self,
+        audio_pcm: &[i16],
+        language: InputLanguage,
+    ) -> anyhow::Result<TranscriptWithWords> {
         // i16 mono 16 kHz → f32 normalizado a [-1, 1] (el preprocesador NeMo
         // espera float con amplitud normalizada a i16::MAX).
         let samples: Vec<f32> = audio_pcm
@@ -260,10 +354,13 @@ impl ParakeetEngine {
         let (enc_len, dim_enc, total_steps, enc_flat) = {
             let t_feat = ort::value::Tensor::from_array(([1i64, 128, t_frames as i64], feats))?;
             let t_flens = ort::value::Tensor::from_array(([1i64], vec![feat_len]))?;
+            let t_language =
+                ort::value::Tensor::from_array(([1i64], vec![language_index(language)]))?;
             let mut enc = lock_session(&self.enc);
             let enc_out = enc.run(inputs![
                 self.enc_in[0].as_str() => t_feat,
                 self.enc_in[1].as_str() => t_flens,
+                "language" => t_language,
             ])?;
             let (enc_shape, enc_data) = flat_f32(&enc_out[0]);
             let enc_len_val = flat_i64(&enc_out[1])[0].min(enc_shape[2]) as usize;
@@ -278,50 +375,22 @@ impl ParakeetEngine {
         // 3) TDT greedy sobre decoder_joint.
         //    Las entradas del decoder_joint se pasan por posición (`dj_in`).
         let states_shape = vec![PRED_LAYERS, 1, PRED_HIDDEN];
-        let mut s1 = vec![0f32; (PRED_LAYERS * PRED_HIDDEN) as usize];
-        let mut s2 = s1.clone();
-        let mut hypothesis: Vec<usize> = Vec::new();
-        let mut emitted_tokens: Vec<(String, usize, usize)> = Vec::new();
-        let mut t = 0usize;
-        let mut emitted = 0usize;
-        while t < enc_len {
-            // Columna t del buffer plano [DIM, T'] (layout [B, DIM, T']).
-            let frame: Vec<f32> = (0..dim_enc)
-                .map(|d| enc_flat[d * total_steps + t])
-                .collect();
-            let token_in = *hypothesis.last().unwrap_or(&self.blank);
-            let (logits_out, state1, state2) =
-                self.run_dj(&frame, dim_enc, token_in, &s1, &s2, &states_shape)?;
-            let (token_logits_out, duration_logits) = logits_out.split_at(self.vocab_size);
-            let token = argmax(token_logits_out).context("logits de token vacíos")?;
-            let step = argmax(duration_logits).context("logits de duración vacíos")?;
-            if token != self.blank {
-                hypothesis.push(token);
-                // Fin del token en frames: `t + step`, con `step = 0` para un
-                // token que comparte frame con el siguiente (su fin coincide
-                // con su inicio; la agrupación extiende el fin de la palabra
-                // con el máximo de sus piezas). Forzar `max(step, 1)` daría a
-                // cada token con duración cero un frame entero de más.
-                let end_frame = (t + step).min(enc_len);
-                emitted_tokens.push((self.tokens[token].clone(), t, end_frame));
-                s1.copy_from_slice(&state1);
-                s2.copy_from_slice(&state2);
-                emitted += 1;
-            }
-            if step > 0 {
-                t += step;
-                emitted = 0;
-            } else if token == self.blank || emitted >= MAX_TOKENS_PER_STEP {
-                t += 1;
-                emitted = 0;
-            }
-        }
+        let emitted_tokens: Vec<(String, usize, usize)> =
+            greedy_tdt(enc_len, self.vocab_size, self.blank, |t, last, s1, s2| {
+                // Columna t del buffer plano [DIM, T'] (layout [B, DIM, T']).
+                let frame: Vec<f32> = (0..dim_enc)
+                    .map(|d| enc_flat[d * total_steps + t])
+                    .collect();
+                self.run_dj(&frame, dim_enc, last, s1, s2, &states_shape)
+            })?
+            .into_iter()
+            .map(|token| (self.tokens[token.id].clone(), token.start, token.end))
+            .collect();
 
-        let text = hypothesis
+        let text = emitted_tokens
             .iter()
-            .map(|&i| self.tokens[i].clone())
-            .collect::<Vec<_>>()
-            .join("")
+            .map(|(piece, _, _)| piece.as_str())
+            .collect::<String>()
             .trim()
             .to_string();
         let words = group_word_timestamps(&emitted_tokens, enc_len, audio_duration_secs);
@@ -482,6 +551,50 @@ mod tests {
     fn argmax_returns_index_of_max_and_none_when_empty() {
         assert_eq!(argmax(&[0.1, 0.9, 0.3]), Some(1));
         assert_eq!(argmax(&[]), None);
+    }
+
+    /// Decodificador simulado con dos tokens (0 y 1) y el blanco (2): escribe el
+    /// 0 en el cuadro 0 y después calla mientras arrastre ese estado. Con el
+    /// estado nuevo escribe el 1 en el primer cuadro desde `second`.
+    fn silent_after_text(
+        second: usize,
+        starts: &mut Vec<usize>,
+    ) -> impl FnMut(usize, usize, &[f32], &[f32]) -> anyhow::Result<DecoderStep> + '_ {
+        move |t, last, s1, s2| {
+            let fresh = last == 2 && s1.iter().chain(s2).all(|s| *s == 0.0);
+            if fresh {
+                starts.push(t);
+            }
+            let token = match (fresh, t) {
+                (true, 0) => 0,
+                (true, t) if t >= second => 1,
+                _ => 2,
+            };
+            let mut logits = vec![0.0; 3 + 5];
+            logits[token] = 1.0;
+            // Duración de un cuadro.
+            logits[3 + 1] = 1.0;
+            Ok((logits, vec![1.0; s1.len()], vec![1.0; s2.len()]))
+        }
+    }
+
+    #[test]
+    fn decoder_starts_over_after_a_pause_and_writes_the_next_sentence() {
+        let mut starts = Vec::new();
+        let tokens = greedy_tdt(60, 3, 2, silent_after_text(40, &mut starts)).unwrap();
+        let written: Vec<_> = tokens.iter().map(|t| (t.id, t.start, t.end)).collect();
+        assert_eq!(written, [(0, 0, 1), (1, 40, 41)]);
+        // El texto termina en el cuadro 1: el estado nuevo llega 25 después.
+        assert_eq!(starts[..2], [0, 1 + RESET_AFTER_FRAMES]);
+    }
+
+    #[test]
+    fn decoder_keeps_its_state_in_a_short_pause() {
+        let mut starts = Vec::new();
+        let frames = 1 + RESET_AFTER_FRAMES;
+        let tokens = greedy_tdt(frames, 3, 2, silent_after_text(0, &mut starts)).unwrap();
+        assert_eq!(tokens.len(), 1);
+        assert_eq!(starts, [0]);
     }
 
     #[test]

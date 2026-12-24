@@ -1281,11 +1281,11 @@ pub(crate) mod tests {
 
     /// El párrafo de apertura anuncia el número de modelos de la selección y la
     /// suma de los tamaños fijados en la tabla de pines, en escala decimal:
-    /// 3 683 631 199 bytes los 6 modelos, el Base de clonado, DPDFNet y Silero VAD
+    /// 3 683 860 608 bytes los 6 modelos, el Base de clonado, DPDFNet y Silero VAD
     /// incluidos.
     #[test]
     fn opening_paragraph_announces_the_total_of_the_selection() {
-        assert_eq!(full_selection().estimated_bytes(), 3_683_631_199);
+        assert_eq!(full_selection().estimated_bytes(), 3_683_860_608);
         assert_eq!(
             opening_paragraph(),
             [
