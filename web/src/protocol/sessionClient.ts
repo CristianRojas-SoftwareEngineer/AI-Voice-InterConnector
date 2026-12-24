@@ -1,16 +1,14 @@
 // Cliente del WebSocket de sesión (`/app/ws/session`).
 //
-// Único titular del estado de la conexión (conectando, lista, cerrada) y sin
-// reconexión en la versión 1; las fases de captura las posee `capture.ts`.
+// Único titular del estado de la conexión, sin reconexión: una sesión cortada
+// se recupera desde la revisión. Las fases de captura las posee `capture.ts`.
 // Al abrir envía `session.start` como primer mensaje y espera `session.ready`
-// con un plazo de 5 s. Un mensaje que no decodifica se entrega como error del
+// con un plazo. Un mensaje que no decodifica se entrega como error del
 // cliente visible sin cerrar la sesión. El primer bloque `audio.out`
 // dispara `onFirstAudio` una sola vez por sesión.
 
-import {
-  decodeAudioOut,
-  type AudioOutFrame,
-} from "./frames";
+import type { ApiConfig } from "./api";
+import { decodeAudioOut, type AudioOutFrame } from "./frames";
 import {
   decodeServerMessage,
   encodeClientMessage,
@@ -21,8 +19,9 @@ import {
   type SessionReadyMessage,
   type TakeAction,
 } from "./messages";
+import { openSocket, serverHost, SOCKET_OPEN, type SocketFactory, type SocketLike } from "./socket";
 
-export type SessionConnectionState = "conectando" | "lista" | "cerrada";
+export type SessionConnectionState = "connecting" | "ready" | "closed";
 
 export interface SessionStartParams {
   inputLanguage: InputLanguage;
@@ -40,45 +39,16 @@ export interface SessionClientCallbacks {
   onClose?: (info: { code: number; reason: string }) => void;
 }
 
-export interface SessionClientConfig {
-  token: string;
-  port: string;
-}
-
-/// Superficie mínima del WebSocket que usa este cliente; permite falsificar
-/// el socket en las pruebas sin DOM.
-export interface SocketLike {
-  send(data: string | ArrayBuffer | Uint8Array): void;
-  close(): void;
-  readonly readyState: number;
-  binaryType: string;
-  onopen: (() => void) | null;
-  onmessage: ((event: { data: unknown }) => void) | null;
-  onerror: (() => void) | null;
-  onclose: ((event: { code: number; reason: string }) => void) | null;
-}
-
-export type SocketFactory = (url: string) => SocketLike;
-
-const SOCKET_OPEN = 1;
-const READY_TIMEOUT_MS = 5000;
-
-function defaultFactory(url: string): SocketLike {
-  return new WebSocket(url) as unknown as SocketLike;
-}
-
-function defaultHost(): string {
-  return typeof location !== "undefined" ? location.hostname : "127.0.0.1";
-}
+/** Plazo para que el servidor confirme la sesión con `session.ready`. */
+export const READY_TIMEOUT_MS = 10_000;
 
 export class SessionClient {
-  private readonly config: SessionClientConfig;
+  private readonly config: ApiConfig;
   private readonly callbacks: SessionClientCallbacks;
   private readonly factory: SocketFactory;
-  private readonly readyTimeoutMs: number;
 
   private socket: SocketLike | null = null;
-  private currentState: SessionConnectionState = "cerrada";
+  private currentState: SessionConnectionState = "closed";
   private readyTimer: ReturnType<typeof setTimeout> | null = null;
   private readyResolve: ((message: SessionReadyMessage) => void) | null = null;
   private readyReject: ((error: Error) => void) | null = null;
@@ -86,30 +56,29 @@ export class SessionClient {
   private lastSeqBySegment = new Map<number, number>();
 
   constructor(
-    config: SessionClientConfig,
+    config: ApiConfig,
     callbacks: SessionClientCallbacks = {},
-    deps: { socketFactory?: SocketFactory; readyTimeoutMs?: number } = {},
+    deps: { socketFactory?: SocketFactory } = {},
   ) {
     this.config = config;
     this.callbacks = callbacks;
-    this.factory = deps.socketFactory ?? defaultFactory;
-    this.readyTimeoutMs = deps.readyTimeoutMs ?? READY_TIMEOUT_MS;
+    this.factory = deps.socketFactory ?? openSocket;
   }
 
-  get estado(): SessionConnectionState {
+  get state(): SessionConnectionState {
     return this.currentState;
   }
 
   /// Abre la conexión y envía `session.start`; resuelve con `session.ready`
   /// o rechaza si el plazo vence o el socket se cierra antes.
   start(params: SessionStartParams): Promise<SessionReadyMessage> {
-    if (this.socket !== null && this.currentState !== "cerrada") {
+    if (this.socket !== null && this.currentState !== "closed") {
       return Promise.reject(new Error("El cliente de sesión ya está en uso."));
     }
-    this.currentState = "conectando";
+    this.currentState = "connecting";
     this.firstAudioFired = false;
     this.lastSeqBySegment.clear();
-    const url = `ws://${defaultHost()}:${this.config.port}/app/ws/session`;
+    const url = `ws://${serverHost()}:${this.config.port}/app/ws/session`;
     const socket = this.factory(url);
     socket.binaryType = "arraybuffer";
     this.socket = socket;
@@ -132,12 +101,8 @@ export class SessionClient {
         }),
       );
       this.readyTimer = setTimeout(() => {
-        this.failBeforeReady(
-          new Error(
-            "El servidor no confirmó el inicio de la sesión en el plazo esperado.",
-          ),
-        );
-      }, this.readyTimeoutMs);
+        this.shutDown("El servidor no confirmó el inicio de la sesión en el plazo esperado.");
+      }, READY_TIMEOUT_MS);
     };
 
     socket.onmessage = (event) => {
@@ -149,19 +114,8 @@ export class SessionClient {
     };
 
     socket.onclose = (event) => {
-      const wasConnecting = this.currentState === "conectando";
-      this.currentState = "cerrada";
-      this.clearReadyTimer();
-      if (wasConnecting && this.readyReject) {
-        const reject = this.readyReject;
-        this.readyResolve = null;
-        this.readyReject = null;
-        reject(
-          new Error(
-            "El servidor cerró la conexión antes de confirmar el inicio de la sesión.",
-          ),
-        );
-      }
+      this.currentState = "closed";
+      this.rejectReady("El servidor cerró la conexión antes de confirmar el inicio de la sesión.");
       this.callbacks.onClose?.({ code: event.code, reason: event.reason });
     };
 
@@ -193,17 +147,7 @@ export class SessionClient {
   }
 
   close(): void {
-    this.clearReadyTimer();
-    if (this.readyReject) {
-      const reject = this.readyReject;
-      this.readyResolve = null;
-      this.readyReject = null;
-      reject(new Error("El cliente de sesión se cerró antes de estar listo."));
-    }
-    this.currentState = "cerrada";
-    const socket = this.socket;
-    this.socket = null;
-    socket?.close();
+    this.shutDown("El cliente de sesión se cerró antes de estar listo.");
   }
 
   private sendJson(message: Parameters<typeof encodeClientMessage>[0]): void {
@@ -219,15 +163,19 @@ export class SessionClient {
     }
   }
 
-  private failBeforeReady(error: Error): void {
+  /// Rechaza el inicio con `message`, si aún se esperaba `session.ready`.
+  private rejectReady(message: string): void {
     this.clearReadyTimer();
-    if (this.readyReject) {
-      const reject = this.readyReject;
-      this.readyResolve = null;
-      this.readyReject = null;
-      reject(error);
-    }
-    this.currentState = "cerrada";
+    const reject = this.readyReject;
+    this.readyResolve = null;
+    this.readyReject = null;
+    reject?.(new Error(message));
+  }
+
+  /// Cierra la conexión y rechaza con `message` un inicio pendiente.
+  private shutDown(message: string): void {
+    this.rejectReady(message);
+    this.currentState = "closed";
     const socket = this.socket;
     this.socket = null;
     socket?.close();
@@ -259,14 +207,12 @@ export class SessionClient {
       throw error;
     }
     if (message.type === "session.ready") {
-      this.currentState = "lista";
+      this.currentState = "ready";
       this.clearReadyTimer();
-      if (this.readyResolve) {
-        const resolve = this.readyResolve;
-        this.readyResolve = null;
-        this.readyReject = null;
-        resolve(message);
-      }
+      const resolve = this.readyResolve;
+      this.readyResolve = null;
+      this.readyReject = null;
+      resolve?.(message);
     }
     this.callbacks.onServerMessage?.(message);
   }

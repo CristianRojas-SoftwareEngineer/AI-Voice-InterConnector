@@ -8,41 +8,32 @@
 // captura sin abrir dispositivos todavía.
 
 import { useEffect, useRef, useState } from "preact/hooks";
+import type { CaptureParams } from "../audio/capture";
+import { useDevicePermission } from "../audio/devices";
+import { encodeWavPcm16Mono } from "../audio/pcm";
 import {
+  ApiError,
   cloneVoice,
   listSessions,
   listVoices,
-  VoiceApiError,
   type ApiConfig,
   type SessionSummary,
 } from "../protocol/api";
-import { useDevicePermission } from "../audio/devices";
 import { checkBrowserSupport } from "../protocol/browser";
 import type { InputLanguage, OutputMode } from "../protocol/messages";
 import { DeviceHelp } from "../ui/DeviceHelp";
 import { Dialog } from "../ui/Dialog";
-import { formatDate, LANGUAGE_LABELS } from "../ui/format";
-
-export interface PrepareParams {
-  voice: string;
-  inputLanguage: InputLanguage;
-  mode: OutputMode;
-}
+import { errorText, formatDate, LANGUAGE_LABELS, MODE_LABELS } from "../ui/format";
 
 interface PrepareProps {
   config: ApiConfig;
-  onStart: (params: PrepareParams) => void;
+  onStart: (params: CaptureParams) => void;
   onOpenSession?: (sessionId: string) => void;
 }
 
 const RECORD_MAX_MS = 30_000;
+const SAMPLE_RATE = 16_000;
 const ACCEPTED_AUDIO = ".wav,.flac,.mp3,.ogg,.m4a,audio/*";
-
-const MODE_LABELS: Record<OutputMode, string> = {
-  original: "Original",
-  es: "Español",
-  en: "Inglés",
-};
 
 const MODE_HINTS: Record<OutputMode, string> = {
   original: "Tu voz, sin doblar",
@@ -50,56 +41,24 @@ const MODE_HINTS: Record<OutputMode, string> = {
   en: "Con la voz elegida",
 };
 
-/** Codifica muestras en coma flotante a WAV PCM16 mono. */
-export function encodeWavPcm16Mono(samples: Float32Array, sampleRate: number): ArrayBuffer {
-  const buffer = new ArrayBuffer(44 + samples.length * 2);
-  const view = new DataView(buffer);
-  const writeText = (offset: number, text: string) => {
-    for (let i = 0; i < text.length; i++) view.setUint8(offset + i, text.charCodeAt(i));
-  };
-  writeText(0, "RIFF");
-  view.setUint32(4, 36 + samples.length * 2, true);
-  writeText(8, "WAVE");
-  writeText(12, "fmt ");
-  view.setUint32(16, 16, true);
-  view.setUint16(20, 1, true);
-  view.setUint16(22, 1, true);
-  view.setUint32(24, sampleRate, true);
-  view.setUint32(28, sampleRate * 2, true);
-  view.setUint16(32, 2, true);
-  view.setUint16(34, 16, true);
-  writeText(36, "data");
-  view.setUint32(40, samples.length * 2, true);
-  for (let i = 0; i < samples.length; i++) {
-    const clamped = Math.max(-1, Math.min(1, samples[i]));
-    view.setInt16(44 + i * 2, Math.round(clamped * 32767), true);
-  }
-  return buffer;
-}
-
-/** Reduce el audio decodificado a mono de 16 kHz promediando los canales. */
-async function downmixToMono16k(decoded: AudioBuffer): Promise<Float32Array> {
-  const channels = decoded.numberOfChannels;
-  const mono = new Float32Array(decoded.length);
-  for (let channel = 0; channel < channels; channel++) {
-    const data = decoded.getChannelData(channel);
-    for (let i = 0; i < decoded.length; i++) {
-      mono[i] += data[i] / channels;
-    }
-  }
-  const targetLength = Math.max(
-    1,
-    Math.ceil((decoded.length * 16000) / decoded.sampleRate),
-  );
-  const offline = new OfflineAudioContext(1, targetLength, 16000);
-  const buffer = offline.createBuffer(1, mono.length, decoded.sampleRate);
-  buffer.copyToChannel(mono, 0);
+/** Muestra grabada como WAV mono de 16 kHz; el navegador promedia los canales. */
+async function sampleToWav(recorded: Blob): Promise<ArrayBuffer> {
+  // Un contexto sin salida decodifica ya a la frecuencia pedida.
+  const decoder = new OfflineAudioContext(1, 1, SAMPLE_RATE);
+  const decoded = await decoder.decodeAudioData(await recorded.arrayBuffer());
+  const offline = new OfflineAudioContext(1, decoded.length, SAMPLE_RATE);
   const source = offline.createBufferSource();
-  source.buffer = buffer;
+  source.buffer = decoded;
   source.connect(offline.destination);
   source.start();
   const rendered = await offline.startRendering();
-  return rendered.getChannelData(0).slice();
+  return encodeWavPcm16Mono(rendered.getChannelData(0), SAMPLE_RATE);
+}
+
+/** Voces del desplegable: la de fábrica, siempre la primera. */
+async function loadVoices(config: ApiConfig): Promise<string[]> {
+  const names = await listVoices(config);
+  return ["default", ...names.filter((name) => name !== "default")];
 }
 
 function browserEnvironment() {
@@ -117,7 +76,7 @@ function browserEnvironment() {
   };
 }
 
-type Phase = "reposo" | "grabando" | "procesando" | "clonando";
+type Phase = "idle" | "recording" | "processing" | "cloning";
 
 export function Prepare({ config, onStart, onOpenSession }: PrepareProps) {
   const [savedSessions, setSavedSessions] = useState<SessionSummary[] | null>(null);
@@ -131,7 +90,7 @@ export function Prepare({ config, onStart, onOpenSession }: PrepareProps) {
   const [modeTouched, setModeTouched] = useState(false);
   const [browserOk, setBrowserOk] = useState(true);
   const [browserMessage, setBrowserMessage] = useState("");
-  const [phase, setPhase] = useState<Phase>("reposo");
+  const [phase, setPhase] = useState<Phase>("idle");
   const [errorMessage, setErrorMessage] = useState("");
   const [forcePrompt, setForcePrompt] = useState<{
     name: string;
@@ -149,14 +108,9 @@ export function Prepare({ config, onStart, onOpenSession }: PrepareProps) {
     const check = checkBrowserSupport(browserEnvironment());
     setBrowserOk(check.ok);
     setBrowserMessage(check.message);
-    listVoices(config)
-      .then((names) => {
-        const merged = ["default", ...names.filter((n) => n !== "default")];
-        setVoices(merged);
-      })
-      .catch(() => {
-        // Sin lista legible se conserva `default`; la preparación no se bloquea.
-      });
+    loadVoices(config).then(setVoices, () => {
+      // Sin lista legible se conserva `default`; la preparación no se bloquea.
+    });
     listSessions(config)
       .then((sessions) =>
         setSavedSessions(
@@ -197,35 +151,26 @@ export function Prepare({ config, onStart, onOpenSession }: PrepareProps) {
   };
 
   const runClone = async (name: string, audio: ArrayBuffer, force: boolean) => {
-    setPhase("clonando");
+    setPhase("cloning");
     setErrorMessage("");
     setCreatedVoice("");
     try {
-      await cloneVoice(config, {
-        name,
-        audio,
-        force,
-      });
+      await cloneVoice(config, { name, audio, force });
       setForcePrompt(null);
-      setPhase("reposo");
+      setPhase("idle");
       setSelectedVoice(name);
       setCreatedVoice(name);
       setNewName("");
-      try {
-        const names = await listVoices(config);
-        setVoices(["default", ...names.filter((n) => n !== "default")]);
-      } catch {
+      loadVoices(config).then(setVoices, () => {
         // La voz quedó creada; la lista se refresca en el próximo montaje.
-      }
+      });
     } catch (error) {
-      setPhase("reposo");
-      if (error instanceof VoiceApiError && error.reason === "voice_exists" && !force) {
+      setPhase("idle");
+      if (error instanceof ApiError && error.reason === "voice_exists" && !force) {
         setForcePrompt({ name, audio });
         return;
       }
-      setErrorMessage(
-        error instanceof Error ? error.message : "El clonado de la voz falló.",
-      );
+      setErrorMessage(errorText(error));
     }
   };
 
@@ -242,7 +187,7 @@ export function Prepare({ config, onStart, onOpenSession }: PrepareProps) {
       setErrorMessage(
         "No se pudo abrir el micrófono; concede el permiso de micrófono y vuelve a intentarlo.",
       );
-      setPhase("reposo");
+      setPhase("idle");
       return;
     }
     setErrorMessage("");
@@ -257,7 +202,7 @@ export function Prepare({ config, onStart, onOpenSession }: PrepareProps) {
       void finishMicrophoneRecording(name);
     };
     recorder.start();
-    setPhase("grabando");
+    setPhase("recording");
     stopTimerRef.current = setTimeout(() => {
       if (recorderRef.current?.state === "recording") {
         recorderRef.current.stop();
@@ -268,16 +213,11 @@ export function Prepare({ config, onStart, onOpenSession }: PrepareProps) {
   const finishMicrophoneRecording = async (name: string) => {
     const chunks = chunksRef.current;
     releaseRecording();
-    setPhase("procesando");
+    setPhase("processing");
     try {
-      const blob = new Blob(chunks);
-      const audioData = await blob.arrayBuffer();
-      const decoded = await new AudioContext().decodeAudioData(audioData.slice(0));
-      const mono = await downmixToMono16k(decoded);
-      const wav = encodeWavPcm16Mono(mono, 16000);
-      await runClone(name, wav, false);
+      await runClone(name, await sampleToWav(new Blob(chunks)), false);
     } catch {
-      setPhase("reposo");
+      setPhase("idle");
       setErrorMessage("No se pudo procesar la grabación de la muestra; inténtalo de nuevo.");
     }
   };
@@ -287,7 +227,7 @@ export function Prepare({ config, onStart, onOpenSession }: PrepareProps) {
       recorderRef.current.stop();
     } else {
       releaseRecording();
-      setPhase("reposo");
+      setPhase("idle");
     }
   };
 
@@ -306,7 +246,7 @@ export function Prepare({ config, onStart, onOpenSession }: PrepareProps) {
     onStart({ voice: selectedVoice, inputLanguage, mode });
   };
 
-  const cloning = phase === "procesando" || phase === "clonando";
+  const cloning = phase === "processing" || phase === "cloning";
 
   return (
     <section class="screen" data-screen="prepare">
@@ -410,7 +350,7 @@ export function Prepare({ config, onStart, onOpenSession }: PrepareProps) {
                     type="text"
                     value={newName}
                     placeholder="mi_voz"
-                    disabled={phase !== "reposo"}
+                    disabled={phase !== "idle"}
                     onInput={(event) => setNewName((event.target as HTMLInputElement).value)}
                   />
                 </label>
@@ -419,14 +359,14 @@ export function Prepare({ config, onStart, onOpenSession }: PrepareProps) {
                   MP3, Ogg o M4A.
                 </p>
                 <div class="row">
-                  {phase === "grabando" ? (
+                  {phase === "recording" ? (
                     <button type="button" class="stop" onClick={stopMicrophone}>
                       Terminar y crear la voz
                     </button>
                   ) : (
                     <button
                       type="button"
-                      disabled={phase !== "reposo"}
+                      disabled={phase !== "idle"}
                       onClick={() => void submitByMicrophone()}
                     >
                       Grabar muestra
@@ -436,7 +376,7 @@ export function Prepare({ config, onStart, onOpenSession }: PrepareProps) {
                     <input
                       type="file"
                       accept={ACCEPTED_AUDIO}
-                      disabled={phase !== "reposo"}
+                      disabled={phase !== "idle"}
                       onChange={(event) => {
                         const input = event.target as HTMLInputElement;
                         void submitByUpload(input.files?.[0] ?? null).finally(() => {
@@ -447,10 +387,10 @@ export function Prepare({ config, onStart, onOpenSession }: PrepareProps) {
                     <span>Subir archivo</span>
                   </label>
                 </div>
-                {phase === "grabando" && <p role="status">Grabando la muestra…</p>}
+                {phase === "recording" && <p role="status">Grabando la muestra…</p>}
                 {cloning && (
                   <p role="status" class="busy">
-                    {phase === "procesando"
+                    {phase === "processing"
                       ? "Procesando la grabación…"
                       : "Creando la voz. Puede tardar unos minutos."}
                   </p>
@@ -469,7 +409,7 @@ export function Prepare({ config, onStart, onOpenSession }: PrepareProps) {
               type="button"
               class="primary wide"
               data-testid="prepare-start"
-              disabled={!browserOk || phase !== "reposo"}
+              disabled={!browserOk || phase !== "idle"}
               onClick={startSession}
             >
               Empezar la sesión

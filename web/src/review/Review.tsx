@@ -4,6 +4,7 @@
 import { useCallback, useEffect, useRef, useState } from "preact/hooks";
 import {
   abandonGeneration,
+  ApiError,
   checkSelection,
   createGenerations,
   discardSession,
@@ -13,9 +14,9 @@ import {
   keepSession,
   listGenerations,
   retryGeneration,
-  ReviewApiError,
   type ApiConfig,
   type BoundaryDecision,
+  type GenerationStatus,
   type GenerationVariant,
   type GenerationVersion,
   type SessionAlignment,
@@ -35,10 +36,12 @@ import { PlayerControls } from "./PlayerControls";
 import { Waveform } from "./Waveform";
 import { Dialog } from "../ui/Dialog";
 import {
+  errorText,
   formatDate,
   formatRange,
   formatRemaining,
   LANGUAGE_LABELS,
+  MODE_LABELS,
   selectionLabel,
 } from "../ui/format";
 
@@ -56,14 +59,9 @@ interface DialogItem {
   decisions: { start: BoundaryDecision; end: BoundaryDecision };
 }
 
-const VARIANT_LABELS: Record<GenerationVariant, string> = {
-  original: "Original",
-  live: "En vivo",
-  es: "Español",
-  en: "Inglés",
-};
+const VARIANT_LABELS: Record<GenerationVariant, string> = { ...MODE_LABELS, live: "En vivo" };
 
-const STATUS_LABELS: Record<string, string> = {
+const STATUS_LABELS: Record<GenerationStatus, string> = {
   queued: "En cola",
   running: "Generando",
   done: "Guardado",
@@ -83,12 +81,6 @@ const REASON_LABELS: Record<string, string> = {
   calibration_failed: "no se pudo sincronizar el audio con el vídeo",
   ffmpeg_failed: "no se pudo crear el archivo de vídeo",
 };
-
-function errorText(error: unknown): string {
-  if (error instanceof ReviewApiError) return error.message;
-  if (error instanceof Error) return error.message;
-  return "La operación no pudo completarse.";
-}
 
 export function Review({ config, sessionId, videoWarning, onDiscarded, onExit }: ReviewProps) {
   const [detail, setDetail] = useState<SessionDetail | null>(null);
@@ -209,14 +201,12 @@ export function Review({ config, sessionId, videoWarning, onDiscarded, onExit }:
         setForcePrompt(false);
         onDiscarded?.();
       } catch (error) {
-        if (error instanceof ReviewApiError && error.status === 409) {
-          setForcePrompt(true);
-        } else if (error instanceof ReviewApiError && error.status === 503) {
-          setMessage(error.message);
+        const status = error instanceof ApiError ? error.status : null;
+        if (status === 409) setForcePrompt(true);
+        else setMessage(errorText(error));
+        if (status === 503) {
           void refreshDetail();
           void refreshGenerations();
-        } else {
-          setMessage(errorText(error));
         }
         setDiscardConfirm(false);
       } finally {
@@ -623,10 +613,10 @@ export function Review({ config, sessionId, videoWarning, onDiscarded, onExit }:
                 <div>
                   <strong class="numeric">
                     {selectionLabel(version.selection, rate)},{" "}
-                    {VARIANT_LABELS[version.variant as GenerationVariant] ?? version.variant}
+                    {VARIANT_LABELS[version.variant]}
                   </strong>
                   <p class={`small numeric status status-${version.status}`}>
-                    {STATUS_LABELS[version.status] ?? version.status}
+                    {STATUS_LABELS[version.status]}
                     {version.status === "running" &&
                       version.progress &&
                       ` ${Math.floor(version.progress.fraction * 100)} %, tiempo restante: ${formatRemaining(version.progress.remaining_secs)}`}
@@ -641,9 +631,7 @@ export function Review({ config, sessionId, videoWarning, onDiscarded, onExit }:
                     <progress
                       max={1}
                       value={version.progress?.fraction ?? 0}
-                      aria-label={`Avance de ${selectionLabel(version.selection, rate)}, ${
-                        VARIANT_LABELS[version.variant as GenerationVariant] ?? version.variant
-                      }`}
+                      aria-label={`Avance de ${selectionLabel(version.selection, rate)}, ${VARIANT_LABELS[version.variant]}`}
                     />
                   )}
                   {version.path && <p class="muted small path">{version.path}</p>}

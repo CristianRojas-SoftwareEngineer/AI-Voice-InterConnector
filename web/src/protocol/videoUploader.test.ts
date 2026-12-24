@@ -4,73 +4,17 @@
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { VideoUploader, type VideoSessionRef } from "./videoUploader";
-import type { SocketFactory, SocketLike } from "./sessionClient";
-
-class FakeSocket implements SocketLike {
-  readyState = 0;
-  binaryType = "";
-  sent: Array<string | ArrayBuffer | Uint8Array> = [];
-  onopen: (() => void) | null = null;
-  onmessage: ((event: { data: unknown }) => void) | null = null;
-  onerror: (() => void) | null = null;
-  onclose: ((event: { code: number; reason: string }) => void) | null = null;
-
-  send(data: string | ArrayBuffer | Uint8Array): void {
-    this.sent.push(data);
-  }
-
-  close(): void {
-    this.readyState = 3;
-    this.onclose?.({ code: 1000, reason: "" });
-  }
-
-  open(): void {
-    this.readyState = 1;
-    this.onopen?.();
-  }
-
-  message(data: unknown): void {
-    this.onmessage?.({ data });
-  }
-
-  ack(seq: number): void {
-    this.message(JSON.stringify({ type: "video.ack", seq }));
-  }
-
-  closeFromServer(code = 1006, reason = ""): void {
-    this.readyState = 3;
-    this.onclose?.({ code, reason });
-  }
-
-  sentSeqs(): number[] {
-    const seqs: number[] = [];
-    for (const data of this.sent) {
-      if (data instanceof Uint8Array && data[0] === 3) {
-        seqs.push(new DataView(data.buffer, data.byteOffset).getUint32(1, true));
-      }
-    }
-    return seqs;
-  }
-
-  sentTexts(): string[] {
-    return this.sent.filter((d) => typeof d === "string") as string[];
-  }
-}
+import { fakeSockets, type FakeSocket } from "./testing";
 
 const SESSION: VideoSessionRef = { sessionId: "s-1", mimeType: "video/webm;codecs=vp9,opus" };
 
 function harness(canReopen: () => boolean = () => true) {
-  const sockets: FakeSocket[] = [];
-  const factory: SocketFactory = () => {
-    const socket = new FakeSocket();
-    sockets.push(socket);
-    return socket;
-  };
+  const { sockets, socketFactory } = fakeSockets();
   const onError = vi.fn();
   const uploader = new VideoUploader(
     { token: "tok", port: "8765" },
     { onError },
-    { socketFactory: factory, finishAckTimeoutMs: 2000 },
+    { socketFactory, finishAckTimeoutMs: 2000 },
   );
   return { uploader, sockets, onError, canReopen };
 }

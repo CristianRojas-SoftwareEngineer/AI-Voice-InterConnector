@@ -6,7 +6,8 @@
 
 import { render, type ComponentChildren } from "preact";
 import { useEffect, useState } from "preact/hooks";
-import { Prepare, type PrepareParams } from "./screens/Prepare";
+import type { CaptureParams } from "./audio/capture";
+import { Prepare } from "./screens/Prepare";
 import { Capture } from "./screens/Capture";
 import { Recover } from "./screens/Recover";
 import { Review } from "./review/Review";
@@ -21,16 +22,20 @@ const configFromPage = (): ApiConfig => {
   return { token: content("avi-token"), port: content("avi-port") };
 };
 
-type Screen = "prepare" | "capture" | "review" | "recover";
+type Screen =
+  | { kind: "prepare" }
+  | { kind: "recover" }
+  | { kind: "capture"; params: CaptureParams }
+  | { kind: "review"; sessionId: string; videoWarning: string | null };
 
-const STEPS: Array<{ screen: Screen; label: string }> = [
+const STEPS: Array<{ screen: Screen["kind"]; label: string }> = [
   { screen: "prepare", label: "Preparar" },
   { screen: "capture", label: "Capturar" },
   { screen: "review", label: "Revisar" },
 ];
 
 /** Marco común: nombre de la aplicación y paso actual del recorrido. */
-function Shell({ screen, children }: { screen: Screen; children: ComponentChildren }) {
+function Shell({ screen, children }: { screen: Screen["kind"]; children: ComponentChildren }) {
   return (
     <>
       <header class="app-header">
@@ -57,103 +62,72 @@ function Shell({ screen, children }: { screen: Screen; children: ComponentChildr
 }
 
 function App({ config }: { config: ApiConfig }) {
-  const [screen, setScreen] = useState<Screen>("prepare");
-  const [prepareParams, setPrepareParams] = useState<PrepareParams | null>(null);
-  const [reviewSessionId, setReviewSessionId] = useState<string | null>(null);
-  const [videoWarning, setVideoWarning] = useState<string | null>(null);
+  const [screen, setScreen] = useState<Screen>({ kind: "prepare" });
+  const prepare = () => setScreen({ kind: "prepare" });
+  const openReview = (sessionId: string) =>
+    setScreen({ kind: "review", sessionId, videoWarning: null });
 
   useEffect(() => {
     let cancelled = false;
     listSessions(config)
       .then((sessions) => {
         if (!cancelled && sessions.some((s) => s.status === "recoverable")) {
-          setScreen("recover");
+          setScreen((current) => current.kind === "prepare" ? { kind: "recover" } : current);
         }
       })
       .catch(() => {
-        // Sin lista legible se entra en preparación, como siempre.
+        // Sin lista legible se entra en preparación.
       });
     return () => {
       cancelled = true;
     };
   }, [config]);
 
-  const openReview = (sessionId: string) => {
-    setReviewSessionId(sessionId);
-    setScreen("review");
-  };
-
-  const handleStart = (params: PrepareParams) => {
-    setPrepareParams(params);
-    setScreen("capture");
-  };
-
-  if (screen === "recover") {
+  if (screen.kind === "recover") {
     return (
       <Shell screen="recover">
-        <Recover
+        <Recover config={config} onRecovered={openReview} onExit={prepare} />
+      </Shell>
+    );
+  }
+
+  if (screen.kind === "prepare") {
+    return (
+      <Shell screen="prepare">
+        <Prepare
           config={config}
-          onRecovered={openReview}
-          onExit={() => setScreen("prepare")}
+          onStart={(params) => setScreen({ kind: "capture", params })}
+          onOpenSession={openReview}
         />
       </Shell>
     );
   }
 
-  if (screen === "prepare") {
-    return (
-      <Shell screen="prepare">
-        <Prepare config={config} onStart={handleStart} onOpenSession={openReview} />
-      </Shell>
-    );
-  }
-
-  if (screen === "capture" && prepareParams) {
+  if (screen.kind === "capture") {
     return (
       <Shell screen="capture">
         <Capture
           config={config}
-          params={prepareParams}
-          onFinished={(info) => {
-            setVideoWarning(info.videoWarning);
-            if (info.sessionId) {
-              openReview(info.sessionId);
-            } else {
-              setScreen("prepare");
-            }
+          params={screen.params}
+          onFinished={({ sessionId, videoWarning }) => {
+            if (sessionId) setScreen({ kind: "review", sessionId, videoWarning });
+            else prepare();
           }}
-          onBackToPrepare={() => setScreen("prepare")}
-        />
-      </Shell>
-    );
-  }
-
-  if (screen === "review" && reviewSessionId) {
-    return (
-      <Shell screen="review">
-        <Review
-          config={config}
-          sessionId={reviewSessionId}
-          videoWarning={videoWarning}
-          onDiscarded={() => {
-            setReviewSessionId(null);
-            setVideoWarning(null);
-            setScreen("prepare");
-          }}
-          onExit={() => setScreen("prepare")}
+          onBackToPrepare={prepare}
         />
       </Shell>
     );
   }
 
   return (
-    <Shell screen={screen}>
-      <section class="screen" data-screen={screen}>
-        <p>Esta pantalla no está disponible.</p>
-        <button type="button" onClick={() => setScreen("prepare")}>
-          Ir a la preparación
-        </button>
-      </section>
+    <Shell screen="review">
+      <Review
+        config={config}
+        sessionId={screen.sessionId}
+        videoWarning={screen.videoWarning}
+        onDiscarded={prepare}
+        onExit={prepare}
+      />
     </Shell>
   );
 }

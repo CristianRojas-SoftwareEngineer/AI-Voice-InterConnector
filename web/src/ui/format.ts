@@ -1,7 +1,20 @@
 // Textos legibles para tiempos, fechas y nombres que el daemon entrega como
-// muestras, marcas ISO e identificadores.
+// muestras, marcas ISO e identificadores, y para los errores.
+
+import type { OutputMode } from "../protocol/messages";
 
 export const LANGUAGE_LABELS: Record<string, string> = { es: "Español", en: "Inglés" };
+
+export const MODE_LABELS: Record<OutputMode, string> = {
+  original: "Original",
+  es: "Español",
+  en: "Inglés",
+};
+
+/** Mensaje de un error; `fallback` si lo lanzado no es un `Error`. */
+export function errorText(error: unknown, fallback = "La operación no pudo completarse."): string {
+  return error instanceof Error ? error.message : fallback;
+}
 
 /** Segundos como `m:ss`. */
 export function formatClock(totalSeconds: number): string {

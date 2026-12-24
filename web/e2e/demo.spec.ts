@@ -4,14 +4,14 @@
 // Copyright (c) 2026 Cristián Rojas Arredondo.
 // SPDX-License-Identifier: MPL-2.0
 
-// Recorrido completo de la demo sobre el binario de distribución: preparar,
+// Recorrido de la interfaz sobre el binario de distribución: preparar,
 // capturar con audio sintético, cambiar de modo, marcar una toma, detener,
 // crear un fragmento en la línea temporal y generar las cuatro versiones.
 
 import { expect, test } from "@playwright/test";
 import { spawnSync } from "node:child_process";
 
-test("recorrido completo de la demo hasta los cuatro MP4", async ({ page }) => {
+test("recorrido de la interfaz hasta los cuatro MP4", async ({ page }) => {
   const base = process.env.AVI_E2E_BASE_URL ?? page.url();
   await page.goto(`${base.replace(/\/$/, "")}/app/`);
 

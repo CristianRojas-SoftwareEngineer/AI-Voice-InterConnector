@@ -210,9 +210,7 @@ function asEnum<T extends string>(
   return value as T;
 }
 
-const INPUT_LANGUAGES: readonly InputLanguage[] = ["es", "en"];
 const OUTPUT_MODES: readonly OutputMode[] = ["original", "es", "en"];
-const TAKE_ACTIONS: readonly TakeAction[] = ["start", "end"];
 const OUTPUT_STATUSES: readonly OutputStatus[] = ["complete", "partial", "omitted"];
 const INCIDENT_STAGES: readonly IncidentStage[] = [
   "segmentation",
@@ -317,12 +315,3 @@ export function decodeVideoServerMessage(text: string): VideoAckMessage {
     seq: asSafeInt(parsed.seq, "seq", text),
   };
 }
-
-// Los catálogos cerrados se reexportan para quien los necesite (pruebas).
-export const CATALOG = {
-  inputLanguages: INPUT_LANGUAGES,
-  outputModes: OUTPUT_MODES,
-  takeActions: TAKE_ACTIONS,
-  outputStatuses: OUTPUT_STATUSES,
-  incidentStages: INCIDENT_STAGES,
-} as const;

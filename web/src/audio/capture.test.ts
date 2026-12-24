@@ -1,7 +1,8 @@
-// Reducción a mono, conteo de fotogramas y agrupación en bloques de 20 ms.
+// Reproducción programada, utilidades PCM y procesador de captura.
 
 import { describe, expect, it } from "vitest";
-import { applyFadeIn, BlockAssembler, downmixMono, floatToPcm16 } from "./pcm";
+import { WORKLET_SOURCE } from "./captureWorklet";
+import { applyFadeIn, encodeWavPcm16Mono, floatToPcm16 } from "./pcm";
 import { PlaybackQueue } from "./playback";
 
 function playbackHarness() {
@@ -58,19 +59,6 @@ describe("Reproducción por bloques", () => {
   });
 });
 
-describe("downmixMono", () => {
-  it("promedia dos canales muestra a muestra", () => {
-    const left = new Float32Array([1, -1, 0.5]);
-    const right = new Float32Array([-1, 1, 0.25]);
-    const mono = downmixMono([left, right]);
-    expect(Array.from(mono)).toEqual([0, 0, 0.375]);
-  });
-
-  it("con un solo canal devuelve sus muestras", () => {
-    expect(Array.from(downmixMono([new Float32Array([0.25])]))).toEqual([0.25]);
-  });
-});
-
 describe("floatToPcm16", () => {
   it("redondea y satura al rango de 16 bits", () => {
     const pcm = floatToPcm16(new Float32Array([0, 0.5, -0.5, 2, -2]));
@@ -92,35 +80,91 @@ describe("applyFadeIn", () => {
   });
 });
 
-describe("BlockAssembler", () => {
-  it("agrupa en bloques de 20 ms llevando el conteo de fotogramas", () => {
-    const assembler = new BlockAssembler(960); // 20 ms a 48 kHz
-    const first = assembler.push(new Float32Array(960).fill(0.5));
-    expect(first).toHaveLength(1);
-    expect(first[0].firstSample).toBe(0);
-    expect(first[0].pcm.length).toBe(960);
+describe("encodeWavPcm16Mono", () => {
+  it("escribe la cabecera RIFF y las muestras", () => {
+    const wav = encodeWavPcm16Mono(new Float32Array([1, -1]), 16000);
+    const view = new DataView(wav);
+    const text = (at: number) => String.fromCharCode(...new Uint8Array(wav, at, 4));
+    expect([text(0), text(8), text(12), text(36)]).toEqual(["RIFF", "WAVE", "fmt ", "data"]);
+    expect(wav.byteLength).toBe(48);
+    expect(view.getUint32(24, true)).toBe(16000);
+    expect(view.getUint32(40, true)).toBe(4);
+    expect([view.getInt16(44, true), view.getInt16(46, true)]).toEqual([32767, -32767]);
+  });
+});
 
-    const second = assembler.push(new Float32Array(480).fill(0.25));
-    expect(second).toHaveLength(0);
-    const third = assembler.push(new Float32Array(480).fill(0.25));
-    expect(third).toHaveLength(1);
-    expect(third[0].firstSample).toBe(960);
-    expect(assembler.totalSamples).toBe(1920);
+interface WorkletMessage {
+  type: string;
+  currentTime?: number;
+  firstSample?: number;
+  samples?: Int16Array;
+}
+
+/** Ejecuta el procesador real con un ámbito de audio simulado a 5 kHz (bloques de 100). */
+function captureProcessor() {
+  const messages: WorkletMessage[] = [];
+  const port = {
+    onmessage: (_: { data: unknown }) => {},
+    postMessage: (message: WorkletMessage) => messages.push(message),
+  };
+  type Processor = { process(inputs: Float32Array[][], outputs: Float32Array[][]): boolean };
+  let create = (): Processor => {
+    throw new Error("el procesador no se registró");
+  };
+  const register = (_: string, type: new () => Processor) => {
+    create = () => new type();
+  };
+  new Function(
+    "AudioWorkletProcessor",
+    "registerProcessor",
+    "sampleRate",
+    "currentTime",
+    WORKLET_SOURCE,
+  )(class { port = port; }, register, 5000, 1.5);
+  const processor = create();
+  const push = (...channels: Float32Array[]) => {
+    const output = channels.map((channel) => new Float32Array(channel.length));
+    processor.process([channels], [output]);
+    return output;
+  };
+  const blocks = () =>
+    messages
+      .filter((message) => message.type === "block")
+      .map((message) => [message.firstSample, message.samples?.length]);
+  return { messages, blocks, push, flush: () => port.onmessage({ data: { type: "flush" } }) };
+}
+
+describe("Procesador de captura", () => {
+  it("declara su origen una sola vez, antes del primer bloque", () => {
+    const { messages, push } = captureProcessor();
+    push(new Float32Array(100));
+    push(new Float32Array(100));
+    expect(messages.map((message) => message.type)).toEqual(["origin", "block", "block"]);
+    expect(messages[0].currentTime).toBe(1.5);
   });
 
-  it("emite bloques intermedios cuando un empuje cruza varios límites", () => {
-    const assembler = new BlockAssembler(100);
-    const blocks = assembler.push(new Float32Array(350));
-    expect(blocks.map((b) => b.firstSample)).toEqual([0, 100, 200]);
-    expect(assembler.totalSamples).toBe(350);
+  it("agrupa en bloques de 20 ms y cuenta los fotogramas", () => {
+    const { blocks, push } = captureProcessor();
+    push(new Float32Array(60));
+    expect(blocks()).toEqual([]);
+    push(new Float32Array(290));
+    expect(blocks()).toEqual([[0, 100], [100, 100], [200, 100]]);
   });
 
-  it("flush entrega el resto parcial con su primera muestra y luego nada", () => {
-    const assembler = new BlockAssembler(100);
-    assembler.push(new Float32Array(130));
-    const rest = assembler.flush();
-    expect(rest?.firstSample).toBe(100);
-    expect(rest?.pcm.length).toBe(30);
-    expect(assembler.flush()).toBeNull();
+  it("al detener entrega el resto parcial y luego nada", () => {
+    const { blocks, push, flush } = captureProcessor();
+    push(new Float32Array(130));
+    flush();
+    flush();
+    expect(blocks()).toEqual([[0, 100], [100, 30]]);
+  });
+
+  it("promedia los canales, satura a 16 bits y pasa la entrada a la salida", () => {
+    const { messages, push, flush } = captureProcessor();
+    const left = new Float32Array([1, -1, 0.5, 2]);
+    const right = new Float32Array([-1, 1, 0.25, 2]);
+    expect(push(left, right)).toEqual([left, right]);
+    flush();
+    expect(Array.from(messages[1].samples ?? [])).toEqual([0, 0, 12288, 32767]);
   });
 });

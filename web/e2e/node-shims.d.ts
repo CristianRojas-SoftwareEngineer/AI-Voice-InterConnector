@@ -49,6 +49,5 @@ declare module "node:url" {
 }
 
 declare module "node:util" {
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
   export function promisify(fn: any): any;
 }

@@ -2,7 +2,7 @@
 // corrección de latencia y descarte de la primera marca.
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { PlayedClock, type ClockContext } from "./clock";
+import { PlayedClock, type ClockContext, type PlayedRecord } from "./clock";
 
 interface FakeContextState {
   contextTime: number;
@@ -63,7 +63,7 @@ describe("PlayedClock", () => {
     // Inicio programado 10.5 s; ahora corregido = 12 + 0 + 0.042 = 12.042 ≥ 10.5.
     clock.registerStart(7, 10.5);
     expect(emitted).toEqual([[7, Math.round((10.5 - 2.0) * 48000)]]);
-    const [record] = clock.playedLog();
+    const [record] = (globalThis as unknown as { __aviPlayedLog: PlayedRecord[] }).__aviPlayedLog;
     expect(record.latencyApplied).toBeCloseTo(0.042);
     expect(record.reportedSample).toBe(408000);
     expect(record.correctedNow).toBeCloseTo(12.042);

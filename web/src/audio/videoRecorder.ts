@@ -16,35 +16,19 @@ const TIMESLICE_MS = 1000;
 export class VideoRecorder {
   private recorder: MediaRecorder | null = null;
   private enqueueChain: Promise<void> = Promise.resolve();
-  private mimeType = FALLBACK_MIME;
 
   constructor(private readonly uploader: VideoUploader) {}
-
-  static pickMimeType(): string {
-    if (
-      typeof MediaRecorder !== "undefined" &&
-      MediaRecorder.isTypeSupported(PREFERRED_MIME)
-    ) {
-      return PREFERRED_MIME;
-    }
-    return FALLBACK_MIME;
-  }
-
-  get chosenMimeType(): string {
-    return this.mimeType;
-  }
 
   async start(
     stream: MediaStream,
     sessionId: string,
     canReopen: () => boolean,
   ): Promise<void> {
-    this.mimeType = VideoRecorder.pickMimeType();
-    await this.uploader.start(
-      { sessionId, mimeType: this.mimeType },
-      canReopen,
-    );
-    const recorder = new MediaRecorder(stream, { mimeType: this.mimeType });
+    const mimeType = MediaRecorder.isTypeSupported(PREFERRED_MIME)
+      ? PREFERRED_MIME
+      : FALLBACK_MIME;
+    await this.uploader.start({ sessionId, mimeType }, canReopen);
+    const recorder = new MediaRecorder(stream, { mimeType });
     this.recorder = recorder;
     recorder.ondataavailable = (event) => {
       if (event.data.size === 0) return;

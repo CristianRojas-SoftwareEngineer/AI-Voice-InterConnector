@@ -1,31 +1,32 @@
-// Cliente HTTP de `/app/api/voices`: lista de voces y clonación por POST con
-// el cuerpo de audio en binario, `name` en la consulta y la cabecera
-// `x-avi-token` que exige el router gráfico. El clonado responde un flujo
-// NDJSON de etapas hasta su evento terminal (`result` o `error`); los
-// errores previos al flujo llegan como JSON con `reason`.
+// Cliente HTTP de la interfaz gráfica (`/app/api/`). Toda petición lleva la
+// cabecera `x-avi-token` que exige el router, y todo error llega como JSON con
+// `reason` y `message`.
 
+import { serverHost } from "./socket";
+
+/** Credencial y puerto del servidor local, para HTTP y para los WebSocket. */
 export interface ApiConfig {
   token: string;
   port: string;
 }
 
-/// Error tipado con el `reason` del contrato, ya traducido a mensaje en
-/// español cuando existe una traducción conocida.
-export class VoiceApiError extends Error {
-  readonly reason: string;
-
-  constructor(reason: string, message: string) {
+/** Error de la API local, con el código HTTP y el `reason` del contrato. */
+export class ApiError extends Error {
+  constructor(
+    readonly status: number,
+    readonly reason: string,
+    message: string,
+  ) {
     super(message);
-    this.name = "VoiceApiError";
-    this.reason = reason;
+    this.name = "ApiError";
   }
 }
 
-const REASON_MESSAGES: Record<string, string> = {
+/** Texto propio del listado y el clonado de voces para los motivos conocidos. */
+const VOICE_MESSAGES: Record<string, string> = {
   engines_reserved:
     "Los motores están ocupados por otra operación; espera a que termine e inténtalo de nuevo.",
   model_missing: "Falta un modelo necesario en este equipo; aprovisiona los modelos y reintenta.",
-  voice_not_found: "La voz seleccionada ya no existe.",
   voice_exists: "Ya existe una voz con ese nombre; confirma si quieres reemplazarla.",
   invalid_voice_name: "El nombre de la voz no es válido; revisa los caracteres permitidos.",
   cannot_clone_default: "La voz `default` es de fábrica y no se puede clonar encima.",
@@ -35,22 +36,22 @@ const REASON_MESSAGES: Record<string, string> = {
   voice_clone_failed: "El clonado de la voz falló; inténtalo de nuevo.",
 };
 
-/// Mensaje en español para un motivo del contrato; para los desconocidos
-/// conserva el mensaje que trajo el servidor.
-export function voiceErrorMessage(reason: string, fallback: string): string {
-  return REASON_MESSAGES[reason] ?? fallback;
-}
-
 function baseUrl(config: ApiConfig): string {
-  const host = typeof location !== "undefined" ? location.hostname : "127.0.0.1";
-  return `http://${host}:${config.port}`;
+  return `http://${serverHost()}:${config.port}`;
 }
 
 function headers(config: ApiConfig): Record<string, string> {
   return { "x-avi-token": config.token };
 }
 
-async function errorFromResponse(response: Response): Promise<VoiceApiError> {
+/**
+ * Error de una respuesta. `messages` sustituye el texto del servidor para los
+ * motivos que la pantalla explica a su manera.
+ */
+async function responseError(
+  response: Response,
+  messages: Record<string, string> = {},
+): Promise<ApiError> {
   let reason = "io_error";
   let message = `El servidor local respondió ${response.status}.`;
   try {
@@ -60,144 +61,57 @@ async function errorFromResponse(response: Response): Promise<VoiceApiError> {
   } catch {
     // Sin JSON legible se conserva el mensaje genérico con el código HTTP.
   }
-  return new VoiceApiError(reason, voiceErrorMessage(reason, message));
+  return new ApiError(response.status, reason, messages[reason] ?? message);
 }
 
-/// Lista los nombres de las voces disponibles, incluida `default` cuando el
-/// almacén la declara.
-export async function listVoices(
-  config: ApiConfig,
-  fetchFn: typeof fetch = fetch,
-): Promise<string[]> {
-  const response = await fetchFn(`${baseUrl(config)}/app/api/voices`, {
+/** Nombres de las voces disponibles. */
+export async function listVoices(config: ApiConfig): Promise<string[]> {
+  const response = await fetch(`${baseUrl(config)}/app/api/voices`, {
     headers: headers(config),
   });
   if (!response.ok) {
-    throw await errorFromResponse(response);
+    throw await responseError(response, VOICE_MESSAGES);
   }
-  const body = (await response.json()) as { voices?: unknown };
-  if (!Array.isArray(body.voices)) {
-    throw new VoiceApiError(
-      "voice_list_failed",
-      voiceErrorMessage("voice_list_failed", "La respuesta de la lista de voces no fue válida."),
-    );
-  }
-  return body.voices.filter((name): name is string => typeof name === "string");
+  return ((await response.json()) as { voices: string[] }).voices;
 }
 
 export interface CloneVoiceParams {
   name: string;
-  audio: Uint8Array | ArrayBuffer;
-  force?: boolean;
-  onStage?: (stage: string) => void;
+  audio: ArrayBuffer;
+  force: boolean;
 }
 
-export interface CloneVoiceResult {
-  name: string;
-  speech: string;
-}
-
-/// Clona una voz desde el audio dado. Consume el flujo NDJSON avisando cada
-/// etapa con `onStage`; resuelve con el evento `result` y rechaza con
-/// `VoiceApiError` ante el evento `error` del flujo o ante un error previo.
-export async function cloneVoice(
-  config: ApiConfig,
-  params: CloneVoiceParams,
-  fetchFn: typeof fetch = fetch,
-): Promise<CloneVoiceResult> {
-  const query = new URLSearchParams({ name: params.name });
-  if (params.force) {
-    query.set("force", "true");
-  }
-  const body =
-    params.audio instanceof Uint8Array
-      ? new Uint8Array(params.audio)
-      : new Uint8Array(params.audio);
-  const response = await fetchFn(`${baseUrl(config)}/app/api/voices?${query.toString()}`, {
+/**
+ * Clona una voz desde el audio dado. La respuesta es un flujo NDJSON de etapas
+ * cuyo último evento, `result` o `error`, decide el desenlace.
+ */
+export async function cloneVoice(config: ApiConfig, params: CloneVoiceParams): Promise<void> {
+  const query = new URLSearchParams({ name: params.name, force: String(params.force) });
+  const response = await fetch(`${baseUrl(config)}/app/api/voices?${query}`, {
     method: "POST",
     headers: headers(config),
-    body,
+    body: params.audio,
   });
-  if (!response.ok || !response.body) {
-    throw await errorFromResponse(response);
+  if (!response.ok) {
+    throw await responseError(response, VOICE_MESSAGES);
   }
-
-  const reader = response.body.getReader();
-  const decoder = new TextDecoder();
-  let buffer = "";
-  for (;;) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    buffer += decoder.decode(value, { stream: true });
-    let newline = buffer.indexOf("\n");
-    while (newline >= 0) {
-      const line = buffer.slice(0, newline);
-      buffer = buffer.slice(newline + 1);
-      const outcome = handleCloneLine(line, params.onStage);
-      if (outcome) return outcome;
-      newline = buffer.indexOf("\n");
-    }
-  }
-  const tail = buffer.trim();
-  if (tail) {
-    const outcome = handleCloneLine(tail, params.onStage);
-    if (outcome) return outcome;
-  }
-  throw new VoiceApiError(
-    "voice_clone_failed",
-    voiceErrorMessage("voice_clone_failed", "El flujo de clonado terminó sin resultado."),
-  );
+  const outcome = lastCloneEvent(await response.text());
+  if (outcome.event === "result") return;
+  const reason = outcome.reason ?? "voice_clone_failed";
+  const message = VOICE_MESSAGES[reason] ?? outcome.message ?? VOICE_MESSAGES.voice_clone_failed;
+  throw new ApiError(response.status, reason, message);
 }
 
-function handleCloneLine(
-  line: string,
-  onStage?: (stage: string) => void,
-): CloneVoiceResult | null {
-  const trimmed = line.trim();
-  if (!trimmed) return null;
-  let event: Record<string, unknown>;
+/** Último evento del flujo de clonado; vacío si se cortó a mitad de una línea. */
+function lastCloneEvent(stream: string): { event?: string; reason?: string; message?: string } {
   try {
-    event = JSON.parse(trimmed) as Record<string, unknown>;
+    return JSON.parse(stream.trimEnd().split("\n").at(-1) ?? "");
   } catch {
-    return null;
+    return {};
   }
-  if (event.event === "progress" || event.event === "heartbeat") {
-    if (typeof event.stage === "string") {
-      onStage?.(event.stage);
-    }
-    return null;
-  }
-  if (event.event === "result") {
-    return {
-      name: typeof event.name === "string" ? event.name : "",
-      speech: typeof event.speech === "string" ? event.speech : "",
-    };
-  }
-  if (event.event === "error") {
-    const reason = typeof event.reason === "string" ? event.reason : "voice_clone_failed";
-    const message =
-      typeof event.message === "string"
-        ? event.message
-        : "El clonado de la voz falló; inténtalo de nuevo.";
-    throw new VoiceApiError(reason, voiceErrorMessage(reason, message));
-  }
-  return null;
 }
 
 // ─── Revisión y generaciones ─────────────────────────────────────────────
-
-/// Error de las rutas de revisión, con el código HTTP y el `reason` recibidos.
-export class ReviewApiError extends Error {
-  readonly status: number;
-  readonly reason: string;
-
-  constructor(status: number, reason: string, message: string) {
-    super(message);
-    this.name = "ReviewApiError";
-    this.status = status;
-    this.reason = reason;
-  }
-}
 
 export type GenerationVariant = "original" | "live" | "es" | "en";
 export type GenerationStatus = "queued" | "running" | "done" | "failed" | "abandoned";
@@ -213,9 +127,9 @@ export interface GenerationProgress {
 export interface GenerationVersion {
   gid: string;
   session_id: string;
-  variant: GenerationVariant | string;
+  variant: GenerationVariant;
   selection: string;
-  status: GenerationStatus | string;
+  status: GenerationStatus;
   reason: string;
   path: string;
   start_sample: number;
@@ -285,19 +199,6 @@ export type BoundaryDecision =
   | "move_to_segment_edge"
   | "move_to_silence_midpoint";
 
-async function reviewError(response: Response): Promise<ReviewApiError> {
-  let reason = "io_error";
-  let message = `El servidor local respondió ${response.status}.`;
-  try {
-    const body = (await response.json()) as { reason?: unknown; message?: unknown };
-    if (typeof body.reason === "string") reason = body.reason;
-    if (typeof body.message === "string") message = body.message;
-  } catch {
-    // Sin JSON legible se conserva el mensaje genérico con el código HTTP.
-  }
-  return new ReviewApiError(response.status, reason, message);
-}
-
 async function reviewJson<T>(
   config: ApiConfig,
   path: string,
@@ -308,7 +209,7 @@ async function reviewJson<T>(
     headers: { ...headers(config), ...(init.headers ?? {}) },
   });
   if (!response.ok) {
-    throw await reviewError(response);
+    throw await responseError(response);
   }
   return (await response.json()) as T;
 }
@@ -323,7 +224,7 @@ function jsonInit(body: unknown): RequestInit {
 
 export async function listSessions(config: ApiConfig): Promise<SessionSummary[]> {
   const body = await reviewJson<{ sessions: SessionSummary[] }>(config, "/app/api/sessions");
-  return body.sessions ?? [];
+  return body.sessions;
 }
 
 export async function getSessionDetail(
@@ -358,7 +259,7 @@ export async function fetchSessionBinary(
 ): Promise<Blob> {
   const response = await fetch(`${baseUrl(config)}${path}`, { headers: headers(config) });
   if (!response.ok) {
-    throw await reviewError(response);
+    throw await responseError(response);
   }
   return response.blob();
 }
@@ -395,7 +296,7 @@ export async function createGenerations(
       boundary_decisions: params.boundaryDecisions,
     }),
   });
-  return body.jobs ?? [];
+  return body.jobs;
 }
 
 export async function listGenerations(config: ApiConfig): Promise<GenerationVersion[]> {
@@ -403,7 +304,7 @@ export async function listGenerations(config: ApiConfig): Promise<GenerationVers
     config,
     "/app/api/generations",
   );
-  return body.versions ?? [];
+  return body.versions;
 }
 
 export async function abandonGeneration(

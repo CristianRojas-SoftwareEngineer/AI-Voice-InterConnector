@@ -14,7 +14,7 @@ import { useDevicePermission } from "../audio/devices";
 import type { ApiConfig } from "../protocol/api";
 import type { OutputMode } from "../protocol/messages";
 import { DeviceHelp } from "../ui/DeviceHelp";
-import { formatClock, LANGUAGE_LABELS } from "../ui/format";
+import { formatClock, LANGUAGE_LABELS, MODE_LABELS } from "../ui/format";
 
 interface CaptureProps {
   config: ApiConfig;
@@ -35,16 +35,7 @@ const REASON_LABELS: Record<string, string> = {
   segmentation_failed: "Fallo de segmentación",
 };
 
-const MODE_ON_CAPTURE: OutputMode[] = ["original", "es", "en"];
-const MODE_BUTTON_LABELS: Record<OutputMode, string> = {
-  original: "Original",
-  es: "Español",
-  en: "Inglés",
-};
-
-function modeLabel(mode: OutputMode): string {
-  return MODE_BUTTON_LABELS[mode];
-}
+const MODES: OutputMode[] = ["original", "es", "en"];
 
 export function Capture({ config, params, onFinished, onBackToPrepare }: CaptureProps) {
   const videoRef = useRef<HTMLVideoElement | null>(null);
@@ -75,7 +66,6 @@ export function Capture({ config, params, onFinished, onBackToPrepare }: Capture
       controllerRef.current = null;
     };
     // La sesión se abre una sola vez con los parámetros de la preparación.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   // Extrapolación visual de la espera entre mensajes backlog, con histéresis
@@ -101,7 +91,7 @@ export function Capture({ config, params, onFinished, onBackToPrepare }: Capture
     return () => clearInterval(timer);
   }, [snapshot]);
 
-  const capturing = snapshot?.phase === "capturando";
+  const capturing = snapshot?.phase === "capturing";
 
   // Tiempo de grabación y nivel del micrófono, solo mientras se captura.
   useEffect(() => {
@@ -139,7 +129,6 @@ export function Capture({ config, params, onFinished, onBackToPrepare }: Capture
     if (!waitingPermission) seenBlocked.current = false;
     else if (permission?.state === "denied") seenBlocked.current = true;
     else if (permission?.state === "granted" || seenBlocked.current) retry();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [permission, waitingPermission]);
 
   const appliedMode = snapshot?.appliedMode;
@@ -158,7 +147,7 @@ export function Capture({ config, params, onFinished, onBackToPrepare }: Capture
 
   const controller = controllerRef.current;
   const controlsEnabled = capturing && !snapshot.draining;
-  const busy = snapshot.phase === "vaciando" || snapshot.phase === "esperandoCamara";
+  const stopping = snapshot.phase === "draining" || snapshot.phase === "awaitingCamera";
 
   if (snapshot.phase === "error") {
     return (
@@ -196,7 +185,7 @@ export function Capture({ config, params, onFinished, onBackToPrepare }: Capture
     );
   }
 
-  const stateText = snapshot.phase === "iniciando" ? "Abriendo la cámara y el micrófono…" : snapshot.phaseText;
+  const stateText = snapshot.phase === "starting" ? "Abriendo la cámara y el micrófono…" : snapshot.phaseText;
 
   return (
     <section class="screen" data-screen="capture">
@@ -215,7 +204,7 @@ export function Capture({ config, params, onFinished, onBackToPrepare }: Capture
             <video ref={videoRef} muted playsInline autoPlay aria-label="Vista previa de la cámara" />
             {!capturing && (
               <div class="cover">
-                <p role="status" class="busy" data-testid={busy ? "stopping-phase" : undefined}>
+                <p role="status" class="busy" data-testid={stopping ? "stopping-phase" : undefined}>
                   {stateText}
                 </p>
               </div>
@@ -240,11 +229,7 @@ export function Capture({ config, params, onFinished, onBackToPrepare }: Capture
               <div>
                 <span class="muted small">Se oye en</span>
                 <strong data-testid="sounding-mode">
-                  {snapshot.soundingMode === null
-                    ? "Aún nada"
-                    : snapshot.soundingMode === "original"
-                      ? "Original"
-                      : modeLabel(snapshot.soundingMode)}
+                  {snapshot.soundingMode ? MODE_LABELS[snapshot.soundingMode] : "Aún nada"}
                 </strong>
               </div>
               <span class="small">
@@ -269,7 +254,7 @@ export function Capture({ config, params, onFinished, onBackToPrepare }: Capture
           <div class="stack-tight">
             <h2 id="mode-title">Quiero oír</h2>
             <div class="segmented" role="group" aria-labelledby="mode-title">
-              {MODE_ON_CAPTURE.map((value) => (
+              {MODES.map((value) => (
                 <button
                   key={value}
                   type="button"
@@ -281,17 +266,17 @@ export function Capture({ config, params, onFinished, onBackToPrepare }: Capture
                     controller?.requestMode(value);
                   }}
                 >
-                  {MODE_BUTTON_LABELS[value]}
+                  {MODE_LABELS[value]}
                 </button>
               ))}
             </div>
             <p class="small muted" role="status">
               {requestedMode !== null && requestedMode !== snapshot.appliedMode ? (
-                <>Cambiando a {modeLabel(requestedMode)}…</>
+                <>Cambiando a {MODE_LABELS[requestedMode]}…</>
               ) : (
                 <>
                   Tus próximas frases saldrán en{" "}
-                  <strong data-testid="applied-mode">{modeLabel(snapshot.appliedMode)}</strong>.
+                  <strong data-testid="applied-mode">{MODE_LABELS[snapshot.appliedMode]}</strong>.
                 </>
               )}
             </p>

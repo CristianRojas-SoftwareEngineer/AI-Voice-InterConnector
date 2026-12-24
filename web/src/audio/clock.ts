@@ -10,9 +10,8 @@
 // (`ts.contextTime + (performance.now() - ts.performanceTime)/1000 +
 // ctx.outputLatency`); al alcanzarlo se emite exactamente un aviso con la
 // muestra absoluta `round((inicioProgramado - originCtx) *
-// frecuenciaNegociada)`, la misma semántica que el emulador de la puerta
-// sintética. Aunque lleguen bloques repetidos solo se emite uno por
-// segmento.
+// frecuenciaNegociada)`. Aunque lleguen bloques repetidos solo se emite uno
+// por segmento.
 //
 // El reloj del contexto puede detenerse unos segundos sin aviso, y entonces
 // el micrófono pierde audio mientras el tiempo real sigue. Al llegar cada
@@ -32,6 +31,7 @@ export interface ClockContext {
   getOutputTimestamp?: () => OutputTimestamp;
 }
 
+/** Un aviso `output.played` emitido, con lo que se usó para calcularlo. */
 export interface PlayedRecord {
   segmentId: number;
   scheduledStart: number;
@@ -52,7 +52,7 @@ export class PlayedClock {
   private gaps: Array<{ atCtx: number; samples: number }> = [];
   private pending: Array<{ segmentId: number; scheduledStart: number }> = [];
   private emitted = new Set<number>();
-  private log: PlayedRecord[] = [];
+  private readonly log: PlayedRecord[] = [];
   private timer: ReturnType<typeof setInterval> | null = null;
 
   constructor(
@@ -61,7 +61,10 @@ export class PlayedClock {
       emit: (segmentId: number, inputSample: number) => void;
       performanceNow?: () => number;
     },
-  ) {}
+  ) {
+    // Lo lee `diagnostics/playback.mjs` para contrastar los avisos emitidos.
+    (globalThis as { __aviPlayedLog?: PlayedRecord[] }).__aviPlayedLog = this.log;
+  }
 
   private nowMs(): number {
     return this.deps.performanceNow?.() ?? performance.now();
@@ -138,11 +141,6 @@ export class PlayedClock {
     }
   }
 
-  /** Registro local de evidencia de las emisiones de `output.played`. */
-  playedLog(): PlayedRecord[] {
-    return [...this.log];
-  }
-
   /** Emite como mucho un aviso: el del segmento pendiente más antiguo ya alcanzado. */
   checkNow(): void {
     if (this.originCtx === null) return;
@@ -164,14 +162,6 @@ export class PlayedClock {
       reportedSample,
     };
     this.log.push(record);
-    this.publishLog();
     this.deps.emit(head.segmentId, reportedSample);
-  }
-
-  private publishLog(): void {
-    const global = globalThis as { __aviPlayedLog?: PlayedRecord[] };
-    if ("window" in globalThis) {
-      global.__aviPlayedLog = [...this.log];
-    }
   }
 }

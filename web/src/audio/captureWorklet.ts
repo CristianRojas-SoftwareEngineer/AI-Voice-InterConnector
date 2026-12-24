@@ -1,12 +1,13 @@
-// Código del procesador de captura (`avi-capture`) como cadena para
-// cargarlo por Blob sin acción en la configuración de Vite.
+// Código del procesador de captura (`avi-capture`) como cadena: se carga por
+// Blob, así que no puede importar módulos. Las pruebas ejecutan esta misma
+// cadena con un ámbito de audio simulado.
 //
 // El procesador reduce a mono promediando canales, cuenta fotogramas como
 // único origen de la primera muestra de cada bloque `audio.in`, declara su
 // `currentTime` solo en el primer mensaje, pasa la entrada a la salida hacia
 // el sumidero silenciado (el micrófono nunca vuelve por los altavoces) y
 // envía bloques de 20 ms. No usa `performance.now()`: no existe en ese
-// ámbito. La misma lógica vive pura y probada en `pcm.ts`.
+// ámbito.
 
 export const WORKLET_SOURCE = `
 class AviCaptureProcessor extends AudioWorkletProcessor {
@@ -15,27 +16,24 @@ class AviCaptureProcessor extends AudioWorkletProcessor {
     this.blockFrames = Math.max(1, Math.round(sampleRate * 0.02));
     this.bufferChunks = [];
     this.buffered = 0;
-    this.totalFrames = 0;
     this.emittedFrames = 0;
     this.originDeclared = false;
     this.port.onmessage = (event) => {
-      if (event.data && event.data.type === 'flush') {
-        this.emitRest();
+      if (event.data && event.data.type === 'flush' && this.buffered > 0) {
+        this.emitBlock();
       }
     };
   }
 
-  emitRest() {
-    if (this.buffered === 0) return;
+  // Envía lo acumulado como un bloque: 20 ms, o el resto al detener.
+  emitBlock() {
     const count = this.buffered;
-    const firstSample = this.emittedFrames;
-    const pcm = this.drain(count);
+    const samples = this.drain(count);
+    this.port.postMessage(
+      { type: 'block', firstSample: this.emittedFrames, samples },
+      [samples.buffer],
+    );
     this.emittedFrames += count;
-    this.port.postMessage({
-      type: 'block',
-      firstSample,
-      samples: pcm,
-    }, [pcm.buffer]);
   }
 
   drain(count) {
@@ -76,7 +74,6 @@ class AviCaptureProcessor extends AudioWorkletProcessor {
       this.port.postMessage({ type: 'origin', currentTime: currentTime });
     }
     const frames = input[0].length;
-    this.totalFrames += frames;
     const mono = new Float32Array(frames);
     for (let ch = 0; ch < input.length; ch++) {
       const data = input[ch];
@@ -90,12 +87,7 @@ class AviCaptureProcessor extends AudioWorkletProcessor {
       this.bufferChunks.push(mono.slice(offset, offset + take));
       this.buffered += take;
       offset += take;
-      if (this.buffered === this.blockFrames) {
-        const firstSample = this.emittedFrames;
-        const pcm = this.drain(this.blockFrames);
-        this.emittedFrames += this.blockFrames;
-        this.port.postMessage({ type: 'block', firstSample, samples: pcm }, [pcm.buffer]);
-      }
+      if (this.buffered === this.blockFrames) this.emitBlock();
     }
     return true;
   }

@@ -10,44 +10,34 @@
 // todos los trozos encolados con un tope de 10 s y solo entonces envía
 // `video.end`; sin trozos encolados cierra sin `video.end`.
 
-import { decodeVideoServerMessage, encodeVideoClientMessage, ProtocolDecodeError } from "./messages";
+import type { ApiConfig } from "./api";
 import { encodeVideoChunk } from "./frames";
-import type { SocketFactory, SocketLike } from "./sessionClient";
+import { decodeVideoServerMessage, encodeVideoClientMessage, ProtocolDecodeError } from "./messages";
+import { openSocket, serverHost, SOCKET_OPEN, type SocketFactory, type SocketLike } from "./socket";
 
 export interface VideoSessionRef {
   sessionId: string;
   mimeType: string;
 }
 
-export interface VideoUploaderConfig {
-  token: string;
-  port: string;
-}
-
 export interface VideoUploaderCallbacks {
   onError?: (message: string) => void;
 }
 
-const SOCKET_OPEN = 1;
 const MAX_REOPENS = 3;
 const REOPEN_DELAY_MS = 250;
 const FINISH_ACK_TIMEOUT_MS = 10_000;
 const ESTABLISH_WINDOW_MS = 300;
 
-function defaultFactory(url: string): SocketLike {
-  return new WebSocket(url) as unknown as SocketLike;
-}
-
-function defaultHost(): string {
-  return typeof location !== "undefined" ? location.hostname : "127.0.0.1";
-}
+/** Desenlace de un intento de conexión. */
+type Attempt = "established" | "rejected";
 
 function delay(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
 export class VideoUploader {
-  private readonly config: VideoUploaderConfig;
+  private readonly config: ApiConfig;
   private readonly callbacks: VideoUploaderCallbacks;
   private readonly factory: SocketFactory;
   private readonly finishAckTimeoutMs: number;
@@ -69,13 +59,13 @@ export class VideoUploader {
   private reopenAttempts = 0;
 
   constructor(
-    config: VideoUploaderConfig,
+    config: ApiConfig,
     callbacks: VideoUploaderCallbacks = {},
     deps: { socketFactory?: SocketFactory; finishAckTimeoutMs?: number } = {},
   ) {
     this.config = config;
     this.callbacks = callbacks;
-    this.factory = deps.socketFactory ?? defaultFactory;
+    this.factory = deps.socketFactory ?? openSocket;
     this.finishAckTimeoutMs = deps.finishAckTimeoutMs ?? FINISH_ACK_TIMEOUT_MS;
   }
 
@@ -90,7 +80,7 @@ export class VideoUploader {
     let reopens = 0;
     for (;;) {
       const outcome = await this.connectAttempt(url);
-      if (outcome === "establecido") {
+      if (outcome === "established") {
         this.established = true;
         this.resendPending();
         return;
@@ -165,7 +155,7 @@ export class VideoUploader {
   }
 
   private url(): string {
-    return `ws://${defaultHost()}:${this.config.port}/app/ws/video`;
+    return `ws://${serverHost()}:${this.config.port}/app/ws/video`;
   }
 
   private clearReopenTimer(): void {
@@ -178,7 +168,7 @@ export class VideoUploader {
   /// Un intento de conexión: abre, envía `video.start` y se considera
   /// establecido al llegar el primer ack o al pasar la ventana breve sin
   /// cierre; un cierre antes de eso cuenta como rechazo.
-  private connectAttempt(url: string): Promise<"establecido" | "rechazado"> {
+  private connectAttempt(url: string): Promise<Attempt> {
     return new Promise((resolve) => {
       const socket = this.factory(url);
       socket.binaryType = "arraybuffer";
@@ -186,7 +176,7 @@ export class VideoUploader {
       let settled = false;
       let establishTimer: ReturnType<typeof setTimeout> | null = null;
 
-      const settle = (outcome: "establecido" | "rechazado") => {
+      const settle = (outcome: Attempt) => {
         if (settled) return;
         settled = true;
         if (establishTimer !== null) {
@@ -198,7 +188,7 @@ export class VideoUploader {
 
       socket.onopen = () => {
         if (!this.sessionRef) {
-          settle("rechazado");
+          settle("rejected");
           return;
         }
         socket.send(
@@ -209,12 +199,12 @@ export class VideoUploader {
             mime_type: this.sessionRef.mimeType,
           }),
         );
-        establishTimer = setTimeout(() => settle("establecido"), ESTABLISH_WINDOW_MS);
+        establishTimer = setTimeout(() => settle("established"), ESTABLISH_WINDOW_MS);
       };
 
       socket.onmessage = (event) => {
         if (typeof event.data === "string") {
-          settle("establecido");
+          settle("established");
           this.handleAckText(event.data);
         }
       };
@@ -225,7 +215,7 @@ export class VideoUploader {
         }
         const wasEstablished = this.established;
         this.established = false;
-        settle("rechazado");
+        settle("rejected");
         if (wasEstablished) {
           this.scheduleReopenAfterClose();
         }
@@ -264,7 +254,7 @@ export class VideoUploader {
     if (this.finishing || this.finished || this.closed) return;
     if (!(this.canReopen?.() ?? false)) return;
     const outcome = await this.connectAttempt(this.url());
-    if (outcome === "establecido") {
+    if (outcome === "established") {
       this.established = true;
       this.reopenAttempts = 0;
       this.resendPending();

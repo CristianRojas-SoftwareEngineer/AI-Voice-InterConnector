@@ -22,10 +22,9 @@ const COLD_START_FADE_SECS = 0.003;
 
 export class PlaybackQueue {
   private readonly monitorGain: GainNode;
+  /** Fin programado de lo ya puesto en cola; 0 si no hay nada. */
   private nextStartCtx = 0;
-  private lastEndCtx = 0;
-  private hasAny = false;
-  private segmentStarts = new Map<number, number>();
+  private startedSegments = new Set<number>();
 
   private pending: AudioOutFrame[] = [];
   private pendingSamples = 0;
@@ -45,7 +44,7 @@ export class PlaybackQueue {
   }
 
   enqueue(frame: AudioOutFrame): void {
-    if (this.segmentStarts.has(frame.segmentId)) {
+    if (this.startedSegments.has(frame.segmentId)) {
       this.program(frame);
       return;
     }
@@ -72,7 +71,7 @@ export class PlaybackQueue {
     for (let i = 0; i < frame.pcm.length; i++) {
       data[i] = frame.pcm[i] / 32768;
     }
-    const firstOfSegment = !this.segmentStarts.has(frame.segmentId);
+    const firstOfSegment = !this.startedSegments.has(frame.segmentId);
     const now = this.ctx.currentTime;
     const coldStart = this.nextStartCtx <= now;
     if (coldStart && firstOfSegment) {
@@ -87,30 +86,14 @@ export class PlaybackQueue {
       : Math.max(now, this.nextStartCtx);
     source.start(when);
     if (firstOfSegment) {
-      this.segmentStarts.set(frame.segmentId, when);
+      this.startedSegments.add(frame.segmentId);
       this.onStart(frame.segmentId, when);
     }
     this.nextStartCtx = when + frame.pcm.length / SYNTHESIS_RATE;
-    this.lastEndCtx = this.nextStartCtx;
-    this.hasAny = true;
-  }
-
-  /** Inicio de contexto programado de un segmento, si ya se ancló. */
-  scheduledStartOf(segmentId: number): number | undefined {
-    return this.segmentStarts.get(segmentId);
-  }
-
-  /** Fin programado del último segmento, o 0 si no hay ninguno. */
-  endOfLastSegment(): number {
-    return this.hasAny ? this.lastEndCtx : 0;
   }
 
   /** Cola vacía cuando el tiempo corregido alcanza el último fin, o no hay nada. */
   isDrained(correctedNowCtx: number): boolean {
-    return this.pending.length === 0 && (!this.hasAny || correctedNowCtx >= this.lastEndCtx);
-  }
-
-  get hasAudio(): boolean {
-    return this.hasAny || this.pending.length > 0;
+    return this.pending.length === 0 && correctedNowCtx >= this.nextStartCtx;
   }
 }

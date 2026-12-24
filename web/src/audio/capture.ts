@@ -4,9 +4,9 @@
 // Arranque en orden estricto: `getUserMedia`, contexto y procesador,
 // WebSocket de sesión con `session.start`, espera de `session.ready`,
 // conexión del grafo de micrófono al procesador, envío de bloques y
-// arranque del grabador de vídeo y de su canal. Son errores fatales antes
-// de `session.ready` los del catálogo de la tarea 2; después, todo mensaje
-// `error` es un aviso visible salvo `daemon_error`, que ejecuta la parada.
+// arranque del grabador de vídeo y de su canal. Antes de `session.ready`
+// todo mensaje `error` es fatal; después es un aviso visible, salvo
+// `daemon_error`, que ejecuta la parada.
 //
 // La parada va en dos fases: se deja de enviar micrófono tras vaciar el
 // bloque parcial y se espera a que la reproducción local de lo ya recibido
@@ -17,9 +17,9 @@
 // la cámara para 1 s después del más tardío entre `ended` y el vaciado
 // local final, con el tope duro de 30 s desde el cierre del micrófono
 // mandando sobre todo. Si al detener la cámara el canal de vídeo venció su
-// tope de 10 s sin confirmaciones, la parada devuelve el aviso fijado.
+// tope de 10 s sin confirmaciones, la parada devuelve un aviso.
 
-import { SessionClient, type SocketFactory } from "../protocol/sessionClient";
+import { SessionClient } from "../protocol/sessionClient";
 import { VideoUploader } from "../protocol/videoUploader";
 import { encodeAudioIn } from "../protocol/frames";
 import type { ApiConfig } from "../protocol/api";
@@ -37,11 +37,11 @@ import { PlaybackQueue } from "./playback";
 import { VideoRecorder } from "./videoRecorder";
 
 export type CapturePhase =
-  | "iniciando"
-  | "capturando"
-  | "vaciando"
-  | "esperandoCamara"
-  | "fin"
+  | "starting"
+  | "capturing"
+  | "draining"
+  | "awaitingCamera"
+  | "finished"
   | "error";
 
 export interface CaptureParams {
@@ -82,13 +82,12 @@ export interface CaptureCallbacks {
   onPreviewStream?: (stream: MediaStream) => void;
 }
 
-export const VIDEO_WARNING_TEXT =
+const VIDEO_WARNING_TEXT =
   "El último trozo del vídeo no se confirmó: puede que falte el final de la grabación";
 
 const STOP_HARD_CAP_MS = 30_000;
 const SILENCE_FALLBACK_MS = 5_000;
 const POLL_MS = 200;
-const READY_TIMEOUT_MS = 10_000;
 
 interface StopState {
   micClosedAtPerf: number;
@@ -101,10 +100,9 @@ interface StopState {
 export class CaptureController {
   private readonly config: ApiConfig;
   private readonly callbacks: CaptureCallbacks;
-  private readonly socketFactory?: SocketFactory;
 
   private params: CaptureParams | null = null;
-  private phase: CapturePhase = "iniciando";
+  private phase: CapturePhase = "starting";
   private stream: MediaStream | null = null;
   private ctx: AudioContext | null = null;
   private micSource: MediaStreamAudioSourceNode | null = null;
@@ -125,8 +123,8 @@ export class CaptureController {
   private readySeen = false;
   private readySessionId: string | null = null;
   private sessionEndedReceived = false;
-  private algunaVezAudio = false;
-  private algunaVezBacklog = false;
+  private audioReceived = false;
+  private backlogReceived = false;
 
   private appliedMode: OutputMode = "original";
   private soundingMode: OutputMode | null = null;
@@ -148,23 +146,18 @@ export class CaptureController {
   private pollTimer: ReturnType<typeof setInterval> | null = null;
   private stopPromise: Promise<void> | null = null;
 
-  constructor(
-    config: ApiConfig,
-    callbacks: CaptureCallbacks,
-    deps: { socketFactory?: SocketFactory } = {},
-  ) {
+  constructor(config: ApiConfig, callbacks: CaptureCallbacks) {
     this.config = config;
     this.callbacks = callbacks;
-    this.socketFactory = deps.socketFactory;
   }
 
   get snapshot(): CaptureSnapshot {
     return {
       phase: this.phase,
       phaseText:
-        this.phase === "vaciando"
+        this.phase === "draining"
           ? "Vaciando la salida pendiente…"
-          : this.phase === "esperandoCamara"
+          : this.phase === "awaitingCamera"
             ? "Esperando el último segundo de cámara…"
             : "",
       errorMessage: this.errorMessage,
@@ -200,12 +193,12 @@ export class CaptureController {
   }
 
   requestMode(mode: OutputMode): void {
-    if (this.draining || this.phase !== "capturando") return;
+    if (this.draining || this.phase !== "capturing") return;
     this.sessionClient?.requestMode(mode);
   }
 
   markTake(): void {
-    if (this.draining || this.phase !== "capturando") return;
+    if (this.draining || this.phase !== "capturing") return;
     const action = this.takeOpen ? "end" : "start";
     this.sessionClient?.markTake(action);
     this.takeOpen = !this.takeOpen;
@@ -225,7 +218,7 @@ export class CaptureController {
    */
   stop(): Promise<void> {
     if (!this.stopState) {
-      if (this.phase !== "capturando") return Promise.resolve();
+      if (this.phase !== "capturing") return Promise.resolve();
       this.workletNode?.port.postMessage({ type: "flush" });
       const now = performance.now();
       this.stopState = {
@@ -235,7 +228,7 @@ export class CaptureController {
         drainedAtPerf: 0,
         cameraStopped: false,
       };
-      this.phase = "vaciando";
+      this.phase = "draining";
       this.emit();
       this.pollTimer = setInterval(() => this.pollStop(), POLL_MS);
     }
@@ -253,7 +246,7 @@ export class CaptureController {
   private async boot(): Promise<void> {
     const params = this.params;
     if (!params) return;
-    this.phase = "iniciando";
+    this.phase = "starting";
     this.errorMessage = null;
     this.deviceProblem = null;
     this.serverError = null;
@@ -327,24 +320,20 @@ export class CaptureController {
     this.workletNode = node;
     node.port.onmessage = (event) => this.handleWorkletMessage(event.data);
 
-    const client = new SessionClient(
-      this.config,
-      {
-        onServerMessage: (message) => this.handleServerMessage(message),
-        onAudioOut: (frame) => this.handleAudioOut(frame),
-        onFirstAudio: () => this.clock?.startTimer(),
-        onClientError: (message) => {
-          this.serverError = message;
-          this.emit();
-        },
-        onDiscontinuity: (segmentId, expected, got) => {
-          this.serverError = `Hueco en el audio del segmento ${segmentId}: se esperaba el bloque ${expected} y llegó el ${got}.`;
-          this.emit();
-        },
-        onClose: () => this.handleSocketClose(),
+    const client = new SessionClient(this.config, {
+      onServerMessage: (message) => this.handleServerMessage(message),
+      onAudioOut: (frame) => this.handleAudioOut(frame),
+      onFirstAudio: () => this.clock?.startTimer(),
+      onClientError: (message) => {
+        this.serverError = message;
+        this.emit();
       },
-      { socketFactory: this.socketFactory, readyTimeoutMs: READY_TIMEOUT_MS },
-    );
+      onDiscontinuity: (segmentId, expected, got) => {
+        this.serverError = `Hueco en el audio del segmento ${segmentId}: se esperaba el bloque ${expected} y llegó el ${got}.`;
+        this.emit();
+      },
+      onClose: () => this.handleSocketClose(),
+    });
     this.sessionClient = client;
 
     let readySessionId: string;
@@ -387,7 +376,7 @@ export class CaptureController {
           this.serverError = message;
           this.emit();
         },
-      }, { socketFactory: this.socketFactory });
+      });
       this.recorder = new VideoRecorder(this.uploader);
       await this.recorder.start(stream, readySessionId, () => this.canReopenVideo());
       this.recorderStarted = true;
@@ -396,12 +385,12 @@ export class CaptureController {
       return;
     }
 
-    this.phase = "capturando";
+    this.phase = "capturing";
     this.flushQueuedBlocks();
     this.emit();
   }
 
-  /** El canal de vídeo puede reabrir hasta `session.ended` o el tope de camera. */
+  /** El canal de vídeo puede reabrir hasta `session.ended` o el tope de la parada. */
   private canReopenVideo(): boolean {
     if (!this.recorderStarted || this.sessionEndedReceived) return false;
     if (this.stopState?.cameraStopped) return false;
@@ -422,14 +411,14 @@ export class CaptureController {
       type?: string;
       currentTime?: number;
       firstSample?: number;
-      samples?: ArrayBuffer;
+      samples?: Int16Array;
     };
     if (message.type === "origin" && typeof message.currentTime === "number") {
       this.clock?.setOrigin(message.currentTime);
       return;
     }
     if (message.type === "block" && message.samples && message.firstSample !== undefined) {
-      const pcm = new Int16Array(message.samples);
+      const pcm = message.samples;
       this.inputLevel = pcm.reduce((peak, value) => Math.max(peak, Math.abs(value)), 0) / 32768;
       const lost = this.clock?.noteCapturedBlock() ?? 0;
       const frame = encodeAudioIn(this.audioSeq, BigInt(message.firstSample + lost), pcm);
@@ -439,12 +428,12 @@ export class CaptureController {
   }
 
   private sendCapturedBlock(frame: Uint8Array): void {
-    if (this.stopState?.sentStop && this.stopState.micClosedAtPerf > 0) {
+    if (this.stopState?.sentStop) {
       // Tras enviar session.stop el servidor ya no lee el socket: el resto
       // se descarta en silencio (el flush del micrófono ya se absorbió).
       return;
     }
-    if (this.sessionClient?.estado === "lista") {
+    if (this.sessionClient?.state === "ready") {
       this.sessionClient.sendAudio(frame);
     } else if (!this.stopState) {
       this.queuedBlocks.push(frame);
@@ -460,7 +449,7 @@ export class CaptureController {
   }
 
   private handleAudioOut(frame: { segmentId: number; seq: number; pcm: Int16Array }): void {
-    this.algunaVezAudio = true;
+    this.audioReceived = true;
     const playback = this.playback;
     if (!playback) return;
     playback.enqueue(frame);
@@ -489,7 +478,7 @@ export class CaptureController {
         this.incidents = [...this.incidents, message];
         break;
       case "backlog":
-        this.algunaVezBacklog = true;
+        this.backlogReceived = true;
         this.backlogPending = message.pending_segments;
         this.backlogOldestWaitMs = message.oldest_wait_ms;
         this.backlogAtPerf = performance.now();
@@ -502,7 +491,7 @@ export class CaptureController {
         if (this.stopState && this.stopState.endedAtPerf === 0) {
           this.stopState.endedAtPerf = performance.now();
         }
-        if (this.phase === "capturando") {
+        if (this.phase === "capturing") {
           void this.stop();
         }
         break;
@@ -532,7 +521,7 @@ export class CaptureController {
       // Fin normal ya en curso: el poll de parada manda.
       return;
     }
-    if (this.phase === "capturando" || this.phase === "iniciando") {
+    if (this.phase === "capturing" || this.phase === "starting") {
       this.fatal(
         "La conexión con el servidor local se cortó; la grabación conservada hasta ese momento queda disponible para revisar.",
       );
@@ -550,15 +539,15 @@ export class CaptureController {
 
     if (!state.sentStop) {
       const localDrained = this.playback?.isDrained(clockNow) ?? true;
-      const queueZero = this.algunaVezBacklog ? this.backlogPending === 0 : true;
+      const queueZero = this.backlogReceived ? this.backlogPending === 0 : true;
       const silenceElapsed =
-        !this.algunaVezAudio &&
-        !this.algunaVezBacklog &&
+        !this.audioReceived &&
+        !this.backlogReceived &&
         now - state.micClosedAtPerf >= SILENCE_FALLBACK_MS;
       if ((localDrained && queueZero) || silenceElapsed || now >= hardDeadline) {
         state.sentStop = true;
         this.sessionClient?.stop();
-        this.phase = "esperandoCamara";
+        this.phase = "awaitingCamera";
         this.emit();
       }
       return;
@@ -581,10 +570,10 @@ export class CaptureController {
   }
 
   private awaitStopEnd(): Promise<void> {
-    // La parada termina en stopCameraAndFinish; aquí se espera a la fase fin.
+    // La parada termina en `stopCameraAndFinish`; aquí se espera a su fase final.
     return new Promise((resolve) => {
       const check = () => {
-        if (this.phase === "fin" || this.phase === "error") {
+        if (this.phase === "finished" || this.phase === "error") {
           resolve();
           return;
         }
@@ -614,7 +603,7 @@ export class CaptureController {
     this.stopPoll();
     this.cleanupDevices();
     this.videoWarning = warning;
-    this.phase = "fin";
+    this.phase = "finished";
     this.emit();
     this.callbacks.onFinished?.({ sessionId: this.readySessionId, videoWarning: warning });
   }
@@ -678,8 +667,8 @@ export class CaptureController {
     this.readySeen = false;
     this.readySessionId = null;
     this.sessionEndedReceived = false;
-    this.algunaVezAudio = false;
-    this.algunaVezBacklog = false;
+    this.audioReceived = false;
+    this.backlogReceived = false;
     this.soundingMode = null;
     this.closedCount = 0;
     this.backlogPending = 0;

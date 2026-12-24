@@ -79,14 +79,6 @@ function bundledFile(dir: string, prefix: string): string | null {
   return found ? join(dir, found) : null;
 }
 
-async function ffmpegFromPath(env: NodeJS.ProcessEnv): Promise<string | null> {
-  const result = await run("ffmpeg", ["-version"], env);
-  if (result.status !== 0) return null;
-  const match = /ffmpeg version (\d+)/.exec(result.stdout);
-  if (!match || Number(match[1]) < 6) return null;
-  return "ffmpeg";
-}
-
 export default async function globalSetup(config: FullConfig) {
   const env: NodeJS.ProcessEnv = { ...process.env };
 
@@ -116,29 +108,15 @@ export default async function globalSetup(config: FullConfig) {
   const engineName = `qwen_tts${exeSuffix}`;
   const enginePath = join(root, "engine-bundle", engineName);
   const engine = existsSync(enginePath) ? enginePath : null;
-  const bundledFfmpeg =
-    bundledFile(join(root, "ffmpeg-bundle"), "ffmpeg") ??
-    (await ffmpegFromPath(env));
-  if (!ort || !engine || !bundledFfmpeg) {
+  const ffmpegName = `ffmpeg${exeSuffix}`;
+  const ffmpeg = join(root, "ffmpeg-bundle", ffmpegName);
+  if (!ort || !engine || !existsSync(ffmpeg)) {
     throw new Error(
-      "Falta un recurso fijado (ONNX Runtime, motor TTS o FFmpeg ≥ 6): aprovisiónalo con `cargo xtask resource-gate` y reintenta.",
+      "Falta un recurso fijado (ONNX Runtime, motor TTS o FFmpeg): aprovisiónalo con `cargo xtask resource-gate` y reintenta.",
     );
   }
-  let ffmpegAbsolute = bundledFfmpeg.startsWith("/")
-    || /^[A-Za-z]:/.test(bundledFfmpeg)
-    ? bundledFfmpeg
-    : resolve(root, bundledFfmpeg);
-  if (bundledFfmpeg === "ffmpeg") {
-    const locator = isWindows ? "where.exe" : "which";
-    const located = await run(locator, ["ffmpeg"], env);
-    const first = located.stdout.split(/\r?\n/).map((line) => line.trim()).find(Boolean);
-    ffmpegAbsolute = first ?? "ffmpeg";
-  }
-  const ffmpegBeside = join(releaseDir, `ffmpeg${exeSuffix}`);
-  if (!existsSync(ffmpegBeside) && existsSync(ffmpegAbsolute)) {
-    copyFileSync(ffmpegAbsolute, ffmpegBeside);
-  }
-  process.env.AVI_E2E_FFMPEG = ffmpegAbsolute;
+  copyFileSync(ffmpeg, join(releaseDir, ffmpegName));
+  process.env.AVI_E2E_FFMPEG = ffmpeg;
 
   const dataDir = mkdtempSync(join(tmpdir(), "avi-e2e-data-"));
   const videosDir = mkdtempSync(join(tmpdir(), "avi-e2e-videos-"));
