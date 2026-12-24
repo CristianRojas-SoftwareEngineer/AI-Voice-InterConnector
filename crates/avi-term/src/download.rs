@@ -484,7 +484,7 @@ mod tests {
         "opus-mt-tc-big-es-en",
         "opus-mt-tc-big-en-es",
         "parakeet-tdt-v3",
-        "dpdfnet8",
+        "dpdfnet2",
         "qwen3-tts-0.6b-base",
         "silero-vad-v6.3",
     ];
@@ -508,7 +508,7 @@ mod tests {
                 Some(245_042_624),
                 Some(245_366_199),
                 Some(670_600_000),
-                Some(14_900_000),
+                Some(10_500_000),
                 Some(2_500_000_000),
                 Some(2_200_000),
             ],
@@ -633,7 +633,7 @@ mod tests {
             "│ 1/6 │ opus-mt-tc-big-es-en │   ✓    │  100 %   │ 16,9 MB/s  │    4,9 s    │      245,0 MB       │",
             "│ 2/6 │ opus-mt-tc-big-en-es │   ✓    │  100 %   │ 18,2 MB/s  │    4,5 s    │      245,4 MB       │",
             "│ 3/6 │ parakeet-tdt-v3      │   …    │   67 %   │ 61,1 MB/s  │   10,1 s    │ 453,7 MB / 670,6 MB │",
-            "│ 4/6 │ dpdfnet8             │   -    │    —     │     —      │      —      │     — / 14,9 MB     │",
+            "│ 4/6 │ dpdfnet2             │   -    │    —     │     —      │      —      │     — / 10,5 MB     │",
             "│ 5/6 │ qwen3-tts-0.6b-base  │   -    │    —     │     —      │      —      │     — / 2,5 GB      │",
             "│ 6/6 │ silero-vad-v6.3      │   -    │    —     │     —      │      —      │     — / 2,2 MB      │",
             "╰─────┴──────────────────────┴────────┴──────────┴────────────┴─────────────┴─────────────────────╯",
@@ -668,17 +668,17 @@ mod tests {
 
     #[test]
     fn pending_and_zero_total_cells() {
-        let block = block_of(&["dpdfnet8", "otro"], &[Some(14_900_000), None]);
+        let block = block_of(&["dpdfnet2", "otro"], &[Some(10_500_000), None]);
         let with_expected = first_row(&block);
         assert_eq!(state_cell(with_expected), "-");
         assert_eq!(progress_cell(with_expected), "—");
         assert_eq!(speed_cell(with_expected), "—");
         assert_eq!(time_cell(with_expected), "—");
-        assert_eq!(download_cell(with_expected), "— / 14,9 MB");
+        assert_eq!(download_cell(with_expected), "— / 10,5 MB");
         assert_eq!(download_cell(&block.rows[1]), "—");
 
         let mut block = block;
-        block.set_sample("dpdfnet8", sample(0, 0, 0, 0));
+        block.set_sample("dpdfnet2", sample(0, 0, 0, 0));
         let active = first_row(&block);
         assert_eq!(state_cell(active), "…");
         assert_eq!(progress_cell(active), "—");

@@ -71,7 +71,7 @@ Para instalar, ver [Instalación en el README](README.md#instalación). Si traba
 | `opus-mt-tc-big-es-en` | `CristianRojaas/opus-mt-tc-big-es-en-ct2-int8` | Traducción español → inglés (derivado int8 de OPUS-MT tc-big de Tatoeba-MT, CC-BY-4.0, ya convertido a CTranslate2) |
 | `opus-mt-tc-big-en-es` | `CristianRojaas/opus-mt-tc-big-en-es-ct2-int8` | Traducción inglés → español (derivado int8 de OPUS-MT tc-big de Tatoeba-MT, CC-BY-4.0, ya convertido a CTranslate2) |
 | `parakeet-tdt-v3` | `CristianRojaas/parakeet-tdt-0.6b-v3-onnx-int8` | STT (ONNX int8, derivado de NVIDIA Parakeet TDT 0.6B v3, CC-BY-4.0) |
-| `dpdfnet8` | `CristianRojaas/dpdfnet8-48khz-hr-onnx` | Limpieza de ruido (`--denoise` y `speech denoise`); no bloquea el arranque del daemon (copia sin cambios de DPDFNet, de Ceva-IP, Apache-2.0) |
+| `dpdfnet2` | `CristianRojaas/dpdfnet2-48khz-hr-onnx` | Limpieza de ruido de todo audio que entra: transcripción, doblaje, sesión en vivo, clonación y `speech denoise` (copia sin cambios de DPDFNet, de Ceva-IP, Apache-2.0) |
 | `qwen3-tts-0.6b-base` | `CristianRojaas/qwen3-tts-12hz-0.6b-base` | Clonado de voz y síntesis de todas las voces (copia sin cambios de Qwen3-TTS 0.6B Base, Apache-2.0) |
 | `silero-vad-v6.3` | `CristianRojaas/silero-vad-v6.3-onnx` | Detector de actividad vocal (VAD) de la sesión en vivo (copia sin cambios de Silero VAD v6.3, MIT) |
 
@@ -99,8 +99,8 @@ en total suman unos 3,7 GB de espacio en disco.
   [3/6] ● parakeet-tdt-v3      10,1 s · descargando · 67 % · 453,7 MB/670,6 MB · 61,1 MB/s
   [3/6] ● parakeet-tdt-v3      20,2 s · descargando · 94 % · 631,7 MB/670,6 MB · 2,5 MB/s
   [3/6] ✓ parakeet-tdt-v3      30,1 s · 670,6 MB · 22,3 MB/s
-  [4/6] ● dpdfnet8 · descargando
-  [4/6] ✓ dpdfnet8             4,9 s · 14,9 MB · 3,0 MB/s
+  [4/6] ● dpdfnet2 · descargando
+  [4/6] ✓ dpdfnet2             3,5 s · 10,5 MB · 3,0 MB/s
   [5/6] ● qwen3-tts-0.6b-base · descargando
   [5/6] ● qwen3-tts-0.6b-base  10,2 s · descargando · 16 % · 418,3 MB/2,5 GB · 72,9 MB/s
   [5/6] ● qwen3-tts-0.6b-base  20,3 s · descargando · 42 % · 1,1 GB/2,5 GB · 65,5 MB/s
@@ -217,7 +217,7 @@ Las duraciones se escriben `0,7 s`, `2 min 35 s` y `1 h 02 min`. Una etapa de tr
 
 **Qué va por cada flujo.** `--json` solo cambia stdout: con `--json`, stdout lleva un único objeto JSON y stderr lleva exactamente lo mismo que sin él (cabecera, etapas, avisos, separador y cierre). Sin `--json`, stdout lleva solo los resultados (textos, listas, rutas y planes de `--dry-run`) y stderr el resto, incluidos los planes que preceden a una confirmación, las preguntas y los errores (`Error: <qué pasó>.` y, cuando hay remedio, `Solución: <qué hacer>.`).
 
-**Fuera de la terminal.** Con stdout redirigido a un archivo o a una tubería, stdout lleva el resultado con su etiqueta (`Transcripción: <texto>`) y los resultados salen además por stderr como `│ <texto>`, para que un log los conserve. Con `> salida.txt 2>&1` los resultados salen por tanto dos veces, con etiqueta; con `2> log` y stdout en la terminal, el log no los lleva. **`--json` con `2>&1` mezcla el envelope con el progreso y no está soportado**: lee solo stdout. Sin terminal, cada etapa en curso se anuncia una vez (`● dpdfnet8 · descargando`) y deja un latido cada 10 s.
+**Fuera de la terminal.** Con stdout redirigido a un archivo o a una tubería, stdout lleva el resultado con su etiqueta (`Transcripción: <texto>`) y los resultados salen además por stderr como `│ <texto>`, para que un log los conserve. Con `> salida.txt 2>&1` los resultados salen por tanto dos veces, con etiqueta; con `2> log` y stdout en la terminal, el log no los lleva. **`--json` con `2>&1` mezcla el envelope con el progreso y no está soportado**: lee solo stdout. Sin terminal, cada etapa en curso se anuncia una vez (`● dpdfnet2 · descargando`) y deja un latido cada 10 s.
 
 **Cancelación y Ctrl+C.** Si contestas que no a una pregunta, la salida termina con el separador y una sola línea, sin cuerpo (`Cancelado; no se ha borrado nada.` en los comandos que borran, `Cancelado.` en los que no), con exit 0 y, con `--json`, `status` `cancelled`. Ctrl+C durante una etapa la deja como `✗ <Etapa> · interrumpido`, sigue el separador y `Interrumpido en <duración>`, y el comando sale con 130; en la pregunta escribe `Interrumpido; no se ha modificado nada.` y también sale con 130.
 
@@ -357,7 +357,7 @@ Con comprobaciones fallidas, el `Error:` y su `Solución:` salen por stderr tamb
 | Clave | Tipo | Significado |
 |-------|------|-------------|
 | `status` | string | `"completed"`, `"already_provisioned"` (los modelos ya estaban descargados: sin etapas) o `"cancelled"` si cancelas la confirmación (exit 0, `models_provisioned` vacío, nada descargado; `stages: []`) |
-| `models_provisioned` | array de strings | Los 6 modelos (`opus-mt-tc-big-*`, `parakeet-tdt-v3`, `qwen3-tts-0.6b-base`, `dpdfnet8`, `silero-vad-v6.3`) |
+| `models_provisioned` | array de strings | Los 6 modelos (`opus-mt-tc-big-*`, `parakeet-tdt-v3`, `qwen3-tts-0.6b-base`, `dpdfnet2`, `silero-vad-v6.3`) |
 
 `context` lleva `models` (cuántos modelos tiene la selección) y `force_update`.
 
@@ -484,7 +484,7 @@ Diagnóstico:
   ✗ Comando en el PATH: el comando no resuelve a la instalación registrada
   ✓ PATH sin duplicados: sin entradas duplicadas en el PATH
   ✓ Restos pendientes: sin residuos de operaciones anteriores
-  ✗ Modelos: faltan: opus-mt-tc-big-es-en, opus-mt-tc-big-en-es, parakeet-tdt-v3, dpdfnet8, qwen3-tts-0.6b-base, silero-vad-v6.3 → ejecuta `ai-voice-interconnector setup`
+  ✗ Modelos: faltan: opus-mt-tc-big-es-en, opus-mt-tc-big-en-es, parakeet-tdt-v3, dpdfnet2, qwen3-tts-0.6b-base, silero-vad-v6.3 → ejecuta `ai-voice-interconnector setup`
   ✓ Modelos íntegros: los modelos provisionados coinciden con sus blobs
   ✓ ONNX Runtime: ONNX Runtime cargada desde %LOCALAPPDATA%\Programs\ai-voice-interconnector\onnxruntime.dll
   ✓ FFmpeg: ffmpeg version 9.0.2-essentials_build-www.gyan.dev Copyright (c) 2000-2026 the FFmpeg developers en %LOCALAPPDATA%\Programs\ai-voice-interconnector\ffmpeg.exe

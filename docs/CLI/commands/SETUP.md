@@ -48,7 +48,7 @@ Cada modelo se fija por **commit hash** de HuggingFace, así que un push upstrea
 | `opus-mt-tc-big-es-en` | `CristianRojaas/opus-mt-tc-big-es-en-ct2-int8` | Traducción es→en (CTranslate2 int8, derivado de OPUS-MT tc-big de Tatoeba-MT, CC-BY-4.0) |
 | `opus-mt-tc-big-en-es` | `CristianRojaas/opus-mt-tc-big-en-es-ct2-int8` | Traducción en→es (CTranslate2 int8, derivado de OPUS-MT tc-big de Tatoeba-MT, CC-BY-4.0) |
 | `parakeet-tdt-v3` | `CristianRojaas/parakeet-tdt-0.6b-v3-onnx-int8` | STT (4 artefactos int8, los ficheros del pin; derivado de NVIDIA Parakeet TDT 0.6B v3, CC-BY-4.0) |
-| `dpdfnet8` | `CristianRojaas/dpdfnet8-48khz-hr-onnx` | Limpieza de ruido; opcional para arrancar el daemon, necesario para `--denoise` (copia sin cambios de DPDFNet, de Ceva-IP, Apache-2.0) |
+| `dpdfnet2` | `CristianRojaas/dpdfnet2-48khz-hr-onnx` | Limpieza de ruido de todo audio que entra: transcripción, doblaje, sesión en vivo, clonación y `speech denoise` (copia sin cambios de DPDFNet, de Ceva-IP, Apache-2.0) |
 | `qwen3-tts-0.6b-base` | `CristianRojaas/qwen3-tts-12hz-0.6b-base` | Modelo Base: clona voces y sintetiza todas, la de fábrica `default` incluida (copia sin cambios de Qwen3-TTS 0.6B Base, Apache-2.0) |
 | `silero-vad-v6.3` | `CristianRojaas/silero-vad-v6.3-onnx` | Detector de actividad vocal; opcional para arrancar el daemon, necesario para la sesión en vivo (copia sin cambios de Silero VAD v6.3, MIT) |
 
@@ -181,8 +181,8 @@ en total suman unos 3,7 GB de espacio en disco.
   [3/6] ● parakeet-tdt-v3      10,1 s · descargando · 67 % · 453,7 MB/670,6 MB · 61,1 MB/s
   [3/6] ● parakeet-tdt-v3      20,2 s · descargando · 94 % · 631,7 MB/670,6 MB · 2,5 MB/s
   [3/6] ✓ parakeet-tdt-v3      30,1 s · 670,6 MB · 22,3 MB/s
-  [4/6] ● dpdfnet8 · descargando
-  [4/6] ✓ dpdfnet8             4,9 s · 14,9 MB · 3,0 MB/s
+  [4/6] ● dpdfnet2 · descargando
+  [4/6] ✓ dpdfnet2             3,5 s · 10,5 MB · 3,0 MB/s
   [5/6] ● qwen3-tts-0.6b-base · descargando
   [5/6] ● qwen3-tts-0.6b-base  10,2 s · descargando · 16 % · 418,3 MB/2,5 GB · 72,9 MB/s
   [5/6] ● qwen3-tts-0.6b-base  20,3 s · descargando · 42 % · 1,1 GB/2,5 GB · 65,5 MB/s
@@ -210,7 +210,7 @@ en total suman unos 3,7 GB de espacio en disco.
 │ 1/6 │ opus-mt-tc-big-es-en │   ✓    │  100 %   │ 16,9 MB/s  │    4,9 s    │      245,0 MB       │
 │ 2/6 │ opus-mt-tc-big-en-es │   ✓    │  100 %   │ 18,2 MB/s  │    4,5 s    │      245,4 MB       │
 │ 3/6 │ parakeet-tdt-v3      │   …    │   67 %   │ 61,1 MB/s  │   10,1 s    │ 453,7 MB / 670,6 MB │
-│ 4/6 │ dpdfnet8             │   -    │    —     │     —      │      —      │     — / 14,9 MB     │
+│ 4/6 │ dpdfnet2             │   -    │    —     │     —      │      —      │     — / 10,5 MB     │
 │ 5/6 │ qwen3-tts-0.6b-base  │   -    │    —     │     —      │      —      │     — / 2,5 GB      │
 │ 6/6 │ silero-vad-v6.3      │   -    │    —     │     —      │      —      │     — / 2,2 MB      │
 ╰─────┴──────────────────────┴────────┴──────────┴────────────┴─────────────┴─────────────────────╯
@@ -225,7 +225,7 @@ Al terminar todos los modelos, la tabla queda con todas las filas en `✓` y el 
 │ 1/6 │ opus-mt-tc-big-es-en │   ✓    │  100 %   │ 15,6 MB/s  │    5,3 s    │      245,0 MB       │
 │ 2/6 │ opus-mt-tc-big-en-es │   ✓    │  100 %   │ 16,5 MB/s  │    5,0 s    │      245,4 MB       │
 │ 3/6 │ parakeet-tdt-v3      │   ✓    │  100 %   │ 21,9 MB/s  │   30,6 s    │      670,6 MB       │
-│ 4/6 │ dpdfnet8             │   ✓    │  100 %   │  3,0 MB/s  │    5,0 s    │       14,9 MB       │
+│ 4/6 │ dpdfnet2             │   ✓    │  100 %   │  3,0 MB/s  │    3,5 s    │       10,5 MB       │
 │ 5/6 │ qwen3-tts-0.6b-base  │   ✓    │  100 %   │ 43,6 MB/s  │   57,7 s    │       2,5 GB        │
 │ 6/6 │ silero-vad-v6.3      │   ✓    │  100 %   │  4,4 MB/s  │    0,5 s    │       2,2 MB        │
 ╰─────┴──────────────────────┴────────┴──────────┴────────────┴─────────────┴─────────────────────╯
@@ -238,7 +238,7 @@ Al terminar todos los modelos, la tabla queda con todas las filas en `✓` y el 
 ```
 1/6 opus-mt-tc-big-es-en ✓ 100 % 16,9 MB/s 4,9 s 245,0 MB
 3/6 parakeet-tdt-v3 … 67 % 61,1 MB/s 10,1 s 453,7 MB / 670,6 MB
-4/6 dpdfnet8 - — — — — / 14,9 MB
+4/6 dpdfnet2 - — — — — / 10,5 MB
 ```
 
 **Modelos ya descargados** (en la terminal):
@@ -264,7 +264,7 @@ en total suman unos 3,7 GB de espacio en disco.
     "opus-mt-tc-big-es-en",
     "opus-mt-tc-big-en-es",
     "parakeet-tdt-v3",
-    "dpdfnet8",
+    "dpdfnet2",
     "qwen3-tts-0.6b-base",
     "silero-vad-v6.3"
   ],
@@ -285,7 +285,7 @@ Tras una descarga, cada etapa `downloading` lleva en `name` el nombre del modelo
     "opus-mt-tc-big-es-en",
     "opus-mt-tc-big-en-es",
     "parakeet-tdt-v3",
-    "dpdfnet8",
+    "dpdfnet2",
     "qwen3-tts-0.6b-base",
     "silero-vad-v6.3"
   ],
@@ -314,7 +314,7 @@ Tras una descarga, cada etapa `downloading` lleva en `name` el nombre del modelo
     },
     {
       "end_ms": 45141,
-      "name": "dpdfnet8",
+      "name": "dpdfnet2",
       "phase": "models",
       "stage": "downloading",
       "start_ms": 40260

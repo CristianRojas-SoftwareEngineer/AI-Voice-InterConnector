@@ -104,10 +104,9 @@ la integridad se verifica cotejando los checksums SHA-256.
 ### Aprovisionamiento de los recursos antes de cortar
 
 La puerta de pruebas con recursos asegura por sí misma FFmpeg y ONNX Runtime
-de los pines; exige el motor TTS en `engine-bundle/` y los seis modelos completos. Cuatro
-modelos bloquean el arranque del daemon (los dos OPUS-MT, Parakeet y el Base de Qwen); los
-otros dos pines, `dpdfnet8` y Silero VAD, son `startup_optional`, aunque `dpdfnet8` sigue
-siendo requerido por las superficies `--denoise` y `speech denoise`.
+de los pines; exige el motor TTS en `engine-bundle/` y los seis modelos completos. Cinco
+modelos bloquean el arranque del daemon (los dos OPUS-MT, Parakeet, DPDFNet y el Base de
+Qwen); el sexto, Silero VAD, es `startup_optional`, aunque la sesión en vivo lo requiere.
 
 **Ensayo del bootstrap desde cero.** `clean --all` no arranca sin binario del
 producto: su capa app delega en `self uninstall`. Usa la siguiente secuencia para

@@ -2415,7 +2415,7 @@ mod tests {
         "opus-mt-tc-big-es-en",
         "opus-mt-tc-big-en-es",
         "parakeet-tdt-v3",
-        "dpdfnet8",
+        "dpdfnet2",
         "qwen3-tts-0.6b-base",
         "silero-vad-v6.3",
     ];

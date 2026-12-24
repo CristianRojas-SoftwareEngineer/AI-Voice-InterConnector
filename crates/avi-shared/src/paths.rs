@@ -278,8 +278,8 @@ pub const TRANSCRIPTION_MODEL: &str = "parakeet-tdt-v3";
 /// Nombre lógico del modelo de limpieza DPDFNet y del único artefacto que
 /// consume. El artefacto vive bajo `onnx/` en el snapshot, de modo que el
 /// patrón de descarga y el resolvedor de inferencia comparten esta ruta.
-pub const DPDFNET_MODEL: &str = "dpdfnet8";
-pub const DPDFNET_MODEL_FILE: &str = "onnx/dpdfnet8_48khz_hr.onnx";
+pub const DPDFNET_MODEL: &str = "dpdfnet2";
+pub const DPDFNET_MODEL_FILE: &str = "onnx/dpdfnet2_48khz_hr.onnx";
 
 /// Nombre lógico del modelo de detección de voz Silero VAD y del único
 /// artefacto que consume.
@@ -395,17 +395,18 @@ pub const MODEL_REVISIONS: &[ModelPin] = &[
         ],
         startup_optional: false,
     },
-    // Limpieza DPDFNet 48 kHz HR (8 bloques, Apache-2.0): copia propia sin
-    // cambios del ONNX de Ceva-IP/DPDFNet. Un único grafo: la lista de descarga
-    // y el resolvedor de inferencia comparten la constante, de modo que no puede
-    // haber dos rutas para el mismo artefacto.
+    // Limpieza DPDFNet 48 kHz HR (2 bloques, Apache-2.0): copia propia sin
+    // cambios del ONNX de Ceva-IP/DPDFNet. Limpia igual de bien para reconocer
+    // que la variante de 8 bloques con 2,7 veces menos cómputo. Un único grafo:
+    // la lista de descarga y el resolvedor de inferencia comparten la constante,
+    // de modo que no puede haber dos rutas para el mismo artefacto.
     ModelPin {
         name: DPDFNET_MODEL,
-        repo: "CristianRojaas/dpdfnet8-48khz-hr-onnx",
-        revision: "c703b2b331175d6617fef2d2c3e933276a4e29ff",
-        approx_bytes: 14_857_107,
+        repo: "CristianRojaas/dpdfnet2-48khz-hr-onnx",
+        revision: "10ecbce81c0cf3648e5806468cd898cc3dc9fc30",
+        approx_bytes: 10_493_337,
         files: &[DPDFNET_MODEL_FILE],
-        startup_optional: true,
+        startup_optional: false,
     },
     // Modelo Base Qwen3-TTS 0.6B para clonado de voz (speaker encoder,
     // Apache-2.0): copia propia sin cambios de Qwen/Qwen3-TTS-12Hz-0.6B-Base.

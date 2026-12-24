@@ -1618,7 +1618,7 @@ mod tests {
     }
 
     /// El resumen previo anuncia la descarga con el tamaño de la tabla de pines en
-    /// escala decimal: los seis modelos de la selección suman 3 683 631 199 bytes, que
+    /// escala decimal: los seis modelos de la selección suman 3 679 496 838 bytes, que
     /// son 3,7 GB. La línea del comando
     /// lleva la extensión del sistema, que es la ruta que existe en disco.
     #[test]

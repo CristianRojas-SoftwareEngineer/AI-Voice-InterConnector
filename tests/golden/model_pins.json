@@ -39,12 +39,12 @@
       ]
     },
     {
-      "name": "dpdfnet8",
-      "repo": "CristianRojaas/dpdfnet8-48khz-hr-onnx",
-      "revision": "c703b2b331175d6617fef2d2c3e933276a4e29ff",
-      "approx_bytes": 14857107,
+      "name": "dpdfnet2",
+      "repo": "CristianRojaas/dpdfnet2-48khz-hr-onnx",
+      "revision": "10ecbce81c0cf3648e5806468cd898cc3dc9fc30",
+      "approx_bytes": 10493337,
       "files": [
-        "onnx/dpdfnet8_48khz_hr.onnx"
+        "onnx/dpdfnet2_48khz_hr.onnx"
       ]
     },
     {

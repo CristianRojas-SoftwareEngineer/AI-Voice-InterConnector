@@ -128,10 +128,7 @@ ai-voice-interconnector doctor --json
 ```
 
 **Esperado**: `setup` descarga (o confirma en caché) los seis modelos y termina
-con **exit 0**; una segunda ejecución no vuelve a descargar. El quinto,
-`dpdfnet8`, es opcional para el arranque del daemon, pero se provisiona con el
-resto y lo requieren las rutas de limpieza de ruido (`--denoise` y
-`speech denoise`). `doctor` es integral y no admite excepciones por canal: en
+con **exit 0**; una segunda ejecución no vuelve a descargar. `doctor` es integral y no admite excepciones por canal: en
 `unmanaged`, la ausencia de receipt y la falta de resolución PATH producen exit
 1. Para validar recursos del bootstrap usa `cargo xtask verify-resources --json`;
 para validar `doctor` con exit 0, usa una instalación registrada y un PATH que la
@@ -176,7 +173,7 @@ ai-voice-interconnector speech say --text "Modo directo." --no-daemon
 
 ## 6. Gestión de voces
 
-🧠 · el clonado requiere 🗣️ (una muestra de habla ≥10 s); `--denoise` añade el requisito de `dpdfnet8`
+🧠 · el clonado requiere 🗣️ (una muestra de habla ≥10 s); `--denoise` añade el requisito de `dpdfnet2`
 
 ```bash
 # Listar voces disponibles (debe aparecer 'default' de fábrica)
@@ -285,7 +282,7 @@ ai-voice-interconnector speech dub --audio clip_en.wav --source-language en --ta
 
 Opt-in, disponible en `transcribe`, `dub` y `voice clone`. Exige el feature
 `native-denoise` (incluido en `full`, que es el de los artefactos) y el modelo
-`dpdfnet8` provisionado.
+`dpdfnet2` provisionado.
 
 ```bash
 # Transcribir y doblar sobre el audio limpio
@@ -294,7 +291,7 @@ ai-voice-interconnector speech dub --audio clip_en.wav --source-language en --ta
 ```
 
 **Esperado**: el mismo resultado y los mismos códigos que sin el flag, sobre la
-señal limpia. Sin `dpdfnet8` provisionado la ruta falla con **exit 4**
+señal limpia. Sin `dpdfnet2` provisionado la ruta falla con **exit 4**
 (`model_missing`), igual en `voice clone --denoise`.
 
 ### Limpieza de archivos (`speech denoise`)
@@ -328,7 +325,7 @@ pulsando teclas. Son el motivo principal de esta validación manual.
 Para cubrir `voice clone --denoise`, repite el clonado de §6 con una referencia
 ≥10 s y el flag `--denoise`; en la ruta `--mic`, el flag se admite junto con
 `--duration`. **Esperado**: clona con la referencia limpia y termina con exit 0;
-la falta del modelo `dpdfnet8` falla explícitamente con exit 4, sin degradar al
+la falta del modelo `dpdfnet2` falla explícitamente con exit 4, sin degradar al
 audio original. El denoise acepta cualquier formato admitido (WAV, FLAC, MP3,
 Ogg Vorbis o M4A): decodifica la entrada y la entrega limpia al motor.
 
