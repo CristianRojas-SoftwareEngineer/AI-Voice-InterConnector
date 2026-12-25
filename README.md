@@ -53,7 +53,7 @@ No están soportados los Mac Intel ni Windows ARM64. En Linux, la reproducción 
 
 Toda la inferencia corre en CPU:
 
-- **CPU**: x86-64 o ARM64 moderna; en procesadores antiguos la síntesis es más lenta.
+- **CPU**: x86-64 o ARM64 moderna; en procesadores antiguos la síntesis es más lenta y, en los x86-64 sin AVX2, FMA y F16C, también la limpieza de ruido.
 - **RAM**: 8 GB recomendados, 4 GB mínimo. Con menos memoria funciona, pero los textos largos se ralentizan. `doctor` no comprueba la CPU ni la RAM.
 - **Disco**: unos 3,7 GB para los modelos que descarga `setup` (el Base de Qwen3-TTS, Parakeet, el par OPUS-MT tc-big, DPDFNet y Silero VAD) y entre 150 y 320 MB para el programa, según la plataforma. En sistemas de archivos sin enlaces duros (FAT32, exFAT y algunos recursos de red), el espacio de los modelos se duplica.
 
@@ -213,12 +213,14 @@ ai-voice-interconnector speech dub --audio grabacion.wav --source-language en --
 
 ### Limpieza de audio y vídeo
 
-[`speech denoise`](USAGE.md#speech-denoise) limpia archivos de audio y la pista de audio de un vídeo, sin tocar su imagen ni procesar el vídeo. Usa el preset `studio` por omisión; `--preset default` aplica el perfil original, sin normalización. Opciones, formatos y límites en la [referencia de `speech denoise`](docs/CLI/commands/SPEECH.md#speech-denoise).
+[`speech denoise`](USAGE.md#speech-denoise) limpia archivos de audio y la pista de audio de un vídeo, sin tocar su imagen. No hay nada que ajustar: conserva los canales del archivo y nivela su volumen. Opciones, formatos y límites en la [referencia de `speech denoise`](docs/CLI/commands/SPEECH.md#speech-denoise).
 
 ```bash
 ai-voice-interconnector speech denoise entrevista.mp4
-ai-voice-interconnector speech denoise voz.wav --preset default
+ai-voice-interconnector speech denoise voz.wav --output-dir limpios
 ```
+
+La transcripción, la traducción de voz a voz, la clonación de voces y el doblaje en vivo eliminan el ruido de lo que reciben por su cuenta, sin que tengas que pedirlo.
 
 ### Invocación desde cualquier lenguaje
 

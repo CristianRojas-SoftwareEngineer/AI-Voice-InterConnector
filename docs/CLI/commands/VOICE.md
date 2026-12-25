@@ -19,7 +19,7 @@ contra `voices_clone_handler` (`crates/avi-daemon/src/lib.rs`).
 
 ```
 ai-voice-interconnector voice list
-ai-voice-interconnector voice clone --name NAME (--speech-reference FILE | --mic [--duration SECONDS]) [--force [--yes]] [--denoise] [--daemon|--no-daemon]
+ai-voice-interconnector voice clone --name NAME (--speech-reference FILE | --mic [--duration SECONDS]) [--force [--yes]] [--daemon|--no-daemon]
 ai-voice-interconnector voice remove --name NAME [--yes]
 ```
 
@@ -32,10 +32,9 @@ ai-voice-interconnector voice remove --name NAME [--yes]
 | Flag | Tipo | Requerido | Descripción |
 |---|---|---|---|
 | `--name, -n` | string | sí | Nombre de la voz; se valida al construir `VoiceName` (no vacío, solo `[A-Za-z0-9._-]`, ni `.` ni `..`: si no, exit 2 `invalid_voice_name`) y se normaliza a minúsculas |
-| `--speech-reference, -s` | string (ruta) | una fuente | Audio de referencia en WAV, FLAC, MP3, Ogg Vorbis o M4A; AVI lo decodifica para validarlo y el motor recibe el archivo original |
-| `--mic` | flag | una fuente | Captura PCM mono int16 desde el micrófono (48 kHz con `--denoise`, 24 kHz sin él) |
+| `--speech-reference, -s` | string (ruta) | una fuente | Audio de referencia en WAV, FLAC, MP3, Ogg Vorbis o M4A; AVI lo decodifica para validarlo, le quita el ruido y entrega al motor la muestra limpia |
+| `--mic` | flag | una fuente | Captura PCM mono int16 desde el micrófono a 48 kHz |
 | `--duration` | segundos | no | Solo con `--mic`; 1–30 segundos. Sin duración requiere TTY y usa push-to-talk con límite de 30 s si `AVI_PUSH_TO_TALK_MAX_SECS` no está definida; un valor explícito inválido produce `usage_error` y mayor de 30 produce `audio_too_long` |
-| `--denoise` | flag | no | Limpia la referencia antes de extraer la huella vocal; requiere `native-denoise` y el modelo DPDFNet provisionado. La opción no garantiza por sí misma preservación de identidad vocal; esa calidad no ha sido evaluada en una prueba humana controlada |
 | `--force, -f` | flag | no | Sobrescribe una voz existente con el mismo nombre y borra sus audios sintetizados guardados, grabados con el contenido anterior |
 | `--yes, -y` | flag | no | Omite la confirmación cuando la voz sobrescrita tiene audios sintetizados guardados |
 | `--daemon` / `--no-daemon` | flag | no | Despacho tri-modal; mutuamente excluyentes |
@@ -80,28 +79,30 @@ Resolver destino una vez
                   antes de capturar (sin terminal y sin --yes → confirmation_required)
     │
     ▼
-Capturar PCM (mic), recortar a 30 s (48 kHz con --denoise / 24 kHz sin él) y codificar WAV mono int16
+Capturar PCM (mic) a 48 kHz, recortar a 30 s y codificar WAV mono int16
     │
     ├─ Daemon ─► bytes de la referencia en memoria / archivo original → base64 → POST /voices/clone
-    │               denoise: true cuando aplica; sin fallback a local
+    │               el daemon quita el ruido; sin fallback a local
     │               HTTP/NDJSON y errores conservan el contrato existente
     │               resultado {name, speech, precomputed:true, removed_speech}
     │
     └─ Local ──► mic: avi_process::scratch::temp_wav con guard RAII
                   archivo: ruta original
-                  denoise CLI una vez, si se solicitó
+                  denoise::service::clean_voice_sample → muestra limpia a 24 kHz
                   require_model_provisioned() → avi_tts::clone_voice
                   avi_store::replace_voice → reference.qvoice + borra speech/<voz>/
                   resultado {name, speech, precomputed:false, removed_speech}
 ```
 
-**Las fases de `voice clone`.** Con archivo, el comando recorre `Entrada → Voz`: `reading` (`Audio leído`: valida y mide la referencia), `denoising` (`Ruido eliminado`) solo con `--denoise`, `cloning` (`Voz clonada`) y `saving` (`Voz guardada`). Con `--mic`, `reading` se sustituye por `capturing` (`Audio grabado`), cuya fila en curso es `● Grabando…  <t> · máximo m:ss · <medidor>` con el `●` en rojo y, si no hay duración fija, ` · Enter para detener`. Las etapas llevan el número `[n/N]` y son las mismas en la ruta local y en la del daemon; la ruta solo cambia en la línea de contexto (`· local` o `· daemon`). Si la referencia dura menos de 5 s, bajo la etapa `reading` (o `capturing`, que primero trunca a 30 s) sale `⚠ La referencia dura X s; se recomienda al menos 5 s de habla continua para una huella de voz fiable.`, y el mismo texto va en `warnings` del envelope; el clonado sigue adelante. El máximo de 30 s no cambia.
+**Las fases de `voice clone`.** Con archivo, el comando recorre `Entrada → Voz`: `reading` (`Audio leído`: valida y mide la referencia), `denoising` (`Ruido eliminado`), `cloning` (`Voz clonada`) y `saving` (`Voz guardada`). Con `--mic`, `reading` se sustituye por `capturing` (`Audio grabado`), cuya fila en curso es `● Grabando…  <t> · máximo m:ss · <medidor>` con el `●` en rojo y, si no hay duración fija, ` · Enter para detener`. Las etapas llevan el número `[n/N]` y son las mismas en la ruta local y en la del daemon; la ruta solo cambia en la línea de contexto (`· local` o `· daemon`). Si la referencia dura menos de 5 s, bajo la etapa `reading` (o `capturing`, que primero trunca a 30 s) sale `⚠ La referencia dura X s; se recomienda al menos 5 s de habla continua para una huella de voz fiable.`, y el mismo texto va en `warnings` del envelope; el clonado sigue adelante. El máximo de 30 s no cambia.
 
 **La salida del motor no se vuelca en la terminal**, ni en la ruta directa ni en la del daemon: el motor de clonado escribe en `data/logs/qwen3-tts_<token>_<ms>.log` (`<token>` identifica al proceso que lo crea: la CLI en la ruta directa, el daemon en la otra), con retención de los 10 más recientes. Cuando el clonado falla, el error `voice_clone_failed` termina con `Log del motor: <ruta>`.
 
 La duración `0` y `--mic` sin duración fuera de TTY producen exit 2 `usage_error`; más de 30 s produce exit 2 `audio_too_long`. Un archivo de referencia inexistente produce exit 3 `audio_not_found` en la invocación, en las dos rutas y también con `--force`, antes que la voz existente y sin línea de contexto. Sin `--force`, una colisión del `VoiceStore` se detecta con cualquier fuente antes de abrir el micrófono o leer la referencia, en las dos rutas, con exit 6 `voice_exists`, también sin línea de contexto; la línea se escribe después, antes de la confirmación de `--force` y de cualquier recurso. El daemon conserva su propia comprobación (`409`) como defensa.
 
-**Re-clonar reemplaza la voz y sus audios sintetizados.** Los audios de `speech/<voz>/` se grabaron con el contenido anterior de la voz, así que `--force` los borra junto con él. Si la voz sobrescrita tiene audios sintetizados, la CLI aplica la misma confirmación que `voice remove` antes de capturar o clonar, en las dos rutas: imprime a stderr el plan (la voz y sus audios sintetizados, con rutas y tamaños) y, con terminal, pregunta `¿Sobrescribir la voz <nombre> y borrar sus N audios sintetizados? [s/N]`. Sin terminal exige `--yes`; sin él sale con exit 2 `confirmation_required` y no cambia nada. Responder que no sale con exit 0 y es un cierre especial: tras el separador, el propio comando escribe `Cancelado; no se ha borrado nada.` por stderr, sin cuerpo; con `--json` emite `{"status": "cancelled", "name": "<nombre>", "removed_speech": [], "stages": []}` más las claves comunes. El daemon no confirma nada: la confirmación es de la CLI. El reemplazo lo hace `avi_store::replace_voice` (`crates/avi-store/src/lib.rs`), con el orden preparar la referencia nueva → leer las etiquetas → borrar `speech/<voz>/` → publicar la referencia: si algo falla antes de publicar, queda la voz anterior sin audios sintetizados, y nunca la voz nueva con audios de la anterior. El envelope informa las etiquetas borradas en `removed_speech`. `--denoise` se aplica en CLI para local y en el servidor para daemon, una sola vez.
+**Re-clonar reemplaza la voz y sus audios sintetizados.** Los audios de `speech/<voz>/` se grabaron con el contenido anterior de la voz, así que `--force` los borra junto con él. Si la voz sobrescrita tiene audios sintetizados, la CLI aplica la misma confirmación que `voice remove` antes de capturar o clonar, en las dos rutas: imprime a stderr el plan (la voz y sus audios sintetizados, con rutas y tamaños) y, con terminal, pregunta `¿Sobrescribir la voz <nombre> y borrar sus N audios sintetizados? [s/N]`. Sin terminal exige `--yes`; sin él sale con exit 2 `confirmation_required` y no cambia nada. Responder que no sale con exit 0 y es un cierre especial: tras el separador, el propio comando escribe `Cancelado; no se ha borrado nada.` por stderr, sin cuerpo; con `--json` emite `{"status": "cancelled", "name": "<nombre>", "removed_speech": [], "stages": []}` más las claves comunes. El daemon no confirma nada: la confirmación es de la CLI. El reemplazo lo hace `avi_store::replace_voice` (`crates/avi-store/src/lib.rs`), con el orden preparar la referencia nueva → leer las etiquetas → borrar `speech/<voz>/` → publicar la referencia: si algo falla antes de publicar, queda la voz anterior sin audios sintetizados, y nunca la voz nueva con audios de la anterior. El envelope informa las etiquetas borradas en `removed_speech`.
+
+**La muestra siempre se limpia.** No hay opción para pedirlo ni para evitarlo: la huella vocal se extrae de la muestra limpia con un 30 % de la original, a 24 kHz. La limpieza la hace una sola vez el proceso que clona (la CLI en la ruta local, el daemon en la otra), a 48 kHz y con el mismo modelo que el resto de comandos. Con muestras ruidosas, la voz creada se parece más a la que saldría de la muestra sin ruido en 41 de 42 casos medidos; con muestras ya limpias, la diferencia es menor que la que hay entre dos grabaciones de la misma persona. Si falta el modelo de limpieza, el comando sale con exit 4 `model_missing` y no clona con la muestra sin limpiar.
 
 `route_to_daemon` (`src/main.rs`): `ForceDaemon` siempre delega (el POST
 falla con `daemon_unreachable` si no hay daemon corriendo); `ForceDirect`
@@ -125,13 +126,13 @@ clonado: el daemon no expone ninguna ruta aparte para precargar voces.
 
 ## Ruta daemon: `POST /voices/clone`
 
-`clone_via_daemon` (`src/main.rs`) codifica a base64 los bytes originales del archivo o los bytes WAV mono int16 (48 kHz con `--denoise`, 24 kHz sin él) producidos en memoria desde el PCM capturado, y envía:
+`clone_via_daemon` (`src/main.rs`) codifica a base64 los bytes originales del archivo o los bytes WAV mono int16 a 48 kHz producidos en memoria desde el PCM capturado, y envía:
 
 ```json
-{ "name": "...", "audio_b64": "...", "force": false, "denoise": false }
+{ "name": "...", "audio_b64": "...", "force": false }
 ```
 
-Con `force: true` el daemon reemplaza la voz y sus audios sintetizados; la CLI ya resolvió la confirmación antes de enviar la petición. Con `denoise: true` el daemon limpia el ruido de la referencia antes de clonar.
+Con `force: true` el daemon reemplaza la voz y sus audios sintetizados; la CLI ya resolvió la confirmación antes de enviar la petición. El daemon limpia siempre el ruido de la referencia antes de clonar.
 
 La referencia dura como máximo `MAX_CLONE_REFERENCE_SECS` ([`limits.rs`](../../../crates/avi-core/src/limits.rs)). En ruta daemon la CLI conserva el archivo de referencia intacto y envía el WAV generado desde PCM de micrófono en memoria; el daemon decodifica la referencia para medir su duración y aplica el límite de cuerpo con `body_limit_for` ([`limits.rs`](../../../crates/avi-core/src/limits.rs)), dimensionado por el peor caso sin comprimir de un formato admitido, y un exceso de cuerpo recibe 413 aunque dure menos. La ruta de archivo conserva su orden de validaciones actual; la duración del micrófono se valida antes de resolver destino y capturar.
 
@@ -142,7 +143,7 @@ La referencia dura como máximo `MAX_CLONE_REFERENCE_SECS` ([`limits.rs`](../../
 3. Falta `audio_b64` → `400` `usage_error`; no decodifica base64 → `400` `invalid_audio`; la referencia no es un audio válido en un formato admitido → `400` `invalid_audio`; la referencia supera `MAX_CLONE_REFERENCE_SECS` (medida decodificándola) → `400` `audio_too_long`.
 4. `tts_engine.base_model_dir` ausente (Base de clonado no provisionado) → `404` `model_missing`.
 5. Tras superar las validaciones baratas anteriores, el handler abre una respuesta streaming NDJSON (`application/x-ndjson`) emitiendo el evento inicial `{"event":"started", "name": "..."}`, sin `operation` ni `message`: el cliente es el dueño de los textos y anuncia «Enviando al daemon…» por su cuenta.
-6. Con `denoise`, el daemon emite `{"event":"progress", "stage":"denoise"}` (precedido de `denoise_queue` mientras espera turno) y limpia la referencia. El clonado pesado corre en `spawn_blocking(avi_tts::clone_voice)` envuelto en `with_heartbeats`: el daemon emite latidos periódicos (`{"event":"heartbeat", "stage":"clone"}`) con la cadencia de `STREAM_HEARTBEAT` (`crates/avi-daemon/src/lib.rs`). Si el cliente se desconecta, el daemon descarta el resultado; el clonado termina en segundo plano. Si falla el propio clonado o el guardado, emite `{"event":"error", "reason":"voice_clone_failed", "message": "..."}` (la referencia ya se validó decodificándola antes de clonar).
+6. El daemon emite `{"event":"progress", "stage":"denoise"}` y limpia la referencia. El clonado pesado corre en `spawn_blocking(avi_tts::clone_voice)` envuelto en `with_heartbeats`: el daemon emite latidos periódicos (`{"event":"heartbeat", "stage":"clone"}`) con la cadencia de `STREAM_HEARTBEAT` (`crates/avi-daemon/src/lib.rs`). Si el cliente se desconecta, el daemon descarta el resultado; el clonado termina en segundo plano. Si falla el propio clonado o el guardado, emite `{"event":"error", "reason":"voice_clone_failed", "message": "..."}` (la referencia ya se validó decodificándola antes de clonar).
 7. Al completar el clonado, `avi_store::replace_voice(voice_store, speech_store, name, tmp_qvoice)` persiste `reference.qvoice` (único archivo que el motor consulta; sin copia de los WAV de entrada) y borra los audios sintetizados del contenido anterior, si los había; antes de ello emite `{"event":"progress", "stage":"save"}`.
 8. Lanza en segundo plano el warm-on-clone de la voz recién clonada (`warm_voice_engine`), sin emitir ningún evento de progreso porque la precarga no ha terminado, y emite el evento final `{"event":"result", "name": "...", "speech": "...", "precomputed": true, "removed_speech": ["<etiqueta>", ...]}` + `schema_version`. El calentamiento (acotado por el arranque del residente más el presupuesto del testigo) no bloquea el flujo: `precomputed: true` significa «precarga en caliente iniciada».
 
@@ -276,7 +277,7 @@ fallo a mitad de copia).
 
 ## El progreso por stderr
 
-`voice clone` abre con la línea de contexto `Clonación de la voz <nombre> · archivo <nombre> · local|daemon` (o `micrófono (máximo m:ss)` con `--mic`) y pinta sus etapas por stderr, numeradas `[n/N]` y agrupadas en las fases `Entrada` y `Voz`: `reading` (`Leyendo el audio…` y, al terminar, `Audio leído`; `capturing` con `--mic`: `Grabando…` y `Audio grabado`), `denoising` (`Eliminando el ruido…` y `Ruido eliminado`, solo con `--denoise`), `cloning` (`Clonando la voz…` y `Voz clonada`) y `saving` (`Guardando…` y `Voz guardada`); `voice remove` tiene la etapa única `removing` (`Borrando…`). Una etapa deja `✓ <participio>  <duración>` al terminar y la etapa en curso (`●`) se repinta debajo con el mismo formato de fila, con el gerundio y el detalle tras la duración; con `--mic`, la grabación muestra `● Grabando…  <t> · máximo m:ss · <medidor>` (con ` · Enter para detener` si no hay duración fija) y avisa si no se detectó voz. La clonación lleva el detalle `puede tardar varios minutos`. Las cuatro etapas son las mismas en la ruta directa y en la del daemon, sin sufijo de ruta; por el daemon la espera de turno de limpieza (`Esperando turno para eliminar el ruido…`) y la limpieza y el guardado llegan como eventos `progress` del stream, y el tiempo de `cloning` avanza también durante el clonado de la ruta directa. Un `⚠` (la referencia corta de menos de 5 s) sale bajo la etapa que lo causa. Cuando el comando solo tiene una etapa, como `voice remove`, esa etapa no deja su línea y queda solo el cierre. `--json` solo cambia stdout: stderr es el mismo con y sin él. `voice clone` cierra con `✓ Voz <nombre> clonada en <total>` y, con dos fases, el desglose `Entrada <t> · Voz <t>`; `voice remove` con `✓ Voz <nombre> borrada en <total>`; ambos por stderr, una sola vez. stdout queda vacío en texto.
+`voice clone` abre con la línea de contexto `Clonación de la voz <nombre> · archivo <nombre> · local|daemon` (o `micrófono (máximo m:ss)` con `--mic`) y pinta sus etapas por stderr, numeradas `[n/N]` y agrupadas en las fases `Entrada` y `Voz`: `reading` (`Leyendo el audio…` y, al terminar, `Audio leído`; `capturing` con `--mic`: `Grabando…` y `Audio grabado`), `denoising` (`Eliminando el ruido…` y `Ruido eliminado`), `cloning` (`Clonando la voz…` y `Voz clonada`) y `saving` (`Guardando…` y `Voz guardada`); `voice remove` tiene la etapa única `removing` (`Borrando…`). Una etapa deja `✓ <participio>  <duración>` al terminar y la etapa en curso (`●`) se repinta debajo con el mismo formato de fila, con el gerundio y el detalle tras la duración; con `--mic`, la grabación muestra `● Grabando…  <t> · máximo m:ss · <medidor>` (con ` · Enter para detener` si no hay duración fija) y avisa si no se detectó voz. La clonación lleva el detalle `puede tardar varios minutos`. Las cuatro etapas son las mismas en la ruta directa y en la del daemon, sin sufijo de ruta; por el daemon la limpieza y el guardado llegan como eventos `progress` del stream, y el tiempo de `cloning` avanza también durante el clonado de la ruta directa. Un `⚠` (la referencia corta de menos de 5 s) sale bajo la etapa que lo causa. Cuando el comando solo tiene una etapa, como `voice remove`, esa etapa no deja su línea y queda solo el cierre. `--json` solo cambia stdout: stderr es el mismo con y sin él. `voice clone` cierra con `✓ Voz <nombre> clonada en <total>` y, con dos fases, el desglose `Entrada <t> · Voz <t>`; `voice remove` con `✓ Voz <nombre> borrada en <total>`; ambos por stderr, una sola vez. stdout queda vacío en texto.
 
 `AVI_NO_PROGRESS=1` silencia solo las etapas por stderr: el contexto, el cierre, el envelope `--json` y los códigos de salida no cambian.
 
@@ -288,7 +289,8 @@ fallo a mitad de copia).
 | Audio de referencia inexistente | clone | 3 | `audio_not_found` |
 | Voz ya existe sin `--force` | clone | 6 | `voice_exists` |
 | `--force` sobre una voz con audios sintetizados, sin terminal y sin `--yes` (no se cambia nada) | clone | 2 | `confirmation_required` |
-| Modelo Base de clonado no provisionado | clone (ruta local) | 4 | `model_missing` |
+| Modelo Base de clonado o modelo de limpieza no provisionados | clone (ruta local) | 4 | `model_missing` |
+| Binario compilado sin la feature `native-denoise` | clone | 1 | `denoise_unsupported` |
 | Referencia que no es un audio válido en un formato admitido (incluidos Opus, un contenedor con vídeo, un archivo vacío o corrupto, o una frecuencia de muestreo nula) | clone | 2 | `invalid_audio` |
 | Fallo de E/S al leer la referencia | clone | 1 | `io_error` |
 | `--mic` sin dispositivo de entrada predeterminado en el sistema | clone | 3 | `no_input_device` |
@@ -339,30 +341,15 @@ Clonación de la voz muestra · archivo clip8.wav · local
 Entrada → Voz
 
 Entrada
-  [1/3] ✓ Audio leído        0,0 s
-
-Voz
-  [2/3] ✓ Voz clonada        1,4 s
-  [3/3] ✓ Voz guardada       0,0 s
-──────────────────────────────────────────────────
-✓ Voz muestra clonada en 1,5 s
-  Entrada 0,0 s · Voz 1,4 s
-
-# voice clone --denoise
-Clonación de la voz muestra-limpia · archivo clip8.wav · local
-
-Entrada → Voz
-
-Entrada
   [1/4] ✓ Audio leído           0,0 s
-  [2/4] ✓ Ruido eliminado       7,7 s
+  [2/4] ✓ Ruido eliminado       2,1 s
 
 Voz
-  [3/4] ✓ Voz clonada           1,4 s
+  [3/4] ✓ Voz clonada           1,2 s
   [4/4] ✓ Voz guardada          0,0 s
 ──────────────────────────────────────────────────
-✓ Voz muestra-limpia clonada en 9,1 s
-  Entrada 7,7 s · Voz 1,4 s
+✓ Voz muestra clonada en 3,3 s
+  Entrada 2,1 s · Voz 1,2 s
 
 # voice clone con una referencia de menos de 5 s
 Clonación de la voz muestra-corta · archivo clip3.wav · local
@@ -370,15 +357,16 @@ Clonación de la voz muestra-corta · archivo clip3.wav · local
 Entrada → Voz
 
 Entrada
-  [1/3] ✓ Audio leído        0,0 s
+  [1/4] ✓ Audio leído           0,0 s
         ⚠ La referencia dura 2,9 s; se recomienda al menos 5 s de habla continua para una huella de voz fiable.
+  [2/4] ✓ Ruido eliminado       0,8 s
 
 Voz
-  [2/3] ✓ Voz clonada        1,2 s
-  [3/3] ✓ Voz guardada       0,0 s
+  [3/4] ✓ Voz clonada           1,2 s
+  [4/4] ✓ Voz guardada          0,0 s
 ──────────────────────────────────────────────────
-✓ Voz muestra-corta clonada en 1,2 s
-  Entrada 0,0 s · Voz 1,2 s
+✓ Voz muestra-corta clonada en 2,0 s
+  Entrada 0,8 s · Voz 1,2 s
 
 # voice clone --force --yes sobre una voz con audios sintetizados
 Clonación de la voz muestra · archivo clip8.wav · local
@@ -390,14 +378,15 @@ Se sobrescribirá la voz 'muestra' y se borrarán sus 1 audio sintetizado, graba
   %LOCALAPPDATA%\ai-voice-interconnector\data\speech\muestra (142,3 KB)
 
 Entrada
-  [1/3] ✓ Audio leído        0,0 s
+  [1/4] ✓ Audio leído           0,0 s
+  [2/4] ✓ Ruido eliminado       2,1 s
 
 Voz
-  [2/3] ✓ Voz clonada        1,3 s
-  [3/3] ✓ Voz guardada       0,0 s
+  [3/4] ✓ Voz clonada           1,3 s
+  [4/4] ✓ Voz guardada          0,0 s
 ──────────────────────────────────────────────────
-✓ Voz muestra clonada en 1,3 s · se borraron 1 audio sintetizado anterior
-  Entrada 0,0 s · Voz 1,3 s
+✓ Voz muestra clonada en 3,4 s · se borraron 1 audio sintetizado anterior
+  Entrada 2,1 s · Voz 1,3 s
 
 # voice clone --daemon
 Clonación de la voz muestra-daemon · archivo clip8.wav · daemon
@@ -405,14 +394,15 @@ Clonación de la voz muestra-daemon · archivo clip8.wav · daemon
 Entrada → Voz
 
 Entrada
-  [1/3] ✓ Audio leído        0,0 s
+  [1/4] ✓ Audio leído           0,0 s
+  [2/4] ✓ Ruido eliminado       2,1 s
 
 Voz
-  [2/3] ✓ Voz clonada        1,3 s
-  [3/3] ✓ Voz guardada       0,0 s
+  [3/4] ✓ Voz clonada           1,1 s
+  [4/4] ✓ Voz guardada          0,0 s
 ──────────────────────────────────────────────────
-✓ Voz muestra-daemon clonada en 1,3 s
-  Entrada 0,1 s · Voz 1,3 s
+✓ Voz muestra-daemon clonada en 3,3 s
+  Entrada 2,2 s · Voz 1,1 s
 
 # voice remove --name muestra-corta --yes
 Borrado de la voz muestra-corta
@@ -427,7 +417,6 @@ Voces:
   muestra
   muestra-corta
   muestra-json
-  muestra-limpia
 ```
 
 Con `--json`, stdout lleva **solo** el envelope y stderr es el mismo que sin `--json`. Por ejemplo, `--json voice remove --name muestra-json --yes`:
@@ -459,11 +448,12 @@ y `--json voice clone --name muestra-json --speech-reference clip8.wav --no-daem
   "speech": "%LOCALAPPDATA%\\ai-voice-interconnector\\data\\voices\\muestra-json\\reference.qvoice",
   "stages": [
     { "end_ms": 0, "phase": "input", "stage": "reading", "start_ms": 0 },
-    { "end_ms": 1500, "phase": "voice", "stage": "cloning", "start_ms": 0 },
-    { "end_ms": 1500, "phase": "voice", "stage": "saving", "start_ms": 1500 }
+    { "end_ms": 2100, "phase": "input", "stage": "denoising", "start_ms": 0 },
+    { "end_ms": 3300, "phase": "voice", "stage": "cloning", "start_ms": 2100 },
+    { "end_ms": 3300, "phase": "voice", "stage": "saving", "start_ms": 3300 }
   ],
   "status": "cloned",
-  "total_ms": 1500,
+  "total_ms": 3300,
   "warnings": []
 }
 ```

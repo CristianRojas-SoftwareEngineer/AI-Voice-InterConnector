@@ -154,10 +154,22 @@ y el proyecto adhiere a [Versionado Semántico](https://semver.org/lang/es/), co
 
 ## [No publicado]
 
-La CLI, el daemon y las herramientas de desarrollo comparten la resolución de modelos, la escritura atómica de registros y la ayuda en español. Las pruebas de captura y de opciones de limpieza de audio ejercitan el código que usa el producto.
+El ruido de fondo se elimina siempre y sin ajustes, también en el doblaje en vivo. Antes había que pedirlo con una opción en cada comando, y la sesión en vivo recibía y guardaba el ruido del micrófono.
+
+La CLI, el daemon y las herramientas de desarrollo comparten además la resolución de modelos, la escritura atómica de registros y la ayuda en español.
+
+### Añadido
+
+- La sesión en vivo elimina el ruido de lo que capta: el doblaje, la revisión y los vídeos exportados parten de la voz limpia. Una sesión terminada no conserva audio sin limpiar en ningún archivo, tampoco en el sonido del vídeo.
+- La transcripción, el doblaje de archivos y la clonación de voces eliminan siempre el ruido antes de trabajar. Con ruido fuerte (0 dB), las palabras erróneas bajan de 15,4 % a 12,6 % en español y de 6,0 % a 4,1 % en inglés, medido con 24 personas y 8 ruidos reales; con audio ya limpio el resultado no cambia más de un punto. Una voz creada desde una muestra ruidosa se parece más a la original.
+- La interfaz avisa mientras prepara la sesión recién grabada y abre la revisión sola. Mientras tanto se puede empezar otra sesión.
 
 ### Corregido
 
+- El reconocedor ya no se salta una frase entera cuando su arranque suena casi como un silencio, con ruido o sin él.
+- El vídeo de la revisión y el exportado se sincronizan mejor: se ignoraba que el sonido puede empezar después que la imagen, 30 ms en la sesión medida.
+- Una sesión que empieza o termina con un silencio largo también se sincroniza.
+- Una sesión interrumpida que no se puede reparar ya no impide recuperar las demás.
 - En Linux y macOS, heredar `SUDO_USER` sin ejecutar como superusuario ya no impide instalar, desinstalar ni limpiar.
 - `AVI_CACHE_DIR` aísla también la caché de Xet aunque el entorno defina `HF_HOME`.
 - La recuperación recoge los temporales del recibo y del diario de instalación que deja un proceso terminando de forma inesperada.
@@ -166,6 +178,14 @@ La CLI, el daemon y las herramientas de desarrollo comparten la resolución de m
 
 ### Cambiado
 
+- **Incompatible:** `speech transcribe`, `speech dub` y `voice clone` ya no aceptan `--denoise`, y las peticiones al daemon ya no llevan el campo `denoise`: la limpieza se hace siempre. Si no está disponible, el comando falla y explica el motivo.
+- **Incompatible:** `speech denoise` pierde `--preset`, `--dry-blend`, `--pause-gate-db`, `--highpass`, `--normalize`, `--target-lufs`, `--audio-bitrate` y `--stereo`. Conserva los canales del archivo, nivela su volumen hacia −16 LUFS y elige el formato por la extensión de la salida.
+- **Incompatible:** el protocolo del daemon pasa a la versión 9. `/transcribe` y `/dub` reciben el audio a 48 kHz en lugar de 16 kHz, y desaparecen la etapa `denoise_queue` y el motivo `denoise_busy`. Tras actualizar, un daemon anterior en marcha se reinicia con `daemon restart`.
+- Transcribir y doblar archivos tarda un poco más: la limpieza añade unos 0,06 s por segundo de audio, unos 4 s por cada minuto. En la sesión en vivo se limpia mientras se habla.
+- El modelo de limpieza es otro, igual de eficaz y mucho más ligero, y lo ejecuta un motor propio en lugar de ONNX Runtime. Se descarga de nuevo, unos 5 MB, y el anterior se borra. `self update` lo hace solo; si instalas de otra forma, ejecuta `setup`. Ahora es obligatorio para arrancar el daemon.
+- En los procesadores x64 sin AVX2, FMA y F16C la limpieza funciona igual, pero tarda unas cuatro veces más. El programa lo detecta solo.
+- La muestra de voz que se graba en la interfaz se envía a 48 kHz y sin los procesos de sonido del navegador, que se sumaban a la limpieza del programa.
+- Las versiones de una sesión interrumpida se generan después de recuperarla.
 - La transcripción y el doblaje locales comprueban que estén todos los archivos exigidos por los modelos antes de cargarlos.
 - La puerta de pruebas usa el FFmpeg fijado tanto en la suite ordinaria como en las pruebas con recursos y en el recorrido de navegador.
 

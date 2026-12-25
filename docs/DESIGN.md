@@ -9,7 +9,7 @@
 - [Motor Qwen3-TTS 0.6B (Rust)](#motor-qwen3-tts-06b-rust)
 - [Traducción cross-lingual (OPUS-MT tc-big / CTranslate2)](#traducción-cross-lingual-opus-mt-tc-big--ctranslate2)
 - [Transcripción STT (Parakeet TDT v3 int8 / ort)](#transcripción-stt-parakeet-tdt-v3-int8--ort)
-- [Limpieza de audio y vídeo por CLI](#limpieza-de-audio-y-vídeo-por-cli)
+- [Limpieza de ruido](#limpieza-de-ruido)
 - [Flujo de síntesis](#flujo-de-síntesis)
 - [UX de audio interactivo](#ux-de-audio-interactivo)
 - [Salida en terminal](#salida-en-terminal)
@@ -92,7 +92,7 @@ AI-Voice-InterConnector/
 │   ├── avi-stt/                        # ParakeetEngine (ort, load-dynamic)
 │   ├── avi-translation/                # Ct2TranslationEngine (CTranslate2/ct2rs)
 │   ├── avi-lifecycle/                  # Motor del ciclo de vida: install, uninstall, cleanup, doctor, recibo, bloqueo, PATH; medición de la transferencia de cada modelo en la provisión
-│   ├── denoise/                        # Limpieza de ruido DPDFNet para archivos de audio y vídeo (native-denoise)
+│   ├── denoise/                        # Limpieza de ruido DPDFNet de todo audio que entra y de archivos de audio y vídeo (native-denoise)
 │   └── xtask/                          # tooling Rust: release, cask, licenses, gates de deriva, bootstrap, package, clean
 ├── web/                                # Interfaz gráfica (Preact + TypeScript + Vite): pantallas de preparación, captura y revisión; se compila con `cargo xtask ui` y se incrusta tras la feature `app`
 │   └── src/                            # protocol/ (cliente del protocolo v1), audio/ (captura y reproducción), screens/, review/
@@ -123,7 +123,7 @@ AI-Voice-InterConnector/
 
 > Las voces de **fábrica** `default` están embebidas en el binario (`crates/avi-store/assets/default/`) y se materializan en `data_dir()/voices/default/` en `VoiceStore::ensure_initialized()`, que también las reinstala, con sus audios sintetizados borrados, cuando el binario trae otra versión. Las voces de **usuario** viven en `data_dir()/voices/<nombre>/` (user-data-dir por SO).
 
-> Las **sesiones en vivo** viven en `data/sessions/<id>/` (`session.json`, `original.pcm`, `video.<ext>`, `live-output.pcm` y `events.jsonl`), y los MP4 exportados en la carpeta Vídeos del usuario (`AI Voice-InterConnector/<id de sesión>/`), fuera de la propiedad del programa: ni `cleanup` ni la desinstalación los tocan.
+> Las **sesiones en vivo** viven en `data/sessions/<id>/` (`session.json`, `original.pcm`, `video.<ext>`, `live-output.pcm` y `events.jsonl`), sin audio sin limpiar una vez terminadas, y los MP4 exportados en la carpeta Vídeos del usuario (`AI Voice-InterConnector/<id de sesión>/`), fuera de la propiedad del programa: ni `cleanup` ni la desinstalación los tocan.
 
 ## Entry point `src/main.rs`
 
@@ -171,11 +171,26 @@ El decodificador elige en cada cuadro la opción más probable y no revisa lo qu
 
 Con `--word-timestamps`, el resultado conserva además `words: [{word, start_sec, end_sec}]`. El motor reconstruye las palabras a partir de los tokens SentencePiece (el separador `▁` marca el inicio de palabra) y de los frames del encoder TDT, expresando los tiempos en segundos desde el inicio del audio. El texto completo sigue siendo la salida principal; las marcas permiten alinear texto y audio para subtítulos, resaltados, búsqueda o análisis. Con texto, `words` nunca es vacía.
 
-## Limpieza de audio y vídeo por CLI
+## Limpieza de ruido
+
+**Todo audio que entra se limpia, siempre y con una sola configuración.** La transcripción, el doblaje, la clonación de voces, la sesión en vivo y `speech denoise` usan el mismo limpiador (`df::DpdfCleaner`, en el crate `denoise`): DPDFNet de dos bloques a 48 kHz, por tramas y en un hilo. Recibe el audio en bloques de cualquier tamaño y da el mismo resultado con un archivo entero que con un micrófono, con 100 ms de retraso como máximo y tantas muestras de salida como de entrada. No hay presets, ajustes ni opción para pedirlo: la configuración salió de medir, no de elegir. Entrega dos señales alineadas:
+
+- **La voz limpia**, para oír y para guardar.
+- **La voz limpia con un 30 % de la original**, para el reconocedor y para el motor de clonado. La limpia pura borra rasgos que el reconocedor necesita y lo empeora; con ese 30 % comete menos errores que con cualquiera de las dos por separado.
+
+**La red se ejecuta con código propio, no con ONNX Runtime.** Un motor genérico la recorre como 476 operaciones por cada 10 ms de audio y gasta casi todo el tiempo en gestionarlas y mover datos; en la sesión en vivo, esa memoria y esa caché se las quitaba al sintetizador y lo retrasaba. `df::net` hace las mismas cuentas de una vez:
+
+- **Seis tramas juntas (60 ms).** Cada capa pasa las seis antes de la siguiente, así que sus pesos se traen de memoria una vez y no seis. A cambio hay que esperar a juntarlas, que son hasta 50 de los 100 ms de retraso.
+- **Pesos en 16 bits,** tal como se descargan, y compartidos por todos los limpiadores del mismo modelo. Se convierten a 32 al entrar en cada cuenta.
+- **Tres formas de las mismas cuentas,** que `df::simd` elige por sí solo al cargar el modelo: AVX2 (con FMA y F16C), NEON y ninguna instrucción especial. La red se escribe una sola vez sobre un tipo de ocho números. Solo cambia el redondeo: frente al modelo original, la diferencia queda más de 70 dB por debajo de la señal en las tres.
+
+Limpiar cuesta unos 0,06 s de un núcleo por segundo de audio en el equipo de referencia (AMD Ryzen 7 5825U) y unos 0,25 s en un procesador x64 sin AVX2. Si la limpieza no está disponible, la operación falla con su motivo y nunca sigue con el audio sin limpiar. `avi-core` declara el contrato (`DenoiseModel` y `NoiseCleaner`), de modo que `avi-session` no depende del modelo.
+
+### Archivos de audio y vídeo por CLI
 
 La única ruta pública de limpieza de archivos es `ai-voice-interconnector speech denoise`. El subcomando local usa el pipeline DPDFNet del crate `denoise` para archivos de audio y para extraer, limpiar y remuxar la pista de audio de vídeo; copia el primer stream de vídeo sin procesar la imagen. No crea un endpoint del daemon ni un binario raíz paralelo.
 
-El feature `native-denoise` contiene esta capacidad y forma parte de `full`. El modelo DPDFNet se provisiona con `setup`; FFmpeg se localiza desde el paquete verificado de AVI, nunca mediante una búsqueda de `PATH`: el ejecutable integrado debe declarar versión 6 o superior, con o sin el prefijo de `git describe` de los builds de Linux. La limpieza de archivos usa `studio` por omisión y admite `--preset default` para el perfil original; los parámetros de egresión no se aplican al preprocesamiento opt-in de clonado, STT o doblaje.
+El feature `native-denoise` contiene esta capacidad y forma parte de `full`. El modelo DPDFNet se provisiona con `setup`; FFmpeg se localiza desde el paquete verificado de AVI, nunca mediante una búsqueda de `PATH`: el ejecutable integrado debe declarar versión 6 o superior, con o sin el prefijo de `git describe` de los builds de Linux. La salida conserva los canales de la entrada, cada uno limpiado por separado, y su volumen se ajusta hacia −16 LUFS, el nivel habitual de la voz en la web; el códec y el bitrate dependen solo de la extensión.
 
 El `--json` global emite un único envelope con el resultado de cada archivo (`files`), el resumen del lote (`summary`) y las claves comunes del envelope, apto para scripting. La referencia de opciones, compatibilidad, errores y ejemplos está en [`docs/CLI/commands/SPEECH.md`](CLI/commands/SPEECH.md#speech-denoise) y el contrato normativo en [`docs/CLI/CONTRACT.md`](CLI/CONTRACT.md#speech-denoise-limpieza-local-de-archivos).
 
@@ -243,7 +258,7 @@ El techo es el menor entre el que fija quien llama (`max_secs`) y `AVI_PUSH_TO_T
 
 ### Selector de captura (`src/main.rs`)
 
-Las rutas de captura de `transcribe`, `dub` (16 kHz) y `voice clone` (48 kHz con `--denoise`, 24 kHz sin él), directas y vía daemon, convergen en `capture_mic_pcm(target_rate, duration, max_secs, observer)`: `Some(d)` captura de duración fija y `None` push-to-talk (ambas con la etapa de captura viva y su contador avanzando durante la grabación) (solo alcanzable en TTY por las guardas previas, sin `expect` en la rama mic). La captura corre dentro de `tokio::task::spawn_blocking` para no bloquear el reactor durante la espera de Enter. Ctrl-C durante la grabación lo atiende el manejador global de señales del CLI, sin tratamiento específico.
+Las rutas de captura de `transcribe`, `dub` y `voice clone`, a 48 kHz, directas y vía daemon, convergen en `capture_mic_pcm(target_rate, duration, max_secs, observer)`: `Some(d)` captura de duración fija y `None` push-to-talk (ambas con la etapa de captura viva y su contador avanzando durante la grabación) (solo alcanzable en TTY por las guardas previas, sin `expect` en la rama mic). La captura corre dentro de `tokio::task::spawn_blocking` para no bloquear el reactor durante la espera de Enter. Ctrl-C durante la grabación lo atiende el manejador global de señales del CLI, sin tratamiento específico.
 
 ### Bucle de revisión (`src/main.rs`)
 

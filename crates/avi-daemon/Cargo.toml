@@ -29,9 +29,9 @@ avi-store = { path = "../avi-store" }
 avi-stt = { path = "../avi-stt" }
 avi-tts = { path = "../avi-tts" }
 avi-translation = { path = "../avi-translation", optional = true }
-# Limpieza de ruido DPDFNet para clonado, `dub` y `transcribe`; opt-in por
-# petición (`denoise: true`). Sin el feature, `denoise: true` devuelve 501
-# `denoise_unsupported` y nunca se omite en silencio.
+# Limpieza de ruido DPDFNet de todo audio que entra. Sin el feature, las
+# operaciones que la necesitan responden `denoise_unsupported` y nunca siguen con
+# el audio sin limpiar.
 denoise = { path = "../denoise", optional = true }
 base64 = "0.22"
 chrono = "0.4"

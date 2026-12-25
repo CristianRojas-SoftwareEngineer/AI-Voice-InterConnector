@@ -173,7 +173,7 @@ ai-voice-interconnector speech say --text "Modo directo." --no-daemon
 
 ## 6. Gestión de voces
 
-🧠 · el clonado requiere 🗣️ (una muestra de habla ≥10 s); `--denoise` añade el requisito de `dpdfnet2`
+🧠 · el clonado requiere 🗣️ (una muestra de habla ≥10 s) y el modelo `dpdfnet2`, porque la muestra siempre se limpia de ruido
 
 ```bash
 # Listar voces disponibles (debe aparecer 'default' de fábrica)
@@ -219,7 +219,7 @@ ai-voice-interconnector voice list
 
 **Re-clonado.** `voice clone --force` sobre `mi_voz`, que tiene el audio sintetizado `saludo`, muestra por stderr el plan (la voz y sus audios sintetizados, con rutas y tamaños) y pregunta `¿Sobrescribir la voz mi_voz y borrar sus 1 audio sintetizado? [s/N]`; responder `n` sale con **exit 0**, imprime `Cancelado; no se ha borrado nada.` y no cambia nada. Al responder `s`, el cierre por stderr dice `✓ Voz mi_voz clonada en N s · se borraron 1 audio sintetizado anterior`, `speech list --voice mi_voz` queda vacío y `--json` lleva `"removed_speech": ["saludo"]`. Sin terminal (por ejemplo, con `< /dev/null`) y sin `--yes` sale con **exit 2** (`confirmation_required`) sin cambiar nada. **El residente recarga la voz:** el `say` posterior suena con el timbre de `otra.wav`, no con el de `habla.wav`, y el `pid` del residente (`resident_pid` en `daemon.pid`) cambia respecto del anterior al re-clonado; dos `say` seguidos con la voz sin cambios conservan el mismo.
 
-**Clonado: progreso y comprobaciones previas.** Repite `voice clone` con `--no-daemon` y con `--daemon` en una terminal real y comprueba en **stderr**: (1) el tiempo de la fila «Clonando la voz…  <t> · puede tardar varios minutos» **avanza** también en la ruta directa y la fila de clonado no se duplica por el daemon; (2) ninguna etapa muestra «(daemon)» (solo la línea de contexto nombra la ruta); (3) por el daemon, con `--denoise`, aparece la espera «Esperando turno para eliminar el ruido…» si otra limpieza retiene el turno. Con la voz ya registrada y sin `--force`, `voice clone --mic --name mi_voz` sale con **exit 6** (`voice_exists`) **antes** de abrir el micrófono, en las dos rutas.
+**Clonado: progreso y comprobaciones previas.** Repite `voice clone` con `--no-daemon` y con `--daemon` en una terminal real y comprueba en **stderr**: (1) el tiempo de la fila «Clonando la voz…  <t> · puede tardar varios minutos» **avanza** también en la ruta directa y la fila de clonado no se duplica por el daemon; (2) ninguna etapa muestra «(daemon)» (solo la línea de contexto nombra la ruta); (3) la etapa «Eliminando el ruido…» aparece antes de clonar en las dos rutas. Con la voz ya registrada y sin `--force`, `voice clone --mic --name mi_voz` sale con **exit 6** (`voice_exists`) **antes** de abrir el micrófono, en las dos rutas.
 
 **Purga de voces incompatibles.** Sustituye el `reference.qvoice` de una copia desechable de una voz clonada por un perfil de otra versión (o deja su carpeta sin perfil) en el almacén de la instalación de prueba y ejecuta `voice list`: por stderr sale un único aviso «Se eliminaron voces incompatibles con el motor de síntesis instalado: <nombres>. Vuelve a clonarlas con `voice clone`.», la voz y sus locuciones ya no están, y con `--json` el aviso va en `warnings`. La voz `default` nunca se purga: se reinstala desde el asset embebido si difiere.
 
@@ -276,28 +276,24 @@ ai-voice-interconnector speech dub --audio clip_en.wav --source-language en --ta
 
 **Esperado**: `transcribe` imprime el texto reconocido a **stdout** (o el objeto JSON con `--json`) y cierra con `✓ Transcripción completada en …` por stderr, **exit 0**. Con `--word-timestamps`, el JSON añade `words` con una entrada no vacía por palabra y tiempos crecientes; sin el flag, `words` no aparece. La lista debe coincidir entre `--no-daemon` y `--daemon`. `dub` transcribe, traduce si los idiomas difieren, sintetiza con `--voice` y reproduce **mientras sintetiza** (la voz empieza antes de que termine la síntesis y suena continua), **exit 0**; `Transcripción: …` y, si difieren los idiomas, `Traducción: …` salen por stdout **antes** de que empiece a sonar el audio, y el cierre es `✓ Doblaje completado en … · latencia …`. Un `--audio` inexistente sale con **exit 3**, igual que un `--mic` sin entrada predeterminada (`no_input_device`) o un `dub` sin salida predeterminada (`no_output_device`); un fallo del pipeline de transcripción, **exit 10**; de traducción, **exit 9**.
 
-**Doblaje y traducción: paridad y progreso.** Con `speech dub` en una terminal real, repite con `--no-daemon` y `--daemon`: el tiempo de cada etapa (incluida «Eliminando el ruido…» con `--denoise`) avanza en la ruta directa, el contador de «Reproduciendo…» avanza hasta el final del audio, y ninguna etapa muestra «(daemon)» (solo la línea de contexto nombra la ruta). Un `dub` con una voz inexistente sale con **exit 3** (`voice_not_found`) antes de leer el audio o abrir el micrófono, en las dos rutas. La paridad del texto traducido se comprueba con una entrada de dos oraciones y dos párrafos: `translate --text "<texto>" --source-language es --target-language en` con `--no-daemon` y con `--daemon` debe dar el **mismo** texto, igual que el sidecar de `speech synthesize --text "<texto>" --label p --source-language es --target-language en` (`speech list --json`) por las dos rutas. `translate --daemon` no tiene un tope total de 1500 ms: usa el mismo criterio que `speech transcribe --daemon`, y sin daemon sale con **exit 5** (`daemon_unreachable`).
+**Doblaje y traducción: paridad y progreso.** Con `speech dub` en una terminal real, repite con `--no-daemon` y `--daemon`: el tiempo de cada etapa (incluida «Eliminando el ruido…») avanza en la ruta directa, el contador de «Reproduciendo…» avanza hasta el final del audio, y ninguna etapa muestra «(daemon)» (solo la línea de contexto nombra la ruta). Un `dub` con una voz inexistente sale con **exit 3** (`voice_not_found`) antes de leer el audio o abrir el micrófono, en las dos rutas. La paridad del texto traducido se comprueba con una entrada de dos oraciones y dos párrafos: `translate --text "<texto>" --source-language es --target-language en` con `--no-daemon` y con `--daemon` debe dar el **mismo** texto, igual que el sidecar de `speech synthesize --text "<texto>" --label p --source-language es --target-language en` (`speech list --json`) por las dos rutas. `translate --daemon` no tiene un tope total de 1500 ms: usa el mismo criterio que `speech transcribe --daemon`, y sin daemon sale con **exit 5** (`daemon_unreachable`).
 
-### Limpieza de ruido (`--denoise`)
+### Limpieza de ruido de la entrada
 
-Opt-in, disponible en `transcribe`, `dub` y `voice clone`. Exige el feature
-`native-denoise` (incluido en `full`, que es el de los artefactos) y el modelo
-`dpdfnet2` provisionado.
+`transcribe`, `dub`, `voice clone` y la sesión en vivo limpian siempre el audio que
+reciben, sin opción para pedirlo. Repite los comandos anteriores con una grabación
+hecha en una sala ruidosa.
 
-```bash
-# Transcribir y doblar sobre el audio limpio
-ai-voice-interconnector speech transcribe --audio clip.wav --source-language es --denoise
-ai-voice-interconnector speech dub --audio clip_en.wav --source-language en --target-language es --voice mi_voz --denoise
-```
-
-**Esperado**: el mismo resultado y los mismos códigos que sin el flag, sobre la
-señal limpia. Sin `dpdfnet2` provisionado la ruta falla con **exit 4**
-(`model_missing`), igual en `voice clone --denoise`.
+**Esperado**: cada comando muestra la etapa «Eliminando el ruido…», más o menos
+0,06 s por segundo de audio, y termina con los mismos códigos que con una grabación
+limpia. Sin `dpdfnet2` provisionado falla con **exit 4** (`model_missing`), sin
+seguir con el audio sin limpiar.
 
 ### Limpieza de archivos (`speech denoise`)
 
-Es el subcomando de limpieza, local y sin daemon. Exige el mismo feature y el
-mismo modelo, y usa el FFmpeg incluido en el paquete: no lo busca en `PATH`.
+Es el subcomando de limpieza, local y sin daemon. Exige el feature `native-denoise`
+(incluido en `full`, que es el de los artefactos) y el mismo modelo, y usa el FFmpeg
+incluido en el paquete: no lo busca en `PATH`.
 
 ```bash
 # Limpiar un archivo y dejarlo en un directorio propio
@@ -307,7 +303,8 @@ ai-voice-interconnector speech denoise clip.wav --output-dir limpio
 ai-voice-interconnector --json speech denoise clip.wav --dry-run
 ```
 
-**Esperado**: escribe la versión limpia en el directorio indicado, imprime la ruta
+**Esperado**: escribe la versión limpia en el directorio indicado, con los mismos
+canales que la entrada, imprime la ruta
 de cada archivo generado por **stdout**, muestra por stderr una etapa por archivo
 con el nombre del archivo y su porcentaje y cierra con `✓ Eliminación de ruido completada en … · N archivos limpios`,
 **exit 0**; `--dry-run` abre con la cabecera `Eliminación de ruido · N archivos`, muestra el plan
@@ -321,13 +318,6 @@ error de E/S, con **exit 1**.
 
 🖥️ 🎤 🔊 🧠 · **no ejercitables por CI**: exigen una terminal real y una persona
 pulsando teclas. Son el motivo principal de esta validación manual.
-
-Para cubrir `voice clone --denoise`, repite el clonado de §6 con una referencia
-≥10 s y el flag `--denoise`; en la ruta `--mic`, el flag se admite junto con
-`--duration`. **Esperado**: clona con la referencia limpia y termina con exit 0;
-la falta del modelo `dpdfnet2` falla explícitamente con exit 4, sin degradar al
-audio original. El denoise acepta cualquier formato admitido (WAV, FLAC, MP3,
-Ogg Vorbis o M4A): decodifica la entrada y la entrega limpia al motor.
 
 El diseño y los principios están en [UX de audio interactivo](DESIGN.md#ux-de-audio-interactivo).
 
@@ -531,7 +521,7 @@ ai-voice-interconnector app
 ```
 
 1. **Sin navegador compatible**: en un navegador no Chromium la preparación muestra el mensaje de bloqueo y no inicia la sesión. **Permisos denegados**: al bloquear cámara o micrófono, la captura no inicia y explica cómo permitirlos; al permitirlos desde el navegador, la sesión empieza sola. Con ellos ya bloqueados, la misma ayuda aparece en la preparación.
-2. **Sesión real con escucha**: con audífonos, prepara voz e idioma, habla en español e inglés, cambia de modo en una pausa, marca una toma, silencia y reactiva la escucha y detén la sesión con salida pendiente. Confirma sin retroalimentación audible de tu voz por los audífonos y con la salida artificial íntegra; escucha palabra a palabra la comprensión en ambos idiomas y anota cualquier corte.
+2. **Sesión real con escucha**: con audífonos, prepara voz e idioma, habla en español e inglés, cambia de modo en una pausa, marca una toma, silencia y reactiva la escucha y detén la sesión con salida pendiente. Confirma sin retroalimentación audible de tu voz por los audífonos y con la salida artificial íntegra; escucha palabra a palabra la comprensión en ambos idiomas y anota cualquier corte. Repítelo con un ruido de fondo, por ejemplo un ventilador: al detener, la aplicación avisa de que prepara la sesión y abre sola la revisión, el vídeo se oye sin ese ruido y en `data/sessions/<id>/` no queda ningún `capture.*`.
 3. **Revisión y exportación**: elige la sesión completa, una toma y un fragmento libre, atiende los avisos de límite y genera las cuatro versiones; comprueba que los MP4 quedan en `AI Voice-InterConnector/<id de sesión>/` dentro de la carpeta Vídeos y que se reproducen (H.264 y AAC). Conserva una sesión para después y reábrela desde «Sesiones guardadas»; descarta otra sin guardar vídeos y confirma que deja de ofrecerse.
 4. **Parada ordenada**: con una sesión en vivo activa, ejecuta `daemon stop` desde otra terminal: la sesión se vacía y se finaliza antes de que el daemon se apague. Repite cerrando la pestaña a mitad de sesión: el daemon vacía y finaliza igual, y la sesión puede revisarse.
 5. **Recuperación tras matar el proceso**: mata el daemon a mitad de una captura y, en otra ocasión, a mitad de una generación; al reabrir con `app`, la captura ofrecida como recuperable se puede recuperar o descartar (el último instante puede faltar) y la versión interrumpida queda marcada como fallida por interrupción, reintentable, sin entregar un MP4 parcial.

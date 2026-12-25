@@ -71,7 +71,7 @@ Para instalar, ver [Instalación en el README](README.md#instalación). Si traba
 | `opus-mt-tc-big-es-en` | `CristianRojaas/opus-mt-tc-big-es-en-ct2-int8` | Traducción español → inglés (derivado int8 de OPUS-MT tc-big de Tatoeba-MT, CC-BY-4.0, ya convertido a CTranslate2) |
 | `opus-mt-tc-big-en-es` | `CristianRojaas/opus-mt-tc-big-en-es-ct2-int8` | Traducción inglés → español (derivado int8 de OPUS-MT tc-big de Tatoeba-MT, CC-BY-4.0, ya convertido a CTranslate2) |
 | `parakeet-tdt-v3` | `CristianRojaas/parakeet-tdt-0.6b-v3-onnx-int8` | STT (ONNX int8, derivado de NVIDIA Parakeet TDT 0.6B v3, CC-BY-4.0) |
-| `dpdfnet2` | `CristianRojaas/dpdfnet2-48khz-hr-onnx` | Limpieza de ruido de todo audio que entra: transcripción, doblaje, sesión en vivo, clonación y `speech denoise` (copia sin cambios de DPDFNet, de Ceva-IP, Apache-2.0) |
+| `dpdfnet2` | `CristianRojaas/dpdfnet2-48khz-hr-f16` | Limpieza de ruido de todo audio que entra: transcripción, doblaje, sesión en vivo, clonación y `speech denoise` (pesos de DPDFNet, de Ceva-IP, convertidos a 16 bits; Apache-2.0) |
 | `qwen3-tts-0.6b-base` | `CristianRojaas/qwen3-tts-12hz-0.6b-base` | Clonado de voz y síntesis de todas las voces (copia sin cambios de Qwen3-TTS 0.6B Base, Apache-2.0) |
 | `silero-vad-v6.3` | `CristianRojaas/silero-vad-v6.3-onnx` | Detector de actividad vocal (VAD) de la sesión en vivo (copia sin cambios de Silero VAD v6.3, MIT) |
 
@@ -100,7 +100,7 @@ en total suman unos 3,7 GB de espacio en disco.
   [3/6] ● parakeet-tdt-v3      20,2 s · descargando · 94 % · 631,7 MB/670,6 MB · 2,5 MB/s
   [3/6] ✓ parakeet-tdt-v3      30,1 s · 670,6 MB · 22,3 MB/s
   [4/6] ● dpdfnet2 · descargando
-  [4/6] ✓ dpdfnet2             3,5 s · 10,5 MB · 3,0 MB/s
+  [4/6] ✓ dpdfnet2             1,7 s · 5,2 MB · 3,1 MB/s
   [5/6] ● qwen3-tts-0.6b-base · descargando
   [5/6] ● qwen3-tts-0.6b-base  10,2 s · descargando · 16 % · 418,3 MB/2,5 GB · 72,9 MB/s
   [5/6] ● qwen3-tts-0.6b-base  20,3 s · descargando · 42 % · 1,1 GB/2,5 GB · 65,5 MB/s
@@ -190,15 +190,16 @@ Clonación de la voz muestra-corta · archivo clip3.wav · local
 Entrada → Voz
 
 Entrada
-  [1/3] ✓ Audio leído        0,0 s
+  [1/4] ✓ Audio leído           0,0 s
         ⚠ La referencia dura 2,9 s; se recomienda al menos 5 s de habla continua para una huella de voz fiable.
+  [2/4] ✓ Ruido eliminado       0,8 s
 
 Voz
-  [2/3] ✓ Voz clonada        1,2 s
-  [3/3] ✓ Voz guardada       0,0 s
+  [3/4] ✓ Voz clonada           1,2 s
+  [4/4] ✓ Voz guardada          0,0 s
 ──────────────────────────────────────────────────
-✓ Voz muestra-corta clonada en 1,2 s
-  Entrada 0,0 s · Voz 1,2 s
+✓ Voz muestra-corta clonada en 2,0 s
+  Entrada 0,8 s · Voz 1,2 s
 ```
 
 Las duraciones de todas las muestras de esta guía son orientativas: dependen del equipo y de si el daemon está caliente.
@@ -901,7 +902,7 @@ ai-voice-interconnector speech transcribe --mic --source-language es
 ai-voice-interconnector speech transcribe --mic --duration 5 --source-language en
 ```
 
-**Qué esperar:** dos fases, `Entrada` (la lectura del archivo, o la grabación con `--mic`) y `Texto` (la transcripción). El texto transcrito es el resultado (`│ <texto>` bajo la etapa en la terminal):
+**Qué esperar:** dos fases, `Entrada` (la lectura del archivo, o la grabación con `--mic`, y la eliminación del ruido) y `Texto` (la transcripción). El texto transcrito es el resultado (`│ <texto>` bajo la etapa en la terminal):
 
 ```
 Transcripción es · archivo clip8.wav · local
@@ -909,14 +910,15 @@ Transcripción es · archivo clip8.wav · local
 Entrada → Texto
 
 Entrada
-  [1/2] ✓ Audio leído        0,2 s
+  [1/3] ✓ Audio leído           0,2 s
+  [2/3] ✓ Ruido eliminado       2,2 s
 
 Texto
-  [2/2] ✓ Audio transcrito   3,2 s
+  [3/3] ✓ Audio transcrito      1,6 s
         │ los roles que requieren de liderazgo técnico, enfocado en el desarrollo, mantenimiento y evolución de sistemas backend junto a sus respectivas bases de datos.
 ──────────────────────────────────────────────────
-✓ Transcripción completada en 3,3 s
-  Entrada 0,2 s · Texto 3,2 s
+✓ Transcripción completada en 4,0 s
+  Entrada 2,4 s · Texto 1,6 s
 ```
 
 Con stdout redirigido a un archivo, el archivo recibe `Transcripción: <texto>` y el mismo resultado sale además por stderr (ver [Salida en la terminal](#salida-en-la-terminal)); con `--json`, stdout lleva solo el envelope:
@@ -933,11 +935,12 @@ Con stdout redirigido a un archivo, el archivo recibe `Transcripción: <texto>` 
   "source_language": "es",
   "stages": [
     { "end_ms": 200, "phase": "input", "stage": "reading", "start_ms": 0 },
-    { "end_ms": 3700, "phase": "text", "stage": "transcribing", "start_ms": 200 }
+    { "end_ms": 2400, "phase": "input", "stage": "denoising", "start_ms": 200 },
+    { "end_ms": 4000, "phase": "text", "stage": "transcribing", "start_ms": 2400 }
   ],
   "status": "transcribed",
   "text": "los roles que requieren de liderazgo técnico, enfocado en el desarrollo, mantenimiento y evolución de sistemas backend junto a sus respectivas bases de datos.",
-  "total_ms": 3700,
+  "total_ms": 4000,
   "warnings": []
 }
 ```
@@ -966,18 +969,21 @@ Si el audio no contiene voz reconocible, el comando sale con código 2 y
 - `--mic`: Transcribe desde el micrófono en vez de un archivo (mutuamente excluyente con `--audio`; uno de los dos es requerido)
 - `--duration N`: Duración fija de grabación en segundos, mayor que cero (el 0 sale con exit **2**, `usage_error`); solo válido junto a `--mic`
 - `--source-language` (requerido): Idioma hablado en el audio (`es` o `en`)
-- `--denoise`: Limpia el audio antes de transcribir; requiere `native-denoise` y el modelo DPDFNet provisionado
 - `--word-timestamps`: Añade `words: [{word, start_sec, end_sec}]` al envelope `--json`
 - `--daemon` / `--no-daemon`: igual que en `speech say` (despacho de tres modos; la captura del audio siempre ocurre en el cliente)
 - `--json`: Emite `{"status": "transcribed", "text", "source_language"}` y las claves comunes
 
 La captura de micrófono usa el backend multiplataforma `cpal` (único, sin
 ramas por sistema operativo): graba a la tasa y formato nativos del
-dispositivo de entrada y luego normaliza a mono, remuestrea a 16 kHz y
-convierte a int16 (el formato que Parakeet asume). El WAV pasado con
-`--audio` pasa por esa misma normalización a 16 kHz/mono/int16 sin importar
-la frecuencia de origen del archivo — ninguna de las dos rutas requiere
-preparación previa.
+dispositivo de entrada y luego normaliza a mono, remuestrea a 48 kHz y
+convierte a int16. El WAV pasado con `--audio` pasa por esa misma
+normalización sin importar la frecuencia de origen del archivo — ninguna de
+las dos rutas requiere preparación previa.
+
+Antes de transcribir se elimina siempre el ruido de fondo, sin que haya que
+pedirlo: el reconocedor se equivoca menos. Añade unos 0,06 s por segundo de
+audio, así que una grabación de un minuto tarda unos 4 s más; en un procesador
+x64 sin AVX2, unos 15.
 
 `--duration` sin `--mic` sale con exit **2** (`EXIT_INVALID_INPUT`). Sin
 terminal interactiva (no TTY) y sin `--duration`, `--mic` también sale con
@@ -997,10 +1003,10 @@ Limpia archivos de audio o solo la pista de audio de vídeo. La imagen se conser
 
 ```bash
 ai-voice-interconnector speech denoise entrada.mp4
-ai-voice-interconnector speech denoise voz.wav --preset default --json
+ai-voice-interconnector speech denoise voz.wav --output-dir limpios --json
 ```
 
-`studio` es el preset por omisión; `--preset default` selecciona el perfil sin normalización. El modelo DPDFNet debe estar provisionado con `setup`; FFmpeg se resuelve desde el paquete de AVI, sin fallback a `PATH`: el binario integrado debe declarar versión 6 o superior, con o sin el prefijo de `git describe` de los builds de Linux. El flag global `--json` emite un único envelope por stdout, sin excepción de formato: `status` `completed` (o `planned` con `--dry-run`), `files` (un objeto por archivo con `input`, `output`, `status` y `message`), `summary` (`ok`, `skipped` y `failed`) y las claves comunes, con una etapa `denoising` por archivo, que lleva el nombre del archivo en `name`. Si algún archivo falla, el envelope es el de error (`error`, `reason`, `files`, `summary` y las claves comunes, con las etapas fallidas marcadas `failed: true`) y el comando sale con el código del `reason` de su error representativo (el primer fallo que no sea de entrada o, si todos lo son, el primero); una validación previa al lote que falla emite el envelope `{error, reason}` habitual. En texto, abre con `Eliminación de ruido · N archivos`, muestra por stderr una etapa numerada por archivo, con su nombre en la fila, escribe la ruta de cada archivo generado como resultado `│` y cierra con `✓ Eliminación de ruido completada en <total> · N archivos limpios`:
+No hay ajustes de sonido. La salida conserva los canales del archivo y su volumen se nivela hacia −16 LUFS, el habitual de la voz en la web; el formato depende solo de la extensión de la salida. El modelo DPDFNet debe estar provisionado con `setup`; FFmpeg se resuelve desde el paquete de AVI, sin fallback a `PATH`: el binario integrado debe declarar versión 6 o superior, con o sin el prefijo de `git describe` de los builds de Linux. El flag global `--json` emite un único envelope por stdout, sin excepción de formato: `status` `completed` (o `planned` con `--dry-run`), `files` (un objeto por archivo con `input`, `output`, `status` y `message`), `summary` (`ok`, `skipped` y `failed`) y las claves comunes, con una etapa `denoising` por archivo, que lleva el nombre del archivo en `name`. Si algún archivo falla, el envelope es el de error (`error`, `reason`, `files`, `summary` y las claves comunes, con las etapas fallidas marcadas `failed: true`) y el comando sale con el código del `reason` de su error representativo (el primer fallo que no sea de entrada o, si todos lo son, el primero); una validación previa al lote que falla emite el envelope `{error, reason}` habitual. En texto, abre con `Eliminación de ruido · N archivos`, muestra por stderr una etapa numerada por archivo, con su nombre en la fila, escribe la ruta de cada archivo generado como resultado `│` y cierra con `✓ Eliminación de ruido completada en <total> · N archivos limpios`:
 
 ```
 Eliminación de ruido · 2 archivos
@@ -1066,7 +1072,7 @@ ai-voice-interconnector speech dub --mic --source-language es --target-language 
 ai-voice-interconnector speech dub --audio grabacion.wav --source-language en --target-language es
 ```
 
-**Qué esperar:** transcribe tu habla al texto, lo traduce si procede y
+**Qué esperar:** elimina el ruido de tu habla, la transcribe al texto, lo traduce si procede y
 reproduce la síntesis con la voz (`default` si no pasas `-v`) mientras se genera. Con `--mic`, la
 etapa de captura muestra `● Grabando…  <t> · máximo m:ss · <medidor>` con un medidor de nivel (y, sin `--duration`, captura en
 modo push-to-talk hasta que presiones Enter o hasta el techo
@@ -1078,23 +1084,24 @@ Doblaje es → en · voz default · archivo clip8.wav · local
 Entrada → Texto → Voz
 
 Entrada
-  [1/5] ✓ Audio leído        0,2 s
+  [1/6] ✓ Audio leído           0,2 s
+  [2/6] ✓ Ruido eliminado       2,1 s
 
 Texto
-  [2/5] ✓ Audio transcrito   2,8 s
+  [3/6] ✓ Audio transcrito      1,9 s
         │ los roles que requieren de liderazgo técnico, enfocado en el desarrollo, mantenimiento y evolución de sistemas backend junto a sus respectivas bases de datos.
-  [3/6] ✓ Texto traducido    0,4 s
+  [4/6] ✓ Texto traducido       0,5 s
         │ the roles that require technical leadership, focused on the development, maintenance and evolution of backend systems together with their respective databases.
 
 Voz
-  [4/6] ✓ Audio sintetizado  8,3 s · primer audio 2,4 s
-  [5/6] ✓ Audio reproducido  9,7 s · en paralelo con la síntesis
+  [5/6] ✓ Audio sintetizado     8,3 s · primer audio 2,4 s
+  [6/6] ✓ Audio reproducido     9,7 s · en paralelo con la síntesis
 ──────────────────────────────────────────────────
-✓ Doblaje completado en 15,7 s · latencia 5,6 s
-  Entrada 0,2 s · Texto 3,2 s · Voz 12,3 s
+✓ Doblaje completado en 17,0 s · latencia 4,8 s
+  Entrada 2,3 s · Texto 2,4 s · Voz 12,3 s
 ```
 
-Con `--json`, el envelope trae `text`, `translated`, `first_audio_ms`, `latency_ms`, `stalls` y, en `stages`, cinco etapas (`reading`, `transcribing`, `translating`, `synthesizing` y `playing`), las dos últimas solapadas porque la reproducción corre en paralelo con la síntesis:
+Con `--json`, el envelope trae `text`, `translated`, `first_audio_ms`, `latency_ms`, `stalls` y, en `stages`, seis etapas (`reading`, `denoising`, `transcribing`, `translating`, `synthesizing` y `playing`), las dos últimas solapadas porque la reproducción corre en paralelo con la síntesis:
 
 ```json
 {
@@ -1106,20 +1113,21 @@ Con `--json`, el envelope trae `text`, `translated`, `first_audio_ms`, `latency_
     "target_language": "en",
     "voice": "default"
   },
-  "first_audio_ms": 3000,
-  "latency_ms": 7000,
+  "first_audio_ms": 2400,
+  "latency_ms": 4800,
   "schema_version": "7",
   "stages": [
     { "end_ms": 200, "phase": "input", "stage": "reading", "start_ms": 0 },
-    { "end_ms": 3700, "phase": "text", "stage": "transcribing", "start_ms": 200 },
-    { "end_ms": 4200, "phase": "text", "stage": "translating", "start_ms": 3700 },
-    { "end_ms": 14200, "phase": "voice", "stage": "synthesizing", "start_ms": 4200 },
-    { "end_ms": 16700, "phase": "voice", "stage": "playing", "start_ms": 7200 }
+    { "end_ms": 2300, "phase": "input", "stage": "denoising", "start_ms": 200 },
+    { "end_ms": 4200, "phase": "text", "stage": "transcribing", "start_ms": 2300 },
+    { "end_ms": 4700, "phase": "text", "stage": "translating", "start_ms": 4200 },
+    { "end_ms": 13000, "phase": "voice", "stage": "synthesizing", "start_ms": 4700 },
+    { "end_ms": 17000, "phase": "voice", "stage": "playing", "start_ms": 7100 }
   ],
   "stalls": 0,
   "status": "dubbed",
   "text": "los roles que requieren de liderazgo técnico, enfocado en el desarrollo, mantenimiento y evolución de sistemas backend junto a sus respectivas bases de datos.",
-  "total_ms": 16700,
+  "total_ms": 17000,
   "translated": "the roles that require technical leadership, focused on the development, maintenance and evolution of backend systems together with their respective databases.",
   "warnings": []
 }
@@ -1135,7 +1143,6 @@ Las duraciones son orientativas.
 - `--target-language`: Idioma/modelo de síntesis (`es` o `en`; default `es`; si difiere del origen, se traduce antes de sintetizar)
 - `--temperature`: Override del muestreo (`0 < t <= 2.0`; sin el flag se usa la temperatura de producción)
 - `--voice, -v`: Nombre de la voz (default: `default`)
-- `--denoise`: Limpia el audio antes de doblar; en ruta local alimenta el PCM limpio a STT, y en daemon transmite WAV limpio. Requiere `native-denoise` y DPDFNet provisionado
 - `--daemon` / `--no-daemon`: aplican a la transcripción y a la síntesis
 
 `--duration` sin `--mic` sale con exit **2**, y `--mic` sin `--duration` en
@@ -1164,7 +1171,7 @@ ai-voice-interconnector voice clone --name mi_voz --speech-reference condicion.w
 # Si falta Base: ai-voice-interconnector setup
 ```
 
-**Qué esperar:** el comando valida que el audio sea cargable, genera `reference.qvoice` vía
+**Qué esperar:** el comando valida que el audio sea cargable, elimina su ruido de fondo, genera `reference.qvoice` vía
 `avi_tts::clone_voice` con el modelo Base, y confirma por stderr (error `model_missing` → `setup`):
 
 ```
@@ -1173,22 +1180,23 @@ Clonación de la voz muestra · archivo clip8.wav · local
 Entrada → Voz
 
 Entrada
-  [1/3] ✓ Audio leído        0,0 s
+  [1/4] ✓ Audio leído           0,0 s
+  [2/4] ✓ Ruido eliminado       2,1 s
 
 Voz
-  [2/3] ✓ Voz clonada        1,4 s
-  [3/3] ✓ Voz guardada       0,0 s
+  [3/4] ✓ Voz clonada           1,2 s
+  [4/4] ✓ Voz guardada          0,0 s
 ──────────────────────────────────────────────────
-✓ Voz muestra clonada en 1,5 s
-  Entrada 0,0 s · Voz 1,4 s
+✓ Voz muestra clonada en 3,3 s
+  Entrada 2,1 s · Voz 1,2 s
 ```
 
-Las duraciones son orientativas. Con archivo, las etapas son `reading` (`Audio leído`), `cloning` (`Voz clonada`) y `saving` (`Voz guardada`) (con `--mic`, `capturing` en lugar de `reading`); con `--denoise` se añade la etapa `denoising` (`Ruido eliminado`) en la fase `Entrada`. Una referencia de menos de 5 s deja un `⚠` bajo la etapa `reading` (ver la muestra de [Salida en la terminal](#salida-en-la-terminal)). Con `--json`, el envelope lleva `status` `cloned`, `name`, `speech`, `precomputed`, `removed_speech` y las claves comunes.
+Las duraciones son orientativas. Con archivo, las etapas son `reading` (`Audio leído`), `denoising` (`Ruido eliminado`), `cloning` (`Voz clonada`) y `saving` (`Voz guardada`) (con `--mic`, `capturing` en lugar de `reading`). Una referencia de menos de 5 s deja un `⚠` bajo la etapa `reading` (ver la muestra de [Salida en la terminal](#salida-en-la-terminal)). Con `--json`, el envelope lleva `status` `cloned`, `name`, `speech`, `precomputed`, `removed_speech` y las claves comunes.
 
 La única referencia de habla produce un `reference.qvoice` (bajo
 `data_dir()/voices/mi_voz/`); el audio de referencia no se persiste. AVI
 decodifica la referencia para validarla (tope de 30 s y aviso de referencia
-corta) y entrega al motor el archivo original, en WAV de cualquier formato,
+corta) y entrega al motor una copia sin ruido. Admite WAV de cualquier formato,
 FLAC, MP3, Ogg Vorbis o M4A; un WAV truncado se acepta y se decodifica hasta
 donde llega.
 

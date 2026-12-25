@@ -31,7 +31,9 @@ subcomandos delegables (`transcribe`, `synthesize`, `say` y `dub`), no de
 | `speech remove` | No | Sí |
 | `speech denoise` | No | Sí; archivos locales de audio/vídeo |
 
-`denoise` solo está disponible con `native-denoise`, incluido en `full`. Usa DPDFNet provisionado por `setup` y FFmpeg incluido en el paquete; no llama al daemon ni procesa la imagen del vídeo. `--json` global emite un único envelope con `status` (`completed`, o `planned` en la simulación), `files`, `summary` y las claves comunes. El modelo y FFmpeg tienen resolución única de AVI. Los flags opt-in `--denoise` de transcripción, doblaje y clonado son rutas separadas de este pipeline de archivos; la evaluación humana de preservación de identidad vocal del clonado sigue pendiente.
+`denoise` solo está disponible con `native-denoise`, incluido en `full`. Usa DPDFNet provisionado por `setup` y FFmpeg incluido en el paquete; no llama al daemon ni procesa la imagen del vídeo. `--json` global emite un único envelope con `status` (`completed`, o `planned` en la simulación), `files`, `summary` y las claves comunes. El modelo y FFmpeg tienen resolución única de AVI.
+
+**La limpieza de ruido no se pide.** `transcribe` y `dub` limpian siempre el audio de entrada antes de reconocerlo, igual en la ruta directa y en el daemon, con el mismo modelo y la misma configuración que `speech denoise`, la clonación de voces y la sesión en vivo. Se limpia a 48 kHz, y lo que llega al reconocedor es la señal limpia con un 30 % de la original, a 16 kHz: el reconocedor acierta más con esa mezcla que con cualquiera de las dos por separado. Limpiar añade unos 0,06 s por segundo de audio. Si la limpieza no está disponible, el comando falla y explica el motivo; nunca sigue con el audio sin limpiar.
 
 `list`/`play`/`remove` son operaciones sobre `SpeechStore`, que el daemon no
 expone por HTTP: no declaran `--daemon` ni `--no-daemon` y, si se les pasa
@@ -53,10 +55,11 @@ alguno, el parser lo rechaza como argumento desconocido (exit 2
 En `synthesize`, `say` y `dub`, el motor tiene un único perfil de precisión, siempre activo: no hay variable ni opción para elegirlo.
 
 **Invariante de captura de audio:** en `transcribe`/`dub`, la captura o
-lectura del WAV ocurre siempre en el cliente (`AudioService::capture_mono_pcm(16_000, ...)`
-o `avi_audio::load_wav_16k_mono_pcm`); el daemon nunca recibe una ruta de
-archivo, solo PCM `i16` little-endian 16 kHz mono codificado en base64 en
-`audio_b64`.
+lectura del WAV ocurre siempre en el cliente (`AudioService::capture_mono_pcm(48_000, ...)`
+o `avi_audio::load_wav_48k_mono_pcm`); el daemon nunca recibe una ruta de
+archivo, solo PCM `i16` little-endian 48 kHz mono codificado en base64 en
+`audio_b64`. Es la frecuencia a la que se limpia: reducirlo antes empeora el
+reconocimiento.
 
 ---
 
@@ -112,20 +115,14 @@ Requiere el feature `native-denoise` (incluido en `full`), el modelo DPDFNet pro
 | `--recursive` | Recorre directorios de forma recursiva |
 | `--overwrite` / `--skip-existing` | Política de colisión de salidas |
 | `--dry-run` | Muestra el plan sin procesar archivos |
-| `--preset studio|default` | `studio` por omisión; `default` selecciona el perfil sin normalización |
-| `--audio-bitrate <kbps>` | Bitrate de audio, sujeto a compatibilidad con el códec de salida |
-| `--highpass` | Activa el filtro pasa-altos del DSP |
-| `--normalize` / `--target-lufs <LUFS>` | Normaliza la egresión al objetivo de sonoridad |
-| `--pause-gate-db <dB>` / `--dry-blend <0..1>` | Ajusta el gate de pausas o la mezcla de señal seca |
-| `--stereo` | Conserva/procesa salida estéreo |
 | `--verbose` | Aumenta el detalle de progreso |
 | `--json` global | Emite un único envelope en stdout (`status`, `files`, `summary`, `context`, `total_ms`, `stages` y `warnings`); la ejecución real publica el WAV/medio indicado por `output` |
 
-El orden de resolución es defaults → preset → flags individuales. `studio` aplica solo a exportación de archivos; no altera audio de entrada de transcripción, doblaje o clonado. Para vídeo, se produce MP4 con el primer stream de vídeo copiado y audio limpio AAC; los formatos de audio siguen la matriz admitida por el pipeline del crate `denoise`. No se amplía la matriz de contenedores ni códecs.
+No hay ajustes de sonido: la limpieza tiene una sola configuración. La salida conserva todos los canales de la entrada, cada uno limpiado por separado, y su volumen se ajusta hacia −16 LUFS (objetivo, no garantía exacta) con picos de −1,5 dBTP como máximo. El códec y su bitrate dependen solo de la extensión del archivo de salida: WAV y FLAC sin pérdida, MP3, M4A y AAC a 320 kbps, Opus a 256 y Ogg Vorbis a 192. Para vídeo, se produce MP4 con el primer stream de vídeo copiado y audio limpio AAC.
 
 Con Ctrl+C el proceso termina con el código de interrupción 130; el pipeline elimina temporales y no publica una salida parcial. **Límite verificado:** la señal se atiende al cerrar, no interrumpe el DSP en curso: en las corridas medidas con el paquete instalado el archivo se completó y publicó antes de salir con 130. Cada código de fallo es el que la tabla común de la CLI asigna al `reason` del error, igual que en el resto de comandos: entrada inválida, destino ya existente o entrada sin audio devuelven 2; una ruta de entrada que no existe devuelve 3 (`audio_not_found`), como en `transcribe` y `dub`; el modelo DPDFNet ausente devuelve 4 (`model_missing`); ORT no disponible, FFmpeg ausente o fallido y error de E/S devuelven 1. Toda cancelación sale con 130 (`interrupted`). En lotes, los resultados individuales conservan los estados `ok`/`skipped`/`failed`, y el lote sale con el código del `reason` de su error representativo: el primer fallo que no sea de la clase de entrada (código 2) o, si todos lo son, el primero. Así, un lote en el que falta el modelo sale con 4.
 
-Cada error se construye como un error común de la CLI, con un único mapeo de error a `reason`: entrada inválida o sin audio es `invalid_audio`, una ruta de entrada inexistente es `audio_not_found`, destino ya existente es `output_exists`, el modelo ausente es `model_missing`, el error de E/S es `io_error` y el resto `denoise_failed`. Los errores de validación previos al lote (un bitrate fuera de rango o incompatible con el códec, `--dry-blend`, `--pause-gate-db`, `--target-lufs`, un prefijo o sufijo inválido, entradas que no existen o ffmpeg ausente) salen como un único error `Error:` más `Solución:` en texto, o como un único envelope `{error, reason}` con `--json`; los de uso son `usage_error` (2). Si el lote falla en algún archivo, el envelope de error lleva además `files`, `summary`, `context`, `stages` (los archivos fallidos con `failed: true`) y `warnings`, y el comando sale con el código del lote.
+Cada error se construye como un error común de la CLI, con un único mapeo de error a `reason`: entrada inválida o sin audio es `invalid_audio`, una ruta de entrada inexistente es `audio_not_found`, destino ya existente es `output_exists`, el modelo ausente es `model_missing`, el error de E/S es `io_error` y el resto `denoise_failed`. Los errores de validación previos al lote (un prefijo o sufijo inválido, entradas que no existen o ffmpeg ausente) salen como un único error `Error:` más `Solución:` en texto, o como un único envelope `{error, reason}` con `--json`; los de uso son `usage_error` (2). Si el lote falla en algún archivo, el envelope de error lleva además `files`, `summary`, `context`, `stages` (los archivos fallidos con `failed: true`) y `warnings`, y el comando sale con el código del lote.
 
 **Salida en texto.**
 
@@ -142,7 +139,7 @@ Provisiona el modelo con `setup`; se usa el FFmpeg integrado. El único comando 
 ## `speech transcribe`
 
 ```
-ai-voice-interconnector speech transcribe (--audio <archivo.wav> | --mic) [--duration <segs>] --source-language <es|en> [--denoise] [--word-timestamps] [--daemon|--no-daemon]
+ai-voice-interconnector speech transcribe (--audio <archivo.wav> | --mic) [--duration <segs>] --source-language <es|en> [--word-timestamps] [--daemon|--no-daemon]
 ```
 
 | Flag | Tipo | Default | Descripción |
@@ -151,7 +148,6 @@ ai-voice-interconnector speech transcribe (--audio <archivo.wav> | --mic) [--dur
 | `--mic` | flag | `false` | Captura desde el micrófono en vez de leer un archivo |
 | `--duration` | u64 | — | Duración fija de grabación en segundos, mayor que cero (el parser rechaza el 0 con exit 2 `usage_error`). Solo válido con `--mic` (el parser lo declara incompatible con `--audio`): con `--audio` sale con exit 2 `usage_error` |
 | `--source-language` | `es`\|`en` | — | Obligatorio. Idioma hablado en el audio. Orienta al reconocedor: si no es el que se habla, el texto puede salir mezclado |
-| `--denoise` | flag | `false` | Limpia el audio antes de transcribir; requiere `native-denoise` y el modelo DPDFNet provisionado |
 | `--word-timestamps` | flag | `false` | Añade `words: [{word, start_sec, end_sec}]` al contrato `--json` y al evento `result` del daemon. Cada entrada es una palabra con su inicio y fin en segundos; con texto, `words` nunca es vacía |
 | `--daemon` / `--no-daemon` | flag | — | Despacho tri-modal; mutuamente excluyentes |
 
@@ -198,7 +194,8 @@ Despacho:
 2. Rama directa: verifica que `parakeet-tdt-v3/nemo128.onnx` exista (si no,
  exit 4 `model_missing` antes de instanciar nada); si el binario se compiló
  sin el feature `native-stt`, exit 1 `stt_unsupported`; si el feature está
- activo, instancia `ParakeetEngine` (`crates/avi-stt/src/lib.rs`) y transcribe
+ activo, limpia el audio (exit 4 `model_missing` si falta el modelo de
+ limpieza), instancia `ParakeetEngine` (`crates/avi-stt/src/lib.rs`) y transcribe
  con `avi_core::engine::transcribe_speech`, la misma función que usa el daemon;
  `--word-timestamps` solo decide si `words` se serializa.
 
@@ -429,11 +426,11 @@ paridad de inteligibilidad la cubre `synthesize`.
 ## `speech dub`
 
 ```
-ai-voice-interconnector speech dub (--audio <archivo.wav> | --mic) [--duration <segs>] --source-language <es|en> [--target-language <es|en>] [--voice <nombre>] [--temperature <0<t<=2.0>] [--denoise] [--daemon|--no-daemon]
+ai-voice-interconnector speech dub (--audio <archivo.wav> | --mic) [--duration <segs>] --source-language <es|en> [--target-language <es|en>] [--voice <nombre>] [--temperature <0<t<=2.0>] [--daemon|--no-daemon]
 ```
 
-Pipeline voz→voz: transcribe → traduce (si `source != target`) → sintetiza →
-reproduce. Las dos vías comparten el mismo recorrido `SegmentPipeline` de
+Pipeline voz→voz: elimina el ruido → transcribe → traduce (si
+`source != target`) → sintetiza → reproduce. Las dos vías comparten el mismo recorrido `SegmentPipeline` de
 `avi-session` (el mismo de `/dub` y de la sesión en vivo): la vía local
 inyecta sus motores con envoltorios que aportan la temperatura, la
 referencia de voz y los errores tipados de cada etapa, y un destino propio
@@ -455,7 +452,6 @@ sesión en vivo, por segmento.
 | `--temperature` | f32 | producción (`0.45`, la del motor) | Override de muestreo |
 | `--mic` | flag | `false` | Captura desde micrófono. Mutuamente excluyente con `--audio` |
 | `--duration` | u64 | — | Duración fija de grabación, mayor que cero (el parser rechaza el 0 con exit 2 `usage_error`); solo válido con `--mic` (el parser lo declara incompatible con `--audio`) |
-| `--denoise` | flag | `false` | Limpia el audio antes de doblar; en ruta local alimenta el PCM limpio a STT, y en daemon transmite WAV limpio. Requiere `native-denoise` y DPDFNet provisionado |
 | `--daemon` / `--no-daemon` | flag | — | Despacho tri-modal; mutuamente excluyentes |
 
 El parser exige exactamente uno de `--audio` o `--mic` y rechaza
@@ -503,7 +499,8 @@ reiniciar el daemon con `ai-voice-interconnector daemon restart`.
 Rama directa (requiere feature `native-stt`; sin
 ella, exit 1 `stt_unsupported`): verifica `parakeet-tdt-v3` provisionado (exit
 4) y el modelo de síntesis provisionado (`require_model_provisioned`) →
-captura/lee PCM → `transcribe_speech` (exit 2 `empty_transcript` si el texto
+captura/lee PCM → lo limpia (exit 4 `model_missing` si falta el modelo de
+limpieza) → `transcribe_speech` (exit 2 `empty_transcript` si el texto
 transcrito queda vacío) → si `source != target`, exige el modelo de
 traducción provisionado (exit 4 `model_missing` si no); sin el feature
 `native-translation`, exit 1 `translation_unsupported` →
@@ -522,7 +519,7 @@ plano (audio, formatos, modelos e idiomas), abre una respuesta streaming NDJSON
 Pipeline interno con latidos (`with_heartbeats`, periodo `STREAM_HEARTBEAT` entre `heartbeat`; ante desconexión,
 `AbortHandle` descarta el resultado de la transcripción y la traducción, que terminan en segundo
 plano; la cancelación del trabajo en el motor solo aplica a la síntesis).
-Con `--denoise`, el cliente envía `denoise: true` y limpia el daemon (en la ruta directa, el propio proceso); la limpieza se muestra como la etapa `denoising` (`Eliminando el ruido…` y, al terminar, `Ruido eliminado`), igual en las dos rutas. El daemon, para cada petición:
+El daemon limpia primero el audio recibido en `spawn_blocking` (latidos `"denoise"`), con una sesión propia del modelo por petición, así que dos peticiones no se esperan entre sí. La CLI lo muestra como la etapa `denoising` (`Eliminando el ruido…` y, al terminar, `Ruido eliminado`), igual que en la ruta directa, donde limpia el propio proceso. Después, para cada petición:
 1. Transcribe en `spawn_blocking` con el motor STT residente del estado de inferencia (fase `"transcribe"`) y, al terminar, emite `{"event":"transcript","text":"<transcripción>"}`.
 2. Si `source != target`, traduce en `spawn_blocking` con el motor CT2 residente del par; nunca carga modelos bajo demanda (latidos `"translate"`, con la misma segmentación de oraciones y párrafos, por lotes, que la ruta directa) y, al terminar, emite `{"event":"translation","text":"<texto traducido>"}`.
 3. Sintetiza bajo `state.synthesis_lock` (reloj de trabajo propio arrancado tras adquirir el lock) con `GenerationOptions::with_temperature` sobre `spawn_blocking`. Al entrar en la fase emite de inmediato un `progress` con la etapa real: `synthesis` si consigue el lock al instante; si no, `warming` (el daemon aún calienta el motor) o `queued` (otra síntesis retiene el lock) con latidos de esa etapa, y `progress{synthesis}` al obtenerlo. Si el motor debe arrancar un residente (primer uso, cambio de voz o residente degradado), emite `progress{loading_voice}` y los latidos pasan a esa etapa hasta que el residente está sano, momento en que vuelve `progress{synthesis}`; los latidos usan siempre la etapa vigente. El plazo es el presupuesto `synthesis_budget` ([`limits.rs`](../../../crates/avi-core/src/limits.rs)) del texto traducido, más un margen interno; si vence, emite evento `error` con `synthesis_timeout` y cancela el trabajo en el motor TTS residente, que queda caliente para la siguiente petición. Si el cliente se desconecta durante la síntesis, el trabajo se cancela igual.
@@ -664,7 +661,6 @@ Las etapas de los subcomandos de voz son estas, tomadas del catálogo del termin
 |---|---|---|
 | `validating` | `Validando…` | transitoria |
 | `started` | `Enviando al daemon…` | transitoria |
-| `denoise_queue` | `Esperando turno para eliminar el ruido…` | transitoria |
 | `reading` | `Leyendo el audio…` | `✓ Audio leído` |
 | `capturing` | `Grabando…` | `✓ Audio grabado` |
 | `denoising` | `Eliminando el ruido…` | `✓ Ruido eliminado` |
@@ -700,7 +696,7 @@ Las esperas de la síntesis no son etapas propias, sino detalles de la fila de s
 | `no_input_device` | 3 | `--mic` de transcribe y dub sin dispositivo de entrada predeterminado en el sistema |
 | `no_output_device` | 3 | La reproducción (`say`, `play`, `dub` y `synthesize --play`) sin dispositivo de salida predeterminado en el sistema |
 | `audio_backend_unavailable` | 3 | Captura o reproducción en un sistema sin backend de audio (en Linux, falta ALSA, `libasound.so.2`, o no define alguna función que se usa) |
-| `model_missing` | 4 | Falta `parakeet-tdt-v3`, `qwen3-tts-0.6b-base` o el modelo de traducción del par (`opus-mt-tc-big-<par>`) |
+| `model_missing` | 4 | Falta `parakeet-tdt-v3`, `dpdfnet2` (transcribe, dub y denoise), `qwen3-tts-0.6b-base` o el modelo de traducción del par (`opus-mt-tc-big-<par>`) |
 | `daemon_unreachable` | 5 | `--daemon` forzado sin daemon activo |
 | `label_exists` | 6 | `synthesize` sin `--force` ni `--skip-existing` sobre una etiqueta ya usada |
 | `voice_changed` | 6 | `synthesize`: la voz se re-clonó o se eliminó mientras se sintetizaba; el audio sintetizado no se guarda |
@@ -821,14 +817,15 @@ Transcripción es · archivo clip8.wav · local
 Entrada → Texto
 
 Entrada
-  [1/2] ✓ Audio leído        0,2 s
+  [1/3] ✓ Audio leído           0,2 s
+  [2/3] ✓ Ruido eliminado       2,2 s
 
 Texto
-  [2/2] ✓ Audio transcrito   3,2 s
+  [3/3] ✓ Audio transcrito      1,6 s
         │ los roles que requieren de liderazgo técnico, enfocado en el desarrollo, mantenimiento y evolución de sistemas backend junto a sus respectivas bases de datos.
 ──────────────────────────────────────────────────
-✓ Transcripción completada en 3,3 s
-  Entrada 0,2 s · Texto 3,2 s
+✓ Transcripción completada en 4,0 s
+  Entrada 2,4 s · Texto 1,6 s
 
 # speech transcribe por el daemon
 Transcripción es · archivo clip8.wav · daemon
@@ -836,14 +833,15 @@ Transcripción es · archivo clip8.wav · daemon
 Entrada → Texto
 
 Entrada
-  [1/2] ✓ Audio leído        0,2 s
+  [1/3] ✓ Audio leído           0,2 s
+  [2/3] ✓ Ruido eliminado       2,0 s
 
 Texto
-  [2/2] ✓ Audio transcrito   0,6 s
+  [3/3] ✓ Audio transcrito      0,5 s
         │ los roles que requieren de liderazgo técnico, enfocado en el desarrollo, mantenimiento y evolución de sistemas backend junto a sus respectivas bases de datos.
 ──────────────────────────────────────────────────
-✓ Transcripción completada en 0,8 s
-  Entrada 0,2 s · Texto 0,6 s
+✓ Transcripción completada en 2,7 s
+  Entrada 2,2 s · Texto 0,5 s
 
 # speech dub --audio clip8.wav --source-language es --target-language en --no-daemon
 Doblaje es → en · voz default · archivo clip8.wav · local
@@ -851,20 +849,21 @@ Doblaje es → en · voz default · archivo clip8.wav · local
 Entrada → Texto → Voz
 
 Entrada
-  [1/5] ✓ Audio leído        0,2 s
+  [1/6] ✓ Audio leído           0,2 s
+  [2/6] ✓ Ruido eliminado       2,1 s
 
 Texto
-  [2/5] ✓ Audio transcrito   2,8 s
+  [3/6] ✓ Audio transcrito      1,9 s
         │ los roles que requieren de liderazgo técnico, enfocado en el desarrollo, mantenimiento y evolución de sistemas backend junto a sus respectivas bases de datos.
-  [3/5] ✓ Texto traducido    0,4 s
+  [4/6] ✓ Texto traducido       0,5 s
         │ the roles that require technical leadership, focused on the development, maintenance and evolution of backend systems together with their respective databases.
 
 Voz
-  [4/5] ✓ Audio sintetizado  8,3 s · primer audio 2,4 s
-  [5/5] ✓ Audio reproducido  9,7 s · en paralelo con la síntesis
+  [5/6] ✓ Audio sintetizado     8,3 s · primer audio 2,4 s
+  [6/6] ✓ Audio reproducido     9,7 s · en paralelo con la síntesis
 ──────────────────────────────────────────────────
-✓ Doblaje completado en 15,7 s · latencia 5,6 s
-  Entrada 0,2 s · Texto 3,2 s · Voz 12,3 s
+✓ Doblaje completado en 17,0 s · latencia 4,8 s
+  Entrada 2,3 s · Texto 2,4 s · Voz 12,3 s
 
 # speech dub por el daemon
 Doblaje es → en · voz default · archivo clip8.wav · daemon
@@ -872,20 +871,21 @@ Doblaje es → en · voz default · archivo clip8.wav · daemon
 Entrada → Texto → Voz
 
 Entrada
-  [1/5] ✓ Audio leído        0,2 s
+  [1/6] ✓ Audio leído           0,2 s
+  [2/6] ✓ Ruido eliminado       2,3 s
 
 Texto
-  [2/5] ✓ Audio transcrito   0,6 s
+  [3/6] ✓ Audio transcrito      0,4 s
         │ los roles que requieren de liderazgo técnico, enfocado en el desarrollo, mantenimiento y evolución de sistemas backend junto a sus respectivas bases de datos.
-  [3/5] ✓ Texto traducido    0,3 s
+  [4/6] ✓ Texto traducido       0,1 s
         │ the roles that require technical leadership, focused on the development, maintenance and evolution of backend systems together with their respective databases.
 
 Voz
-  [4/5] ✓ Audio sintetizado  7,6 s · primer audio 0,9 s
-  [5/5] ✓ Audio reproducido  9,6 s · en paralelo con la síntesis
+  [5/6] ✓ Audio sintetizado     7,6 s · primer audio 0,9 s
+  [6/6] ✓ Audio reproducido     9,6 s · en paralelo con la síntesis
 ──────────────────────────────────────────────────
-✓ Doblaje completado en 11,6 s · latencia 1,8 s
-  Entrada 0,2 s · Texto 0,9 s · Voz 10,5 s
+✓ Doblaje completado en 13,5 s · latencia 1,4 s
+  Entrada 2,5 s · Texto 0,5 s · Voz 10,5 s
 
 # speech play --label muestra
 Reproducción del audio sintetizado muestra · voz default

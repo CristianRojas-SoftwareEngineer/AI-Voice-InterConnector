@@ -1782,10 +1782,11 @@ jobs:
   build-linux-arm64:
     # Linux ARM64 nativo (no cross-compile): Docker arm.medium ejecuta
     # aarch64 real, evitando toolchain de cross-compilación y sysroot.
-    # Sin suite de CI para aarch64 (la suite es mockeada, independiente de arquitectura), el humo del
-    # binario que corre `xtask package` en este build y las dos
-    # verify-portability-arm64 son las únicas validaciones del binario aarch64
-    # nativo.
+    # Sin la suite completa en aarch64: casi toda usa dobles y no depende del
+    # procesador. La excepción es la limpieza de ruido, que tiene cuentas propias
+    # para ARM: sus pruebas unitarias corren aquí. Con el humo del binario que
+    # corre `xtask package` y las dos verify-portability-arm64, son las únicas
+    # validaciones del stack aarch64.
     # Misma imagen manylinux_2_28 que build-linux-x64, en su variante aarch64:
     # suelo de glibc 2.28.
     docker:
@@ -1825,9 +1826,14 @@ jobs:
       # que la versión del pin debe estar en el PATH cuando corre ese paso.
       - npm_cache_restore
       - install_node_unix
-      # No hay suite de CI para aarch64 (la suite es mockeada): el humo del binario que corre
-      # `xtask package` es, junto con las dos verify-portability-arm64, la única
-      # validación del stack aarch64.
+      - run:
+          # Comparan las cuentas de NEON con las que no usan instrucciones
+          # especiales, con pesos inventados: no necesitan el modelo ni FFmpeg.
+          name: Pruebas unitarias de la limpieza de ruido en ARM
+          command: |
+            echo "[STEP] Pruebas unitarias de la limpieza de ruido en ARM - INICIO"
+            cargo test --locked -p denoise --lib
+            echo "[STEP] Pruebas unitarias de la limpieza de ruido en ARM - FIN"
       - run:
           # Compilación y empaquetado canónicos: `xtask package` aborta si
           # VERSION != tag, compila el binario release con `--features full`

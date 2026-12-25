@@ -65,9 +65,8 @@ La solución debe:
   codificado en base64 (`audio_b64`), sin mutar el protocolo IPC del daemon.
 - Procesar el audio capturado por micrófono en la ruta local (`--no-daemon`)
   mediante `avi_tts::clone_voice` sobre un archivo temporal en scratch.
-- Integrar la limpieza de ruido opcional (`--denoise` con la feature
-  `native-denoise`) sobre la referencia grabada por micrófono antes de extraer
-  el timbre.
+- Limpiar siempre el ruido de la referencia, venga del micrófono o de un
+  archivo, antes de extraer el timbre, sin opción para pedirlo ni para evitarlo.
 - Mantener la invariante de almacenamiento: el motor solo persiste la huella de
   timbre `reference.qvoice` en `<data_dir>/voices/<nombre>/`; ningún audio de
   referencia se conserva en `VoiceStore`. La ruta local usa scratch efímero con
@@ -115,15 +114,15 @@ El motor ya cuenta con los componentes necesarios:
 2. **`capture_mic_pcm()` en `src/main.rs`**:
    - Unifica la captura de micrófono y traduce fallos de hardware/dispositivo a
      `ExitCode::TranscriptionFailed` (10) o `ExitCode::InvalidInput` (2). En
-     clonado, la ruta de archivo conserva el audio original y lo entrega al
-     motor sin convertirlo; AVI lo decodifica antes solo para validar su
-     formato y medir su duración.
+     clonado, la ruta de archivo conserva el audio original: AVI lo decodifica
+     para validar su formato, medir su duración y quitarle el ruido, y entrega
+     al motor la copia limpia.
 3. **`POST /voices/clone` en `avi-daemon`**:
-   - Recibe `{ "name": String, "audio_b64": String, "force": bool, "denoise": bool }`.
+   - Recibe `{ "name": String, "audio_b64": String, "force": bool }`.
    - Ya opera sobre bytes codificados en base64; no depende de rutas locales del
      cliente.
-   - Con `denoise: true`, un DPDFNet ausente produce el evento final
-     `error/model_missing`; los errores tipados del DSP conservan `invalid_audio`,
+   - Limpia siempre la referencia. Un DPDFNet ausente produce el evento final
+     `error/model_missing`; los errores tipados de la limpieza conservan `invalid_audio`,
      `io_error` o `denoise_failed` sin clasificar por el texto del mensaje.
 
 ---
@@ -152,15 +151,15 @@ El motor ya cuenta con los componentes necesarios:
 | **Grupo de entrada** | `voice clone` debe aceptar el grupo mutuamente excluyente y requerido `input`: `--speech-reference <archivo>` (`-s`) o `--mic`. |
 | **Entrada ausente o duplicada** | Omitir tanto `--speech-reference` como `--mic`, o suministrar ambos simultáneamente, debe fallar con `ExitCode::InvalidInput` (2, `usage_error`). |
 | **Flag `--duration`** | El flag `--duration <segs>` debe ser opcional y aceptarse únicamente junto a `--mic` (`conflicts_with = "speech_reference"`). Usarlo con `--speech-reference` debe fallar con exit 2 (`usage_error`). |
-| **Rango de `--duration`** | `--duration=0` falla con exit 2 (`usage_error`); valores `> 30` fallan con exit 2 (`audio_too_long`). La duración es un objetivo de captura, no una cantidad exacta de muestras. Micrófono >30 s a `capture_rate` Hz (48 kHz con `--denoise`, 24 kHz sin él) se recorta; una captura más corta no se rellena. |
+| **Rango de `--duration`** | `--duration=0` falla con exit 2 (`usage_error`); valores `> 30` fallan con exit 2 (`audio_too_long`). La duración es un objetivo de captura, no una cantidad exacta de muestras. Una grabación del micrófono de más de 30 s, a 48 kHz, se recorta; una captura más corta no se rellena. |
 | **Grabación push-to-talk** | En terminal interactiva (TTY), `--mic` sin `--duration` debe iniciar grabación push-to-talk (hasta pulsar Enter o el menor techo entre 30 s y `AVI_PUSH_TO_TALK_MAX_SECS`). El techo de entorno se valida antes de abrir el dispositivo. |
 | **Micrófono sin terminal** | En entorno no interactivo (no-TTY), `--mic` sin `--duration` debe abortar antes de resolver destino o abrir el micrófono con exit 2 (`usage_error`). |
 | **Etapa de captura** | Al iniciar la grabación de micrófono, se debe mostrar por `stderr` la etapa `capturing` (con terminal, `● Grabando…  <t> · máximo m:ss · <medidor>` con el `●` en rojo; sin ella, `● Grabando… · máximo m:ss`), nunca permanecer en espera silenciosa. Si la grabación no contiene voz (el tramo de 100 ms más fuerte no supera −43 dBFS), se avisa sin interrumpir el comando. |
 | **Captura vacía** | Si la captura de micrófono entrega cero muestras, debe salir con exit 2 (`empty_audio`); no se detecta ni rechaza silencio. |
 | **Dispositivo de entrada** | Si el sistema no tiene dispositivo de entrada predeterminado, debe salir con exit 3 (`no_input_device`); si no tiene backend de audio, con exit 3 (`audio_backend_unavailable`); si el dispositivo de entrada falla por otra causa (sin permisos, error de backend `cpal` al abrir o durante la captura), con exit 10 (`transcription_failed`). |
-| **Ruta daemon** | En la ruta daemon, archivo envía sus bytes originales (WAV, FLAC, MP3, Ogg Vorbis o M4A) y mic envía un WAV mono/int16 (48 kHz con `--denoise`, 24 kHz sin él) codificado una vez desde PCM; ambos usan `audio_b64` en el `POST /voices/clone` existente. |
-| **Ruta local** | En la ruta local, mic se escribe una vez a un `avi_process::scratch::temp_wav("avi_clone_mic_")` con guard RAII retenido durante clonado; archivo conserva la ruta original y el motor recibe ese archivo tal cual. |
-| **Limpieza con `--denoise`** | Con `--denoise` y feature `native-denoise`, el destino local limpia una vez en CLI y el daemon limpia una vez en servidor; el cliente envía `denoise: true` y no hay fallback local tras fallo del POST. |
+| **Ruta daemon** | En la ruta daemon, archivo envía sus bytes originales (WAV, FLAC, MP3, Ogg Vorbis o M4A) y mic envía un WAV mono/int16 a 48 kHz codificado una vez desde PCM; ambos usan `audio_b64` en el `POST /voices/clone` existente. |
+| **Ruta local** | En la ruta local, mic se escribe una vez a un `avi_process::scratch::temp_wav("avi_clone_mic_")` con guard RAII retenido durante clonado; archivo conserva la ruta original. En los dos casos el motor recibe la muestra limpia, en un temporal propio. |
+| **Limpieza de la referencia** | La referencia se limpia siempre, una sola vez y a 48 kHz: en la CLI con destino local y en el servidor con destino daemon. El timbre se extrae de la señal limpia con un 30 % de la original, a 24 kHz. Sin el modelo de limpieza sale con exit 4 (`model_missing`) y sin la feature `native-denoise` con exit 1 (`denoise_unsupported`), sin clonar con la muestra sin limpiar. |
 | **Colisión de nombre y `--force`** | Se valida el nombre antes de capturar. Sin `--force`, `VoiceStore::exists` detecta la colisión antes de capturar o leer la referencia, en las dos rutas, porque la CLI y el daemon comparten el directorio de datos; el daemon conserva su comprobación como defensa. Con `--force`, re-clonar reemplaza la voz y sus audios sintetizados: si la voz tiene audios sintetizados, la CLI pide la confirmación destructiva antes de capturar, en las dos rutas, y sin terminal exige `--yes` (si falta, exit 2 `confirmation_required` sin cambiar nada). El reemplazo lo hace `avi_store::replace_voice`, que borra `speech/<voz>/` antes de publicar la referencia nueva. Una voz de fábrica (`default`) no se clona, con o sin `--force`: la CLI la rechaza tras validar el nombre con exit 2 `cannot_clone_default`, antes de abrir el micrófono o leer la referencia, y el daemon con `400` `cannot_clone_default`, porque su contenido es el asset embebido que la inicialización del almacén restituye. |
 | **Envelope `--json`** | La salida JSON global (`--json`) debe mantener el envelope CLI `{"status": "cloned", "name": "<nombre>", "speech": "<ruta_qvoice>", "precomputed": bool, "removed_speech": ["<etiqueta>", ...], "context": {...}, "total_ms": N, "stages": [...], "warnings": [...], "schema_version": "7"}`. `precomputed` es obligatorio; `speech` puede pertenecer al filesystem del proceso que clonó. Este envelope no es el JSON protocolario del endpoint daemon. |
 
@@ -185,7 +184,7 @@ La captura reside en el proceso CLI (`avi-audio` con `cpal`) para acceder a la T
 
 ### 6.2 Formato de paso al daemon
 
-El CLI codifica el PCM mono capturado (48 kHz con `--denoise`, 24 kHz sin él) a WAV en memoria y lo transmite en base64 (`audio_b64`) al endpoint existente `POST /voices/clone`. Esto preserva intacto el protocolo IPC y el contrato del daemon.
+El CLI codifica el PCM mono capturado a 48 kHz a WAV en memoria y lo transmite en base64 (`audio_b64`) al endpoint existente `POST /voices/clone`. Esto preserva intacto el protocolo IPC y el contrato del daemon.
 
 ### 6.3 Interacción push-to-talk y duración
 
@@ -195,7 +194,7 @@ En terminales interactivas (TTY), la omisión de `--duration` activa el modo pus
 
 La voz clonada no guarda el audio de referencia: `reference.qvoice` contiene un x-vector de 1024 valores, una huella del locutor de tamaño fijo que el motor usa en cada síntesis. Por eso la duración de la referencia afecta a la calidad de la huella y al coste de la clonación, pero no a la latencia de la síntesis. La documentación del modelo Qwen3-TTS no fija una duración mínima para el modo x-vector, así que el mínimo recomendado se midió con datos propios. La validación por decodificación mide esa duración en cualquier formato admitido (WAV, FLAC, MP3, Ogg Vorbis o M4A) antes de clonar.
 
-**Método.** La fuente es una grabación continua de la voz del autor, la misma de la que procede la voz `default`, mono, a 48 kHz y clonada sin `--denoise`, como la voz de fábrica vigente. Se midieron dos series de fragmentos, la A desde el inicio del habla y la B 15 s más tarde. Cada serie tiene 39 duraciones: de 0,1 a 1 s en pasos de 0,1 s y de 1 a 30 s en pasos de 1 s. Cada fragmento se clonó y su x-vector se comparó, por similitud coseno, con el de la referencia de 30 s de su serie. Tres puntos repetidos (0,5, 3 y 30 s) dieron archivos `.qvoice` idénticos byte a byte, así que la clonación es determinista y cada punto es una medida única.
+**Método.** La fuente es una grabación continua de la voz del autor, la misma de la que procede la voz `default`, mono, a 48 kHz y clonada sin limpiar el ruido, como la voz de fábrica vigente. Se midieron dos series de fragmentos, la A desde el inicio del habla y la B 15 s más tarde. Cada serie tiene 39 duraciones: de 0,1 a 1 s en pasos de 0,1 s y de 1 a 30 s en pasos de 1 s. Cada fragmento se clonó y su x-vector se comparó, por similitud coseno, con el de la referencia de 30 s de su serie. Tres puntos repetidos (0,5, 3 y 30 s) dieron archivos `.qvoice` idénticos byte a byte, así que la clonación es determinista y cada punto es una medida única.
 
 **Criterio, fijado antes de medir.** El mínimo recomendado es la duración más corta a partir de la cual las dos series quedan, en todos los puntos siguientes, con una similitud de al menos 0,995 frente a la referencia de 30 s.
 
@@ -279,7 +278,7 @@ voice clone --name <nombre> [--speech-reference <wav> | --mic [--duration <N>]]
   ├─ 1. Construir el nombre de voz (VoiceName::parse, rechaza también . y ..) ── fallo → exit 2 (invalid_voice_name)
   ├─ 2. Archivo: conservar precedencia de validaciones actual. Mic: validar nombre, duration=0 / >30, techo PTT (>30 → audio_too_long) y no-TTY antes de abrir dispositivo.
   ├─ 3. No-TTY sin duration → usage_error antes del probe. Resolver destino una vez; en las dos rutas, colisión si !force (voice_exists) y, con force y audios sintetizados guardados, confirmación destructiva (confirmation_required sin terminal ni --yes)
-  ├─ 4. Capturar mic (48 kHz con --denoise, 24 kHz sin él), recortar >30 s y codificar una vez; archivo intacto
+  ├─ 4. Capturar mic a 48 kHz, recortar >30 s y codificar una vez; archivo intacto
   ├─ 5. Destino daemon: capturar antes de POST; el servidor conserva su comprobación de colisión como defensa y reemplaza con replace_voice; sin fallback a local
   ├─ 6. Clonado local: mic se escribe en avi_process::scratch::temp_wav; archivo usa su ruta original
   ├─ 7. Denoise único: CLI en ruta local; daemon con denoise:true para ejecución del servidor
@@ -355,19 +354,15 @@ async fn clone_via_daemon(
     name: &str,
     audio_bytes: &[u8],
     force: bool,
-    denoise: bool,
     progress: &mut PhaseProgress,
 ) -> Result<(String, String, bool), CliError> {
     progress.phase("cloning", CLONE_PHASES.cloning); // fila «Clonando la voz…» con el detalle «puede tardar varios minutos», la misma que la ruta directa
     let audio_b64 = base64::engine::general_purpose::STANDARD.encode(audio_bytes);
-    let mut payload = serde_json::json!({
+    let payload = serde_json::json!({
         "name": name,
         "audio_b64": audio_b64,
         "force": force,
     });
-    if denoise {
-        payload["denoise"] = serde_json::json!(true);
-    }
     let client_addr = lifecycle::daemon_stop::resolve_client_addr(&effective_data_dir()?);
     let fut = client
         .post(format!("http://{}/voices/clone", client_addr))
@@ -484,7 +479,7 @@ La matriz se ejecuta en cada host y plataforma accesibles con micrófono, modelo
 | **Re-clonado con audios sintetizados** | Una voz ya existente con audios sintetizados guardados | Se clona con `--mic --force --yes` por daemon | Sobrescribe la voz, borra sus audios sintetizados (`removed_speech` los nombra) e inicia warm-on-clone (exit 0); la siguiente síntesis de la voz recarga el residente. Sin terminal y sin `--yes` sale con exit `2` (`confirmation_required`) sin grabar ni cambiar nada. La ruta local no mantiene un residente que precalentar. |
 | **Salida `--json`** | El flag global `--json` | Se ejecuta `ai-voice-interconnector --json voice clone --name v1 --mic --duration 5` | Stdout contiene únicamente el envelope CLI `{ status: "cloned", name, speech, precomputed, removed_speech, context, total_ms, stages, warnings, schema_version }`; `speech` puede apuntar al filesystem del proceso que clonó. |
 | **Ruta local explícita** | La ruta local explícita | Se ejecuta `voice clone --name v1 --mic --duration 5 --no-daemon` | Genera `reference.qvoice`, elimina temporales de scratch y emite `precomputed: false`. |
-| **Limpieza con `native-denoise`** | La feature `native-denoise` | Se pasa `--denoise` con `--mic` | El audio capturado se procesa con DPDFNet antes de la extracción de x-vector. |
+| **Limpieza de la referencia** | El modelo de limpieza provisionado | Se clona desde un archivo o con `--mic` | La muestra se procesa con DPDFNet antes de la extracción de x-vector. |
 | **Dispositivo de entrada ausente o inaccesible** | Un sistema sin dispositivo de entrada predeterminado, o con uno inaccesible | Se ejecuta `--mic` | Sin dispositivo sale con exit `3` (`no_input_device`); con uno inaccesible, con exit `10` (`transcription_failed`); en ambos casos con mensaje descriptivo. |
 | **Scratch tras clonación local** | Una clonación local completada con `--mic` | Se inspecciona el scratch tras una salida controlada | Existe `<data_dir>/voices/v1/reference.qvoice` y se limpió el WAV scratch; terminación forzosa o fallo filesystem puede dejarlo para barrido posterior. |
 | **Paridad entre archivo y captura** | Audio pregrabado (en cualquier formato admitido) y captura del mismo locutor, con modelos y dispositivo disponibles | Se clonan y sintetizan mediante ambas rutas | Mismo contrato y síntesis funcional; no se espera identidad de las tomas ni igualdad binaria de `.qvoice`. |

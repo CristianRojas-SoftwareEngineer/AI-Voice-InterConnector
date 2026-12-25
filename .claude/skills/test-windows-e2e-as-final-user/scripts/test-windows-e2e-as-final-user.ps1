@@ -31,7 +31,6 @@ $script:WavShortClone = $null
 $script:WerResults = [System.Collections.Generic.List[object]]::new()
 $script:WavRetained = $null
 $script:DenoiseOutput = @()
-$script:DenoiseOutputByPreset = @{}
 $script:DataDir = $null
 $script:CacheDir = $null
 $script:ModelsDir = $null
@@ -690,11 +689,10 @@ function Assert-Profile {
 }
 
 function Invoke-VoiceClone {
-    param([string]$Name, [switch]$Daemon, [switch]$Denoise, [switch]$Mic, [switch]$Force, [string]$Reference, [int[]]$ExpectedExit=@(0))
+    param([string]$Name, [switch]$Daemon, [switch]$Mic, [switch]$Force, [string]$Reference, [int[]]$ExpectedExit=@(0))
     $args = @('voice','clone','--name',$Name)
     if ($Mic) { $args += @('--mic','--duration','5') } else { $args += @('--speech-reference',$(if ($Reference) { $Reference } else { $script:Reference })) }
     if ($Daemon) { $args += '--daemon' } else { $args += '--no-daemon' }
-    if ($Denoise) { $args += '--denoise' }
     if ($Force) { $args += '--force' }
     $args += '--json'
     $commandName='clone-{0}' -f $Name
@@ -993,7 +991,7 @@ function Run-E2E {
         $cloneDaemon=Invoke-VoiceClone 'mi_voz_daemon' -Daemon;Assert-PayloadSchema $cloneDaemon.Payload;Assert-True ((Get-Item -LiteralPath $cloneDaemon.QvoicePath).Length -gt 0) 'qvoice daemon vacío.'
         $conflict=Invoke-VoiceClone 'mi_voz' -ExpectedExit @(6);Assert-True ($conflict.Payload.reason -in @('voice_exists','state_conflict')) 'Conflicto de voz no emitió reason esperado.'
         $forced=Invoke-VoiceClone 'mi_voz' -Force;Assert-True ($forced.ExitCode -eq 0 -and $forced.Payload.name -eq 'mi_voz' -and $forced.Payload.precomputed -eq $false) 'Clone --force no devolvió el resultado esperado.'
-        $denoiseClone=Invoke-VoiceClone 'mi_voz_denoise' -Denoise;Assert-True ((Get-Item -LiteralPath (Get-VoiceQvoice 'mi_voz_denoise')).Length -gt 0) 'qvoice denoise vacío.'
+        $disposableClone=Invoke-VoiceClone 'mi_voz_desechable';Assert-Profile $disposableClone.QvoicePath;Assert-True (@($disposableClone.Payload.stages|Where-Object{$_.stage -eq 'denoising'}).Count -eq 1) 'El clonado no eliminó el ruido de la muestra.'
         $flacReference=(Resolve-Path -LiteralPath (Join-Path $script:Root 'tests\assets\reference-formats\sample.flac')).Path; $flacClone=Invoke-VoiceClone 'mi_voz_flac' -Reference $flacReference;Assert-PayloadSchema $flacClone.Payload;Assert-Profile $flacClone.QvoicePath
         if($script:InputAvailable){$mic=Invoke-VoiceClone 'mi_voz_mic' -Mic;Assert-True ($mic.ExitCode -eq 0) 'Clone mic falló.'}else{Set-SubcaseResult '07-voices-mic' 'SKIP' -Reason 'devices --json informó default_input nulo; clone --mic no se invocó.';Set-Step '07-voices-mic' 'SKIP' 'No hay entrada predeterminada; no se invoca el micrófono.' -Reason 'devices --json informó default_input nulo.'}
     }
@@ -1036,10 +1034,10 @@ function Run-E2E {
         $removeSpeech=Invoke-Cli @('speech','remove','--label','e2e_direct_en','--voice','default','--yes') 'speech-remove' -Json
         Assert-True ($removeSpeech.Payload.status -eq 'removed' -and $removeSpeech.Payload.label -eq 'e2e_direct_en') 'Speech remove no confirmó el audio sintetizado esperado.'
         $speechAfterRemove=Invoke-Cli @('speech','list') 'speech-list-after-remove' -Json;Assert-True (@($speechAfterRemove.Payload.speech|ForEach-Object label) -notcontains 'e2e_direct_en') 'La etiqueta removida continúa en speech store.'
-        $null=Invoke-Cli @('speech','synthesize','--text','Test voice','--voice','mi_voz_denoise','--label','e2e_voice_remove','--no-daemon') 'synth-disposable' -Json
-        $removeVoice=Invoke-Cli @('voice','remove','--name','mi_voz_denoise','--yes') 'voice-remove-disposable' -Json
-        Assert-True ($removeVoice.Payload.status -eq 'removed' -and $removeVoice.Payload.voice -eq 'mi_voz_denoise' -and @($removeVoice.Payload.removed_speech).Count -ge 1) 'Voice remove no confirmó la voz y su namespace desechable.'
-        $afterVoices=Invoke-Cli @('voice','list') 'voice-list-after-remove' -Json;Assert-True (@($afterVoices.Payload.voices) -notcontains 'mi_voz_denoise') 'La voz desechable sigue presente.'
+        $null=Invoke-Cli @('speech','synthesize','--text','Test voice','--voice','mi_voz_desechable','--label','e2e_voice_remove','--no-daemon') 'synth-disposable' -Json
+        $removeVoice=Invoke-Cli @('voice','remove','--name','mi_voz_desechable','--yes') 'voice-remove-disposable' -Json
+        Assert-True ($removeVoice.Payload.status -eq 'removed' -and $removeVoice.Payload.voice -eq 'mi_voz_desechable' -and @($removeVoice.Payload.removed_speech).Count -ge 1) 'Voice remove no confirmó la voz y su namespace desechable.'
+        $afterVoices=Invoke-Cli @('voice','list') 'voice-list-after-remove' -Json;Assert-True (@($afterVoices.Payload.voices) -notcontains 'mi_voz_desechable') 'La voz desechable sigue presente.'
     }
 
     Invoke-Step '10-stt' {
@@ -1076,32 +1074,22 @@ function Run-E2E {
     Invoke-Step '13-denoise' {
         Assert-True (Test-PinnedModel 'dpdfnet2') 'DPDFNet no está provisionado para casos denoise.'
         $nativeStt=Test-NativeSttCapability -AudioPath $sttSample
-        if($nativeStt -and (Test-PinnedModel 'parakeet-tdt-v3')){$denoiseTranscribe=Invoke-Cli @('speech','transcribe','--audio',$sttSample,'--source-language','es','--denoise','--no-daemon') 'stt-denoise' -Json;Assert-PayloadSchema $denoiseTranscribe.Payload;Assert-True ($denoiseTranscribe.Payload.text -and $denoiseTranscribe.Payload.source_language -eq 'es') 'STT denoise vacío o idioma incorrecto.';Save-Event @{type='denoise_opt_in';operation='transcribe';audio=$sttSample;transcript=$denoiseTranscribe.Payload.text}}else{Set-SubcaseResult '13-denoise-stt' 'SKIP' -Reason 'native-stt o Parakeet ausente antes del caso denoise STT.';Set-Step '13-denoise-stt' 'SKIP' 'native-stt o Parakeet ausente antes del caso denoise STT.' -Reason 'Capacidad o modelo opcional ausente.'}
-        if($script:OutputAvailable){$denoiseDub=Invoke-Cli @('speech','dub','--audio',$script:WavRetained,'--source-language','es','--target-language','es','--denoise','--no-daemon') 'dub-denoise' -Json;Assert-PayloadSchema $denoiseDub.Payload;Assert-True ($denoiseDub.Payload.status -eq 'dubbed' -and $denoiseDub.Payload.text) 'Dub denoise vacío o sin status dubbed.';Save-Event @{type='denoise_opt_in';operation='dub';audio=$script:WavRetained;transcript=$denoiseDub.Payload.text}}else{Set-SubcaseResult '13-denoise-dub' 'SKIP' -Reason 'devices --json informó default_output nulo; dub denoise no se invocó.';Set-Step '13-denoise-dub' 'SKIP' 'No hay salida predeterminada para dub denoise.' -Reason 'devices --json informó default_output nulo.'}
+        if($nativeStt -and (Test-PinnedModel 'parakeet-tdt-v3')){$cleanTranscribe=Invoke-Cli @('speech','transcribe','--audio',$sttSample,'--source-language','es','--no-daemon') 'stt-denoise' -Json;Assert-PayloadSchema $cleanTranscribe.Payload;Assert-True ($cleanTranscribe.Payload.text -and @($cleanTranscribe.Payload.stages|Where-Object{$_.stage -eq 'denoising'}).Count -eq 1) 'La transcripción no eliminó el ruido o salió vacía.';Save-Event @{type='denoise_always';operation='transcribe';audio=$sttSample;transcript=$cleanTranscribe.Payload.text}}else{Set-SubcaseResult '13-denoise-stt' 'SKIP' -Reason 'native-stt o Parakeet ausente antes del caso denoise STT.';Set-Step '13-denoise-stt' 'SKIP' 'native-stt o Parakeet ausente antes del caso denoise STT.' -Reason 'Capacidad o modelo opcional ausente.'}
         $denoiseDir=Join-Path $script:Run 'denoise';[void](New-Item -ItemType Directory -Path $denoiseDir)
         $ffmpegDoctor=Invoke-Cli @('doctor') 'doctor-ffmpeg' -Json -ExpectedExit @(0,1);$ffmpegCheck=@(Get-JsonArray $ffmpegDoctor.Payload 'checks' | Where-Object { $_.name -eq 'ffmpeg' });Assert-True ($ffmpegCheck.Count -eq 1 -and $ffmpegCheck[0].ok -eq $true) "La comprobación ffmpeg de doctor --json no pasa: $($ffmpegCheck | ConvertTo-Json -Compress)"
-        foreach($preset in @('studio','default')){
-            $presetDir=Join-Path $denoiseDir $preset
-            [void](New-Item -ItemType Directory -Path $presetDir)
-            $args=@('speech','denoise',$script:Reference,'--output-dir',$presetDir,'--json')
-            if($preset -eq 'default'){$args+=@('--preset','default')}
-            $denoiseResult=Invoke-Cli -Arguments $args -Name ('13-denoise-{0}' -f $preset)
-            $envelope=$denoiseResult.Payload
-            Assert-True ($envelope.status -eq 'completed' -and $envelope.summary.failed -eq 0 -and $envelope.summary.ok -gt 0) 'El envelope denoise no está completado o reporta fallos o cero salidas.'
-            $itemRecords=@($envelope.files|Where-Object{$_.output})
-            Assert-True ($itemRecords.Count -gt 0) 'El envelope denoise no lista salidas.'
-            $presetOutputs=@()
-            foreach($item in $itemRecords){
-                $outputPath=[IO.Path]::GetFullPath([string]$item.output)
-                if(!(Test-Path -LiteralPath $outputPath -PathType Leaf)){throw ('No existe la salida del envelope denoise: {0}' -f $outputPath)}
-                if((Get-Item -LiteralPath $outputPath).Length -le 0){throw ('Salida del envelope denoise vacía: {0}' -f $outputPath)}
-                $presetOutputs+=@($outputPath)
-            }
-            $script:DenoiseOutputByPreset[$preset]=$presetOutputs
-            $script:DenoiseOutput+=@($presetOutputs)
-            Set-SubcaseResult ('13-denoise-'+$preset) 'PASS' -Command ($script:Bin+' '+($args -join ' ')) -ExitCode $denoiseResult.ExitCode -Payload $envelope.summary -Evidence @($denoiseResult.StdoutPath,$denoiseResult.StderrPath)+$presetOutputs
+        $args=@('speech','denoise',$script:Reference,'--output-dir',$denoiseDir,'--json')
+        $denoiseResult=Invoke-Cli -Arguments $args -Name '13-denoise-files'
+        $envelope=$denoiseResult.Payload
+        Assert-True ($envelope.status -eq 'completed' -and $envelope.summary.failed -eq 0 -and $envelope.summary.ok -gt 0) 'El envelope denoise no está completado o reporta fallos o cero salidas.'
+        $itemRecords=@($envelope.files|Where-Object{$_.output})
+        Assert-True ($itemRecords.Count -gt 0) 'El envelope denoise no lista salidas.'
+        foreach($item in $itemRecords){
+            $outputPath=[IO.Path]::GetFullPath([string]$item.output)
+            if(!(Test-Path -LiteralPath $outputPath -PathType Leaf)){throw ('No existe la salida del envelope denoise: {0}' -f $outputPath)}
+            if((Get-Item -LiteralPath $outputPath).Length -le 0){throw ('Salida del envelope denoise vacía: {0}' -f $outputPath)}
+            $script:DenoiseOutput+=@($outputPath)
         }
-        $script:DenoiseOutput=@($script:DenoiseOutput|Select-Object -Unique);Assert-True ($script:DenoiseOutput.Count -ge 2) 'No hay salidas no vacías de ambos presets denoise.'
+        Set-SubcaseResult '13-denoise-files' 'PASS' -Command ($script:Bin+' '+($args -join ' ')) -ExitCode $denoiseResult.ExitCode -Payload $envelope.summary -Evidence (@($denoiseResult.StdoutPath,$denoiseResult.StderrPath)+$script:DenoiseOutput)
     }
 
     Invoke-Step '14-final-state' {
@@ -1123,7 +1111,8 @@ function Run-E2E {
         Assert-True ($doctor.Payload.pending.transaction_journal -eq $false) 'Pending final reporta diario transaccional.'
         foreach($voice in @('mi_voz','mi_voz_daemon')){Assert-True ((Get-Item -LiteralPath (Get-VoiceQvoice $voice)).Length -gt 0) ('qvoice retenido vacío: {0}' -f $voice)}
         foreach($wav in @($script:WavShortDefault,$script:WavShortClone)){Assert-Wav $wav}
-        foreach($preset in @('studio','default')){$outputs=@($script:DenoiseOutputByPreset[$preset]);Assert-True ($outputs.Count -gt 0) ('El preset denoise {0} no dejó salidas retenidas.' -f $preset);foreach($path in $outputs){Assert-True ((Test-Path -LiteralPath $path -PathType Leaf) -and (Get-Item -LiteralPath $path).Length -gt 0) ('Salida denoise retenida ausente o vacía: {0}' -f $path)}}
+        Assert-True ($script:DenoiseOutput.Count -gt 0) 'La limpieza de archivos no dejó salidas retenidas.'
+        foreach($path in $script:DenoiseOutput){Assert-True ((Test-Path -LiteralPath $path -PathType Leaf) -and (Get-Item -LiteralPath $path).Length -gt 0) ('Salida denoise retenida ausente o vacía: {0}' -f $path)}
         $status=Invoke-Cli @('daemon','status') 'daemon-final' -Json
         Assert-PayloadSchema $status.Payload
         if($status.Payload.daemon -eq 'running'){$identity=[int]$status.Payload.pid;Assert-True ($script:DaemonStartedIdentities.Contains($identity)) 'Daemon final running no pertenece a un PID iniciado por esta corrida.'}

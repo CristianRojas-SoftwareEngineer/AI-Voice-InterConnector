@@ -329,7 +329,7 @@ Se reparará ai-voice-interconnector 0.47.0 (x86_64-pc-windows-msvc)
   "install_dir": "%LOCALAPPDATA%\\Programs\\ai-voice-interconnector",
   "models": "failed",
   "models_cause": {
-    "message": "dpdfnet2: HTTP request error: error sending request for url (https://huggingface.co/api/models/CristianRojaas/dpdfnet2-48khz-hr-onnx/tree/10ecbce81c0cf3648e5806468cd898cc3dc9fc30?recursive=true) (https://huggingface.co/api/models/CristianRojaas/dpdfnet2-48khz-hr-onnx/tree/10ecbce81c0cf3648e5806468cd898cc3dc9fc30?recursive=true)",
+    "message": "dpdfnet2: HTTP request error: error sending request for url (https://huggingface.co/api/models/CristianRojaas/dpdfnet2-48khz-hr-f16/tree/5e68e31b36d366ae59db0edf3d204c29ee094490?recursive=true) (https://huggingface.co/api/models/CristianRojaas/dpdfnet2-48khz-hr-f16/tree/5e68e31b36d366ae59db0edf3d204c29ee094490?recursive=true)",
     "reason": "network_error"
   },
   "path_integrated": false,
@@ -373,17 +373,17 @@ Se instalará ai-voice-interconnector 0.47.0 (x86_64-pc-windows-msvc)
   Programa:  %LOCALAPPDATA%\Programs\ai-voice-interconnector
   Comando:   %LOCALAPPDATA%\Programs\ai-voice-interconnector\ai-voice-interconnector.exe
   PATH:      no se modifica (--no-modify-path); invoca el comando por su ruta completa.
-  Modelos:   se descargarán unos 10,5 MB en %LOCALAPPDATA%\ai-voice-interconnector\cache\models
+  Modelos:   se descargarán unos 5,2 MB en %LOCALAPPDATA%\ai-voice-interconnector\cache\models
   [1/3] ● Copiando el programa…
   [1/3] ✓ Programa copiado             0,1 s · %LOCALAPPDATA%\Programs\ai-voice-interconnector
   [2/3] ● Registrando la instalación…
   [2/3] ✓ Instalación registrada       0,0 s
   [3/3] ● dpdfnet2 · descargando
   [3/3] ● dpdfnet2                     10,2 s · descargando · 0 B · 0 B/s
-2026-05-12T10:30:00.000000Z ERROR hf_hub::retry: retry exhausted url=https://huggingface.co/api/models/CristianRojaas/dpdfnet2-48khz-hr-onnx/tree/10ecbce81c0cf3648e5806468cd898cc3dc9fc30?recursive=true max_attempts=5
+2026-05-12T10:30:00.000000Z ERROR hf_hub::retry: retry exhausted url=https://huggingface.co/api/models/CristianRojaas/dpdfnet2-48khz-hr-f16/tree/5e68e31b36d366ae59db0edf3d204c29ee094490?recursive=true max_attempts=5
   [3/3] ✗ dpdfnet2                     15,4 s
 ──────────────────────────────────────────────────
-Error: La provisión de modelos no se completó (network_error: dpdfnet2: HTTP request error: error sending request for url (https://huggingface.co/api/models/CristianRojaas/dpdfnet2-48khz-hr-onnx/tree/10ecbce81c0cf3648e5806468cd898cc3dc9fc30?recursive=true) (https://huggingface.co/api/models/CristianRojaas/dpdfnet2-48khz-hr-onnx/tree/10ecbce81c0cf3648e5806468cd898cc3dc9fc30?recursive=true)). El programa queda instalado en %LOCALAPPDATA%\Programs\ai-voice-interconnector y puedes reintentarlo con `ai-voice-interconnector setup`.
+Error: La provisión de modelos no se completó (network_error: dpdfnet2: HTTP request error: error sending request for url (https://huggingface.co/api/models/CristianRojaas/dpdfnet2-48khz-hr-f16/tree/5e68e31b36d366ae59db0edf3d204c29ee094490?recursive=true) (https://huggingface.co/api/models/CristianRojaas/dpdfnet2-48khz-hr-f16/tree/5e68e31b36d366ae59db0edf3d204c29ee094490?recursive=true)). El programa queda instalado en %LOCALAPPDATA%\Programs\ai-voice-interconnector y puedes reintentarlo con `ai-voice-interconnector setup`.
 Solución: Repite la descarga con `ai-voice-interconnector setup`.
 ```
 

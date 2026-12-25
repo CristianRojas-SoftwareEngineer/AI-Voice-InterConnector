@@ -71,6 +71,7 @@ La tabla siguiente asigna cada combinación de ejecución a un único entorno. E
 | [Mediciones del doblaje en vivo](#mediciones-del-doblaje-en-vivo) | Local, a mano | `cargo test --release --locked -p avi-daemon --features native-stt,native-translation --test live_session_gate -- --ignored --nocapture` |
 | Workspace Linux sin features, proceso compartido y cobertura | CI, `build-all` | `test-shared-process` (`cargo llvm-cov --workspace --lcov`) |
 | Workspace macOS sin features, un proceso por prueba | CI, `build-all` | `test-macos` (`cargo nextest run --workspace --locked --no-fail-fast`) |
+| Limpieza de ruido con NEON en Linux ARM64 | CI, `build-all` | `build-linux-arm64` (`cargo test --locked -p denoise --lib`); en macOS la cubre `test-macos` |
 | Instaladores Linux | CI, `build-all` | `test-bootstrap-linux` (bats) |
 | Instaladores Windows | CI, `build-all` | `test-bootstrap-windows` (Pester) |
 | Instaladores macOS | CI, `build-all` | `test-bootstrap-macos` (bats) |
@@ -93,7 +94,7 @@ Si `publish-release` falla en cualquiera de las dos verificaciones de assets, el
 
 ### Mediciones del doblaje en vivo
 
-Las pruebas `live_session_gate_*` de `crates/avi-daemon/tests/live_session_gate.rs` miden atraso, ocupación e integridad de las palabras con los motores reales. No forman parte de ninguna puerta: solo valen con compilación optimizada y sin otra carga en el equipo, la del corpus completo dura más de una hora y la de voz real usa grabaciones que no se versionan. Se ejecutan a mano cuando cambia la captura, la segmentación, la traducción con contexto, la síntesis o el control de ritmo de la sesión, y su resultado se registra en el [diseño de la interfaz](specs/GRAPHICAL_USER_INTERFACE_DESIGN.md#estabilidad-de-la-reproducción-y-puerta-vigente).
+Las pruebas `live_session_gate_*` de `crates/avi-daemon/tests/live_session_gate.rs` miden atraso, ocupación e integridad de las palabras con los motores reales. No forman parte de ninguna puerta: solo valen con compilación optimizada y sin otra carga en el equipo, la del corpus completo dura más de una hora, y la de voz real y las de limpieza (`live_session_gate_cleaning_*`) usan grabaciones que no se versionan. Estas últimas las buscan en `AVI_GATE_DIR`: `ruido.wav` y, por idioma y con su texto en `.txt`, `lectura-<idioma>.wav` y `voces-<idioma>.wav`; ahí guardan también el habla que sintetizan, para no repetirla. Solo la del atraso (`live_session_gate_cleaning_lag`) exige el equipo sin otra carga, salvo un navegador grabando: mide sin limpiar al principio y al final, y si alguna de esas dos sesiones incumple un límite no da veredicto, porque el equipo no estaba en condiciones. Además desplaza el audio 10,7 ms, donde limpiar no cambia ningún corte entre frases: así mide solo el gasto de limpiar, y si algún corte cambia tampoco da veredicto. Se ejecutan a mano cuando cambia la captura, la limpieza de ruido, la segmentación, la traducción con contexto, la síntesis o el control de ritmo de la sesión, y su resultado se registra en el [diseño de la interfaz](specs/GRAPHICAL_USER_INTERFACE_DESIGN.md#estabilidad-de-la-reproducción-y-puerta-vigente).
 
 ### Divergencia aceptada: pruebas `unix` con `full`
 
@@ -103,7 +104,7 @@ Las pruebas bajo `cfg(unix)` que además requieren `--features full` no las comp
 
 ### Hueco de cobertura de ARM64
 
-Es una divergencia aceptada: la publicación del artefacto arm64 queda condicionada por tests en x86_64, y en ARM solo corren las dos `verify-portability-arm64-*` y el smoke test de [Verificación post-build](BUILD.md#verificación-post-build): arrancar el binario (lo que exige resolver sus librerías dinámicas), `voice list`, el `--self-test` de los kernels del motor y el humo de `self install`. Ni la traducción (CTranslate2) ni la transcripción (ONNX Runtime) se ejecutan en ARM dentro del pipeline.
+Es una divergencia aceptada: la publicación del artefacto arm64 queda condicionada por tests en x86_64, y en ARM solo corren las pruebas unitarias de la limpieza de ruido, que tiene cuentas propias para ese procesador, las dos `verify-portability-arm64-*` y el smoke test de [Verificación post-build](BUILD.md#verificación-post-build): arrancar el binario (lo que exige resolver sus librerías dinámicas), `voice list`, el `--self-test` de los kernels del motor y el humo de `self install`. Ni la traducción (CTranslate2) ni la transcripción (ONNX Runtime) se ejecutan en ARM dentro del pipeline.
 
 ### Cumplimiento de licencias
 
