@@ -10,13 +10,16 @@
 //! El modelo ya deja sin energía lo que hay bajo 70 Hz y las pausas entre −57 y
 //! −75 dB, así que no lleva filtros propios antes ni después.
 
-pub mod net;
-pub mod stft;
+pub(crate) mod net;
+mod simd;
+pub(crate) mod stft;
+pub(crate) mod weights;
+
+pub(crate) use simd::Kernel;
 
 use crate::df::net::DpdfNet;
 use crate::df::stft::StreamingStft;
-use crate::errors::E;
-use crate::models::ModelPaths;
+use crate::models::DpdfModel;
 use avi_core::{CleanAudio, DenoiseModel, NoiseCleaner};
 
 /// Parte del original que lleva la señal para reconocer y clonar. Con ruidos
@@ -24,8 +27,8 @@ use avi_core::{CleanAudio, DenoiseModel, NoiseCleaner};
 /// esta mezcla las baja 3,6 (28 personas).
 const ORIGINAL_SHARE: f32 = 0.3;
 
-/// Limpiador de una secuencia de audio mono a 48 kHz, con su propia sesión del
-/// modelo.
+/// Limpiador de una secuencia de audio mono a 48 kHz. Comparte los pesos con los
+/// demás limpiadores del mismo modelo.
 pub struct DpdfCleaner {
     stft: StreamingStft,
     net: DpdfNet,
@@ -34,29 +37,27 @@ pub struct DpdfCleaner {
 }
 
 impl DpdfCleaner {
-    pub fn load(model: &ModelPaths) -> Result<Self, E> {
-        Ok(Self {
+    pub fn new(model: &DpdfModel) -> Self {
+        Self {
             stft: StreamingStft::default(),
-            net: DpdfNet::load(model)?,
+            net: DpdfNet::new(model.network()),
             original: Vec::new(),
-        })
+        }
     }
 
     /// Recibe el bloque siguiente y devuelve lo que ya está limpio.
-    pub fn push(&mut self, block: &[f32]) -> Result<CleanAudio, E> {
+    pub fn push(&mut self, block: &[f32]) -> CleanAudio {
         self.original.extend_from_slice(block);
         let voice = self
             .stft
-            .push(block, &mut |spectrum| self.net.process(spectrum))?;
-        Ok(with_original(voice, &mut self.original))
+            .push(block, &mut |spectra| self.net.process(spectra));
+        with_original(voice, &mut self.original)
     }
 
     /// Cierra la secuencia y devuelve el audio que quedaba retenido.
-    pub fn finish(mut self) -> Result<CleanAudio, E> {
-        let voice = self
-            .stft
-            .finish(&mut |spectrum| self.net.process(spectrum))?;
-        Ok(with_original(voice, &mut self.original))
+    pub fn finish(mut self) -> CleanAudio {
+        let voice = self.stft.finish(&mut |spectra| self.net.process(spectra));
+        with_original(voice, &mut self.original)
     }
 }
 
@@ -73,17 +74,17 @@ fn with_original(voice: Vec<f32>, original: &mut Vec<f32>) -> CleanAudio {
 
 impl NoiseCleaner for DpdfCleaner {
     fn push(&mut self, block: &[f32]) -> anyhow::Result<CleanAudio> {
-        Ok(DpdfCleaner::push(self, block)?)
+        Ok(DpdfCleaner::push(self, block))
     }
 
     fn finish(self: Box<Self>) -> anyhow::Result<CleanAudio> {
-        Ok(DpdfCleaner::finish(*self)?)
+        Ok(DpdfCleaner::finish(*self))
     }
 }
 
-impl DenoiseModel for ModelPaths {
+impl DenoiseModel for DpdfModel {
     fn cleaner(&self) -> anyhow::Result<Box<dyn NoiseCleaner>> {
-        Ok(Box::new(DpdfCleaner::load(self)?))
+        Ok(Box::new(DpdfCleaner::new(self)))
     }
 }
 

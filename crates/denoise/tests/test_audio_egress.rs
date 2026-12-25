@@ -6,7 +6,7 @@
 
 #![allow(clippy::disallowed_methods)]
 
-//! Test rápido de egresión de audio (sin modelo ONNX).
+//! Test rápido de egresión de audio (sin modelo).
 //!
 //! Verifica la matriz de códecs de `encode_audio` y la verificación ligera
 //! adaptada a `StreamKind::Audio`. Requiere el FFmpeg fijado en `PATH`

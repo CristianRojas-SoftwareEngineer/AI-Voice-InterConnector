@@ -40,11 +40,11 @@
     },
     {
       "name": "dpdfnet2",
-      "repo": "CristianRojaas/dpdfnet2-48khz-hr-onnx",
-      "revision": "10ecbce81c0cf3648e5806468cd898cc3dc9fc30",
-      "approx_bytes": 10493337,
+      "repo": "CristianRojaas/dpdfnet2-48khz-hr-f16",
+      "revision": "5e68e31b36d366ae59db0edf3d204c29ee094490",
+      "approx_bytes": 5235396,
       "files": [
-        "onnx/dpdfnet2_48khz_hr.onnx"
+        "model.safetensors"
       ]
     },
     {

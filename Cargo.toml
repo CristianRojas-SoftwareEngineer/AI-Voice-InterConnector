@@ -136,3 +136,9 @@ onednn-src = { path = "vendor/onednn-src-0.1.15" }
 # apreciable la descompresión xz.
 [profile.dev.package.miniz_oxide]
 opt-level = 3
+
+# Sin optimizar, la red que limpia el ruido tarda unas 70 veces lo que dura el
+# audio: una compilación de desarrollo no podría doblar en vivo y las pruebas del
+# crate pasarían de segundos a minutos.
+[profile.dev.package.denoise]
+opt-level = 3

@@ -9,9 +9,9 @@
 //! El crate `ort` en modo `load-dynamic` no enlaza la librería en build-time:
 //! la busca en ejecución y termina el proceso si no la encuentra, así que hay
 //! que inicializarla explícitamente **antes** de crear la primera sesión. Este
-//! módulo es la única autoridad de esa inicialización: lo usan el motor STT y
-//! la sesión DPDFNet del crate `denoise`, de modo que ambas comparten un solo
-//! `OnceLock` por proceso y una sola ruta resuelta.
+//! módulo es la única autoridad de esa inicialización: lo usan el reconocedor y
+//! el detector de voz, de modo que ambos comparten un solo `OnceLock` por
+//! proceso y una sola ruta resuelta.
 //!
 //! Sin auto-descarga y sin buscar en el PATH: o la librería está donde debe
 //! estar, o el error nombra la ruta que se buscó.

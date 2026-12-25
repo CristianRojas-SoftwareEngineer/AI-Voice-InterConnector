@@ -19,18 +19,14 @@ use hound::WavReader;
 use si_sdr::si_sdr;
 use std::path::Path;
 
-fn cleaner() -> DpdfCleaner {
-    let model = resolve_model().expect("el modelo DPDFNet está provisionado");
-    DpdfCleaner::load(&model).expect("el modelo DPDFNet carga")
-}
-
 fn clean(samples: &[f32], block: usize) -> CleanAudio {
-    let mut cleaner = cleaner();
+    let model = resolve_model().expect("el modelo DPDFNet está provisionado y carga");
+    let mut cleaner = DpdfCleaner::new(&model);
     let mut audio = CleanAudio::default();
     for block in samples.chunks(block) {
-        audio.append(cleaner.push(block).expect("limpieza de un bloque"));
+        audio.append(cleaner.push(block));
     }
-    audio.append(cleaner.finish().expect("cierre de la limpieza"));
+    audio.append(cleaner.finish());
     audio
 }
 
@@ -44,7 +40,7 @@ fn read(name: &str) -> Vec<f32> {
 }
 
 /// La salida coincide con la referencia congelada. La tolerancia cubre el
-/// redondeo entre versiones de ONNX Runtime y procesadores, no otro audio.
+/// redondeo de cada procesador, no otro audio.
 #[test]
 #[ignore = "requiere modelo DPDFNet aprovisionado"]
 fn output_matches_the_frozen_references() {

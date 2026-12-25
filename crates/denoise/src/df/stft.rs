@@ -10,7 +10,7 @@
 //! 480, sin normalizar, y una inversa con escala `1/N`. Con ese solape la ventana
 //! suma exactamente 1, así que la síntesis no necesita dividir por ella.
 
-use crate::errors::E;
+use crate::df::net::BLOCK;
 use rustfft::num_complex::Complex32;
 use rustfft::{Fft, FftPlanner};
 use std::f32::consts::PI;
@@ -47,8 +47,9 @@ fn vorbis_window(n: usize) -> Vec<f32> {
 /// Análisis y síntesis de una secuencia de audio que llega por bloques.
 ///
 /// La salida está alineada muestra a muestra con la entrada y suma las mismas
-/// muestras, sea cual sea el tamaño de los bloques. Va 50 ms por detrás: los
-/// 40 ms del modelo y la media trama del solape.
+/// muestras, sea cual sea el tamaño de los bloques. Va como mucho 100 ms por
+/// detrás de la última trama completa: 40 del modelo, 10 del solape y hasta 50
+/// mientras se juntan las seis tramas que el modelo trata a la vez.
 pub struct StreamingStft {
     window: Vec<f32>,
     forward: Arc<dyn Fft<f32>>,
@@ -84,36 +85,30 @@ impl Default for StreamingStft {
 
 impl StreamingStft {
     /// Analiza el bloque y devuelve las muestras que ya están completas.
-    /// `process` transforma el espectro de cada trama.
-    pub fn push(
-        &mut self,
-        block: &[f32],
-        process: &mut impl FnMut(&mut [Complex32]) -> Result<(), E>,
-    ) -> Result<Vec<f32>, E> {
+    /// `process` transforma en el sitio los espectros de [`BLOCK`] tramas
+    /// seguidas.
+    pub fn push(&mut self, block: &[f32], process: &mut impl FnMut(&mut [Complex32])) -> Vec<f32> {
         self.received += block.len();
         self.input.extend_from_slice(block);
-        self.drain(process)
+        self.drain(BLOCK, process)
     }
 
-    /// Cierra la secuencia y devuelve las muestras que faltaban.
-    pub fn finish(
-        mut self,
-        process: &mut impl FnMut(&mut [Complex32]) -> Result<(), E>,
-    ) -> Result<Vec<f32>, E> {
+    /// Cierra la secuencia y devuelve las muestras que faltaban. Las últimas
+    /// tramas llegan a `process` aunque no completen un bloque.
+    pub fn finish(mut self, process: &mut impl FnMut(&mut [Complex32])) -> Vec<f32> {
         let missing = self.received - self.emitted;
         self.input.resize(self.input.len() + CLOSING_SILENCE, 0.0);
-        let mut output = self.drain(process)?;
+        let mut output = self.drain(1, process);
         output.truncate(missing);
-        Ok(output)
+        output
     }
 
-    fn drain(
-        &mut self,
-        process: &mut impl FnMut(&mut [Complex32]) -> Result<(), E>,
-    ) -> Result<Vec<f32>, E> {
+    /// Trata las tramas completas, de [`BLOCK`] en [`BLOCK`], hasta que quedan
+    /// menos de `least`.
+    fn drain(&mut self, least: usize, process: &mut impl FnMut(&mut [Complex32])) -> Vec<f32> {
         if !self.padded {
             if self.input.len() <= LEADING_PAD {
-                return Ok(Vec::new());
+                return Vec::new();
             }
             // Reflexión sin repetir la primera muestra.
             let reflected: Vec<f32> = self.input[1..=LEADING_PAD].iter().rev().copied().collect();
@@ -123,33 +118,45 @@ impl StreamingStft {
         let mut output = Vec::new();
         let mut start = 0;
         let mut frame = vec![Complex32::default(); FFT_SIZE];
-        while self.input.len() - start >= FFT_SIZE {
-            let samples = &self.input[start..start + FFT_SIZE];
-            for ((bin, sample), window) in frame.iter_mut().zip(samples).zip(&self.window) {
-                *bin = Complex32::new(sample * window, 0.0);
+        let mut spectra = Vec::with_capacity(BLOCK * NB_BINS);
+        loop {
+            let frames = (self.input.len() - start + HOP_SIZE).saturating_sub(FFT_SIZE) / HOP_SIZE;
+            if frames < least {
+                break;
             }
-            self.forward.process(&mut frame);
-            process(&mut frame[..NB_BINS])?;
-            // La señal es real: la otra mitad del espectro es la conjugada.
-            frame[0].im = 0.0;
-            frame[NB_BINS - 1].im = 0.0;
-            for bin in 1..NB_BINS - 1 {
-                frame[FFT_SIZE - bin] = frame[bin].conj();
+            spectra.clear();
+            for _ in 0..frames.min(BLOCK) {
+                let samples = &self.input[start..start + FFT_SIZE];
+                for ((bin, sample), window) in frame.iter_mut().zip(samples).zip(&self.window) {
+                    *bin = Complex32::new(sample * window, 0.0);
+                }
+                self.forward.process(&mut frame);
+                spectra.extend_from_slice(&frame[..NB_BINS]);
+                start += HOP_SIZE;
             }
-            self.inverse.process(&mut frame);
-            for ((sum, bin), window) in self.overlap.iter_mut().zip(&frame).zip(&self.window) {
-                *sum += bin.re * window / FFT_SIZE as f32;
+            process(&mut spectra);
+            for spectrum in spectra.chunks_exact(NB_BINS) {
+                // La señal es real: la otra mitad del espectro es la conjugada.
+                frame[..NB_BINS].copy_from_slice(spectrum);
+                frame[0].im = 0.0;
+                frame[NB_BINS - 1].im = 0.0;
+                for bin in 1..NB_BINS - 1 {
+                    frame[FFT_SIZE - bin] = frame[bin].conj();
+                }
+                self.inverse.process(&mut frame);
+                for ((sum, bin), window) in self.overlap.iter_mut().zip(&frame).zip(&self.window) {
+                    *sum += bin.re * window / FFT_SIZE as f32;
+                }
+                let skipped = self.to_skip.min(HOP_SIZE);
+                self.to_skip -= skipped;
+                output.extend_from_slice(&self.overlap[skipped..HOP_SIZE]);
+                self.overlap.copy_within(HOP_SIZE.., 0);
+                self.overlap[FFT_SIZE - HOP_SIZE..].fill(0.0);
             }
-            let skipped = self.to_skip.min(HOP_SIZE);
-            self.to_skip -= skipped;
-            output.extend_from_slice(&self.overlap[skipped..HOP_SIZE]);
-            self.overlap.copy_within(HOP_SIZE.., 0);
-            self.overlap[FFT_SIZE - HOP_SIZE..].fill(0.0);
-            start += HOP_SIZE;
         }
         self.input.drain(..start);
         self.emitted += output.len();
-        Ok(output)
+        output
     }
 }
 
@@ -159,15 +166,17 @@ mod tests {
 
     /// Modelo simulado: devuelve cada trama con el retraso del modelo real, sin
     /// cambiar el espectro.
-    fn delayed_identity() -> impl FnMut(&mut [Complex32]) -> Result<(), E> {
+    fn delayed_identity() -> impl FnMut(&mut [Complex32]) {
         let mut held = std::collections::VecDeque::from(vec![
             vec![Complex32::default(); NB_BINS];
             MODEL_DELAY / HOP_SIZE
         ]);
-        move |spectrum| {
-            held.push_back(spectrum.to_vec());
-            spectrum.copy_from_slice(&held.pop_front().unwrap());
-            Ok(())
+        move |spectra| {
+            assert!(spectra.len() <= BLOCK * NB_BINS);
+            for spectrum in spectra.chunks_exact_mut(NB_BINS) {
+                held.push_back(spectrum.to_vec());
+                spectrum.copy_from_slice(&held.pop_front().unwrap());
+            }
         }
     }
 
@@ -185,9 +194,9 @@ mod tests {
         let mut process = delayed_identity();
         let mut output = Vec::new();
         for block in input.chunks(block) {
-            output.extend(stft.push(block, &mut process).unwrap());
+            output.extend(stft.push(block, &mut process));
         }
-        output.extend(stft.finish(&mut process).unwrap());
+        output.extend(stft.finish(&mut process));
         output
     }
 
@@ -217,27 +226,22 @@ mod tests {
         }
     }
 
+    /// Con bloques de una trama, la demora llega a 100 ms y no los supera.
     #[test]
     fn output_lags_at_most_the_declared_delay() {
         let mut stft = StreamingStft::default();
         let mut process = delayed_identity();
-        let (mut received, mut emitted) = (0, 0);
+        let (mut received, mut emitted, mut lag) = (0, 0, 0);
         for block in signal(48_000).chunks(480) {
             received += block.len();
-            emitted += stft.push(block, &mut process).unwrap().len();
-            assert!(received - emitted <= LEADING_PAD + MODEL_DELAY);
+            emitted += stft.push(block, &mut process).len();
+            lag = lag.max(received - emitted);
         }
+        assert_eq!(lag, SR / 10);
     }
 
     #[test]
     fn no_input_gives_no_output() {
         assert!(run(&[], 480).is_empty());
-    }
-
-    #[test]
-    fn a_failing_model_stops_the_sequence() {
-        let mut stft = StreamingStft::default();
-        let result = stft.push(&signal(2_000), &mut |_| Err(E::ECancelled));
-        assert!(matches!(result, Err(E::ECancelled)));
     }
 }

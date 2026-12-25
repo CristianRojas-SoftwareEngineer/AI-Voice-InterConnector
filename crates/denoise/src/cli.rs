@@ -8,7 +8,7 @@
 
 use crate::errors::E;
 use crate::ffmpeg_io::{audio_encoding_for, find_bundled_ffmpeg, verify_ffmpeg};
-use crate::models::{resolve_model, ModelPaths};
+use crate::models::{resolve_model, DpdfModel};
 use avi_core::exit_codes::{CliError, ExitCode};
 use avi_core::json_emitter::emit_raw_json;
 use avi_term::progress::PhaseProgress;
@@ -640,8 +640,8 @@ pub fn execute(
 /// Parámetros de ejecución para el procesamiento de lotes.
 pub struct BatchParams<'a> {
     pub ffmpeg: &'a Path,
-    /// Resuelve y verifica el modelo provisionado.
-    pub resolve_model: fn() -> Result<ModelPaths, E>,
+    /// Verifica y carga el modelo provisionado.
+    pub resolve_model: fn() -> Result<DpdfModel, E>,
     pub overwrite: bool,
     pub skip_existing: bool,
     pub json_mode: bool,

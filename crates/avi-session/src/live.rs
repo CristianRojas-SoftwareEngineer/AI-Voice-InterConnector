@@ -1116,8 +1116,8 @@ mod tests {
     /// que limpia: la voz sale a la mitad de amplitud.
     struct HalvingDenoise(Vec<f32>);
 
-    /// Muestras que retiene [`HalvingDenoise`]: 50 ms.
-    const HELD: usize = 2_400;
+    /// Muestras que retiene [`HalvingDenoise`]: 100 ms, el máximo del real.
+    const HELD: usize = 4_800;
 
     impl DenoiseModel for HalvingDenoise {
         fn cleaner(&self) -> anyhow::Result<Box<dyn NoiseCleaner>> {

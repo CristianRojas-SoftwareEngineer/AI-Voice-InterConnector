@@ -31,10 +31,6 @@ pub enum E {
     #[error("{0}")]
     EModelMissing(String),
     #[error("{0}")]
-    EOnnxRuntimeUnavailable(String),
-    #[error("{0}")]
-    EInferenceFailed(String),
-    #[error("{0}")]
     EFfmpegFailed(String),
     /// El texto del error del sistema no sale en el mensaje: va al detalle.
     #[error("No se pudo completar una operación con archivos.")]
@@ -54,11 +50,7 @@ impl E {
             E::EInvalidInput(_) | E::ENoAudio => "invalid_audio",
             E::EOutputExists(_) => "output_exists",
             E::EIo(_) => "io_error",
-            E::EFfmpegNotFound(_)
-            | E::EOnnxRuntimeUnavailable(_)
-            | E::EInferenceFailed(_)
-            | E::EFfmpegFailed(_)
-            | E::ECancelled => "denoise_failed",
+            E::EFfmpegNotFound(_) | E::EFfmpegFailed(_) | E::ECancelled => "denoise_failed",
         }
     }
 
@@ -103,8 +95,6 @@ mod tests {
             (E::EOutputExists("x".into()), "output_exists", 2),
             (io(), "io_error", 1),
             (E::EFfmpegNotFound("x".into()), "denoise_failed", 1),
-            (E::EOnnxRuntimeUnavailable("x".into()), "denoise_failed", 1),
-            (E::EInferenceFailed("x".into()), "denoise_failed", 1),
             (E::EFfmpegFailed("x".into()), "denoise_failed", 1),
             (E::ECancelled, "denoise_failed", 1),
         ];

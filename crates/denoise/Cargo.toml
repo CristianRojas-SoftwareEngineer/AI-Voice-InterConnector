@@ -8,12 +8,13 @@
 name = "denoise"
 version = "1.0.0"
 edition = "2021"
-rust-version = "1.88"
+# La primera con las conversiones de 16 bits de ARM estables.
+rust-version = "1.94"
 # Crate de limpieza de ruido. El aviso Apache-2.0 del modelo DPDFNet vive en
 # `src/models.rs`.
 license = "MPL-2.0"
 publish = false
-description = "Limpieza de ruido DPDFNet ONNX para la pista de audio de audio y vídeo."
+description = "Limpieza de ruido DPDFNet para la pista de audio de audio y vídeo."
 
 [lib]
 name = "denoise"
@@ -21,17 +22,7 @@ path = "src/lib.rs"
 
 [dependencies]
 clap = { version = "4", features = ["derive"] }
-# ORT usa la configuración del workspace (`load-dynamic`): la librería se carga
-# en ejecución desde `ORT_DYLIB_PATH`, que la resuelve el bundle de AVI, y el
-# módulo compartido `avi_shared::onnx_runtime` la carga una sola vez por
-# proceso. El enlace estático de ORT exige el CRT dinámico y no enlaza en este
-# workspace (Windows compila con `+crt-static` por CTranslate2).
-ort = { version = "=2.0.0-rc.13", default-features = false, features = ["std", "load-dynamic", "preload-dylibs"] }
-# Carga única de ONNX Runtime (`avi_shared::onnx_runtime`): la sesión DPDFNet la
-# invoca antes de `Session::builder()`, de modo que STT y DPDFNet comparten un
-# solo inicializador por proceso en vez de cada crate resolver la librería por
-# su cuenta.
-avi-shared = { path = "../avi-shared", features = ["native-ort"] }
+avi-shared = { path = "../avi-shared" }
 # Caché y verificación únicas del artefacto provisionado por `setup`: el crate
 # no descarga ni mantiene un directorio de modelos propio.
 avi-store = { path = "../avi-store" }

@@ -12,7 +12,7 @@ use crate::errors::E;
 use crate::ffmpeg_io::{
     audio_encoding_for, egress_file, extract_audio48k, probe, verify_output_lightweight,
 };
-use crate::models::ModelPaths;
+use crate::models::DpdfModel;
 use hound::{WavReader, WavWriter};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -30,8 +30,8 @@ pub struct PipelineParams<'a> {
     pub ffmpeg: &'a Path,
     pub input: &'a Path,
     pub output: &'a Path,
-    /// Resuelve y verifica el modelo provisionado.
-    pub resolve_model: fn() -> Result<ModelPaths, E>,
+    /// Verifica y carga el modelo provisionado.
+    pub resolve_model: fn() -> Result<DpdfModel, E>,
     pub overwrite: bool,
     pub skip_existing: bool,
     /// Conserva los temporales para depurar.
@@ -74,7 +74,7 @@ impl Drop for TempCleaner {
 fn clean_wav(
     input: &Path,
     output: &Path,
-    model: &ModelPaths,
+    model: &DpdfModel,
     progress: &dyn Fn(f64),
     cancel_flag: &AtomicBool,
 ) -> Result<(), E> {
@@ -87,9 +87,7 @@ fn clean_wav(
         return Err(E::EInvalidInput("El audio está vacío.".to_string()));
     }
     let channels = usize::from(spec.channels);
-    let mut cleaners = (0..channels)
-        .map(|_| DpdfCleaner::load(model))
-        .collect::<Result<Vec<_>, E>>()?;
+    let mut cleaners: Vec<_> = (0..channels).map(|_| DpdfCleaner::new(model)).collect();
     let mut writer = WavWriter::create(output, spec).map_err(write_failed)?;
     let mut write = |clean: Vec<Vec<f32>>| -> Result<(), E> {
         for frame in 0..clean[0].len() {
@@ -124,17 +122,17 @@ fn clean_wav(
                     .step_by(channels)
                     .map(|sample| f32::from(*sample) / 32768.0)
                     .collect();
-                Ok(cleaner.push(&samples)?.voice)
+                cleaner.push(&samples).voice
             })
-            .collect::<Result<Vec<_>, E>>()?;
+            .collect();
         write(clean)?;
         done += block.len() / channels;
         progress(done as f64 / f64::from(frames));
     }
     let clean = cleaners
         .into_iter()
-        .map(|cleaner| Ok(cleaner.finish()?.voice))
-        .collect::<Result<Vec<_>, E>>()?;
+        .map(|cleaner| cleaner.finish().voice)
+        .collect();
     write(clean)?;
     writer.finalize().map_err(write_failed)
 }

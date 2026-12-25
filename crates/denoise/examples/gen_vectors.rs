@@ -193,9 +193,9 @@ fn main() -> anyhow::Result<()> {
         ("voz65s_noisy.wav", "referencia65s_dpdfnet.wav"),
     ] {
         let output = data_dir.join(reference);
-        let mut cleaner = DpdfCleaner::load(&model)?;
-        let mut audio = cleaner.push(&read_wav_mono_f32(&data_dir.join(mix))?)?;
-        audio.append(cleaner.finish()?);
+        let mut cleaner = DpdfCleaner::new(&model);
+        let mut audio = cleaner.push(&read_wav_mono_f32(&data_dir.join(mix))?);
+        audio.append(cleaner.finish());
         write_wav(&output, &to_i16(&audio.voice))?;
         println!("Referencia generada: {}", output.display());
     }

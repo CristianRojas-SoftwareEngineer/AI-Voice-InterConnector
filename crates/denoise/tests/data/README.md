@@ -21,9 +21,11 @@ están congelados.
 ## Modelo
 
 Las referencias son la voz limpia que da el limpiador de este crate con el modelo
-fijado, `dpdfnet2_48khz_hr.onnx` (Ceva-IP/DPDFNet, Apache 2.0). Se regeneran al
-cambiar de modelo o el limpiador. La prueba exige una paridad de 60 dB, que cubre
-el redondeo entre versiones de ONNX Runtime y procesadores.
+fijado, `dpdfnet2_48khz_hr` (Ceva-IP/DPDFNet, Apache 2.0) con las matrices en
+16 bits. Se regeneran al cambiar de modelo o el limpiador. La prueba exige una
+paridad de 60 dB, que cubre el redondeo de cada procesador: el modelo amplifica
+las diferencias, y alterar su entrada en la séptima cifra decimal lo aleja de sí
+mismo otro tanto en los tramos más débiles.
 
 ## Archivos
 

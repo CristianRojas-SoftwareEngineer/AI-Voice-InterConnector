@@ -8,7 +8,7 @@
 
 //! Test suite para CLI y nombrado de salidas.
 //!
-//! Todos estos tests son puros (sin ffmpeg ni red ni modelo ONNX).
+//! Todos estos tests son puros (sin ffmpeg ni red ni modelo).
 
 use denoise::cli::{
     expand_inputs, is_audio, is_supported_input, is_video, normalize_lexical, resolve_outputs,

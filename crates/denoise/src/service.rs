@@ -47,9 +47,9 @@ fn clean(samples48: &[f32]) -> Result<CleanAudio, E> {
             "El audio de entrada está vacío.".to_string(),
         ));
     }
-    let mut cleaner = DpdfCleaner::load(&resolve_model()?)?;
-    let mut audio = cleaner.push(samples48)?;
-    audio.append(cleaner.finish()?);
+    let mut cleaner = DpdfCleaner::new(&resolve_model()?);
+    let mut audio = cleaner.push(samples48);
+    audio.append(cleaner.finish());
     Ok(audio)
 }
 
