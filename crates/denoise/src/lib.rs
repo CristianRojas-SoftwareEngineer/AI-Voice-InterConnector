@@ -7,6 +7,7 @@
 //! Limpieza de ruido con DPDFNet: la CLI de archivos (`speech denoise`) y el
 //! servicio que usan la transcripción, el doblaje y la clonación de voz.
 
+mod clarity;
 pub mod cli;
 pub mod df;
 pub mod errors;

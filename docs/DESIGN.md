@@ -178,6 +178,12 @@ Con `--word-timestamps`, el resultado conserva además `words: [{word, start_sec
 - **La voz limpia**, para oír, para guardar y para crear voces. El motor de voz toma lo que quede de ruido en la muestra por parte del timbre y lo repite en cada frase, así que la muestra no conserva nada del original.
 - **La voz limpia con un 30 % de la original**, solo para el reconocedor. La limpia pura borra rasgos que el reconocedor necesita y lo empeora; con ese 30 % comete menos errores que con cualquiera de las dos por separado.
 
+**Una muestra de voz apagada recupera su claridad antes de crear la voz.** El motor copia cómo suena la grabación, no solo el timbre: si al micrófono le falta la zona de 1,6 a 5 kHz, la voz creada sale velada y áspera en cada frase. Tras la limpieza, `clarity` compara el espectro de la muestra, por tercios de octava, con el del habla media (Byrne y otros, 1994, tabla II) y, si a esa zona le faltan de media más de 4 dB, la lleva hacia él desde 315 Hz; desde 7 dB, del todo. No corrige más de 20 dB ni las bandas vacías, y conserva el volumen.
+
+- **Una voz clara no se toca.** De 24 personas con dos grabaciones cada una, a 22 no les faltan más de 3,1 dB en ninguna.
+- **Con voces apagadas,** en 8 personas la zona de 1,6 a 4 kHz de la voz creada sube 7,4 dB. En otras 10, con la coloración de un micrófono apagado añadida a su voz, la huella queda a la mitad de distancia de la original (0,0121 → 0,0058). La aspereza no aumenta en ninguno de los dos grupos.
+- **Con ruido a 5 dB** además de la coloración, las pausas de la voz creada siguen en silencio (−79 dB).
+
 **La red se ejecuta con código propio, no con ONNX Runtime.** Un motor genérico la recorre como 476 operaciones por cada 10 ms de audio y gasta casi todo el tiempo en gestionarlas y mover datos; en la sesión en vivo, esa memoria y esa caché se las quitaba al sintetizador y lo retrasaba. `df::net` hace las mismas cuentas de una vez:
 
 - **Seis tramas juntas (60 ms).** Cada capa pasa las seis antes de la siguiente, así que sus pesos se traen de memoria una vez y no seis. A cambio hay que esperar a juntarlas, que son hasta 50 de los 100 ms de retraso.
