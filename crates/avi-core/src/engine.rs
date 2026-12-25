@@ -349,18 +349,18 @@ pub const CLEANER_SAMPLE_RATE: u32 = 48_000;
 /// muestra con la entrada.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct CleanAudio {
-    /// La voz sin ruido: la que se oye y se guarda.
+    /// La voz sin ruido: la que se oye, se guarda y se clona.
     pub voice: Vec<f32>,
-    /// La voz con una parte del original, para reconocer y clonar: la señal
-    /// limpia pura empeora el reconocimiento y aleja el timbre.
-    pub for_models: Vec<f32>,
+    /// La voz con una parte del original, solo para reconocer: con la señal
+    /// limpia pura el reconocedor se equivoca más.
+    pub for_recognizer: Vec<f32>,
 }
 
 impl CleanAudio {
     /// Añade a continuación el audio de `next`.
     pub fn append(&mut self, mut next: CleanAudio) {
         self.voice.append(&mut next.voice);
-        self.for_models.append(&mut next.for_models);
+        self.for_recognizer.append(&mut next.for_recognizer);
     }
 }
 
@@ -398,7 +398,7 @@ impl NoiseCleaner for PassthroughDenoise {
     fn push(&mut self, block: &[f32]) -> anyhow::Result<CleanAudio> {
         Ok(CleanAudio {
             voice: block.to_vec(),
-            for_models: block.to_vec(),
+            for_recognizer: block.to_vec(),
         })
     }
 

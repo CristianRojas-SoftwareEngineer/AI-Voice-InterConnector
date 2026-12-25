@@ -355,7 +355,7 @@ impl InputCleaner {
         let clean = self.cleaner.push(&self.to_cleaner.push(&native)?)?;
         Ok(CleanInput {
             voice: to_pcm16(&self.to_native.push(&clean.voice)?),
-            for_recognition: self.to_recognition.push(&clean.for_models)?,
+            for_recognition: self.to_recognition.push(&clean.for_recognizer)?,
         })
     }
 
@@ -371,7 +371,7 @@ impl InputCleaner {
         clean.append(cleaner.finish()?);
         let mut voice = to_native.push(&clean.voice)?;
         voice.extend(to_native.finish()?);
-        let mut for_recognition = to_recognition.push(&clean.for_models)?;
+        let mut for_recognition = to_recognition.push(&clean.for_recognizer)?;
         for_recognition.extend(to_recognition.finish()?);
         Ok(CleanInput {
             voice: to_pcm16(&voice),
@@ -1130,7 +1130,7 @@ mod tests {
             let ready: Vec<f32> = self.0.drain(..count).collect();
             CleanAudio {
                 voice: ready.iter().map(|s| s / 2.0).collect(),
-                for_models: ready,
+                for_recognizer: ready,
             }
         }
     }
@@ -1576,7 +1576,7 @@ mod tests {
             fn push(&mut self, _block: &[f32]) -> anyhow::Result<CleanAudio> {
                 Ok(CleanAudio {
                     voice: Vec::new(),
-                    for_models: Vec::new(),
+                    for_recognizer: Vec::new(),
                 })
             }
 

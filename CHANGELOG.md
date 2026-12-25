@@ -161,7 +161,7 @@ La CLI, el daemon y las herramientas de desarrollo comparten además la resoluci
 ### Añadido
 
 - La sesión en vivo elimina el ruido de lo que capta: el doblaje, la revisión y los vídeos exportados parten de la voz limpia. Una sesión terminada no conserva audio sin limpiar en ningún archivo, tampoco en el sonido del vídeo.
-- La transcripción, el doblaje de archivos y la clonación de voces eliminan siempre el ruido antes de trabajar. Con ruido fuerte (0 dB), las palabras erróneas bajan de 15,4 % a 12,6 % en español y de 6,0 % a 4,1 % en inglés, medido con 24 personas y 8 ruidos reales; con audio ya limpio el resultado no cambia más de un punto. Una voz creada desde una muestra ruidosa se parece más a la original.
+- La transcripción, el doblaje de archivos y la clonación de voces eliminan siempre el ruido antes de trabajar. Con ruido fuerte (0 dB), las palabras erróneas bajan de 15,4 % a 12,6 % en español y de 6,0 % a 4,1 % en inglés, medido con 24 personas y 8 ruidos reales; con audio ya limpio el resultado no cambia más de un punto. Una voz creada desde una muestra ruidosa se parece más a la original y no arrastra el ruido: sus pausas quedan en silencio.
 - La interfaz avisa mientras prepara la sesión recién grabada y abre la revisión sola. Mientras tanto se puede empezar otra sesión.
 
 ### Corregido

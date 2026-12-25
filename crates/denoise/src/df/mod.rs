@@ -22,9 +22,9 @@ use crate::df::stft::StreamingStft;
 use crate::models::DpdfModel;
 use avi_core::{CleanAudio, DenoiseModel, NoiseCleaner};
 
-/// Parte del original que lleva la señal para reconocer y clonar. Con ruidos
-/// reales, la limpia pura sube las palabras erróneas 2,1 puntos (16 personas) y
-/// esta mezcla las baja 3,6 (28 personas).
+/// Parte del original que lleva la señal para el reconocedor. Con ruidos reales,
+/// la limpia pura sube las palabras erróneas 2,1 puntos (16 personas) y esta
+/// mezcla las baja 3,6 (28 personas).
 const ORIGINAL_SHARE: f32 = 0.3;
 
 /// Limpiador de una secuencia de audio mono a 48 kHz. Comparte los pesos con los
@@ -64,12 +64,15 @@ impl DpdfCleaner {
 /// Mezcla `voice` con las muestras de `original` que le corresponden, que son
 /// las primeras, y las retira.
 fn with_original(voice: Vec<f32>, original: &mut Vec<f32>) -> CleanAudio {
-    let for_models = voice
+    let for_recognizer = voice
         .iter()
         .zip(original.drain(..voice.len()))
         .map(|(clean, original)| clean * (1.0 - ORIGINAL_SHARE) + original * ORIGINAL_SHARE)
         .collect();
-    CleanAudio { voice, for_models }
+    CleanAudio {
+        voice,
+        for_recognizer,
+    }
 }
 
 impl NoiseCleaner for DpdfCleaner {
@@ -93,11 +96,11 @@ mod tests {
     use super::*;
 
     #[test]
-    fn models_get_the_voice_with_a_share_of_the_aligned_original() {
+    fn recognizer_gets_the_voice_with_a_share_of_the_aligned_original() {
         let mut original = vec![1.0, 0.0, 0.5];
         let audio = with_original(vec![0.0, 1.0], &mut original);
         assert_eq!(audio.voice, [0.0, 1.0]);
-        assert_eq!(audio.for_models, [0.3, 0.7]);
+        assert_eq!(audio.for_recognizer, [0.3, 0.7]);
         assert_eq!(original, [0.5]);
     }
 }

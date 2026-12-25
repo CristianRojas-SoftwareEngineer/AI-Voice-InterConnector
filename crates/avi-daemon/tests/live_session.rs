@@ -935,14 +935,14 @@ impl NoiseCleaner for HalvingDenoise {
     fn push(&mut self, block: &[f32]) -> anyhow::Result<CleanAudio> {
         Ok(CleanAudio {
             voice: block.iter().map(|s| s / 2.0).collect(),
-            for_models: block.to_vec(),
+            for_recognizer: block.to_vec(),
         })
     }
 
     fn finish(self: Box<Self>) -> anyhow::Result<CleanAudio> {
         Ok(CleanAudio {
             voice: Vec::new(),
-            for_models: Vec::new(),
+            for_recognizer: Vec::new(),
         })
     }
 }

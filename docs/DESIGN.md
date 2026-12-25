@@ -175,8 +175,8 @@ Con `--word-timestamps`, el resultado conserva además `words: [{word, start_sec
 
 **Todo audio que entra se limpia, siempre y con una sola configuración.** La transcripción, el doblaje, la clonación de voces, la sesión en vivo y `speech denoise` usan el mismo limpiador (`df::DpdfCleaner`, en el crate `denoise`): DPDFNet de dos bloques a 48 kHz, por tramas y en un hilo. Recibe el audio en bloques de cualquier tamaño y da el mismo resultado con un archivo entero que con un micrófono, con 100 ms de retraso como máximo y tantas muestras de salida como de entrada. No hay presets, ajustes ni opción para pedirlo: la configuración salió de medir, no de elegir. Entrega dos señales alineadas:
 
-- **La voz limpia**, para oír y para guardar.
-- **La voz limpia con un 30 % de la original**, para el reconocedor y para el motor de clonado. La limpia pura borra rasgos que el reconocedor necesita y lo empeora; con ese 30 % comete menos errores que con cualquiera de las dos por separado.
+- **La voz limpia**, para oír, para guardar y para crear voces. El motor de voz toma lo que quede de ruido en la muestra por parte del timbre y lo repite en cada frase, así que la muestra no conserva nada del original.
+- **La voz limpia con un 30 % de la original**, solo para el reconocedor. La limpia pura borra rasgos que el reconocedor necesita y lo empeora; con ese 30 % comete menos errores que con cualquiera de las dos por separado.
 
 **La red se ejecuta con código propio, no con ONNX Runtime.** Un motor genérico la recorre como 476 operaciones por cada 10 ms de audio y gasta casi todo el tiempo en gestionarlas y mover datos; en la sesión en vivo, esa memoria y esa caché se las quitaba al sintetizador y lo retrasaba. `df::net` hace las mismas cuentas de una vez:
 

@@ -21,13 +21,15 @@ use std::path::Path;
 pub fn clean_for_recognition(pcm48: &[i16]) -> Result<Vec<i16>, E> {
     let samples: Vec<f32> = pcm48.iter().map(|s| f32::from(*s) / 32768.0).collect();
     let clean = clean(&samples)?;
-    resample(&clean.for_models, CLEANER_SAMPLE_RATE, 16_000)
+    resample(&clean.for_recognizer, CLEANER_SAMPLE_RATE, 16_000)
         .map(|samples| avi_audio::f32_to_i16(&samples))
 }
 
 /// Limpia una muestra de voz en cualquier formato admitido (WAV, FLAC, MP3, Ogg
 /// Vorbis o M4A) y escribe en `output` el WAV PCM16 mono a la frecuencia del
-/// motor de voz con el que se crea la voz.
+/// motor de voz con el que se crea la voz. Va la voz limpia, sin nada del
+/// original: el motor toma el ruido de la muestra por parte del timbre y lo repite
+/// en cada frase.
 pub fn clean_voice_sample(input: &Path, output: &Path) -> Result<(), E> {
     let sample = avi_audio::reference::decode_reference_file(input).map_err(|e| match e {
         avi_audio::reference::ReferenceError::Invalid(detail) => E::EInvalidInput(detail),
@@ -35,7 +37,7 @@ pub fn clean_voice_sample(input: &Path, output: &Path) -> Result<(), E> {
     })?;
     let samples = resample(&sample.mono, sample.sample_rate, CLEANER_SAMPLE_RATE)?;
     let clean = clean(&samples)?;
-    let voice = resample(&clean.for_models, CLEANER_SAMPLE_RATE, ENGINE_SAMPLE_RATE)?;
+    let voice = resample(&clean.voice, CLEANER_SAMPLE_RATE, ENGINE_SAMPLE_RATE)?;
     let wav = avi_audio::encode_pcm_mono_wav(&avi_audio::f32_to_i16(&voice), ENGINE_SAMPLE_RATE)
         .map_err(|e| E::EIo(std::io::Error::other(e)))?;
     std::fs::write(output, wav).map_err(E::EIo)

@@ -67,7 +67,7 @@ fn block_size_does_not_change_the_output() {
     let noisy = read("voz_noisy.wav");
     let whole = clean(&noisy, noisy.len());
     assert_eq!(whole.voice.len(), noisy.len());
-    assert_eq!(whole.for_models.len(), noisy.len());
+    assert_eq!(whole.for_recognizer.len(), noisy.len());
     for block in [480, 1_234] {
         assert!(clean(&noisy, block) == whole, "bloques de {block}");
     }
