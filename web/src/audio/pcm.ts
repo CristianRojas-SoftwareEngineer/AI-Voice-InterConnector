@@ -34,6 +34,69 @@ export function encodeWavPcm16Mono(samples: Float32Array, sampleRate: number): A
   return buffer;
 }
 
+/// Muestras vecinas que pesan a cada lado al cambiar de frecuencia.
+const FILTER_REACH = 48;
+/// Corte del filtro respecto a la mitad de la frecuencia menor: conserva los
+/// agudos hasta 11 kHz de una voz a 24 kHz y anula lo que pasa de 12.
+const FILTER_CUTOFF = 0.96;
+
+/** Peso de una muestra a `distance` muestras: un seno cardinal con ventana de Blackman. */
+function filterWeight(distance: number): number {
+  const phase = (Math.PI * distance) / FILTER_REACH;
+  const blackman = 0.42 + 0.5 * Math.cos(phase) + 0.08 * Math.cos(2 * phase);
+  const angle = Math.PI * FILTER_CUTOFF * distance;
+  return FILTER_CUTOFF * blackman * (angle === 0 ? 1 : Math.sin(angle) / angle);
+}
+
+const greatestCommonDivisor = (a: number, b: number): number =>
+  b === 0 ? a : greatestCommonDivisor(b, a % b);
+
+/** Segundos que la conversión sobresale a cada lado del trozo convertido. */
+export function resampleOverhang(fromRate: number, toRate: number): number {
+  return FILTER_REACH / Math.min(fromRate, toRate);
+}
+
+/**
+ * Cambia la frecuencia de un trozo que empieza en `start`, una posición de la
+ * salida que puede caer entre dos muestras. El resultado empieza en la muestra
+ * entera `first` y sobresale por los dos lados: al sumar los de varios trozos
+ * seguidos donde se solapan queda lo mismo que al convertirlos juntos.
+ */
+export function resampleAt(
+  samples: Float32Array,
+  fromRate: number,
+  toRate: number,
+  start: number,
+): { first: number; samples: Float32Array<ArrayBuffer> } {
+  const ratio = toRate / fromRate;
+  // Al bajar de frecuencia, el filtro se ensancha para cortar antes.
+  const scale = Math.min(1, ratio);
+  const reach = FILTER_REACH / scale;
+  const first = Math.ceil(start - reach * ratio);
+  const last = Math.floor(start + (samples.length - 1 + reach) * ratio);
+  const out = new Float32Array(last - first + 1);
+  // Cada `cycle` muestras de salida se avanzan `advance` de entrada y los pesos
+  // se repiten: 2 y 1 al pasar de 24 a 48 kHz.
+  const divisor = greatestCommonDivisor(fromRate, toRate);
+  const cycle = toRate / divisor;
+  const advance = fromRate / divisor;
+  for (let phase = 0; phase < Math.min(cycle, out.length); phase++) {
+    const center = (first + phase - start) / ratio;
+    const from = Math.ceil(center - reach);
+    const weights = Float64Array.from(
+      { length: Math.floor(center + reach) - from + 1 },
+      (_, k) => scale * filterWeight((from + k - center) * scale),
+    );
+    for (let i = phase, base = from; i < out.length; i += cycle, base += advance) {
+      const end = Math.min(weights.length, samples.length - base);
+      let sum = 0;
+      for (let k = Math.max(0, -base); k < end; k++) sum += samples[base + k] * weights[k];
+      out[i] = sum;
+    }
+  }
+  return { first, samples: out };
+}
+
 /**
  * Fundido de entrada lineal sobre las primeras muestras: sin él, un bloque
  * que arranca tras silencio con el primer valor no nulo produce un clic

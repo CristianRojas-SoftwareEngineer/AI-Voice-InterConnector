@@ -553,91 +553,6 @@ pub struct PlaybackStats {
     pub stalls: u32,
 }
 
-/// Remuestreador lineal por fragmentos. Conserva entre llamadas la posición de
-/// salida y las muestras de entrada que aún hacen falta, de modo que el resultado
-/// de pasar el audio en trozos de cualquier tamaño es el mismo que el de
-/// [`resample_linear`] sobre el audio completo.
-struct StreamResampler {
-    /// Muestras de entrada por muestra de salida.
-    ratio: f64,
-    /// Entrada aún no descartada; su primer elemento es la muestra global `base`.
-    pending: Vec<f32>,
-    base: u64,
-    /// Total de muestras de entrada recibidas.
-    total: u64,
-    /// Índice de la siguiente muestra de salida.
-    next_out: u64,
-    identity: bool,
-}
-
-impl StreamResampler {
-    fn new(from_rate: u32, to_rate: u32) -> Self {
-        Self {
-            ratio: from_rate as f64 / to_rate as f64,
-            pending: Vec::new(),
-            base: 0,
-            total: 0,
-            next_out: 0,
-            identity: from_rate == to_rate,
-        }
-    }
-
-    /// Interpola la muestra de salida `index`, acotando la vecina derecha a la última
-    /// muestra recibida (solo lo que hace falta al cerrar la entrega).
-    fn interpolate(&self, index: u64) -> f32 {
-        let src = index as f64 * self.ratio;
-        let floor = src.floor() as u64;
-        let ceil = (floor + 1).min(self.total - 1);
-        let frac = (src - floor as f64) as f32;
-        let at = |i: u64| self.pending[(i - self.base) as usize];
-        at(floor) * (1.0 - frac) + at(ceil) * frac
-    }
-
-    /// Descarta la entrada que ninguna salida futura volverá a leer.
-    fn discard_consumed(&mut self) {
-        let keep_from = ((self.next_out as f64 * self.ratio).floor() as u64).min(self.total);
-        let drop = (keep_from - self.base) as usize;
-        self.pending.drain(..drop);
-        self.base = keep_from;
-    }
-
-    /// Añade un fragmento y devuelve las muestras de salida que ya se pueden calcular,
-    /// es decir, las que tienen disponible su muestra vecina derecha.
-    fn push(&mut self, input: &[f32]) -> Vec<f32> {
-        if self.identity {
-            return input.to_vec();
-        }
-        self.pending.extend_from_slice(input);
-        self.total += input.len() as u64;
-        let mut out = Vec::new();
-        loop {
-            let floor = (self.next_out as f64 * self.ratio).floor() as u64;
-            if floor + 1 >= self.total {
-                break;
-            }
-            out.push(self.interpolate(self.next_out));
-            self.next_out += 1;
-        }
-        self.discard_consumed();
-        out
-    }
-
-    /// Cierra la entrega y devuelve las muestras de salida que quedaban, con la
-    /// misma longitud total que daría [`resample_linear`].
-    fn finish(&mut self) -> Vec<f32> {
-        if self.identity || self.total == 0 {
-            return Vec::new();
-        }
-        let target_len = (self.total as f64 / self.ratio) as u64;
-        let mut out = Vec::new();
-        while self.next_out < target_len {
-            out.push(self.interpolate(self.next_out));
-            self.next_out += 1;
-        }
-        out
-    }
-}
-
 /// Fase de la cola de reproducción.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum QueuePhase {
@@ -785,7 +700,7 @@ fn build_stream_playback<T: SizedSample + FromSample<f32> + 'static>(
 /// el colchón. Debe usarse desde el hilo que lo creó.
 pub struct StreamPlayer {
     queue: Arc<Mutex<PlaybackQueue>>,
-    resampler: Mutex<StreamResampler>,
+    resampler: Mutex<AntialiasStreamResampler>,
     failed: Arc<AtomicBool>,
     stream: cpal::Stream,
 }
@@ -795,7 +710,7 @@ impl StreamPlayer {
     pub fn push(&self, pcm: &[i16]) -> Result<()> {
         ensure_stream_alive(&self.failed, "la reproducción")?;
         let input: Vec<f32> = pcm.iter().map(|&s| f32::from(s) / 32768.0).collect();
-        let output = acquire_lock(&self.resampler, "remuestreador").push(&input);
+        let output = acquire_lock(&self.resampler, "remuestreador").push(&input)?;
         acquire_lock(&self.queue, "cola de reproducción").push(&output);
         Ok(())
     }
@@ -818,7 +733,7 @@ impl StreamPlayer {
     /// vivo, para que quien llama pueda repintar su indicador y reflejar la
     /// primera muestra y los cortes mientras suena el audio.
     pub fn finish(self, on_tick: &mut dyn FnMut(PlaybackStats)) -> Result<PlaybackStats> {
-        let tail = acquire_lock(&self.resampler, "remuestreador").finish();
+        let tail = acquire_lock(&self.resampler, "remuestreador").finish()?;
         {
             let mut queue = acquire_lock(&self.queue, "cola de reproducción");
             queue.push(&tail);
@@ -955,9 +870,7 @@ impl AudioService {
         let mut samples = read_normalized_samples(reader)
             .context("El archivo WAV está truncado o tiene muestras ilegibles")?;
 
-        if spec.sample_rate != device_rate {
-            samples = resample_linear(&samples, spec.sample_rate, device_rate);
-        }
+        samples = resample_antialias(&samples, spec.sample_rate, device_rate)?;
 
         let total_samples = samples.len();
         let sample_idx = Arc::new(Mutex::new(0usize));
@@ -999,6 +912,8 @@ impl AudioService {
             sample_rate: device_rate,
             buffer_size: cpal::BufferSize::Default,
         };
+        let resampler = AntialiasStreamResampler::new(source_rate, device_rate)
+            .context("no se pudo crear el remuestreador de salida")?;
         let prebuffer = (u64::from(device_rate) * STREAM_PREBUFFER_MS / 1000) as usize;
         let queue = Arc::new(Mutex::new(PlaybackQueue::new(prebuffer)));
         let failed = Arc::new(AtomicBool::new(false));
@@ -1008,7 +923,7 @@ impl AudioService {
         stream.play()?;
         Ok(StreamPlayer {
             queue,
-            resampler: Mutex::new(StreamResampler::new(source_rate, device_rate)),
+            resampler: Mutex::new(resampler),
             failed,
             stream,
         })
@@ -1492,26 +1407,6 @@ pub fn to_mono(samples: &[f32], channels: usize) -> Vec<f32> {
         .collect()
 }
 
-pub(crate) fn resample_linear(samples: &[f32], from_rate: u32, to_rate: u32) -> Vec<f32> {
-    if from_rate == to_rate || samples.is_empty() {
-        return samples.to_vec();
-    }
-    let ratio = from_rate as f64 / to_rate as f64;
-    let target_len = (samples.len() as f64 / ratio) as usize;
-    let mut output = Vec::with_capacity(target_len);
-
-    for i in 0..target_len {
-        let src_idx = i as f64 * ratio;
-        let idx_floor = src_idx.floor() as usize;
-        let idx_ceil = (idx_floor + 1).min(samples.len() - 1);
-        let frac = src_idx - idx_floor as f64;
-
-        let sample = samples[idx_floor] * (1.0 - frac as f32) + samples[idx_ceil] * (frac as f32);
-        output.push(sample);
-    }
-    output
-}
-
 /// Convierte muestras en coma flotante a PCM16 saturando a `[-1, 1]` y
 /// escalando por 32767 con truncamiento hacia cero (el `as i16` de Rust),
 /// sin redondear: es la conversión de referencia del pipeline de audio.
@@ -1587,65 +1482,6 @@ pub fn write_zero_rate_wav(path: &Path) {
 #[cfg(test)]
 mod stream_player_tests {
     use super::*;
-
-    /// Rampa determinista de `n` muestras, para comparar remuestreos.
-    fn ramp(n: usize) -> Vec<f32> {
-        (0..n)
-            .map(|i| ((i * 37 % 200) as f32 - 100.0) / 100.0)
-            .collect()
-    }
-
-    /// Pasa `input` al remuestreador en trozos de los tamaños dados (cíclicos).
-    fn resample_in_chunks(input: &[f32], from: u32, to: u32, sizes: &[usize]) -> Vec<f32> {
-        let mut resampler = StreamResampler::new(from, to);
-        let mut out = Vec::new();
-        let mut pos = 0;
-        let mut i = 0;
-        while pos < input.len() {
-            let end = (pos + sizes[i % sizes.len()]).min(input.len());
-            out.extend(resampler.push(&input[pos..end]));
-            pos = end;
-            i += 1;
-        }
-        out.extend(resampler.finish());
-        out
-    }
-
-    /// El remuestreador por fragmentos de tamaños dispares da el mismo resultado que
-    /// `resample_linear` sobre el audio completo, al subir y al bajar la tasa.
-    #[test]
-    fn chunked_resampler_matches_resample_linear() {
-        let input = ramp(4_800);
-        for (from, to) in [
-            (24_000, 48_000),
-            (24_000, 44_100),
-            (24_000, 22_050),
-            (24_000, 16_000),
-        ] {
-            let expected = resample_linear(&input, from, to);
-            let got = resample_in_chunks(&input, from, to, &[1, 7, 960, 3, 1_000, 2]);
-            assert!(
-                got.len().abs_diff(expected.len()) <= 1,
-                "{from}->{to}: longitud {} frente a {}",
-                got.len(),
-                expected.len()
-            );
-            for (i, (a, b)) in got.iter().zip(&expected).enumerate() {
-                assert!(
-                    (a - b).abs() < 1e-5,
-                    "{from}->{to}: muestra {i}: {a} frente a {b}"
-                );
-            }
-        }
-    }
-
-    /// Con la misma tasa de origen y destino el remuestreador es la identidad.
-    #[test]
-    fn resampler_with_equal_rates_is_identity() {
-        let input = ramp(1_000);
-        let got = resample_in_chunks(&input, 48_000, 48_000, &[100, 33]);
-        assert_eq!(got, input);
-    }
 
     /// Cola con colchón de 10 muestras y `n` muestras dadas.
     fn queue_with(prebuffer: usize, n: usize) -> PlaybackQueue {
@@ -1859,15 +1695,6 @@ mod tests {
         // El estado recuperado sigue siendo utilizable.
         *crate::acquire_lock(&mutex, "índice de reproducción") += 1;
         assert_eq!(*mutex.lock().unwrap_or_else(|p| p.into_inner()), 8);
-    }
-
-    #[test]
-    fn test_audio_resampling_linear() {
-        let input = vec![0.0, 0.5, 1.0, 0.5, 0.0];
-        let resampled = crate::resample_linear(&input, 44100, 16000);
-        // 5 muestras a razón 44100/16000: ⌊5 / 2,75625⌋ = 1.
-        assert_eq!(resampled.len(), 1);
-        assert_eq!(resampled[0], 0.0);
     }
 
     #[test]
@@ -2148,27 +1975,32 @@ mod tests {
         }
     }
 
-    /// Al decimar, el filtro atenúa un tono por encima de Nyquist que la
-    /// interpolación lineal plegaría sobre la banda de voz.
+    /// Valor eficaz de un tono de amplitud 1.
+    const TONE_RMS: f32 = std::f32::consts::FRAC_1_SQRT_2;
+
+    fn rms(samples: &[f32]) -> f32 {
+        (samples.iter().map(|s| s * s).sum::<f32>() / samples.len() as f32).sqrt()
+    }
+
+    /// `len` muestras a `rate` Hz de un tono de amplitud 1.
+    fn tone_samples(tone: f32, rate: u32, len: usize) -> Vec<f32> {
+        let step = 2.0 * std::f64::consts::PI * f64::from(tone) / f64::from(rate);
+        (0..len).map(|n| (step * n as f64).sin() as f32).collect()
+    }
+
+    /// Al decimar, el filtro atenúa un tono por encima de Nyquist, que sin él
+    /// se plegaría sobre la banda de voz.
     #[test]
     fn test_resample_antialias_rejects_aliasing() {
-        let rms = |samples: &[f32]| {
-            (samples.iter().map(|s| s * s).sum::<f32>() / samples.len() as f32).sqrt()
-        };
         for (from, to, tone) in [
             (48_000u32, 16_000u32, 12_000.0f32),
             (48_000, 24_000, 15_000.0),
         ] {
-            let input: Vec<f32> = (0..4800)
-                .map(|n| (2.0 * std::f32::consts::PI * tone * n as f32 / from as f32).sin())
-                .collect();
-            let filtered = crate::resample_antialias(&input, from, to).unwrap();
-            let linear = crate::resample_linear(&input, from, to);
-            let filtered_rms = rms(&filtered);
-            let linear_rms = rms(&linear);
+            let input = tone_samples(tone, from, 4800);
+            let level = rms(&crate::resample_antialias(&input, from, to).unwrap());
             assert!(
-                filtered_rms * 10.0 < linear_rms,
-                "el antialias no atenuó {tone} Hz de {from} a {to}: {filtered_rms} vs {linear_rms}"
+                level < TONE_RMS / 10.0,
+                "el antialias no atenuó {tone} Hz de {from} a {to}: {level}"
             );
         }
     }
@@ -2269,24 +2101,48 @@ mod tests {
     /// Nyquist.
     #[test]
     fn test_stream_resampler_rejects_aliasing() {
-        let rms = |samples: &[f32]| {
-            (samples.iter().map(|s| s * s).sum::<f32>() / samples.len() as f32).sqrt()
-        };
         for (from, to, tone) in [
             (48_000u32, 16_000u32, 12_000.0f32),
             (48_000, 24_000, 15_000.0),
         ] {
-            let input: Vec<f32> = (0..4800)
-                .map(|n| (2.0 * std::f32::consts::PI * tone * n as f32 / from as f32).sin())
-                .collect();
-            let filtered = resample_in_blocks(&input, from, to).unwrap();
-            let linear = crate::resample_linear(&input, from, to);
-            let filtered_rms = rms(&filtered);
-            let linear_rms = rms(&linear);
+            let filtered = resample_in_blocks(&tone_samples(tone, from, 4800), from, to).unwrap();
+            let level = rms(&filtered);
             assert!(
-                filtered_rms * 10.0 < linear_rms,
-                "el antialias no atenuó {tone} Hz de {from} a {to}: {filtered_rms} vs {linear_rms}"
+                level < TONE_RMS / 10.0,
+                "el antialias no atenuó {tone} Hz de {from} a {to}: {level}"
             );
+        }
+    }
+
+    /// Al subir la voz sintetizada a la tasa del dispositivo, los agudos
+    /// conservan su nivel y no aparece su reflejo por encima de 12 kHz, que
+    /// sonaría como una estática.
+    #[test]
+    fn test_stream_resampler_keeps_highs_without_images() {
+        for to in [44_100u32, 48_000] {
+            for tone in [1_000.0f32, 5_000.0, 8_000.0, 10_000.0] {
+                let out = resample_in_blocks(&tone_samples(tone, 24_000, 9_600), 24_000, to);
+                // Lejos de los extremos, donde el filtro no tiene vecinas.
+                let steady = &out.unwrap()[2_000..14_000];
+                let level = rms(steady) / TONE_RMS;
+                assert!(
+                    (level - 1.0).abs() < 0.01,
+                    "{tone} Hz a {to} Hz: nivel {level}"
+                );
+                let (mut re, mut im, mut window) = (0.0f64, 0.0f64, 0.0f64);
+                for (n, &sample) in steady.iter().enumerate() {
+                    let hann = (std::f64::consts::PI * n as f64 / steady.len() as f64)
+                        .sin()
+                        .powi(2);
+                    let angle = 2.0 * std::f64::consts::PI * f64::from(24_000.0 - tone) * n as f64
+                        / f64::from(to);
+                    re += hann * f64::from(sample) * angle.cos();
+                    im += hann * f64::from(sample) * angle.sin();
+                    window += hann / 2.0;
+                }
+                let image = re.hypot(im) / window;
+                assert!(image < 0.001, "{tone} Hz a {to} Hz: reflejo {image}");
+            }
         }
     }
 

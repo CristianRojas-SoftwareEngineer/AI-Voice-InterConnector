@@ -5,21 +5,36 @@ import { WORKLET_SOURCE } from "./captureWorklet";
 import { applyFadeIn, encodeWavPcm16Mono, floatToPcm16 } from "./pcm";
 import { PlaybackQueue } from "./playback";
 
-function playbackHarness() {
+function playbackHarness(sampleRate = 48000) {
   const starts: number[] = [];
   const reports: number[][] = [];
+  const mixed = new Float32Array(sampleRate);
   const ctx = {
     currentTime: 0,
+    sampleRate,
     createGain: () => ({ gain: {}, connect() {} }),
-    createBuffer: (_: number, size: number) => ({ getChannelData: () => new Float32Array(size) }),
-    createBufferSource: () => ({ connect() {}, start: (when: number) => starts.push(when) }),
+    createBuffer: (_: number, size: number, rate: number) => {
+      expect(rate).toBe(sampleRate);
+      const data = new Float32Array(size);
+      return { getChannelData: () => data };
+    },
+    createBufferSource: () => ({
+      buffer: { getChannelData: () => new Float32Array() },
+      connect() {},
+      start(when: number) {
+        starts.push(when);
+        const first = Math.round(when * sampleRate);
+        expect(when * sampleRate).toBeCloseTo(first, 6);
+        this.buffer.getChannelData().forEach((value, i) => { mixed[first + i] += value; });
+      },
+    }),
   };
   const queue = new PlaybackQueue(ctx as unknown as AudioContext, (id, when) => reports.push([id, when]));
-  const send = (seq: number, ms: number, arrivalMs: number) => {
+  const send = (seq: number, ms: number, arrivalMs: number, pcm = new Int16Array(ms * 24)) => {
     ctx.currentTime = arrivalMs / 1000;
-    queue.enqueue({ segmentId: 2, seq, pcm: new Int16Array(ms * 24) });
+    queue.enqueue({ segmentId: 2, seq, pcm });
   };
-  return { queue, send, starts, reports };
+  return { queue, send, starts, reports, mixed };
 }
 
 describe("Reproducción por bloques", () => {
@@ -34,10 +49,29 @@ describe("Reproducción por bloques", () => {
       send(3, d, 660);
       expect(starts).toHaveLength(4);
       [a, b, c].forEach((ms, i) => expect(starts[i + 1] - starts[i]).toBeCloseTo(ms / 1000, 8));
-      expect(reports).toEqual([[2, starts[0]]]);
-      expect(starts[0]).toBeCloseTo(0.69);
+      expect(reports).toHaveLength(1);
+      expect(reports[0][1]).toBeCloseTo(0.69, 8);
     },
   );
+
+  it.each([
+    [48000, 1000], [48000, 5000], [48000, 8000], [48000, 10500],
+    [44100, 1000], [44100, 8000], [44100, 10500],
+    [16000, 1000], [16000, 6500],
+  ])("a %i Hz reproduce un tono de %i Hz sin alterarlo, tampoco entre bloques", (rate, tone) => {
+    const { mixed, reports, send } = playbackHarness(rate);
+    const wave = (secs: number) => 0.5 * Math.sin(2 * Math.PI * tone * secs);
+    let sent = 0;
+    [80, 110, 50, 400].forEach((ms, seq) => {
+      send(seq, ms, 0, Int16Array.from({ length: ms * 24 }, () => 32768 * wave(sent++ / 24000)));
+    });
+    const start = reports[0][1];
+    // Los extremos llevan el fundido de entrada y el corte de la frase.
+    const errors = mixed
+      .slice(Math.ceil((start + 0.02) * rate), Math.floor((start + 0.62) * rate))
+      .map((value, i) => value - wave((Math.ceil((start + 0.02) * rate) + i) / rate - start));
+    expect(Math.max(...errors.map(Math.abs))).toBeLessThan(0.0005);
+  });
 
   it("libera una frase corta al terminar y avisa una sola vez", () => {
     const { queue, starts, send, reports } = playbackHarness();
@@ -45,7 +79,7 @@ describe("Reproducción por bloques", () => {
     expect(starts).toHaveLength(0);
     queue.finishSegment(2);
     queue.finishSegment(2);
-    expect(starts).toEqual([0.03]);
+    expect(starts).toHaveLength(1);
     expect(reports).toEqual([[2, 0.03]]);
     expect(queue.isDrained(0.12)).toBe(true);
   });
@@ -54,7 +88,8 @@ describe("Reproducción por bloques", () => {
     const { send, starts, reports } = playbackHarness();
     send(0, 400, 0);
     send(1, 110, 450);
-    expect(starts).toEqual([0.03, 0.45]);
+    expect(starts[1]).toBeGreaterThanOrEqual(0.45);
+    expect(starts[1]).toBeCloseTo(0.45, 4);
     expect(reports).toEqual([[2, 0.03]]);
   });
 });

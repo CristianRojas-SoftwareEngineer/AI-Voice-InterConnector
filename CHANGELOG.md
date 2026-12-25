@@ -166,6 +166,7 @@ La CLI, el daemon y las herramientas de desarrollo comparten además la resoluci
 
 ### Corregido
 
+- La voz sintetizada suena más clara y sin una estática leve al oírla en la sesión en vivo y con `speech say`, `speech dub` y `speech play`. Adaptarla a la tarjeta de sonido le quitaba agudos y añadía otros falsos. Los archivos guardados y los vídeos exportados no tenían ese defecto.
 - El reconocedor ya no se salta una frase entera cuando su arranque suena casi como un silencio, con ruido o sin él.
 - El vídeo de la revisión y el exportado se sincronizan mejor: se ignoraba que el sonido puede empezar después que la imagen, 30 ms en la sesión medida.
 - Una sesión que empieza o termina con un silencio largo también se sincroniza.

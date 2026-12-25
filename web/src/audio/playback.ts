@@ -1,16 +1,19 @@
 // Reproducción programada de `audio.out` en serie por segmento.
 //
-// Los bloques llegan siempre a 24 kHz sin frecuencia declarada en la trama;
-// se crean como `AudioBuffer` a 24000 para que el contexto los remuestree al
-// reproducirlos. El `GainNode` de monitorización se silencia con ganancia 0
-// sin detener la generación ni el informe de reproducción. Los segmentos de
-// modo original no llegan como `audio.out` y no se monitorizan.
+// Los bloques llegan siempre a 24 kHz sin frecuencia declarada en la trama y
+// se convierten aquí a la del contexto. Si lo hiciera el navegador, uniría las
+// muestras con rectas: la voz pierde agudos y gana otros que no tenía, como
+// una estática. Cada bloque convertido empieza un poco antes y termina un poco
+// después que el original, y se suma con sus vecinos. El `GainNode` de
+// monitorización se silencia con ganancia 0 sin detener la generación ni el
+// informe de reproducción. Los segmentos de modo original no llegan como
+// `audio.out` y no se monitorizan.
 //
 // El inicio espera audio disponible o el final de la frase. Una espera
 // fija puede vencer cuando todavía quedan muy pocas muestras para sonar.
 
 import type { AudioOutFrame } from "../protocol/frames";
-import { applyFadeIn } from "./pcm";
+import { applyFadeIn, resampleAt, resampleOverhang } from "./pcm";
 
 const SYNTHESIS_RATE = 24000;
 
@@ -66,25 +69,24 @@ export class PlaybackQueue {
   }
 
   private program(frame: AudioOutFrame): void {
-    const buffer = this.ctx.createBuffer(1, frame.pcm.length, SYNTHESIS_RATE);
-    const data = buffer.getChannelData(0);
-    for (let i = 0; i < frame.pcm.length; i++) {
-      data[i] = frame.pcm[i] / 32768;
-    }
+    const rate = this.ctx.sampleRate;
+    const pcm = Float32Array.from(frame.pcm, (sample) => sample / 32768);
     const firstOfSegment = !this.startedSegments.has(frame.segmentId);
     const now = this.ctx.currentTime;
     const coldStart = this.nextStartCtx <= now;
     if (coldStart && firstOfSegment) {
-      applyFadeIn(data, Math.round(COLD_START_FADE_SECS * SYNTHESIS_RATE));
+      applyFadeIn(pcm, Math.round(COLD_START_FADE_SECS * SYNTHESIS_RATE));
     }
+    const when = coldStart && firstOfSegment
+      ? now + START_LEAD_SECS
+      : Math.max(now + resampleOverhang(SYNTHESIS_RATE, rate), this.nextStartCtx);
+    const { first, samples } = resampleAt(pcm, SYNTHESIS_RATE, rate, when * rate);
+    const buffer = this.ctx.createBuffer(1, samples.length, rate);
+    buffer.getChannelData(0).set(samples);
     const source = this.ctx.createBufferSource();
     source.buffer = buffer;
     source.connect(this.monitorGain);
-
-    const when = coldStart && firstOfSegment
-      ? now + START_LEAD_SECS
-      : Math.max(now, this.nextStartCtx);
-    source.start(when);
+    source.start(first / rate);
     if (firstOfSegment) {
       this.startedSegments.add(frame.segmentId);
       this.onStart(frame.segmentId, when);

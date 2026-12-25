@@ -194,20 +194,23 @@ function installProbe() {
       rendered.set(data, offset - first);
       expected += data.length;
     }
-    // Referencia con los mismos bloques y remuestreo de Chrome, sin
-    // depender del ritmo de ejecución del hilo principal.
+    // Referencia con los mismos bloques ya convertidos, sin depender del
+    // ritmo de ejecución del hilo principal.
     const offline = new OfflineAudioContext(1, length, rate);
     const original = new Float32Array(arrivals.reduce((n, a) => n + a.pcm.length, 0));
     let cursor = 0;
     let previousEnd = 0;
     const blocks = starts.map(({ when, programmed, buffer }, i) => {
       const { id, seq, arrival, pcm } = arrivals[i];
-      if (buffer.length !== pcm.length || buffer.sampleRate !== 24000 ||
+      // El bloque convertido sobresale lo mismo por los dos lados del recibido.
+      const duration = pcm.length / 24000;
+      const overhang = (buffer.duration - duration) / 2;
+      if (overhang < 0 || overhang > 0.01 ||
           seq !== (arrivals[i - 1]?.id === id ? arrivals[i - 1].seq + 1 : 0)) {
         throw new Error("Secuencia o tamaño de bloque incorrecto.");
       }
-      const offset = Math.round(when * rate) - first;
-      const end = Math.round((when + buffer.duration) * rate) - first;
+      const offset = Math.round((when + overhang) * rate) - first;
+      const end = Math.round((when + overhang + duration) * rate) - first;
       if (offset < 0 || end > length) throw new Error("La sonda no cubrió todo el audio.");
       const source = offline.createBufferSource();
       source.buffer = buffer;
@@ -225,7 +228,8 @@ function installProbe() {
       for (let i = start; i < end; i++) power += samples[i] ** 2;
       return Math.sqrt(power / (end - start));
     }
-    const gaps = blocks.filter(b => b.gap > 0).map(b => ({
+    // Una muestra de diferencia es el redondeo de los dos extremos.
+    const gaps = blocks.filter(b => b.gap > 1).map(b => ({
       id: b.id, seq: b.seq, ms: b.gap * 1000 / rate,
       renderedRms: rms(rendered, b.offset - b.gap, b.offset),
       beforeRms: rms(original, Math.max(0, b.inputOffset - 240), b.inputOffset),
