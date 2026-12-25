@@ -57,9 +57,16 @@
 //! incidencia en una repetición invalida su medición: un segmento omitido no
 //! puede aprobar la estabilidad en silencio.
 //!
+//! Tres casos miden la limpieza de ruido de la entrada. El texto y los cortes, y
+//! los errores con ruido de fondo, no dependen del reloj y se miden a máxima
+//! velocidad; el atraso que añade, a ritmo real. Lo que se compara con no limpiar
+//! usa el mismo audio y el mismo binario.
+//!
 //! El audio sintetizado o grabado vive solo en memoria y en un directorio
 //! temporal que se borra al terminar: la voz `default` es la voz clonada del
-//! mantenedor y nada de ese audio se versiona.
+//! mantenedor y nada de ese audio se versiona. Los casos de la limpieza lo
+//! reutilizan entre ejecuciones desde `AVI_GATE_DIR`, una carpeta de fuera del
+//! repositorio.
 //!
 //! Comando (con `ORT_DYLIB_PATH`, `QWEN3_TTS_BIN` y `ffmpeg-bundle` en `PATH`):
 //! `cargo test --release --locked -p avi-daemon --features native-stt,native-translation --test live_session_gate -- --ignored --exact live_session_gate_synthetic_corpus --nocapture`
@@ -73,12 +80,18 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use avi_core::engine::{InputLanguage, SttEngine};
-use avi_core::{normalize_text, SpeechSynthesizer, SynthesisRequest, VoiceSelection};
+use avi_core::engine::{InputLanguage, PassthroughDenoise, SttEngine, TranslationEngine};
+use avi_core::{
+    normalize_text, DenoiseModel, NoiseCleaner, SpeechSynthesizer, SynthesisRequest, SynthesisStep,
+    VoiceSelection,
+};
 use avi_daemon::DaemonState;
-use avi_session::events::{AudioIn, AudioOut};
+use avi_session::events::{AudioIn, AudioOut, OutputMode, ServerMessage};
+use avi_session::live::{LiveSession, SessionConfig, SessionSink};
 use avi_session::pipeline::SessionEngines;
-use avi_store::{SessionId, SpeechStore, VoiceName, VoiceStore};
+use avi_store::{
+    SessionId, SessionMeta, SessionStatus, SessionStore, SpeechStore, VoiceName, VoiceStore,
+};
 use futures_util::{SinkExt, StreamExt};
 use serde_json::{json, Value};
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
@@ -175,9 +188,43 @@ struct Rig {
     state: Arc<DaemonState>,
     port: u16,
     recorder: Arc<Recorder>,
+    cleaning: Arc<SwitchableCleaning>,
 }
 
-fn build_states(recorder: Arc<Recorder>) -> (tempfile::TempDir, Arc<DaemonState>, DaemonState) {
+/// Limpieza de producción que se puede apagar, para comparar con y sin ella el
+/// mismo audio en el mismo binario.
+struct SwitchableCleaning {
+    model: denoise::models::DpdfModel,
+    enabled: AtomicBool,
+}
+
+impl DenoiseModel for SwitchableCleaning {
+    fn cleaner(&self) -> anyhow::Result<Box<dyn NoiseCleaner>> {
+        if self.enabled.load(Ordering::SeqCst) {
+            self.model.cleaner()
+        } else {
+            PassthroughDenoise.cleaner()
+        }
+    }
+}
+
+/// Lo que comparten los dos montajes: motores, limpieza y detector.
+struct States {
+    scratch: tempfile::TempDir,
+    engines: Arc<DaemonState>,
+    state: DaemonState,
+    cleaning: Arc<SwitchableCleaning>,
+}
+
+fn silero(engines: &DaemonState) -> avi_stt::SileroVadModel {
+    let path = engines
+        .model_store
+        .model_dir(avi_shared::paths::SILERO_VAD_MODEL)
+        .join(avi_shared::paths::SILERO_VAD_MODEL_FILE);
+    avi_stt::SileroVadModel::new(path).expect("modelo de Silero")
+}
+
+fn build_states(recorder: Arc<Recorder>) -> States {
     let real_voices = avi_shared::paths::data_dir()
         .expect("directorio de datos")
         .join("voices");
@@ -193,12 +240,11 @@ fn build_states(recorder: Arc<Recorder>) -> (tempfile::TempDir, Arc<DaemonState>
         )
         .expect("motores de producción: ejecuta setup"),
     );
-    let silero = engines
-        .model_store
-        .model_dir(avi_shared::paths::SILERO_VAD_MODEL)
-        .join(avi_shared::paths::SILERO_VAD_MODEL_FILE);
-    let vad = avi_stt::SileroVadModel::new(silero).expect("modelo de Silero");
-    let denoise = denoise::models::resolve_model().expect("modelo de limpieza");
+    let vad = silero(&engines);
+    let cleaning = Arc::new(SwitchableCleaning {
+        model: denoise::models::resolve_model().expect("modelo de limpieza"),
+        enabled: AtomicBool::new(true),
+    });
 
     let plain = engines.session_engines();
     let session_engines = SessionEngines {
@@ -219,13 +265,23 @@ fn build_states(recorder: Arc<Recorder>) -> (tempfile::TempDir, Arc<DaemonState>
         SpeechStore::at(scratch.path().join("speech")),
     )
     .expect("estado del servidor")
-    .with_session_doubles(session_engines, Arc::new(denoise), Arc::new(vad));
-    (scratch, engines, state)
+    .with_session_doubles(session_engines, cleaning.clone(), Arc::new(vad));
+    States {
+        scratch,
+        engines,
+        state,
+        cleaning,
+    }
 }
 
 async fn rig() -> Rig {
     let recorder = Arc::new(Recorder::default());
-    let (scratch, engines, state) = {
+    let States {
+        scratch,
+        engines,
+        state,
+        cleaning,
+    } = {
         let recorder = recorder.clone();
         tokio::task::spawn_blocking(move || build_states(recorder))
             .await
@@ -247,6 +303,7 @@ async fn rig() -> Rig {
         state,
         port,
         recorder,
+        cleaning,
     }
 }
 
@@ -301,12 +358,7 @@ const CONTINUOUS_PAUSE_MS: usize = 150;
 /// larga que `CONTINUOUS_PAUSE_MS` se acorta a ese largo, quitando su centro y
 /// conservando mitades iguales en los extremos. El habla no se toca.
 fn compress_pauses(engines: &DaemonState, pcm48: &[i16]) -> Vec<i16> {
-    let silero = engines
-        .model_store
-        .model_dir(avi_shared::paths::SILERO_VAD_MODEL)
-        .join(avi_shared::paths::SILERO_VAD_MODEL_FILE);
-    let model = avi_stt::SileroVadModel::new(silero).expect("modelo de Silero");
-    let mut detector = avi_core::VadModel::detector(&model).expect("detector de Silero");
+    let mut detector = avi_core::VadModel::detector(&silero(engines)).expect("detector de Silero");
     let window = detector.window_len();
     let samples: Vec<f32> = pcm48.iter().map(|s| f32::from(*s) / 32768.0).collect();
     let pcm16 =
@@ -438,6 +490,8 @@ enum Received {
 
 /// Registro bruto de una repetición.
 struct RepetitionLog {
+    /// Muestras que la sesión guardó en `original.pcm`.
+    kept_samples: u64,
     /// Instante de envío de cada bloque de audio.
     block_sent: Vec<Instant>,
     received: Vec<(Instant, Received)>,
@@ -605,7 +659,10 @@ async fn run_repetition(
         .map(|line| serde_json::from_str(line).expect("línea JSON"))
         .collect();
     let stt_calls = rig.recorder.take();
+    let original = rig.state.session_store().original_path(&session_id);
+    let kept_samples = std::fs::metadata(original).expect("audio guardado").len() / 2;
     RepetitionLog {
+        kept_samples,
         block_sent,
         received,
         events,
@@ -826,6 +883,26 @@ struct Stability {
     /// reproducción menos el envío de su fin propio).
     first_word_latency_secs: Vec<f64>,
     last_word_latency_secs: Vec<f64>,
+}
+
+impl Stability {
+    /// Límites que no se cumplen, cada uno con su valor. Una magnitud que no se
+    /// pudo calcular tampoco cumple el suyo.
+    fn breaches(&self) -> Vec<String> {
+        [
+            (
+                "aumento del atraso (s)",
+                self.lag_rise_secs,
+                MAX_LAG_RISE_SECS,
+            ),
+            ("ocupación", self.occupancy, MAX_PLAYBACK_OCCUPANCY),
+            ("p95 del atraso (s)", self.lag_p95_secs, MAX_LAG_P95_SECS),
+        ]
+        .into_iter()
+        .filter(|(_, value, limit)| value.is_nan() || value > limit)
+        .map(|(name, value, limit)| format!("{name} {value:.3}, con límite {limit}"))
+        .collect()
+    }
 }
 
 /// Calcula las magnitudes de estabilidad con la recursión de la reproducción
@@ -1091,11 +1168,9 @@ impl Metrics {
     /// La repetición cumple la estabilidad: cada magnitud bajo su cota. Sin
     /// magnitudes calculadas no hay estabilidad que juzgar.
     fn stability_ok(&self) -> bool {
-        self.stability.as_ref().is_some_and(|stability| {
-            stability.lag_rise_secs <= MAX_LAG_RISE_SECS
-                && stability.occupancy <= MAX_PLAYBACK_OCCUPANCY
-                && stability.lag_p95_secs <= MAX_LAG_P95_SECS
-        })
+        self.stability
+            .as_ref()
+            .is_some_and(|stability| stability.breaches().is_empty())
     }
 
     /// La repetición cumple la unión: afectadas y oclusivas bajo su criterio.
@@ -1120,89 +1195,14 @@ fn compute(
     language: &str,
     transcribe_uncut: &dyn Fn(u64) -> String,
 ) -> Metrics {
-    let segments: Vec<Segment> = log
-        .events
-        .iter()
-        .filter(|e| e["type"] == "segment.closed")
-        .map(|e| Segment {
-            id: e["segment_id"].as_u64().unwrap() as u32,
-            start: e["start_sample"].as_u64().unwrap(),
-            end: e["end_sample"].as_u64().unwrap(),
-        })
-        .collect();
-    // Un borde cae dentro del habla si el segmento no terminó en una pausa
-    // natural ni en el fin de la entrada: ahí puede perderse una palabra.
-    let cuts: Vec<&str> = segments
-        .iter()
-        .map(|s| {
-            log.events
-                .iter()
-                .find(|e| e["type"] == "segment.cut" && e["segment_id"] == s.id)
-                .expect("cada segmento registra el motivo de su corte")["cut"]
-                .as_str()
-                .unwrap()
-        })
-        .collect();
-    let forced: Vec<bool> = cuts
-        .iter()
-        .map(|cut| !matches!(*cut, "natural" | "end"))
-        .collect();
-    let incidents: Vec<&Value> = log
-        .events
-        .iter()
-        .filter(|e| e["type"] == "incident")
-        .collect();
-    let failed_transcription: std::collections::HashSet<u32> = incidents
-        .iter()
-        .filter(|e| e["stage"] == "transcription")
-        .map(|e| e["segment_id"].as_u64().unwrap() as u32)
-        .collect();
-    let confirmed_ids: Vec<usize> = (0..segments.len())
-        .filter(|k| !failed_transcription.contains(&segments[*k].id))
-        .collect();
-    // El texto confirmado de un segmento es la unión, en orden, de las partes
-    // que el registro de la sesión anotó para él.
-    let confirmed: Vec<String> = confirmed_ids
-        .iter()
-        .filter_map(|k| {
-            let parts: Vec<&str> = log
-                .events
-                .iter()
-                .filter(|e| {
-                    e["type"] == "segment.transcribed" && e["segment_id"] == segments[*k].id
-                })
-                .map(|e| e["text"].as_str().unwrap())
-                .collect();
-            (!parts.is_empty()).then(|| parts.join(" "))
-        })
-        .collect();
-    assert_eq!(
-        confirmed_ids.len(),
-        confirmed.len(),
-        "cada segmento sin incidencia de transcripción confirma un texto"
-    );
-
-    let reference = words(source);
-    let segment_texts: Vec<(usize, &String)> =
-        confirmed_ids.iter().copied().zip(&confirmed).collect();
-    // Palabras, con los números deletreados, de la transcripción sin cortar
-    // alrededor del borde con que empieza el segmento `k`.
-    let starts: Vec<u64> = segments.iter().map(|s| s.start).collect();
-    let uncut = |k: usize| -> Vec<String> {
-        words(&transcribe_uncut(starts[k]))
-            .iter()
-            .flat_map(|w| spell_number(w, language))
-            .collect()
-    };
-    let join = join_stats(
-        &reference,
-        &segment_texts,
-        &forced,
-        Some(language),
-        language,
-        Some(&uncut),
-    );
-    let raw = join_stats(&reference, &segment_texts, &forced, None, language, None);
+    let TextReport {
+        segments,
+        forced,
+        incidents,
+        source_words,
+        join,
+        raw,
+    } = text_report(&log.events, source, language, transcribe_uncut);
 
     // Tiempos: primer audio por segmento y muestras entregadas, para las
     // magnitudes de estabilidad de la reproducción en serie.
@@ -1283,7 +1283,7 @@ fn compute(
         first_audio_s,
         stability: Some(stability),
         stages,
-        source_words: reference.len(),
+        source_words,
         join,
         raw,
         cpu_mean: if log.cpu.is_empty() {
@@ -1292,6 +1292,112 @@ fn compute(
             mean(&log.cpu)
         },
         cpu_max: log.cpu.iter().copied().fold(f64::NAN, f64::max),
+    }
+}
+
+/// Lo que se mide del texto de una sesión, sin depender de sus tiempos.
+struct TextReport<'a> {
+    segments: Vec<Segment>,
+    /// Si cada segmento terminó en un corte forzado.
+    forced: Vec<bool>,
+    incidents: Vec<&'a Value>,
+    source_words: usize,
+    /// Unión con los números deletreados, y sin deletrearlos.
+    join: JoinStats,
+    raw: JoinStats,
+}
+
+/// Compara con el texto fuente lo que el registro de una sesión confirmó.
+fn text_report<'a>(
+    events: &'a [Value],
+    source: &str,
+    language: &str,
+    transcribe_uncut: &dyn Fn(u64) -> String,
+) -> TextReport<'a> {
+    let segments: Vec<Segment> = events
+        .iter()
+        .filter(|e| e["type"] == "segment.closed")
+        .map(|e| Segment {
+            id: e["segment_id"].as_u64().unwrap() as u32,
+            start: e["start_sample"].as_u64().unwrap(),
+            end: e["end_sample"].as_u64().unwrap(),
+        })
+        .collect();
+    // Un borde cae dentro del habla si el segmento no terminó en una pausa
+    // natural ni en el fin de la entrada: ahí puede perderse una palabra.
+    let cuts: Vec<&str> = segments
+        .iter()
+        .map(|s| {
+            events
+                .iter()
+                .find(|e| e["type"] == "segment.cut" && e["segment_id"] == s.id)
+                .expect("cada segmento registra el motivo de su corte")["cut"]
+                .as_str()
+                .unwrap()
+        })
+        .collect();
+    let forced: Vec<bool> = cuts
+        .iter()
+        .map(|cut| !matches!(*cut, "natural" | "end"))
+        .collect();
+    let incidents: Vec<&Value> = events.iter().filter(|e| e["type"] == "incident").collect();
+    let failed_transcription: std::collections::HashSet<u32> = incidents
+        .iter()
+        .filter(|e| e["stage"] == "transcription")
+        .map(|e| e["segment_id"].as_u64().unwrap() as u32)
+        .collect();
+    let confirmed_ids: Vec<usize> = (0..segments.len())
+        .filter(|k| !failed_transcription.contains(&segments[*k].id))
+        .collect();
+    // El texto confirmado de un segmento es la unión, en orden, de las partes
+    // que el registro de la sesión anotó para él.
+    let confirmed: Vec<String> = confirmed_ids
+        .iter()
+        .filter_map(|k| {
+            let parts: Vec<&str> = events
+                .iter()
+                .filter(|e| {
+                    e["type"] == "segment.transcribed" && e["segment_id"] == segments[*k].id
+                })
+                .map(|e| e["text"].as_str().unwrap())
+                .collect();
+            (!parts.is_empty()).then(|| parts.join(" "))
+        })
+        .collect();
+    assert_eq!(
+        confirmed_ids.len(),
+        confirmed.len(),
+        "cada segmento sin incidencia de transcripción confirma un texto"
+    );
+
+    let reference = words(source);
+    let segment_texts: Vec<(usize, &String)> =
+        confirmed_ids.iter().copied().zip(&confirmed).collect();
+    // Palabras, con los números deletreados, de la transcripción sin cortar
+    // alrededor del borde con que empieza el segmento `k`.
+    let starts: Vec<u64> = segments.iter().map(|s| s.start).collect();
+    let uncut = |k: usize| -> Vec<String> {
+        words(&transcribe_uncut(starts[k]))
+            .iter()
+            .flat_map(|w| spell_number(w, language))
+            .collect()
+    };
+    let join = join_stats(
+        &reference,
+        &segment_texts,
+        &forced,
+        Some(language),
+        language,
+        Some(&uncut),
+    );
+    let raw = join_stats(&reference, &segment_texts, &forced, None, language, None);
+    TextReport {
+        segments,
+        forced,
+        incidents,
+        source_words: reference.len(),
+        join,
+        raw,
     }
 }
 
@@ -1908,23 +2014,30 @@ async fn live_session_gate_short_phrases_between_long_silences() {
             .expect("hay decisiones");
         println!("{language}→{mode} frases cortas: decisión más lenta {slowest_ms} ms");
 
-        // Una frase se omite si no se reconoció ninguna de sus palabras.
-        let reference: Vec<Vec<String>> = phrases.iter().map(|p| words(p)).collect();
-        let matched: std::collections::HashSet<usize> = align(&reference.concat(), &heard)
-            .iter()
-            .filter(|op| op.kind == OpKind::Match)
-            .filter_map(|op| op.reference)
-            .collect();
-        let mut first = 0;
-        for (phrase, phrase_words) in phrases.iter().zip(&reference) {
-            let end = first + phrase_words.len();
-            if !(first..end).any(|word| matched.contains(&word)) {
-                omitted.push(phrase.clone());
-            }
-            first = end;
-        }
+        omitted.extend(omitted_phrases(phrases.iter().map(String::as_str), &heard));
     }
     assert!(omitted.is_empty(), "frases omitidas: {omitted:?}");
+}
+
+/// Frases omitidas: aquellas de las que no se reconoció ninguna palabra.
+fn omitted_phrases<'a>(phrases: impl Iterator<Item = &'a str>, heard: &[String]) -> Vec<String> {
+    let phrases: Vec<(&str, Vec<String>)> = phrases.map(|p| (p, words(p))).collect();
+    let reference: Vec<String> = phrases.iter().flat_map(|(_, w)| w.clone()).collect();
+    let matched: std::collections::HashSet<usize> = align(&reference, heard)
+        .iter()
+        .filter(|op| op.kind == OpKind::Match)
+        .filter_map(|op| op.reference)
+        .collect();
+    let mut omitted = Vec::new();
+    let mut first = 0;
+    for (phrase, phrase_words) in &phrases {
+        let end = first + phrase_words.len();
+        if !(first..end).any(|word| matched.contains(&word)) {
+            omitted.push(phrase.to_string());
+        }
+        first = end;
+    }
+    omitted
 }
 
 /// Confirmación de la unión con la voz real del mantenedor: WAV de
@@ -1974,6 +2087,511 @@ async fn live_session_gate_real_voice() {
     let join_ok = results.iter().all(Metrics::join_ok);
     println!("Voz real: unión por repetición → {}", verdict(join_ok));
     assert!(join_ok, "la unión con voz real no se cumple");
+}
+
+// ─── Limpieza de la entrada ──────────────────────────────────────────
+
+/// Habla continua, en segundos, con la que se mide la limpieza: el mínimo para
+/// comparar el atraso del segundo minuto con el del último.
+const CLEANING_SPEECH_SECS: usize = 240;
+/// Nivel de la voz sobre el ruido, en decibelios.
+const NOISE_SNR_DB: f64 = 5.0;
+/// Palabras seguidas sin reconocer a partir de las que se perdió una frase.
+const LOST_PHRASE_WORDS: usize = 4;
+/// Lo que la limpieza puede sumar a la mediana del atraso, en segundos.
+const MAX_ADDED_LAG_SECS: f64 = 0.5;
+/// Silencio que precede al audio al medir el atraso: 10,7 ms.
+const SHIFT_SAMPLES: usize = 512;
+/// Distancia, en segundos, por debajo de la que dos cortes son el mismo.
+const SAME_CUT_SECS: f64 = 0.35;
+/// Muestras de cada entrega a máxima velocidad: 100 ms.
+const UNPACED_BLOCK: usize = 4_800;
+
+/// Carpeta de trabajo de las mediciones de la limpieza, fuera del repositorio:
+/// contiene `ruido.wav` y, por idioma y con su texto en `.txt`, la lectura
+/// `lectura-<idioma>.wav` y las de varias personas `voces-<idioma>.wav`. Ahí se
+/// guarda también el habla sintetizada, para no repetirla en cada medición.
+fn cleaning_dir() -> std::path::PathBuf {
+    std::env::var_os("AVI_GATE_DIR")
+        .expect("AVI_GATE_DIR debe ser la carpeta con ruido.wav y las lecturas")
+        .into()
+}
+
+/// Audio de `name` en la carpeta de trabajo, que se sintetiza la primera vez, y
+/// el texto que lleva.
+fn cached_speech(name: &str, synthesize: impl FnOnce() -> (Vec<i16>, String)) -> Speech {
+    let wav = cleaning_dir().join(format!("{name}.wav"));
+    let txt = wav.with_extension("txt");
+    if !wav.is_file() {
+        let (audio, text) = synthesize();
+        std::fs::write(&txt, text).expect("texto del habla");
+        let bytes = avi_audio::encode_pcm_mono_wav(&audio, NATIVE_RATE).expect("WAV del habla");
+        std::fs::write(&wav, bytes).expect("audio del habla");
+    }
+    Speech {
+        audio: avi_audio::load_wav_48k_mono_pcm(&wav).expect("audio del habla"),
+        text: std::fs::read_to_string(&txt).expect("texto del habla"),
+    }
+}
+
+struct Speech {
+    audio: Vec<i16>,
+    text: String,
+}
+
+/// Habla continua de [`CLEANING_SPEECH_SECS`] como mínimo, en párrafos enteros
+/// del corpus.
+fn continuous_speech(engines: &DaemonState, language: &str) -> Speech {
+    cached_speech(&format!("continua-{language}"), || {
+        let mut audio = Vec::new();
+        let mut text = Vec::new();
+        for paragraph in &corpus()[language] {
+            if audio.len() >= CLEANING_SPEECH_SECS * NATIVE_RATE as usize {
+                break;
+            }
+            let spoken = synthesize_corpus(engines, std::slice::from_ref(paragraph), language);
+            audio.extend(compress_pauses(engines, &spoken));
+            text.push(paragraph.clone());
+        }
+        (audio, text.join("\n"))
+    })
+}
+
+/// Frases cortas separadas por silencios largos, una por línea del texto.
+fn short_phrases(engines: &DaemonState, language: &str) -> Speech {
+    cached_speech(&format!("frases-{language}"), || {
+        let phrases = &corpus()[&format!("{language}_short")];
+        let mut audio = Vec::new();
+        for (phrase, gap) in phrases
+            .iter()
+            .zip(SHORT_PHRASE_GAPS_SECS.into_iter().cycle())
+        {
+            audio.extend(synthesize_corpus(
+                engines,
+                std::slice::from_ref(phrase),
+                language,
+            ));
+            audio.resize(audio.len() + gap * NATIVE_RATE as usize, 0);
+        }
+        (audio, phrases.join("\n"))
+    })
+}
+
+/// Suma `noise`, repetido, con la voz [`NOISE_SNR_DB`] por encima.
+fn with_noise(speech: &[i16], noise: &[i16]) -> Vec<i16> {
+    let power = |samples: &[i16]| {
+        samples.iter().map(|s| f64::from(*s).powi(2)).sum::<f64>() / samples.len() as f64
+    };
+    let gain = (power(speech) / power(noise) / 10f64.powf(NOISE_SNR_DB / 10.0)).sqrt();
+    speech
+        .iter()
+        .zip(noise.iter().cycle())
+        .map(|(s, n)| (f64::from(*s) + gain * f64::from(*n)).clamp(-32768.0, 32767.0) as i16)
+        .collect()
+}
+
+/// Traductor y sintetizador que no hacen nada: ni el texto confirmado ni los
+/// cortes dependen de ellos.
+struct IdleOutput;
+
+impl TranslationEngine for IdleOutput {
+    fn translate(&self, text: &str) -> anyhow::Result<String> {
+        Ok(text.to_string())
+    }
+
+    fn translate_continuation(
+        &self,
+        _previous: &[(String, String)],
+        current: &str,
+    ) -> anyhow::Result<String> {
+        Ok(current.to_string())
+    }
+}
+
+impl SpeechSynthesizer for IdleOutput {
+    fn synthesize_streaming(
+        &self,
+        _request: &SynthesisRequest,
+        _cancel: &AtomicBool,
+        sink: &mut dyn FnMut(&[i16]) -> anyhow::Result<()>,
+        _on_step: &mut dyn FnMut(SynthesisStep),
+    ) -> anyhow::Result<()> {
+        sink(&[1000; 240])
+    }
+
+    fn sample_rate(&self) -> u32 {
+        TTS_RATE
+    }
+}
+
+impl SessionSink for IdleOutput {
+    fn message(&self, _message: ServerMessage) {}
+    fn audio(&self, _block: AudioOut) {}
+}
+
+/// Pasa un audio por una sesión tan rápido como se procesa y devuelve su
+/// registro. Comprueba que se guardaron todas las muestras y que no hubo
+/// incidencias.
+fn run_unpaced(
+    engines: &Arc<DaemonState>,
+    denoise: Arc<dyn DenoiseModel>,
+    audio: &[i16],
+    language: &str,
+) -> Vec<Value> {
+    let dir = tempfile::tempdir().expect("directorio temporal");
+    let store = SessionStore::at(dir.path().to_path_buf());
+    let id = SessionId::generate().expect("identificador");
+    let writer = store
+        .create(SessionMeta {
+            id: id.clone(),
+            input_language: language.to_string(),
+            voice: "default".to_string(),
+            voice_sha256: String::new(),
+            status: SessionStatus::Recording,
+            sample_rate: NATIVE_RATE,
+            video_mime: "video/webm".to_string(),
+            created_at: String::new(),
+            keep: false,
+            versions: Vec::new(),
+        })
+        .expect("sesión");
+    let output = Arc::new(IdleOutput);
+    let mut session = LiveSession::start(
+        SessionConfig {
+            input_language: InputLanguage::from_code(language).expect("idioma"),
+            voice: VoiceSelection {
+                name: "default".to_string(),
+                reference: None,
+            },
+            native_sample_rate: NATIVE_RATE,
+            initial_mode: if language == "es" {
+                OutputMode::En
+            } else {
+                OutputMode::Es
+            },
+        },
+        SessionEngines {
+            stt: engines.session_engines().stt,
+            vad: None,
+            es_to_en: output.clone(),
+            en_to_es: output.clone(),
+            synthesizer: output.clone(),
+        },
+        denoise,
+        Arc::new(silero(engines)),
+        writer,
+        output,
+    )
+    .expect("sesión");
+    for (i, block) in audio.chunks(UNPACED_BLOCK).enumerate() {
+        session
+            .push_audio(i as u32, (i * UNPACED_BLOCK) as u64, block)
+            .expect("entrega de audio");
+    }
+    session.stop().expect("fin de la sesión");
+    let kept = std::fs::metadata(store.original_path(&id)).expect("audio guardado");
+    assert_eq!(kept.len(), audio.len() as u64 * 2, "se perdió audio");
+    let events = store.event_lines(&id).expect("registro de la sesión");
+    let incidents = events.iter().filter(|e| e["type"] == "incident").count();
+    assert_eq!(incidents, 0, "{language}: hubo incidencias");
+    events
+}
+
+/// Palabras del texto fuente seguidas y sin reconocer: el tramo más largo.
+fn longest_omission(events: &[Value], source: &str, language: &str) -> usize {
+    let heard: Vec<String> = events
+        .iter()
+        .filter(|e| e["type"] == "segment.transcribed")
+        .flat_map(|e| words(e["text"].as_str().expect("texto confirmado")))
+        .flat_map(|word| spell_number(&word, language))
+        .collect();
+    let mut longest = 0;
+    let mut current = 0;
+    for op in align(&words(source), &heard) {
+        current = if op.kind == OpKind::Deletion {
+            current + 1
+        } else {
+            0
+        };
+        longest = longest.max(current);
+    }
+    longest
+}
+
+/// El texto y los cortes de la sesión con la entrada limpia, en los dos idiomas
+/// y a máxima velocidad: los cortes no pierden palabras, y no se pierde ninguna
+/// frase corta entre silencios largos ni en las lecturas reales.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "requiere los modelos de setup, incluido Silero, y AVI_GATE_DIR"]
+async fn live_session_gate_cleaning_text() {
+    assert_release_build();
+    let rig = rig().await;
+    let (engines, cleaning) = (rig.engines.clone(), rig.cleaning.clone());
+    let failures = tokio::task::spawn_blocking(move || cleaning_text(&engines, &cleaning.model))
+        .await
+        .expect("medición");
+    assert!(failures.is_empty(), "no se cumple: {failures:#?}");
+}
+
+fn cleaning_text(engines: &Arc<DaemonState>, model: &denoise::models::DpdfModel) -> Vec<String> {
+    let cleaner: Arc<dyn DenoiseModel> = Arc::new(model.clone());
+    let failures = Mutex::new(Vec::new());
+    let check = |ok: bool, what: String| {
+        println!("{}: {what}", verdict(ok));
+        if !ok {
+            failures.lock().unwrap().push(what);
+        }
+    };
+    // Los idiomas se preparan uno tras otro, porque comparten el sintetizador, y
+    // se miden a la vez: aquí no cuenta el tiempo.
+    let prepared = ["es", "en"].map(|language| {
+        (
+            language,
+            continuous_speech(engines, language),
+            short_phrases(engines, language),
+        )
+    });
+    let measured = Instant::now();
+    std::thread::scope(|scope| {
+        for (language, speech, phrases) in &prepared {
+            let (cleaner, check) = (&cleaner, &check);
+            let run = move |audio: &[i16]| run_unpaced(engines, cleaner.clone(), audio, language);
+            scope.spawn(move || {
+                let events = run(&speech.audio);
+                let clean = denoise::service::clean_for_recognition(&speech.audio).expect("limpieza");
+                let uncut = UncutTranscriber {
+                    stt: engines.session_engines().stt,
+                    audio16: clean,
+                    language: InputLanguage::from_code(language).expect("idioma"),
+                };
+                let report = text_report(&events, &speech.text, language, &|native| {
+                    uncut.transcribe(native)
+                });
+                let affected = 100.0 * report.join.affected as f64 / report.source_words as f64;
+                check(
+                    affected <= MAX_AFFECTED_PERCENT && report.join.lost_plosives.is_empty(),
+                    format!(
+                        "{language}, cortes con limpieza: {affected:.2} % de {} palabras afectadas en {} segmentos ({} cortes forzados), oclusivas omitidas {:?}, palabras erróneas {:.2} %",
+                        report.source_words,
+                        report.segments.len(),
+                        report.forced.iter().filter(|f| **f).count(),
+                        report.join.lost_plosives,
+                        100.0 * report.join.wer
+                    ),
+                );
+            });
+            scope.spawn(move || {
+                let events = run(&phrases.audio);
+                let heard: Vec<String> = events
+                    .iter()
+                    .filter(|e| e["type"] == "segment.transcribed")
+                    .flat_map(|e| words(e["text"].as_str().expect("texto confirmado")))
+                    .collect();
+                let lost = omitted_phrases(phrases.text.lines(), &heard);
+                check(
+                    lost.is_empty(),
+                    format!("{language}, frases cortas perdidas con limpieza: {lost:?}"),
+                );
+
+                let reading = cleaning_dir().join(format!("lectura-{language}.wav"));
+                let audio = avi_audio::load_wav_48k_mono_pcm(&reading).expect("lectura");
+                let text = std::fs::read_to_string(reading.with_extension("txt")).expect("texto");
+                let longest = longest_omission(&run(&audio), &text, language);
+                check(
+                    longest < LOST_PHRASE_WORDS,
+                    format!(
+                        "{language}, lectura real con limpieza: {longest} palabras seguidas sin reconocer como máximo"
+                    ),
+                );
+            });
+        }
+    });
+    println!("medido en {:.0} s", measured.elapsed().as_secs_f64());
+    failures.into_inner().unwrap()
+}
+
+/// Con ruido de fondo, la sesión comete menos errores que sin limpieza, en los
+/// dos idiomas. Se mide con lecturas de varias personas, porque la voz `default`
+/// es tan clara que a este nivel de ruido casi no hay errores que comparar.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "requiere los modelos de setup, incluido Silero, y AVI_GATE_DIR"]
+async fn live_session_gate_cleaning_noise() {
+    assert_release_build();
+    let rig = rig().await;
+    let (engines, cleaning) = (rig.engines.clone(), rig.cleaning.clone());
+    let failures = tokio::task::spawn_blocking(move || {
+        let noise =
+            avi_audio::load_wav_48k_mono_pcm(cleaning_dir().join("ruido.wav")).expect("ruido");
+        let mut failures = Vec::new();
+        for language in ["es", "en"] {
+            let Speech { audio, text } = cached_speech(&format!("voces-{language}"), || {
+                panic!("faltan las lecturas de varias personas en AVI_GATE_DIR")
+            });
+            let noisy = with_noise(&audio, &noise);
+            // Las dos sesiones van a la vez: aquí no cuenta el tiempo.
+            let [with, without] = std::thread::scope(|scope| {
+                let models: [Arc<dyn DenoiseModel>; 2] =
+                    [Arc::new(cleaning.model.clone()), Arc::new(PassthroughDenoise)];
+                models
+                    .map(|denoise| scope.spawn(|| run_unpaced(&engines, denoise, &noisy, language)))
+                    .map(|session| session.join().expect("sesión"))
+            })
+            .map(|events| {
+                let report = text_report(&events, &text, language, &|_| String::new());
+                (100.0 * report.join.wer, report.source_words)
+            });
+            let ok = with.0 < without.0;
+            let result = format!(
+                "{language}, ruido a {NOISE_SNR_DB} dB, {} palabras: {:.2} % erróneas con limpieza y {:.2} % sin ella",
+                with.1, with.0, without.0
+            );
+            println!("{}: {result}", verdict(ok));
+            if !ok {
+                failures.push(result);
+            }
+        }
+        failures
+    })
+    .await
+    .expect("medición");
+    assert!(failures.is_empty(), "no se cumple: {failures:#?}");
+}
+
+/// Dónde termina cada segmento de una sesión, en segundos. No cuenta el último,
+/// que termina con el audio.
+fn cut_positions(events: &[Value]) -> Vec<f64> {
+    let mut cuts: Vec<f64> = events
+        .iter()
+        .filter(|e| e["type"] == "segment.closed")
+        .map(|e| e["end_sample"].as_u64().unwrap() as f64 / f64::from(NATIVE_RATE))
+        .collect();
+    cuts.pop();
+    cuts
+}
+
+/// Cortes que solo tiene una de las dos sesiones.
+fn changed_cuts(one: &[f64], other: &[f64]) -> Vec<f64> {
+    let only_in = |cuts: &[f64], rest: &[f64]| {
+        let mut cuts = cuts.to_vec();
+        cuts.retain(|cut| {
+            rest.iter()
+                .all(|other| (cut - other).abs() >= SAME_CUT_SECS)
+        });
+        cuts
+    };
+    [only_in(one, other), only_in(other, one)].concat()
+}
+
+/// Lo que la limpieza suma al atraso, a ritmo real, con habla continua y con un
+/// navegador grabando a la vez. De inglés a español, el sentido con menos margen,
+/// van dos sesiones con ella entre dos sin ella; en el centro, una con ella de
+/// español a inglés. Con ese orden simétrico, un equipo que cambia poco a poco
+/// afecta igual a los dos casos.
+///
+/// Un equipo ocupado da el mismo resultado que un programa que incumple, y las
+/// sesiones sin limpieza los distinguen: si una de ellas incumple un límite, la
+/// medición no vale, ni para aprobar ni para rechazar. Si las dos cumplen, las
+/// limpias han de cumplir los mismos límites, y la mediana del atraso apenas ha
+/// de subir. Se juzga al final, para tener los datos de las cinco sesiones aunque
+/// alguna incumpla.
+///
+/// Solo se mide el gasto de limpiar. El detector de voz mira el audio en tramos
+/// fijos, así que cualquier cambio, también mover el audio unas muestras, puede
+/// quitar o poner un corte en una pausa dudosa, y ese azar suma o resta hasta
+/// 0,3 s que no son gasto. El audio va desplazado [`SHIFT_SAMPLES`], donde limpiar
+/// no cambia ningún corte; si dejara de ser así, la medición tampoco vale.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "requiere los modelos de setup, incluido Silero, AVI_GATE_DIR y el equipo limpio"]
+async fn live_session_gate_cleaning_lag() {
+    assert_release_build();
+    let rig = rig().await;
+    let engines = rig.engines.clone();
+    let speech = tokio::task::spawn_blocking(move || {
+        let speech = ["en", "es"].map(|language| {
+            let mut speech = continuous_speech(&engines, language);
+            speech.audio.splice(0..0, [0; SHIFT_SAMPLES]);
+            speech
+        });
+        // La primera síntesis arranca el motor de voz: que no cuente.
+        synthesize_corpus(&engines, &["Hola.".to_string()], "es");
+        speech
+    })
+    .await
+    .expect("preparación");
+    print_cpu_baseline(&cpu_baseline().await);
+    println!("{TABLE_HEADER}");
+    let [en, es] = &speech;
+    let mut medians = Vec::new();
+    // Cortes de la primera sesión de inglés, que va sin limpieza.
+    let mut reference = None;
+    // Lo que invalida la medición, que son los límites que incumplen las sesiones
+    // sin limpieza y los cortes que cambian, y lo que incumplen las limpias.
+    let mut unfit = Vec::new();
+    let mut failures = Vec::new();
+    for (index, (speech, language, mode, clean)) in [
+        (en, "en", "es", false),
+        (en, "en", "es", true),
+        (es, "es", "en", true),
+        (en, "en", "es", true),
+        (en, "en", "es", false),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        rig.cleaning.enabled.store(clean, Ordering::SeqCst);
+        let log = run_repetition(&rig, &speech.audio, language, mode).await;
+        // La unión se juzga a máxima velocidad: aquí no se atribuye al corte.
+        let metrics = compute(&log, &speech.text, language, &|_| String::new());
+        let label = format!(
+            "{language}→{mode} {} limpieza",
+            if clean { "con" } else { "sin" }
+        );
+        print_repetition(&label, index, &metrics);
+        let stability = metrics.stability.as_ref().expect("magnitudes");
+        let lag = median(&stability.lags_secs);
+        println!("{label}: atraso mediano {lag:.2} s");
+        medians.push(lag);
+
+        let mut breaches = stability.breaches();
+        if metrics.incidents > 0 {
+            breaches.push(format!("{} incidencias", metrics.incidents));
+        }
+        if log.kept_samples != speech.audio.len() as u64 {
+            breaches.push(format!(
+                "guardó {} de {} muestras",
+                log.kept_samples,
+                speech.audio.len()
+            ));
+        }
+        let found = if clean { &mut failures } else { &mut unfit };
+        found.extend(
+            breaches
+                .into_iter()
+                .map(|breach| format!("sesión {}, {label}: {breach}", index + 1)),
+        );
+        if language == "en" {
+            let cuts = cut_positions(&log.events);
+            let changed = changed_cuts(reference.get_or_insert_with(|| cuts.clone()), &cuts);
+            if !changed.is_empty() {
+                unfit.push(format!(
+                    "sesión {}, {label}: cambian los cortes de los segundos {changed:.2?}",
+                    index + 1
+                ));
+            }
+        }
+    }
+    let added = (medians[1] + medians[3] - medians[0] - medians[4]) / 2.0;
+    println!("La limpieza suma {added:+.2} s a la mediana del atraso");
+    assert!(
+        unfit.is_empty(),
+        "medición no válida: el equipo no estaba en condiciones o los cortes no son los mismos: {unfit:#?}"
+    );
+    if added > MAX_ADDED_LAG_SECS {
+        failures.push(format!(
+            "en→es: la limpieza suma {added:.2} s a la mediana del atraso, con límite {MAX_ADDED_LAG_SECS}"
+        ));
+    }
+    assert!(failures.is_empty(), "no se cumple: {failures:#?}");
 }
 
 // ─── Pruebas unitarias de las magnitudes ─────────────────────────────
@@ -2165,6 +2783,12 @@ fn emulated_start_uses_the_previous_segment_delivered_duration() {
         "anterior con hueco: {previous}"
     );
     assert_eq!(previous_delivered_secs_of(&delivered, 0), 0.0);
+}
+
+#[test]
+fn changed_cuts_are_those_of_only_one_session() {
+    assert!(changed_cuts(&[4.0, 9.0], &[4.2, 9.0]).is_empty());
+    assert_eq!(changed_cuts(&[4.0, 9.0], &[4.0, 6.5]), [9.0, 6.5]);
 }
 
 #[test]
