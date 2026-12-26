@@ -11,6 +11,12 @@
 //
 // El inicio espera audio disponible o el final de la frase. Una espera
 // fija puede vencer cuando todavía quedan muy pocas muestras para sonar.
+//
+// Si el equipo está ocupado, la voz se sintetiza más lenta de lo que suena y la
+// frase se queda sin audio. Seguir con cada bloque al llegar haría llegar tarde
+// también al siguiente, con un corte por bloque; por eso se reúne antes una
+// reserva mayor, y se mantiene para empezar las frases que vienen hasta que una
+// salga sin cortes.
 
 import type { AudioOutFrame } from "../protocol/frames";
 import { applyFadeIn, resampleAt, resampleOverhang } from "./pcm";
@@ -18,6 +24,8 @@ import { applyFadeIn, resampleAt, resampleOverhang } from "./pcm";
 const SYNTHESIS_RATE = 24000;
 
 const START_BUFFER_SECS = 0.4;
+/// Reserva mientras la síntesis va más lenta que la voz.
+const SLOW_BUFFER_SECS = 1;
 const START_LEAD_SECS = 0.03;
 /// Fundido de entrada de los bloques que arrancan en frío: sin él, el
 /// primer valor no nulo tras el silencio suena como un clic.
@@ -31,6 +39,9 @@ export class PlaybackQueue {
 
   private pending: AudioOutFrame[] = [];
   private pendingSamples = 0;
+  private bufferSecs = START_BUFFER_SECS;
+  /** La frase en curso se quedó sin audio. */
+  private ranDry = false;
 
   constructor(
     private readonly ctx: AudioContext,
@@ -47,22 +58,31 @@ export class PlaybackQueue {
   }
 
   enqueue(frame: AudioOutFrame): void {
-    if (this.startedSegments.has(frame.segmentId)) {
-      this.program(frame);
-      return;
+    if (this.startedSegments.has(frame.segmentId) && this.pending.length === 0) {
+      if (this.nextStartCtx > this.ctx.currentTime) {
+        this.program(frame);
+        return;
+      }
+      this.ranDry = true;
+      this.bufferSecs = SLOW_BUFFER_SECS;
     }
     this.pending.push(frame);
     this.pendingSamples += frame.pcm.length;
     // Lo que aún suena del segmento anterior también cubre tiempo de espera.
     const remaining = Math.max(0, this.nextStartCtx - this.ctx.currentTime);
-    if (remaining + this.pendingSamples / SYNTHESIS_RATE >= START_BUFFER_SECS) {
-      this.finishSegment(frame.segmentId);
+    if (remaining + this.pendingSamples / SYNTHESIS_RATE >= this.bufferSecs) {
+      this.release();
     }
   }
 
-  /** Libera también la cola corta cuando el servidor termina de emitir. */
+  /** El servidor terminó de emitir la frase: libera también la cola corta. */
   finishSegment(id: number): void {
-    if (this.pending[0]?.segmentId !== id) return;
+    if (this.pending[0]?.segmentId === id) this.release();
+    if (!this.ranDry) this.bufferSecs = START_BUFFER_SECS;
+    this.ranDry = false;
+  }
+
+  private release(): void {
     for (const frame of this.pending) this.program(frame);
     this.pending = [];
     this.pendingSamples = 0;
@@ -74,10 +94,10 @@ export class PlaybackQueue {
     const firstOfSegment = !this.startedSegments.has(frame.segmentId);
     const now = this.ctx.currentTime;
     const coldStart = this.nextStartCtx <= now;
-    if (coldStart && firstOfSegment) {
+    if (coldStart) {
       applyFadeIn(pcm, Math.round(COLD_START_FADE_SECS * SYNTHESIS_RATE));
     }
-    const when = coldStart && firstOfSegment
+    const when = coldStart
       ? now + START_LEAD_SECS
       : Math.max(now + resampleOverhang(SYNTHESIS_RATE, rate), this.nextStartCtx);
     const { first, samples } = resampleAt(pcm, SYNTHESIS_RATE, rate, when * rate);

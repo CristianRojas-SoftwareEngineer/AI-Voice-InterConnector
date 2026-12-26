@@ -30,11 +30,28 @@ function playbackHarness(sampleRate = 48000) {
     }),
   };
   const queue = new PlaybackQueue(ctx as unknown as AudioContext, (id, when) => reports.push([id, when]));
-  const send = (seq: number, ms: number, arrivalMs: number, pcm = new Int16Array(ms * 24)) => {
+  const send = (
+    seq: number,
+    ms: number,
+    arrivalMs: number,
+    pcm = new Int16Array(ms * 24),
+    segmentId = 2,
+  ) => {
     ctx.currentTime = arrivalMs / 1000;
-    queue.enqueue({ segmentId: 2, seq, pcm });
+    queue.enqueue({ segmentId, seq, pcm });
   };
-  return { queue, send, starts, reports, mixed };
+  /** Frase cuyos bloques de 300 ms llegan cada `everyMs`; devuelve cuántas veces calla. */
+  const phrase = (segmentId: number, fromMs: number, everyMs: number, blocks = 8) => {
+    const before = starts.length;
+    for (let i = 0; i < blocks; i++) {
+      send(i, 300, fromMs + i * everyMs, new Int16Array(300 * 24), segmentId);
+    }
+    queue.finishSegment(segmentId);
+    const own = starts.slice(before);
+    expect(own).toHaveLength(blocks);
+    return own.slice(1).filter((when, i) => when - own[i] > 0.301).length;
+  };
+  return { queue, send, phrase, starts, reports, mixed };
 }
 
 describe("Reproducción por bloques", () => {
@@ -84,13 +101,34 @@ describe("Reproducción por bloques", () => {
     expect(queue.isDrained(0.12)).toBe(true);
   });
 
-  it("reanuda inmediatamente si se agota la reserva dentro de la frase", () => {
-    const { send, starts, reports } = playbackHarness();
+  it("si la voz llega más lenta de lo que suena, calla una vez en lugar de en cada bloque", () => {
+    const { phrase, reports } = playbackHarness();
+    expect(phrase(2, 0, 420)).toBe(1);
+    expect(reports).toHaveLength(1);
+  });
+
+  it("no pierde lo reunido si la frase termina antes de rehacer la reserva", () => {
+    const { queue, send, starts } = playbackHarness();
     send(0, 400, 0);
     send(1, 110, 450);
-    expect(starts[1]).toBeGreaterThanOrEqual(0.45);
-    expect(starts[1]).toBeCloseTo(0.45, 4);
-    expect(reports).toEqual([[2, 0.03]]);
+    expect(starts).toHaveLength(1);
+    expect(queue.isDrained(0.6)).toBe(false);
+    queue.finishSegment(2);
+    expect(starts).toHaveLength(2);
+    expect(starts[1]).toBeCloseTo(0.48, 2);
+  });
+
+  it("tras quedarse sin audio empieza con más reserva, hasta que una frase sale sin cortes", () => {
+    const { phrase, reports } = playbackHarness();
+    const wait = (id: number, fromMs: number) => {
+      const start = reports.find(([segment]) => segment === id)?.[1] ?? 0;
+      return start - fromMs / 1000;
+    };
+    phrase(2, 0, 420);
+    expect(phrase(3, 20_000, 200)).toBe(0);
+    expect(wait(3, 20_000)).toBeCloseTo(0.63);
+    expect(phrase(4, 40_000, 200)).toBe(0);
+    expect(wait(4, 40_000)).toBeCloseTo(0.23);
   });
 });
 
