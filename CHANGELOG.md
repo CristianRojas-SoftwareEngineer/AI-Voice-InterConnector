@@ -8,7 +8,7 @@ y el proyecto adhiere a [Versionado Semántico](https://semver.org/lang/es/), co
 
 ## Tabla de contenidos
 
-- [No publicado](#no-publicado)
+- [0.54.0 — 2026-12-28](#0540--2026-12-28)
 - [0.53.2 — 2026-12-24](#0532--2026-12-24)
 - [0.53.1 — 2026-12-23](#0531--2026-12-23)
 - [0.53.0 — 2026-12-23](#0530--2026-12-23)
@@ -152,7 +152,7 @@ y el proyecto adhiere a [Versionado Semántico](https://semver.org/lang/es/), co
 - [0.1.1 — 2026-07-07](#011--2026-07-07)
 - [0.1.0 — 2026-07-03](#010--2026-07-03)
 
-## [No publicado]
+## [0.54.0] — 2026-12-28
 
 El ruido de fondo se elimina siempre y sin ajustes, también en el doblaje en vivo. Antes había que pedirlo con una opción en cada comando, y la sesión en vivo recibía y guardaba el ruido del micrófono.
 
@@ -4601,3 +4601,4 @@ estado con el que nace el producto.
 [0.53.0]: https://github.com/CristianRojas-SoftwareEngineer/AI-Voice-InterConnector/compare/v0.52.0...v0.53.0
 [0.53.1]: https://github.com/CristianRojas-SoftwareEngineer/AI-Voice-InterConnector/compare/v0.53.0...v0.53.1
 [0.53.2]: https://github.com/CristianRojas-SoftwareEngineer/AI-Voice-InterConnector/compare/v0.53.1...v0.53.2
+[0.54.0]: https://github.com/CristianRojas-SoftwareEngineer/AI-Voice-InterConnector/compare/v0.53.2...v0.54.0
