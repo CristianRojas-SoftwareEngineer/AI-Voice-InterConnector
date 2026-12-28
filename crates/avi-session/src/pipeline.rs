@@ -524,6 +524,12 @@ fn sentence_fragments(text: &str) -> Vec<String> {
     fragments
 }
 
+/// Si una continuación da por cerrada la oración anterior en vez de seguirla:
+/// empieza por el signo que la cierra o no trae ninguna palabra.
+fn closes_previous_sentence(continuation: &str) -> bool {
+    continuation.starts_with(['.', '?', '!']) || !continuation.contains(char::is_alphanumeric)
+}
+
 /// Traduce una unidad trozo a trozo, cada uno como continuación de lo que
 /// `context` tenga abierto, y une las traducciones con un espacio. Al terminar,
 /// `context` guarda hasta dos trozos de la oración que siga abierta.
@@ -535,7 +541,13 @@ fn translate_with_context(
     let closed = |text: &str| text.trim_end().ends_with(['.', '?', '!']);
     let mut emitted: Vec<String> = Vec::new();
     for fragment in sentence_fragments(text) {
-        let continuation = translator.translate_continuation(context, &fragment)?;
+        let mut continuation = translator.translate_continuation(context, &fragment)?;
+        if !context.is_empty() && closes_previous_sentence(&continuation) {
+            // La oración anterior estaba terminada aunque llegó sin signo, y
+            // el modelo puede acabar ahí y perder este trozo: se traduce solo.
+            context.clear();
+            continuation = translator.translate_continuation(context, &fragment)?;
+        }
         let translated = apply_sign_rules(&fragment, continuation);
         if !translated.is_empty() {
             emitted.push(translated.clone());
@@ -896,7 +908,9 @@ pub(crate) mod test_doubles {
     /// recorrido; si el texto actual contiene `|punto`, quita el marcador y
     /// termina la salida en «.» para ejercitar las reglas de signo; si acaba
     /// en `|abierta.`, quita el marcador con su punto, como el modelo que
-    /// traduce una oración cerrada sin signo final.
+    /// traduce una oración cerrada sin signo final; si empieza por `|nueva `
+    /// y recibe contexto, devuelve solo «.», como el modelo que cierra la
+    /// oración anterior y termina.
     pub struct PrefixTranslator {
         pub prefix: &'static str,
         pub received: ContinuationCalls,
@@ -950,6 +964,13 @@ pub(crate) mod test_doubles {
             }
             if let Some(text) = current.strip_suffix("|abierta.") {
                 return Ok(format!("{}{text}", self.prefix));
+            }
+            if let Some(text) = current.strip_prefix("|nueva ") {
+                return Ok(if previous.is_empty() {
+                    format!("{}{text}", self.prefix)
+                } else {
+                    ".".to_string()
+                });
             }
             Ok(format!("{}{current}", self.prefix))
         }
@@ -1902,6 +1923,48 @@ mod tests {
         let (events, received) = run_with_translation_mode(TranslationMode::WithContext, jobs);
         assert_eq!(translated_texts(&events), vec!["EN:gracias", "EN:escucha."]);
         assert_eq!(received, vec![vec![], vec![]]);
+    }
+
+    /// Si la unidad anterior llegó sin punto y el modelo solo la cierra, la
+    /// oración nueva se traduce otra vez, sin contexto, y no se pierde. La
+    /// repetición es del trozo: la oración siguiente de la unidad va aparte.
+    #[test]
+    fn a_sentence_lost_to_an_open_context_is_translated_alone() {
+        let jobs = vec![
+            job_transcribed(0, OutputMode::En, "falta pan"),
+            job_transcribed(1, OutputMode::En, "|nueva Salgo a comprar. Vuelvo luego."),
+        ];
+        let (events, received) = run_with_translation_mode(TranslationMode::WithContext, jobs);
+        assert_eq!(
+            translated_texts(&events),
+            vec!["EN:falta pan", "EN:Salgo a comprar. EN:Vuelvo luego."]
+        );
+        assert_eq!(
+            received,
+            vec![
+                vec![],
+                vec![("falta pan".to_string(), "EN:falta pan".to_string())],
+                vec![],
+                vec![],
+            ]
+        );
+        assert!(incidents(&events).is_empty(), "{events:?}");
+    }
+
+    #[test]
+    fn a_continuation_that_closes_the_previous_sentence_is_detected() {
+        for closes in ["", ".", "…", ". Thanks for coming.", "? So, yes."] {
+            assert!(closes_previous_sentence(closes), "{closes:?}");
+        }
+        for continues in [
+            ", Elena came.",
+            "and left.",
+            "¿Sabes?",
+            "«Hola».",
+            "3 kilos.",
+        ] {
+            assert!(!closes_previous_sentence(continues), "{continues:?}");
+        }
     }
 
     /// Cada oración de una unidad se traduce en su propia llamada: el modelo

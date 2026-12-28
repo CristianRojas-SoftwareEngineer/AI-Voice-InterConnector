@@ -2437,6 +2437,117 @@ async fn synthesize_emits_translation_before_audio() {
     }
 }
 
+/// Con los modelos de traducción reales, una oración que sigue a otra llegada
+/// sin su punto sale como si se tradujera sola. Con el contexto abierto, el
+/// modelo solo cierra la anterior y devuelve «.», sin la oración nueva.
+#[cfg(feature = "native-translation")]
+#[test]
+#[ignore = "requiere los modelos de traducción"]
+fn a_sentence_after_an_unpunctuated_one_is_translated() {
+    use avi_core::engine::{InputLanguage, SttEngine, TranscriptWithWords, TranslationEngine};
+    use avi_session::events::OutputMode;
+    use avi_session::pipeline::{
+        PipelineConfig, PipelineEvent, PipelineSink, SegmentInput, SegmentJob, SegmentPipeline,
+        SessionEngines, TranslationMode,
+    };
+
+    /// Anota las traducciones; ni reconoce ni genera voz.
+    struct Translations(std::sync::Mutex<Vec<String>>);
+    impl PipelineSink for Translations {
+        fn emit(&self, event: PipelineEvent) {
+            if let PipelineEvent::Translated { text, .. } = event {
+                self.0.lock().unwrap().push(text);
+            }
+        }
+    }
+    impl SttEngine for Translations {
+        fn transcribe(&self, _: &[i16], _: InputLanguage) -> anyhow::Result<TranscriptWithWords> {
+            unreachable!("los segmentos llegan transcritos")
+        }
+    }
+    impl avi_core::SpeechSynthesizer for Translations {
+        fn synthesize_streaming(
+            &self,
+            _: &avi_core::SynthesisRequest,
+            _: &std::sync::atomic::AtomicBool,
+            _: &mut dyn FnMut(&[i16]) -> anyhow::Result<()>,
+            _: &mut dyn FnMut(avi_core::SynthesisStep),
+        ) -> anyhow::Result<()> {
+            Ok(())
+        }
+        fn sample_rate(&self) -> u32 {
+            avi_core::ENGINE_SAMPLE_RATE
+        }
+    }
+
+    let engine = |pair: &str| {
+        let model = avi_shared::paths::translation_model_name(pair);
+        let dir = avi_store::test_support::require_model(&model);
+        Arc::new(avi_translation::Ct2TranslationEngine::new(dir).expect("modelo de traducción"))
+    };
+    let (es_to_en, en_to_es) = (engine("es-en"), engine("en-es"));
+    for (input_language, mode, translator, open, sentence) in [
+        (
+            InputLanguage::Es,
+            OutputMode::En,
+            &es_to_en,
+            "abro la ventana de la cocina y reviso qué falta en la despensa",
+            "Después salgo a comprar.",
+        ),
+        (
+            InputLanguage::En,
+            OutputMode::Es,
+            &en_to_es,
+            "The bus took almost four hours, and it was raining the whole way",
+            "I didn't mind.",
+        ),
+    ] {
+        let sink = Arc::new(Translations(std::sync::Mutex::new(Vec::new())));
+        let mut pipeline = SegmentPipeline::start(
+            PipelineConfig {
+                input_language,
+                voice: avi_core::VoiceSelection {
+                    name: "default".to_string(),
+                    reference: None,
+                },
+                translation_mode: TranslationMode::WithContext,
+                natural_rate: false,
+            },
+            SessionEngines {
+                stt: sink.clone(),
+                vad: None,
+                es_to_en: es_to_en.clone(),
+                en_to_es: en_to_es.clone(),
+                synthesizer: sink.clone(),
+            },
+            Arc::new(avi_session::timeline::NoQueue),
+            sink.clone(),
+        )
+        .expect("recorrido");
+        for (segment_id, text) in [open, sentence].into_iter().enumerate() {
+            pipeline
+                .submit(SegmentJob {
+                    segment_id: segment_id as u32,
+                    mode,
+                    input: SegmentInput::Transcribed(TranscriptWithWords {
+                        text: text.to_string(),
+                        words: Vec::new(),
+                    }),
+                    own_secs: 3.0,
+                    own_end_secs: 3.0 * (segment_id + 1) as f64,
+                    context_only: false,
+                })
+                .expect("entrega del segmento");
+        }
+        pipeline.finish().expect("fin del recorrido");
+        let alone = translator
+            .translate_continuation(&[], sentence)
+            .expect("traducción sin contexto");
+        assert!(alone.contains(char::is_alphanumeric), "{alone}");
+        assert_eq!(sink.0.lock().unwrap()[1], alone);
+    }
+}
+
 /// Una voz sin el modelo Base provisionado responde `model_missing`: el motor
 /// falla antes de lanzar nada porque toda síntesis exige el Base.
 #[tokio::test]

@@ -781,8 +781,10 @@ impl AudioSegmenter {
 
     /// Quita las palabras del audio previo alineando por texto: se descarta
     /// el prefijo más corto de la transcripción que esté a mínima distancia
-    /// de edición de las palabras ya conservadas de las piezas que cubre.
-    fn align_left(&self, from: u64, raw: Vec<WordTimestamp>) -> Vec<WordTimestamp> {
+    /// de edición de las palabras ya conservadas de las piezas que cubre. La
+    /// última descartada se oye ahora con lo que le sigue, y puede traer el
+    /// signo que le faltaba.
+    fn align_left(&mut self, from: u64, mut raw: Vec<WordTimestamp>) -> Vec<WordTimestamp> {
         let context: Vec<String> = self
             .history
             .iter()
@@ -793,8 +795,25 @@ impl AudioSegmenter {
             return raw;
         }
         let keys: Vec<String> = raw.iter().map(|w| word_key(&w.word)).collect();
-        let skip = context_end(&context, &keys);
-        raw.into_iter().skip(skip).collect()
+        let kept = raw.split_off(context_end(&context, &keys));
+        if let Some(heard) = raw.last() {
+            self.recover_sign(&heard.word);
+        }
+        kept
+    }
+
+    /// Añade a la última palabra de la unidad abierta el signo final con que
+    /// se la vuelve a oír, si es la misma y no llevaba ninguno. Sin él, una
+    /// oración terminada pasaría a la traducción como abierta.
+    fn recover_sign(&mut self, heard: &str) {
+        let last = self.open.as_mut().and_then(|open| open.words.last_mut());
+        let Some(last) = last else { return };
+        if pause_class(heard).is_some()
+            && last.word.ends_with(char::is_alphanumeric)
+            && same_word(&word_key(&last.word), &word_key(heard))
+        {
+            last.word.extend(heard.chars().last());
+        }
     }
 
     fn clause_min_samples(&self) -> u64 {
@@ -1557,6 +1576,65 @@ mod tests {
         assert_eq!(harness.closed[1].own_start, harness.closed[0].own_end);
         assert_eq!(harness.closed[1].cut, CutKind::Sentence);
         assert_eq!(harness.closed[1].text, "Sigue aquí.");
+    }
+
+    /// La pieza siguiente vuelve a oír la última palabra de la unidad con lo
+    /// que viene detrás: si ahora lleva signo, la unidad se cierra con él. Sin
+    /// ese signo, la traducción daría la oración por abierta.
+    #[test]
+    fn capital_close_keeps_the_sign_heard_with_the_next_piece() {
+        for (heard, expected) in [
+            ("mundo.", "hola mundo."),
+            ("mundo,", "hola mundo,"),
+            ("mundo", "hola mundo"),
+        ] {
+            let mut harness = Harness::new(OutputMode::En, InputLanguage::Es);
+            harness.respond(vec![word("hola", 0.5, 1.5), word("mundo", 1.6, 2.2)]);
+            harness.respond(vec![
+                word("hola", 0.5, 1.5),
+                word(heard, 1.6, 2.2),
+                word("Sigue", 2.3, 2.9),
+                word("aquí.", 3.4, 4.2),
+            ]);
+            harness.feed(SPEECH, 70);
+            harness.feed(SILENCE, 5);
+            harness.feed(SPEECH, 70);
+            harness.feed(SILENCE, 5);
+            harness.feed(SPEECH, 30);
+            assert_eq!(harness.closed[0].text, expected);
+            assert_eq!(harness.closed[0].words.last().unwrap().word, heard);
+            assert_eq!(harness.closed[1].text, "Sigue aquí.");
+        }
+    }
+
+    /// El signo se recupera también cuando la unidad no se cierra ahí, como
+    /// ante «I», que no abre oración. Solo lo recibe la palabra que lo llevaba.
+    #[test]
+    fn a_later_sign_reaches_only_its_own_word_inside_the_unit() {
+        for (second, expected) in [
+            (["hola", "mundo.", "I", "went."], "hola mundo. I went."),
+            (
+                ["hola,", "rotundo", "I", "went."],
+                "hola mundo rotundo I went.",
+            ),
+        ] {
+            let mut harness = Harness::new(OutputMode::Es, InputLanguage::En);
+            harness.respond(vec![word("hola", 0.5, 1.5), word("mundo", 1.6, 2.2)]);
+            harness.respond(
+                second
+                    .iter()
+                    .zip([0.5, 1.6, 2.4, 2.8])
+                    .map(|(text, start)| word(text, start, start + 0.3))
+                    .collect(),
+            );
+            harness.feed(SPEECH, 70);
+            harness.feed(SILENCE, 5);
+            harness.feed(SPEECH, 30);
+            harness.drain_finish();
+            assert_eq!(harness.closed.len(), 1);
+            assert_eq!(harness.closed[0].cut, CutKind::End);
+            assert_eq!(harness.closed[0].text, expected);
+        }
     }
 
     #[test]
