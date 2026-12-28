@@ -176,7 +176,7 @@ Los fallos del arranque se traducen a código en un único punto, compartido por
 
 | `reason` | Exit | Causa | Comandos |
 |---|---|---|---|
-| `model_missing` | 4 | Falta algún modelo de los cuatro obligatorios (síntesis, clonado, traducción o transcripción): el daemon no arranca y pide ejecutar `setup` | `start`, `restart`, `serve` |
+| `model_missing` | 4 | Falta alguno de los cinco modelos obligatorios (los dos de traducción, el de transcripción, el de limpieza de ruido o el Base de voz): el daemon no arranca y pide ejecutar `setup` | `start`, `restart`, `serve` |
 | `port_in_use` | 6 | El puerto del daemon está en uso o reservado por otro proceso. Remedio: liberar el puerto o arrancar en otro con `AVI_DAEMON_PORT=<puerto>` (`0` = puerto efímero) | `start`, `restart`, `serve` |
 | `invalid_voice_name` | 2 | El nombre de `--warm-voice` no es un nombre de voz válido | `start`, `serve` |
 | `voice_not_found` | 3 | La voz de `--warm-voice` no existe | `start`, `serve` |
