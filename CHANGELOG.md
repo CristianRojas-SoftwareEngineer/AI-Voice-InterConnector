@@ -156,6 +156,8 @@ y el proyecto adhiere a [Versionado Semántico](https://semver.org/lang/es/), co
 
 El ruido de fondo se elimina siempre y sin ajustes, también en el doblaje en vivo. Antes había que pedirlo con una opción en cada comando, y la sesión en vivo recibía y guardaba el ruido del micrófono.
 
+La voz la genera un motor nuevo, EvolutiveX Voice Engine 1.0.0. Las frases ya no pierden la última sílaba y el doblaje en vivo va menos atrasado: de inglés a español, la mediana baja de unos 5 a 3,4 s. A cambio, esta versión se instala con el instalador, obliga a volver a crear las voces y exige un procesador compatible; los pasos están en las notas de release.
+
 La CLI, el daemon y las herramientas de desarrollo comparten además la resolución de modelos, la escritura atómica de registros y la ayuda en español.
 
 ### Añadido
