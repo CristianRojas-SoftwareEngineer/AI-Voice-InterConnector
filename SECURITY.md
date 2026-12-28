@@ -188,14 +188,13 @@ publicación y verificación en [docs/RELEASING.md](docs/RELEASING.md), y la
 guía de usuario para los diálogos de bloqueo en
 [README.md](README.md#primer-arranque-smartscreen--gatekeeper).
 
-**Ruta prevista**: incorporar firma de código vía
-[SignPath Foundation](https://signpath.org/), que ofrece firma gratuita a
-proyectos open source con licencia OSI (el certificado se emite a nombre de la
-fundación y la clave privada reside en su HSM; requiere builds verificables
-desde el repositorio, MFA de los mantenedores y una política de firma
-publicada). La firma OV no suprime la advertencia de SmartScreen de inmediato
-—la reputación se acumula por volumen de descargas— pero reemplaza «editor
-desconocido» por un editor verificable.
+**Ruta prevista**: firmar el paquete con un certificado de un proveedor por
+decidir. La firma gratuita de
+[SignPath Foundation](https://signpath.org/terms.html) no sirve, porque no admite
+ningún componente propietario y el paquete incluye el motor de síntesis. Una
+firma OV no suprime la advertencia de SmartScreen de inmediato —la reputación se
+acumula por volumen de descargas—, pero reemplaza «editor desconocido» por un
+editor verificable.
 
 El artefacto de Windows es un binario Rust `crt-static` (CTranslate2 enlazado
 estático; Parakeet vía `ort` `load-dynamic`).
@@ -215,7 +214,7 @@ al portal de Microsoft (*Windows Defender Security Intelligence*):
    tener firma de código.
 3. Clasifica la muestra como **"Incorrectly detected as malware / False
    Positive"** e indica la detección exacta que reportó Defender.
-4. En el campo de comentarios, aclara que es un binario Rust de código abierto
+4. En el campo de comentarios, aclara que es un programa Rust de código abierto
    (enlaza este repositorio y el commit/tag del que se construyó el artefacto,
    verificable contra `SHA256SUMS.txt` — ver [docs/RELEASING.md](docs/RELEASING.md)).
 5. Microsoft revisa la muestra con un analista y, si confirma el falso
@@ -242,7 +241,7 @@ notarización**: al no estar el binario firmado ni notarizado, macOS lo pone en
 cuarentena en el primer arranque. El diálogo típico es «no se puede abrir
 porque el desarrollador no puede ser verificado». No existe un portal de
 «falso positivo» de Gatekeeper; la solución definitiva es la firma de código
-notarizada (ver la *ruta prevista* de SignPath más arriba). Mientras tanto, el
+notarizada (ver el [goal a largo plazo](docs/GOAL.md)). Mientras tanto, el
 usuario puede desbloquear el binario:
 
 1. En `System Settings → Privacidad y Seguridad`, tras intentar abrir el

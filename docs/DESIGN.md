@@ -25,7 +25,7 @@ AI Voice-InterConnector es un sistema de voz con IA **100% local** en español e
 
 El [diseño de la interfaz gráfica y el doblaje continuo](specs/GRAPHICAL_USER_INTERFACE_DESIGN.md) describe el estado vigente de esa funcionalidad: la interfaz ya está implementada (pantallas de preparación, captura y revisión, canales WebSocket de sesión y vídeo, almacén de sesiones, comando `app` y exportador de versiones en cola). La arquitectura de este documento corresponde al sistema CLI/daemon, que la interfaz comparte.
 
-- **Licencia**: MPL-2.0 (código del proyecto, copyleft a nivel de archivo); modelo y dependencias conservan sus licencias (MIT/BSD/Apache), salvo traducción OPUS-MT tc-big (CC-BY-4.0)
+- **Licencia**: MPL-2.0 (código del proyecto, copyleft a nivel de archivo); modelo y dependencias conservan sus licencias (MIT/BSD/Apache), salvo la traducción OPUS-MT tc-big (CC-BY-4.0) y el motor de síntesis (propietario, redistribuible sin modificar)
 - **Idiomas**: español (`es`) e inglés (`en`)
 - **Clonación**: referencia de voz vía archivo (`--speech-reference`) o micrófono en vivo (`--mic`; ~10 s recomendados, máximo 30 s)
 - **Parámetros del modelo**: 0.6B (Qwen3-TTS)

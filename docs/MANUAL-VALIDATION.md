@@ -69,6 +69,8 @@ validación.
 - [6. Gestión de voces](#6-gestión-de-voces)
 - [7. Gestión de audios sintetizados](#7-gestión-de-audios-sintetizados)
 - [8. Transcripción y doblaje (no interactivos)](#8-transcripción-y-doblaje-no-interactivos)
+  - [Limpieza de ruido de la entrada](#limpieza-de-ruido-de-la-entrada)
+  - [Limpieza de archivos (`speech denoise`)](#limpieza-de-archivos-speech-denoise)
 - [9. Rutas interactivas de audio (push-to-talk y `--play`)](#9-rutas-interactivas-de-audio-push-to-talk-y---play)
   - [9.1 Push-to-talk (`speech transcribe --mic` / `speech dub --mic` sin `--duration`)](#91-push-to-talk-speech-transcribe---mic--speech-dub---mic-sin---duration)
   - [9.2 Bucle interactivo de `speech synthesize --play`](#92-bucle-interactivo-de-speech-synthesize---play)
@@ -77,6 +79,11 @@ validación.
   - [10.1 Interfaz gráfica (`app`)](#101-interfaz-gráfica-app)
 - [11. Casos de error por exit code canónico](#11-casos-de-error-por-exit-code-canónico)
 - [12. Protocolo del indicador de progreso](#12-protocolo-del-indicador-de-progreso)
+  - [12.1 La etapa no queda pegada a la línea siguiente](#121-la-etapa-no-queda-pegada-a-la-línea-siguiente)
+  - [12.2 El cierre aparece una sola vez](#122-el-cierre-aparece-una-sola-vez)
+  - [12.3 La cancelación se dice una sola vez](#123-la-cancelación-se-dice-una-sola-vez)
+  - [12.4 Una etapa, una línea en no-TTY](#124-una-etapa-una-línea-en-no-tty)
+  - [12.5 El tiempo visible avanza durante una espera real](#125-el-tiempo-visible-avanza-durante-una-espera-real)
 
 ## 1. Entorno y versión
 

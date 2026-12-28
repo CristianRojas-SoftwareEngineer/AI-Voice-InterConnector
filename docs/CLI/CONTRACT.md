@@ -69,6 +69,7 @@ Este documento es la descripción normativa del contrato público de la CLI —c
 - [12. Contratos externos](#12-contratos-externos)
   - [El integrador de narración](#el-integrador-de-narración)
   - [La frontera del daemon](#la-frontera-del-daemon)
+  - [Las rutas gráficas `/app` y la parada ordenada](#las-rutas-gráficas-app-y-la-parada-ordenada)
 - [13. `translate`, `speech transcribe`, `speech dub` y la síntesis cross-lingual](#13-translate-speech-transcribe-speech-dub-y-la-síntesis-cross-lingual)
   - [`translate`: texto→texto, aislado de la síntesis](#translate-textotexto-aislado-de-la-síntesis)
   - [Traducción opt-in en `speech say`/`speech synthesize`](#traducción-opt-in-en-speech-sayspeech-synthesize)

@@ -6337,8 +6337,8 @@ mod tts {
         );
     }
 
-    /// Clonar desde `Speech Sampler.wav` guarda solo la huella de timbre: un
-    /// perfil vigente de 4276 bytes con `enc_dim` 1024 y sin idioma. La voz
+    /// Clonar desde `Speech Sampler.wav` guarda la huella de timbre y el arranque
+    /// de la voz: un perfil vigente de 4276 bytes con `enc_dim` 1024 y sin idioma. La voz
     /// resultante sintetiza de forma inteligible.
     #[cfg(feature = "native-stt")]
     #[test]

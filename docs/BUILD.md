@@ -304,9 +304,9 @@ que `.cargo/config.toml` fija en `[env]` `ORT_DYLIB_PATH` al directorio
 recursos y `cargo run` con STT la encuentran sin pasos manuales. Ese valor solo
 rige en los procesos que lanza cargo, no se incrusta en el binario distribuido,
 y una `ORT_DYLIB_PATH` exportada explícitamente lo sustituye. `cargo xtask
-bootstrap` deja además `ffmpeg-bundle/` con el FFmpeg fijado. `cargo xtask
-release` asegura `ort-bundle/` en la versión fijada y exporta la ruta de su
-librería para su gate de pruebas con recursos, junto con
+bootstrap` deja además `ffmpeg-bundle/` con el FFmpeg fijado. La puerta de pruebas
+con recursos (`cargo xtask cut` y `cargo xtask resource-gate`) asegura
+`ort-bundle/` en la versión fijada y exporta la ruta de su librería, junto con
 `QWEN3_TTS_BIN` apuntando al motor de `engine-bundle/` para que los hijos CLI
 lo resuelvan sin exigir un programa instalado.
 
@@ -373,8 +373,8 @@ lleva la biblioteca de su plataforma del paquete NuGet oficial
 [`packaging/pins.json`](../packaging/pins.json) (pareja del crate `ort`), con la
 librería dinámica junto al binario y con el nombre por defecto que busca `ort`.
 Lo descarga un único descargador de `xtask`, que `cargo xtask package`,
-`cargo xtask bootstrap` y la gate de pruebas con recursos de `cargo xtask
-release` invocan desde la misma función que asegura todos los recursos fijados
+`cargo xtask bootstrap` y la puerta de pruebas con recursos (`cargo xtask cut` y
+`cargo xtask resource-gate`) invocan desde la misma función que asegura todos los recursos fijados
 (ONNX Runtime y FFmpeg), en los cuatro jobs. La descarga va por HTTPS (TLS ≥ 1.2) desde
 nuget.org y el paquete debe tener el SHA-256 que fija `pins.json` (clave
 `ort_nupkg_sha256`) y traer la librería esperada con tamaño mayor que cero; si

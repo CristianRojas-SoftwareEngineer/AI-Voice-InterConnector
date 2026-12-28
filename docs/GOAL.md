@@ -41,7 +41,7 @@ El [criterio de clasificación](#clasificación-de-specs) decide a cuál de las 
 
 Toda spec nueva se clasifica corriendo este test **antes** de ubicarla, sin heredar la clasificación de specs vecinas. Una spec va al **goal a largo plazo** únicamente si cumple **al menos uno** de estos tres impedimentos objetivos:
 
-1. **Gate externo / dependencia de un tercero**: no puede completarse sin la aprobación o el alta de un tercero (p. ej. aprobación del programa SignPath OSS, cuenta Apple Developer de pago).
+1. **Gate externo / dependencia de un tercero**: no puede completarse sin la aprobación o el alta de un tercero (p. ej. la emisión de un certificado de firma, cuenta Apple Developer de pago).
 2. **Condición de madurez / cristalización del producto**: solo tiene sentido sobre un producto ya estabilizado, y hacerla antes obligaría a rehacerla mientras el producto sigue cambiando de forma (p. ej. firmar/notarizar artefactos que aún mutan).
 3. **Impedimento activo que bloquea o contamina el desarrollo inmediato**: trabajarla ahora frenaría o ensuciaría la spec que guía el trabajo diario.
 
@@ -57,7 +57,7 @@ Si la spec **no cumple ninguno** de los tres, va al **goal inmediato** y se trab
 
 ### Objetivo
 
-Obtener un sistema de voz **100% local** con audio nativo por sistema operativo, que cubra las superficies del producto —síntesis TTS con clonación, transcripción STT, traducción `es↔en`, doblaje voz→voz y la interfaz gráfica local con doblaje continuo (`app`)— en **español latino** de la mejor calidad disponible, distribuido bajo **licencia MPL-2.0** (con dependencias y modelos bajo licencias compatibles).
+Obtener un sistema de voz **100% local** con audio nativo por sistema operativo, que cubra las superficies del producto —síntesis TTS con clonación, transcripción STT, traducción `es↔en`, doblaje voz→voz y la interfaz gráfica local con doblaje continuo (`app`)— en **español latino** de la mejor calidad disponible, distribuido bajo **licencia MPL-2.0** (con dependencias y modelos bajo licencias compatibles, salvo el motor de síntesis; ver «Licencia» en las restricciones).
 
 Motor TTS: **Qwen3-TTS 0.6B Base** —multilingüe, clonación de voz; licencia Apache-2.0— para la síntesis de todas las voces. STT: **Parakeet TDT v3 int8** sobre ONNX Runtime. Traducción: **OPUS-MT tc-big** `es↔en` sobre CTranslate2 int8.
 
@@ -77,7 +77,7 @@ Implementar y validar la **superficie de voz completa** —síntesis en español
 - **CPU, sin GPU**: toda la inferencia corre en CPU; el motor TTS calcula las matrices densas con Accelerate en macOS y con un núcleo propio en Linux y Windows, y la GPU no es un requisito
 - **Instalador único por SO (canal nativo)**: Un archivo comprimido por plataforma (`tar.gz`/`.zip` con binario Rust); ver [docs/DISTRIBUTION.md](DISTRIBUTION.md)
 - **Ninguna instalación adicional (canal nativo)**: solo el sistema base de cada plataforma; el archivo aporta todo lo demás. Los mínimos por plataforma están en [Requisitos del README](../README.md#requisitos)
-- **Licencia**: El código propio se distribuye bajo MPL-2.0; todas las dependencias y los modelos usados deben tener licencias compatibles con MPL-2.0 (permisivas — MIT/BSD/Apache/ISC/PSF — o copyleft compatible a nivel de archivo o librería, como MPL-2.0/LGPL-2.1+). El par de traducción OPUS-MT tc-big (derivados int8 de Tatoeba-MT, ya convertidos a CTranslate2 y publicados) se distribuye bajo CC-BY-4.0, con atribución registrada en [THIRD-PARTY-LICENSES.md](../THIRD-PARTY-LICENSES.md)
+- **Licencia**: El código propio se distribuye bajo MPL-2.0; todas las dependencias y los modelos usados deben tener licencias compatibles con MPL-2.0 (permisivas — MIT/BSD/Apache/ISC/PSF — o copyleft compatible a nivel de archivo o librería, como MPL-2.0/LGPL-2.1+). La excepción es el motor de síntesis, EvolutiveX Voice Engine, del mismo titular: es propietario, su licencia permite usarlo y redistribuirlo sin modificar, y AVI lo ejecuta como proceso aparte, sin enlazarlo. El par de traducción OPUS-MT tc-big (derivados int8 de Tatoeba-MT, ya convertidos a CTranslate2 y publicados) se distribuye bajo CC-BY-4.0, con atribución registrada en [THIRD-PARTY-LICENSES.md](../THIRD-PARTY-LICENSES.md)
 
 ### Especificación
 
@@ -248,17 +248,17 @@ Especificaciones **no comprometidas** para el goal inmediato. No se trabajan aho
 
 **Motivación**: los binarios del canal nativo no están firmados, por lo que Windows SmartScreen y macOS Gatekeeper bloquean el primer arranque cuando el artefacto se descarga por navegador. El mecanismo y la mitigación ya vigente (instaladores de una línea) están explicados en [SECURITY.md](../SECURITY.md#artefactos-sin-firmar); no elimina el bloqueo para la descarga directa desde el navegador.
 
-**Justificación del diferimiento**: la firma es un gate que solo vale la pena cuando el proyecto/producto esté **cristalizado y completo** — idealmente sin bugs y con funcionalidad completa y equivalente entre los 3 sistemas operativos (sin [brechas conocidas](specs/LIFECYCLE.md#brechas-conocidas) abiertas). El producto aún está en desarrollo: firmar ahora significaría re-tramitar la confianza externa (aprobación de SignPath OSS, cuenta Apple Developer de pago) sobre artefactos que siguen cambiando de forma. Solo entonces se iniciará el proceso de firma.
+**Justificación del diferimiento**: la firma es un gate que solo vale la pena cuando el proyecto/producto esté **cristalizado y completo** — idealmente sin bugs y con funcionalidad completa y equivalente entre los 3 sistemas operativos (sin [brechas conocidas](specs/LIFECYCLE.md#brechas-conocidas) abiertas). El producto aún está en desarrollo: firmar ahora significaría re-tramitar la confianza externa (certificado de firma para Windows, cuenta Apple Developer de pago) sobre artefactos que siguen cambiando de forma. Solo entonces se iniciará el proceso de firma.
 
 **Especificación diferida**:
 
-- **Windows**: firma Authenticode vía [SignPath Foundation](https://signpath.org/) (firma gratuita para proyectos open source), integrada al job de CI que produce el artefacto `ai-voice-interconnector-X.Y.Z-x86_64-windows.zip` (binario `ai-voice-interconnector.exe` dentro del zip).
+- **Windows**: firma Authenticode con un proveedor por decidir, integrada al job de CI que produce el artefacto `ai-voice-interconnector-X.Y.Z-x86_64-windows.zip` (binario `ai-voice-interconnector.exe` dentro del zip). La firma gratuita de [SignPath Foundation](https://signpath.org/terms.html) no sirve: no admite ningún componente propietario, y el paquete incluye el motor de síntesis.
 - **macOS**: notarización con una cuenta Apple Developer ID, integrada al job de CI que produce el artefacto `ai-voice-interconnector-X.Y.Z-arm64-macos.tar.gz`.
 
 **Condiciones de entrada** (promueven esta spec al goal inmediato):
 
 - El goal inmediato está cumplido: producto cristalizado, con equivalencia funcional completa entre los 3 SO (sin [brechas conocidas](specs/LIFECYCLE.md#brechas-conocidas) de **código** abiertas; las de **experiencia** restantes serían esta misma, de *firma de código*, y la de *provisión en los canales sin `self install`*).
-- Windows: aprobación del proyecto por el programa SignPath OSS.
+- Windows: elección del proveedor y emisión del certificado de firma.
 - macOS: alta de una cuenta Apple Developer (de pago).
 
 **Criterio de cierre**: los instaladores de Windows y macOS generados por CI arrancan sin disparar SmartScreen ni Gatekeeper en una instalación limpia, incluso descargados por navegador.

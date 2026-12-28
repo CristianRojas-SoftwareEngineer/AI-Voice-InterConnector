@@ -468,7 +468,7 @@ La matriz se ejecuta en cada host y plataforma accesibles con micrófono, modelo
 
 | Criterio | Dado | Cuando | Entonces |
 | --- | --- | --- | --- |
-| **Ayuda del grupo de entrada** | La CLI `ai-voice-interconnector` | Se ejecuta `voice clone --help` | La ayuda documenta el grupo `[--speech-reference <archivo> | --mic]` y `--duration`. |
+| **Ayuda del grupo de entrada** | La CLI `ai-voice-interconnector` | Se ejecuta `voice clone --help` | La ayuda documenta el grupo `[--speech-reference <archivo> \| --mic]` y `--duration`. |
 | **Micrófono sin terminal ni duración** | Un entorno no-TTY (CI / pipe) | Se ejecuta `voice clone --name v1 --mic` sin `--duration` | Sale con exit `2` (`usage_error`) antes de abrir el micrófono. |
 | **Duración excesiva** | Una invocación con duración excesiva | Se ejecuta `voice clone --name v1 --mic --duration 31` | Sale con exit `2` (`audio_too_long`) sin capturar audio. |
 | **Ambas fuentes** | Ambas fuentes suministradas | Se ejecuta `voice clone --name v1 -s ref.wav --mic` | Sale con exit `2` (`usage_error`) por exclusión mutua. |

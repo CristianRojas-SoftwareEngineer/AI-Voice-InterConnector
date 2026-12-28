@@ -16,6 +16,7 @@ Sistema de voz con IA **100% local** en español e inglés: transcripción, text
   - [Modelos](#modelos)
   - [Síntesis](#síntesis)
   - [Clonación de voz](#clonación-de-voz)
+  - [Interfaz gráfica](#interfaz-gráfica)
   - [Transcripción y traducción](#transcripción-y-traducción)
   - [Traducción de voz a voz](#traducción-de-voz-a-voz)
   - [Limpieza de audio y vídeo](#limpieza-de-audio-y-vídeo)
@@ -175,7 +176,7 @@ ai-voice-interconnector speech synthesize --text "Hola mundo" --label saludo
 
 ### Clonación de voz
 
-[`voice clone`](USAGE.md#voice-clone) crea una voz a partir de unos 10 segundos de audio (archivo WAV, FLAC, MP3, Ogg Vorbis o M4A, o micrófono) y úsala para hablar en español o en inglés. La referencia ideal es un solo audio de unos 10 segundos de habla limpia, en uno de esos formatos o grabado con `--mic`. `--duration` fija la grabación entre 1 y 30 segundos; sin ella, en una terminal interactiva se graba hasta que pulsas Enter. El recorrido completo está en [USAGE.md](USAGE.md#clonación-de-voz-recorrido-completo).
+[`voice clone`](USAGE.md#voice-clone) crea una voz a partir de unos 10 segundos de audio (archivo WAV, FLAC, MP3, Ogg Vorbis o M4A, o micrófono), con la que puedes hablar en español o en inglés. La referencia ideal es un solo audio de unos 10 segundos de habla limpia, en uno de esos formatos o grabado con `--mic`. `--duration` fija la grabación entre 1 y 30 segundos; sin ella, en una terminal interactiva se graba hasta que pulsas Enter. El recorrido completo está en [USAGE.md](USAGE.md#clonación-de-voz-recorrido-completo).
 
 ```bash
 ai-voice-interconnector voice clone --name mi_voz --speech-reference referencia.wav
@@ -284,6 +285,7 @@ Un único binario Rust expone la CLI. La síntesis la hace el motor Qwen3-TTS, u
 - [docs/GOAL.md](docs/GOAL.md) — meta y criterios de aceptación.
 - [docs/specs/LIFECYCLE.md](docs/specs/LIFECYCLE.md) — especificación del ciclo de vida y paridad entre sistemas.
 - [docs/specs/VOICE_CLONING.md](docs/specs/VOICE_CLONING.md) — especificación funcional de la clonación de voz.
+- [docs/specs/GRAPHICAL_USER_INTERFACE.md](docs/specs/GRAPHICAL_USER_INTERFACE.md) — requisitos de la interfaz gráfica, y [su diseño](docs/specs/GRAPHICAL_USER_INTERFACE_DESIGN.md).
 - [docs/MANUAL-VALIDATION.md](docs/MANUAL-VALIDATION.md) — validación manual de la CLI.
 - [docs/dev/CONTEXT-OPTIMIZATION.md](docs/dev/CONTEXT-OPTIMIZATION.md) — optimización de contexto para agentes de código.
 - [AGENTS.md](AGENTS.md) — guías para agentes de código.
@@ -294,7 +296,7 @@ Un único binario Rust expone la CLI. La síntesis la hace el motor Qwen3-TTS, u
 
 ## Licencia
 
-Copyright © 2026 Cristián Rojas Arredondo — **MPL-2.0** ([LICENSE](LICENSE), avisos en [NOTICE](NOTICE)). Modelos descargados con `setup` bajo sus propias licencias: Qwen3-TTS y DPDFNet Apache-2.0; Parakeet TDT 0.6B v3 y el par de traducción OPUS-MT tc-big (Tatoeba-MT) CC-BY-4.0. Los avisos de licencia de las dependencias y de los componentes del paquete están en [THIRD-PARTY-LICENSES.md](THIRD-PARTY-LICENSES.md), y la disponibilidad de la fuente (MPL-2.0 §3.2), incluida la de FFmpeg, en [SOURCE-OFFER.md](SOURCE-OFFER.md).
+Copyright © 2026 Cristián Rojas Arredondo — **MPL-2.0** ([LICENSE](LICENSE), avisos en [NOTICE](NOTICE)). El paquete incluye el motor de síntesis EvolutiveX Voice Engine, un programa aparte con licencia propietaria: se puede usar y redistribuir sin modificar, y su código no es público. Modelos descargados con `setup` bajo sus propias licencias: Qwen3-TTS y DPDFNet Apache-2.0; Parakeet TDT 0.6B v3 y el par de traducción OPUS-MT tc-big (Tatoeba-MT) CC-BY-4.0. Los avisos de licencia de las dependencias y de los componentes del paquete están en [THIRD-PARTY-LICENSES.md](THIRD-PARTY-LICENSES.md), y la disponibilidad de la fuente (MPL-2.0 §3.2), incluida la de FFmpeg, en [SOURCE-OFFER.md](SOURCE-OFFER.md).
 
 ## Comunidad y soporte
 
