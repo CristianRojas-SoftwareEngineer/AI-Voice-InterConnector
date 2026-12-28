@@ -192,7 +192,7 @@ mod tests {
         registry.register_daemon(&addr()).unwrap();
         let resident = ProcessIdentity {
             start: "1".to_string(),
-            image: "qwen_tts.exe".to_string(),
+            image: "evolutivex-voice-engine.exe".to_string(),
         };
         registry.register(4321, &resident, 40_000).unwrap();
         assert_eq!(read(dir.path()).resident_pid, 4321);
@@ -268,7 +268,7 @@ mod tests {
         registry.register_daemon(&addr()).unwrap();
         let resident = ProcessIdentity {
             start: "1".to_string(),
-            image: "qwen_tts.exe".to_string(),
+            image: "evolutivex-voice-engine.exe".to_string(),
         };
         registry.register(4321, &resident, 40_000).unwrap();
 
@@ -293,7 +293,7 @@ mod tests {
 
         let resident = ProcessIdentity {
             start: "1".to_string(),
-            image: "qwen_tts.exe".to_string(),
+            image: "evolutivex-voice-engine.exe".to_string(),
         };
         registry.register(4321, &resident, 40_000).unwrap();
         let file = read(dir.path());

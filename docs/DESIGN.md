@@ -29,7 +29,7 @@ El [diseño de la interfaz gráfica y el doblaje continuo](specs/GRAPHICAL_USER_
 - **Idiomas**: español (`es`) e inglés (`en`)
 - **Clonación**: referencia de voz vía archivo (`--speech-reference`) o micrófono en vivo (`--mic`; ~10 s recomendados, máximo 30 s)
 - **Parámetros del modelo**: 0.6B (Qwen3-TTS)
-- **Hardware**: CPU con BLAS (Accelerate en macOS, OpenBLAS en Linux y Windows) — inferencia local sin APIs externas
+- **Hardware**: CPU (matrices densas con Accelerate en macOS y con un núcleo propio del motor en Linux y Windows) — inferencia local sin APIs externas
 
 ---
 
@@ -53,8 +53,9 @@ El [diseño de la interfaz gráfica y el doblaje continuo](specs/GRAPHICAL_USER_
 │  Motores (en el proceso que despacha: CLI o daemon)          │
 │                                                              │
 │  ┌────────────────────────────────────────────────────────┐  │
-│  │ TTS: Qwen3-TTS residente (subproceso nativo qwen_tts,  │  │
-│  │ HTTP en loopback, puerto efímero)                      │  │
+│  │ TTS: Qwen3-TTS residente (subproceso nativo            │  │
+│  │ evolutivex-voice-engine, HTTP en loopback, puerto      │  │
+│  │ efímero)                                               │  │
 │  │  · toda voz    → qwen3-tts-0.6b-base (Base)            │  │
 │  │    (--load-voice <qvoice>)                             │  │
 │  └────────────────────────────────────────────────────────┘  │
@@ -136,10 +137,10 @@ En desarrollo se invoca como `cargo run -- <args>` o `./target/release/ai-voice-
 | Aspecto | Detalle |
 |---------|---------|
 | **Modelo** | `qwen3-tts-0.6b-base` (síntesis y clonado) |
-| **Licencia** | MPL-2.0 (binario de `qwen-tts-engine`) / Apache-2.0 (pesos del modelo) |
+| **Licencia** | Propietaria, con permiso para redistribuirlo sin modificar (binario de `evolutivex-voice-engine`) / Apache-2.0 (pesos del modelo) |
 | **Parámetros** | 0.6B |
-| **Clonación de voz** | referencia de voz vía archivo (`--speech-reference`) o micrófono (`--mic`; ~10 s recomendados, máximo 30 s); se guarda solo la huella de timbre (sin transcripción) |
-| **Inferencia** | CPU con BLAS (binario de `qwen-tts-engine` fijado en `packaging/pins.json` y aprovisionado en `engine-bundle/`) |
+| **Clonación de voz** | referencia de voz vía archivo (`--speech-reference`) o micrófono (`--mic`; ~10 s recomendados, máximo 30 s); se guardan solo la huella de timbre y el arranque de la voz (sin transcripción) |
+| **Inferencia** | CPU (binario de `evolutivex-voice-engine` fijado en `packaging/pins.json` y aprovisionado en `engine-bundle/`) |
 | **Opciones de generación** | `GenerationOptions::production()` temp 0.45 (la del motor) seed 4 (`PRODUCTION_SEED`, primera toma; las regeneraciones de `--play` lo sustituyen con `with_seed_override`) |
 
 Ver `crates/avi-tts/src/lib.rs` para el contrato de invocación: el residente se lanza como `-d <modelo Base> --serve <puerto> --host 127.0.0.1 -j 4 --watch-stdin --load-voice <qvoice>` (siempre con la voz, `default` incluida), y el clonado por proceso local como `-d <modelo Base> --ref-audio <original> --save-voice <out> -j 4 --watch-stdin`, donde el motor recibe el archivo de referencia tal cual llegó (WAV, FLAC, MP3, Ogg Vorbis o M4A) o la salida del denoise si se pidió. El idioma del producto (`es`, `en`) viaja como token y `avi-tts` lo traduce al nombre que entiende el motor (`Spanish`, `English`); un token desconocido es error. El residente sirve una sola voz y atiende una petición a la vez —AVI las serializa—, y el idioma viaja en todas las peticiones, así que la síntesis no depende del idioma de la voz. El texto de un error del motor es informativo —el campo `error` llega al usuario en español— y no es contrato: el contrato de AVI es el `reason` de su salida `--json`.
@@ -148,11 +149,11 @@ Ver `crates/avi-tts/src/lib.rs` para el contrato de invocación: el residente se
 
 **Precisión del residente.** El motor tiene un único perfil de precisión, siempre activo; AVI no lo elige.
 
-El hijo residente y el de clonado reciben `TMP`, `TEMP` y `TMPDIR` apuntando al scratch de AVI, y el número de hilos va solo en `-j` (4, la constante `ENGINE_THREADS`). El contrato del motor exige al cliente no definir las variables de hilos de OpenBLAS (`OPENBLAS_NUM_THREADS`, `GOTO_NUM_THREADS` y `OMP_NUM_THREADS`), así que AVI las retira del entorno heredado del hijo en todas las plataformas (`spawn_with_allowlist_env` con `env_remove`); el entorno del padre no cambia.
+El hijo residente y el de clonado reciben `TMP`, `TEMP` y `TMPDIR` apuntando al scratch de AVI, y el número de hilos va solo en `-j` (4, la constante `ENGINE_THREADS`).
 
-**Clonación solo con la huella de timbre.** El motor solo guarda el x-vector de la referencia, de modo que toda voz clonada (la de fábrica y las del usuario) guarda en su `reference.qvoice` únicamente esa huella, sin transcripción, códigos ni idioma: la clonación no depende del STT y es igual con o sin `native-stt`. El perfil vigente (4116 bytes) añade la compensación de ritmo que fija el motor al clonar; su `lang_id` es 0 en toda voz clonada. Al abrirse el almacén se eliminan las voces de usuario con perfil incompatible o ausente, junto con sus locuciones y con un único aviso con sus nombres, porque el motor las rechazaría al cargarlas y no se pueden convertir sin su audio original. La síntesis arranca el residente sobre el modelo Base con `--load-voice`, único modelo del motor; la falta del modelo Base es `model_missing` (exit 4). El idioma lo fija cada petición de síntesis. La voz de fábrica `default` se generó con la ruta de clonación del producto a partir de `assets/audios/Speech Sampler.wav` (~10 s), sin limpiar la referencia con denoise, y su x-vector coincide con el de la voz `default` del motor. El `--watch-stdin` es una divergencia propia del motor respecto al upstream y es lo que ata su vida a la de quien lo lanzó: el lanzador mantiene abierta la tubería de su entrada estándar y el motor termina solo al cerrarse.
+**Clonación solo con la huella de timbre.** El motor solo toma de la referencia su x-vector, de modo que toda voz clonada (la de fábrica y las del usuario) guarda en su `reference.qvoice` esa huella y el arranque que el motor calcula con ella (80 códigos de su ambiente, sin habla), sin transcripción, códigos de la grabación ni idioma: la clonación no depende del STT y es igual con o sin `native-stt`. El perfil vigente (versión 8, 4276 bytes) añade la compensación de ritmo que fija el motor al clonar; su `lang_id` es 0 en toda voz clonada. Al abrirse el almacén se eliminan las voces de usuario con perfil incompatible o ausente, junto con sus locuciones y con un único aviso con sus nombres, porque el motor las rechazaría al cargarlas y no se pueden convertir sin su audio original. La síntesis arranca el residente sobre el modelo Base con `--load-voice`, único modelo del motor; la falta del modelo Base es `model_missing` (exit 4). El idioma lo fija cada petición de síntesis. La voz de fábrica `default` es la voz `default` incorporada en el motor, clonada de `assets/audios/Speech Sampler.wav` (~10 s) sin limpiar la referencia, con el idioma sin declarar. El `--watch-stdin` es una divergencia propia del motor respecto al upstream y es lo que ata su vida a la de quien lo lanzó: el lanzador mantiene abierta la tubería de su entrada estándar y el motor termina solo al cerrarse.
 
-**Resolución del binario y de los modelos.** `avi-tts` busca el binario del motor por capas y se queda con la primera que lo halla: la variable `QWEN3_TTS_BIN` (si está definida debe apuntar a un archivo existente), la raíz del bundle junto al ejecutable instalado (`qwen_tts[.exe]`) y, en desarrollo, `engine-bundle/` bajo el directorio de trabajo. El directorio de pesos sigue un orden análogo: la variable `QWEN3_TTS_BASE_MODEL_DIR` (modelo `qwen3-tts-0.6b-base`) y el snapshot no vacío de la raíz de modelos de AVI. Ningún modelo vive junto al binario, ni en el bundle ni en `engine-bundle/`. Así `daemon start` calienta desde cualquier directorio de trabajo, sin `QWEN3_TTS_BIN`, cuando se usa el binario instalado. El orden vive en `resolve_binary` y `resolve_named_model_dir` (`crates/avi-tts/src/lib.rs`).
+**Resolución del binario y de los modelos.** `avi-tts` busca el binario del motor por capas y se queda con la primera que lo halla: la variable `QWEN3_TTS_BIN` (si está definida debe apuntar a un archivo existente), la raíz del bundle junto al ejecutable instalado (`evolutivex-voice-engine[.exe]`) y, en desarrollo, `engine-bundle/` bajo el directorio de trabajo. El directorio de pesos sigue un orden análogo: la variable `QWEN3_TTS_BASE_MODEL_DIR` (modelo `qwen3-tts-0.6b-base`) y el snapshot no vacío de la raíz de modelos de AVI. Ningún modelo vive junto al binario, ni en el bundle ni en `engine-bundle/`. Así `daemon start` calienta desde cualquier directorio de trabajo, sin `QWEN3_TTS_BIN`, cuando se usa el binario instalado. El orden vive en `resolve_binary` y `resolve_base_model_dir` (`crates/avi-tts/src/lib.rs`).
 
 ## Traducción cross-lingual (OPUS-MT tc-big / CTranslate2)
 

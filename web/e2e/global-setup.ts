@@ -105,7 +105,7 @@ export default async function globalSetup(config: FullConfig) {
   }
 
   const ort = bundledFile(join(root, "ort-bundle"), "onnxruntime.");
-  const engineName = `qwen_tts${exeSuffix}`;
+  const engineName = `evolutivex-voice-engine${exeSuffix}`;
   const enginePath = join(root, "engine-bundle", engineName);
   const engine = existsSync(enginePath) ? enginePath : null;
   const ffmpegName = `ffmpeg${exeSuffix}`;

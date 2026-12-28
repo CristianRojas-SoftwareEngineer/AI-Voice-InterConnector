@@ -79,10 +79,10 @@ pub(crate) const ENGINE_BUNDLE_REL: &str = "engine-bundle";
 
 /// Marcador del SHA-256 del paquete del motor dentro de `engine-bundle/`: un
 /// cambio de pin invalida el bundle aunque la versión nominal no cambie.
-pub(crate) const ENGINE_MARKER: &str = ".qwen-tts-engine-sha256";
+pub(crate) const ENGINE_MARKER: &str = ".evolutivex-voice-engine-sha256";
 
 /// Repositorio del motor TTS del que se descarga el paquete fijado.
-pub(crate) const ENGINE_REPO: &str = "CristianRojas-SoftwareEngineer/qwen-tts-engine";
+pub(crate) const ENGINE_REPO: &str = "EvolutiveX/Voice-Engine-releases";
 
 /// Avisos que el paquete del motor distribuye y que quedan en la raíz de
 /// `engine-bundle/` junto al ejecutable.
@@ -199,7 +199,7 @@ pub(crate) fn pinned_ffmpeg_sha256<'a>(pins: &'a Pins, triple: &str) -> Result<&
 
 /// SHA-256 fijado en `pins.json` para el paquete del motor TTS del triple.
 pub(crate) fn pinned_engine_sha256<'a>(pins: &'a Pins, triple: &str) -> Result<&'a str> {
-    pinned_sha256(&pins.qwen_tts_engine_sha256, "qwen-tts-engine", triple)
+    pinned_sha256(&pins.voice_engine_sha256, "evolutivex-voice-engine", triple)
 }
 
 /// `true` si `hash` son 64 dígitos hexadecimales en minúsculas.
@@ -308,10 +308,9 @@ pub(crate) fn ffmpeg_build_scripts_published(triple: &str, version: &str) -> Res
 
 /// URLs de todas las descargas externas que consume el empaquetado o que promete
 /// la oferta de fuentes, sin repetidas y ordenadas: los binarios de FFmpeg de
-/// cada triple fijado, sus fuentes, el paquete NuGet de ONNX Runtime, el motor de
-/// cada triple fijado y su archivo de fuentes. Todas salen de las mismas funciones
-/// que descargan, así que la puerta del corte que las comprueba no tiene una lista
-/// propia que pueda divergir.
+/// cada triple fijado, sus fuentes, el paquete NuGet de ONNX Runtime y el motor de
+/// cada triple fijado. Todas salen de las mismas funciones que descargan, así que la
+/// puerta del corte que las comprueba no tiene una lista propia que pueda divergir.
 pub(crate) fn external_download_urls(pins: &Pins) -> Result<Vec<String>> {
     let mut urls = Vec::new();
     for triple in pins.ffmpeg_sha256.keys() {
@@ -319,10 +318,9 @@ pub(crate) fn external_download_urls(pins: &Pins) -> Result<Vec<String>> {
     }
     urls.extend(ffmpeg_sources(&pins.ffmpeg).into_iter().map(|(_, url)| url));
     urls.push(ort_nupkg_download(&pins.ort).1);
-    for triple in pins.qwen_tts_engine_sha256.keys() {
-        urls.push(engine_download(triple, &pins.qwen_tts_engine)?.1);
+    for triple in pins.voice_engine_sha256.keys() {
+        urls.push(engine_download(triple, &pins.voice_engine)?.1);
     }
-    urls.push(engine_source_download(&pins.qwen_tts_engine).1);
     urls.sort();
     urls.dedup();
     Ok(urls)
@@ -361,31 +359,6 @@ pub(crate) fn fetch_ffmpeg_sources(out: &Path, pins: &Pins) -> Result<Vec<PathBu
         written.push(dest);
     }
     Ok(written)
-}
-
-/// Descarga el archivo de fuentes del motor TTS a un temporal y verifica su
-/// SHA-256 contra `qwen_tts_engine_source_sha256`. Es el hash que `SOURCE-OFFER.md`
-/// anuncia: si el asset se republicara con otro contenido, el corte falla aquí
-/// y no queda una oferta con un hash que ya no coincide.
-pub(crate) fn verify_engine_source(pins: &Pins) -> Result<()> {
-    verify_engine_source_with(pins, &download_https)
-}
-
-/// Núcleo de [`verify_engine_source`] con la descarga inyectada, para probar la
-/// verificación sin red.
-fn verify_engine_source_with(
-    pins: &Pins,
-    download: &dyn Fn(&str, &Path) -> Result<()>,
-) -> Result<()> {
-    let (name, url) = engine_source_download(&pins.qwen_tts_engine);
-    let temporary = tempfile::Builder::new()
-        .prefix("xtask-engine-source-")
-        .suffix(&format!("-{name}"))
-        .tempfile()?
-        .into_temp_path();
-    eprintln!("Verificando {name}: {url}");
-    download(&url, &temporary)?;
-    verify_sha256(&temporary, &pins.qwen_tts_engine_source_sha256)
 }
 
 /// Configuración de build del ejecutable de FFmpeg (`-buildconf`). Falla si el
@@ -437,18 +410,9 @@ pub(crate) fn engine_download(triple: &str, version: &str) -> Result<(String, St
     } else {
         "tar.gz"
     };
-    let file = format!("qwen-tts-engine-v{version}-{engine}.{extension}");
+    let file = format!("evolutivex-voice-engine-v{version}-{engine}.{extension}");
     let url = engine_asset_url(version, &file);
     Ok((file, url))
-}
-
-/// Nombre y URL del archivo de fuentes que la release del motor publica para
-/// la versión: es el que `SOURCE-OFFER.md` ofrece y cuyo SHA-256 fija
-/// `qwen_tts_engine_source_sha256`.
-pub(crate) fn engine_source_download(version: &str) -> (String, String) {
-    let file = format!("qwen-tts-engine-v{version}-src.tar.gz");
-    let url = engine_asset_url(version, &file);
-    (file, url)
 }
 
 /// URL de un asset de la release `v{version}` del motor.
@@ -475,9 +439,9 @@ pub(crate) fn ffmpeg_binary_name(triple: &str) -> Result<&'static str> {
 /// Nombre del ejecutable del motor TTS dentro del bundle para el triple.
 pub(crate) fn engine_binary_name(triple: &str) -> Result<&'static str> {
     if triple.contains("-windows-") {
-        Ok("qwen_tts.exe")
+        Ok("evolutivex-voice-engine.exe")
     } else if triple.contains("-linux-") || triple.contains("-apple-") {
-        Ok("qwen_tts")
+        Ok("evolutivex-voice-engine")
     } else {
         bail!("triple no soportado: {triple}")
     }
@@ -1195,7 +1159,7 @@ pub(crate) fn ensure_ffmpeg_bundle(bundle: &Path, triple: &str, pins: &Pins) -> 
 /// marcador solo se escribe tras esas comprobaciones, así que un bundle fresco
 /// procede de una descarga verificada.
 pub(crate) fn ensure_engine_bundle(root: &Path, triple: &str, pins: &Pins) -> Result<PathBuf> {
-    let version = pins.qwen_tts_engine.as_str();
+    let version = pins.voice_engine.as_str();
     let expected_sha256 = pinned_engine_sha256(pins, triple)?;
     let bundle = engine_bundle_dir(root);
     if bundle.is_dir() && engine_bundle_is_fresh(&bundle, triple, expected_sha256)? {
@@ -1208,11 +1172,11 @@ pub(crate) fn ensure_engine_bundle(root: &Path, triple: &str, pins: &Pins) -> Re
     std::fs::create_dir_all(&bundle)?;
     let (file, url) = engine_download(triple, version)?;
     let dest = tempfile::Builder::new()
-        .prefix(&format!("xtask-qwen-tts-engine-{version}-"))
+        .prefix(&format!("xtask-evolutivex-voice-engine-{version}-"))
         .suffix(&format!("-{file}"))
         .tempfile()?
         .into_temp_path();
-    eprintln!("Descargando el motor qwen-tts-engine {version}: {url}");
+    eprintln!("Descargando el motor evolutivex-voice-engine {version}: {url}");
     download_https(&url, &dest)?;
     verify_sha256(&dest, expected_sha256)?;
     extract_engine_bundle(&dest, &bundle, triple)?;
@@ -1521,7 +1485,7 @@ fn stage_bundle(
     engine: &Path,
     stage: &Path,
 ) -> Result<()> {
-    let engine_rel = format!("qwen_tts{}", std::env::consts::EXE_SUFFIX);
+    let engine_rel = format!("evolutivex-voice-engine{}", std::env::consts::EXE_SUFFIX);
     let ffmpeg_rel = format!("ffmpeg{}", std::env::consts::EXE_SUFFIX);
     for relative in &section.required {
         let dest = relative_path(stage, relative);
@@ -1601,7 +1565,7 @@ fn sorted_entries(stage: &Path) -> Result<Vec<String>> {
 /// Comprime el árbol a `.zip` (Windows) con entradas ordenadas, modos Unix
 /// fijos (0755 ejecutables, 0644 resto) y marca temporal fija.
 fn compress_zip(stage: &Path, dest: &Path, section: &BundleTarget) -> Result<()> {
-    let engine_rel = format!("qwen_tts{}", std::env::consts::EXE_SUFFIX);
+    let engine_rel = format!("evolutivex-voice-engine{}", std::env::consts::EXE_SUFFIX);
     let ffmpeg_rel = format!("ffmpeg{}", std::env::consts::EXE_SUFFIX);
     let file = std::fs::File::create(dest)?;
     let mut zip = zip::ZipWriter::new(file);
@@ -1642,7 +1606,7 @@ fn compress_zip(stage: &Path, dest: &Path, section: &BundleTarget) -> Result<()>
 /// Comprime el árbol a `.tar.gz` (Unix) con entradas ordenadas y cabeceras
 /// fijas (uid/gid 0, mtime fija, modos 0755/0644).
 fn compress_tar_gz(stage: &Path, dest: &Path, section: Option<&BundleTarget>) -> Result<()> {
-    let engine_rel = format!("qwen_tts{}", std::env::consts::EXE_SUFFIX);
+    let engine_rel = format!("evolutivex-voice-engine{}", std::env::consts::EXE_SUFFIX);
     let ffmpeg_rel = format!("ffmpeg{}", std::env::consts::EXE_SUFFIX);
     let file = std::fs::File::create(dest)?;
     let gz = flate2::write::GzEncoder::new(file, flate2::Compression::default());
@@ -1807,11 +1771,11 @@ mod tests {
         "targets": {
             "x86_64-pc-windows-msvc": {
                 "executable": "ai-voice-interconnector.exe",
-                "required": ["ai-voice-interconnector.exe", "LICENSE", "onnxruntime.dll", "ffmpeg.exe", "qwen_tts.exe"]
+                "required": ["ai-voice-interconnector.exe", "LICENSE", "onnxruntime.dll", "ffmpeg.exe", "evolutivex-voice-engine.exe"]
             },
             "x86_64-unknown-linux-gnu": {
                 "executable": "ai-voice-interconnector",
-                "required": ["ai-voice-interconnector", "LICENSE", "libonnxruntime.so", "ffmpeg", "qwen_tts"]
+                "required": ["ai-voice-interconnector", "LICENSE", "libonnxruntime.so", "ffmpeg", "evolutivex-voice-engine"]
             }
         }
     }"#;
@@ -1878,7 +1842,7 @@ mod tests {
         // El motor llega de su propio bundle, fuera de la raíz del repositorio.
         let engine_bundle = base.join("engine-bundle");
         std::fs::create_dir_all(&engine_bundle).unwrap();
-        let engine = format!("qwen_tts{}", std::env::consts::EXE_SUFFIX);
+        let engine = format!("evolutivex-voice-engine{}", std::env::consts::EXE_SUFFIX);
         std::fs::write(engine_bundle.join(&engine), b"motor").unwrap();
         let sources = Sources {
             binary: src.join(&section.executable),
@@ -2113,16 +2077,15 @@ mod tests {
 
     /// La puerta de disponibilidad del corte comprueba todas las descargas
     /// externas, y cada una sale de la función que la descarga: cuatro binarios de
-    /// FFmpeg, sus dos fuentes, el paquete de ONNX Runtime, cuatro paquetes del
-    /// motor y su archivo de fuentes. La cuenta exacta fija además que ninguna se
-    /// repite.
+    /// FFmpeg, sus dos fuentes, el paquete de ONNX Runtime y cuatro paquetes
+    /// del motor. La cuenta exacta fija además que ninguna se repite.
     #[test]
     fn external_download_urls_cover_every_pinned_artifact() {
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("..").join("..");
         let pins = pins::load_from_root(&root).unwrap();
         let urls = external_download_urls(&pins).unwrap();
 
-        assert_eq!(urls.len(), 4 + 2 + 1 + 4 + 1, "{urls:#?}");
+        assert_eq!(urls.len(), 4 + 2 + 1 + 4, "{urls:#?}");
 
         let mut expected = Vec::new();
         for triple in pins.ffmpeg_sha256.keys() {
@@ -2130,24 +2093,12 @@ mod tests {
         }
         expected.extend(ffmpeg_sources(&pins.ffmpeg).into_iter().map(|(_, u)| u));
         expected.push(ort_nupkg_download(&pins.ort).1);
-        for triple in pins.qwen_tts_engine_sha256.keys() {
-            expected.push(engine_download(triple, &pins.qwen_tts_engine).unwrap().1);
+        for triple in pins.voice_engine_sha256.keys() {
+            expected.push(engine_download(triple, &pins.voice_engine).unwrap().1);
         }
-        expected.push(engine_source_download(&pins.qwen_tts_engine).1);
         for url in expected {
             assert!(urls.contains(&url), "falta {url}");
         }
-    }
-
-    /// El archivo de fuentes del motor sale de la release de la versión fijada.
-    #[test]
-    fn engine_source_download_follows_the_pinned_version() {
-        let (file, url) = engine_source_download("1.4.0");
-        assert_eq!(file, "qwen-tts-engine-v1.4.0-src.tar.gz");
-        assert_eq!(
-            url,
-            format!("https://github.com/{ENGINE_REPO}/releases/download/v1.4.0/{file}")
-        );
     }
 
     /// Los hashes de `pins.json` corresponden exactamente a los assets de fuentes.
@@ -2187,46 +2138,6 @@ mod tests {
         let out = tempfile::tempdir().unwrap();
         let err = fetch_ffmpeg_sources(out.path(), &pins).unwrap_err();
         assert!(err.to_string().contains("ffmpeg-0.0.tar.xz"), "{err}");
-    }
-
-    /// El archivo de fuentes del motor con el contenido que fija el hash pasa la
-    /// verificación, y se descarga de la URL de la release de la versión fijada.
-    #[test]
-    fn engine_source_with_the_pinned_hash_is_verified() {
-        let bytes = b"fuentes del motor";
-        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("..").join("..");
-        let mut pins = pins::load_from_root(&root).unwrap();
-        pins.qwen_tts_engine_source_sha256 = avi_store::sha256_hex(bytes);
-        let (_, expected_url) = engine_source_download(&pins.qwen_tts_engine);
-        verify_engine_source_with(&pins, &|url, dest| {
-            assert_eq!(url, expected_url);
-            std::fs::write(dest, bytes)?;
-            Ok(())
-        })
-        .unwrap();
-    }
-
-    /// Un archivo de fuentes republicado con otro contenido falla la verificación
-    /// y el error nombra el hash esperado y el obtenido.
-    #[test]
-    fn engine_source_with_another_content_fails_verification() {
-        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("..").join("..");
-        let mut pins = pins::load_from_root(&root).unwrap();
-        pins.qwen_tts_engine_source_sha256 = avi_store::sha256_hex(b"contenido fijado");
-        let err = verify_engine_source_with(&pins, &|_, dest| {
-            std::fs::write(dest, b"contenido republicado")?;
-            Ok(())
-        })
-        .unwrap_err();
-        let message = err.to_string();
-        assert!(
-            message.contains(&pins.qwen_tts_engine_source_sha256),
-            "{message}"
-        );
-        assert!(
-            message.contains(&avi_store::sha256_hex(b"contenido republicado")),
-            "{message}"
-        );
     }
 
     #[test]
@@ -2664,7 +2575,7 @@ mod tests {
         std::fs::create_dir_all(&stage).unwrap();
         std::fs::write(stage.join("ai-voice-interconnector"), b"bin").unwrap();
         std::fs::write(stage.join("LICENSE"), b"lic").unwrap();
-        std::fs::write(stage.join("qwen_tts"), b"motor").unwrap();
+        std::fs::write(stage.join("evolutivex-voice-engine"), b"motor").unwrap();
         let first = base.join("first.tar.gz");
         let second = base.join("second.tar.gz");
         compress_tar_gz(&stage, &first, None).unwrap();
@@ -2688,7 +2599,14 @@ mod tests {
             })
             .collect();
         names.sort();
-        assert_eq!(names, ["LICENSE", "ai-voice-interconnector", "qwen_tts"]);
+        assert_eq!(
+            names,
+            [
+                "LICENSE",
+                "ai-voice-interconnector",
+                "evolutivex-voice-engine"
+            ]
+        );
     }
 
     /// El destino del árbol sin comprimir: con `--flat` cuelga de la raíz de
@@ -2844,7 +2762,10 @@ mod tests {
         ] {
             let (file, url) = engine_download(triple, "1.0.0").unwrap();
             let engine = engine_triple(triple).unwrap();
-            assert_eq!(file, format!("qwen-tts-engine-v1.0.0-{engine}.{extension}"));
+            assert_eq!(
+                file,
+                format!("evolutivex-voice-engine-v1.0.0-{engine}.{extension}")
+            );
             assert_eq!(
                 url,
                 format!("https://github.com/{ENGINE_REPO}/releases/download/v1.0.0/{file}")
@@ -2887,13 +2808,13 @@ mod tests {
             .expect("pins.json válido");
         let triple = host_triple().unwrap();
         pinned_engine_sha256(&pins, triple).unwrap();
-        pins.qwen_tts_engine_sha256.remove(triple);
+        pins.voice_engine_sha256.remove(triple);
         let err = pinned_engine_sha256(&pins, triple).unwrap_err().to_string();
         assert!(
-            err.contains(triple) && err.contains("qwen-tts-engine"),
+            err.contains(triple) && err.contains("evolutivex-voice-engine"),
             "{err}"
         );
-        pins.qwen_tts_engine_sha256
+        pins.voice_engine_sha256
             .insert(triple.to_string(), "ABC".to_string());
         assert!(pinned_engine_sha256(&pins, triple).is_err());
     }
@@ -2906,14 +2827,14 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let version = "1.0.0";
         let engine = "x86_64-unknown-linux-gnu";
-        let folder = format!("qwen-tts-engine-v{version}-{engine}");
+        let folder = format!("evolutivex-voice-engine-v{version}-{engine}");
         let archive = root.path().join(format!("{folder}.tar.gz"));
         {
             let file = std::fs::File::create(&archive).unwrap();
             let gz = flate2::write::GzEncoder::new(file, flate2::Compression::default());
             let mut tar = tar::Builder::new(gz);
             for (name, data) in [
-                ("qwen_tts", "MOTOR"),
+                ("evolutivex-voice-engine", "MOTOR"),
                 ("LICENSE", "MPL"),
                 ("NOTICE", "aviso"),
                 ("THIRD-PARTY-LICENSES.md", "terceros"),
@@ -2932,7 +2853,7 @@ mod tests {
         std::fs::create_dir_all(&bundle).unwrap();
         extract_engine_bundle(&archive, &bundle, "x86_64-unknown-linux-gnu").unwrap();
         for (name, data) in [
-            ("qwen_tts", "MOTOR"),
+            ("evolutivex-voice-engine", "MOTOR"),
             ("LICENSE", "MPL"),
             ("NOTICE", "aviso"),
             ("THIRD-PARTY-LICENSES.md", "terceros"),
@@ -2952,7 +2873,7 @@ mod tests {
         use std::io::Write;
         let root = tempfile::tempdir().unwrap();
         let version = "1.0.0";
-        let folder = format!("qwen-tts-engine-v{version}-x86_64-pc-windows-gnu");
+        let folder = format!("evolutivex-voice-engine-v{version}-x86_64-pc-windows-gnu");
         let archive = root.path().join(format!("{folder}.zip"));
         let write_zip = |members: &[(&str, &str)]| {
             let file = std::fs::File::create(&archive).unwrap();
@@ -2965,7 +2886,7 @@ mod tests {
             zip.finish().unwrap();
         };
         write_zip(&[
-            ("qwen_tts.exe", "MOTOR"),
+            ("evolutivex-voice-engine.exe", "MOTOR"),
             ("LICENSE", "MPL"),
             ("NOTICE", "aviso"),
             ("THIRD-PARTY-LICENSES.md", "terceros"),
@@ -2974,14 +2895,14 @@ mod tests {
         std::fs::create_dir_all(&bundle).unwrap();
         extract_engine_bundle(&archive, &bundle, "x86_64-pc-windows-msvc").unwrap();
         assert_eq!(
-            std::fs::read_to_string(bundle.join("qwen_tts.exe")).unwrap(),
+            std::fs::read_to_string(bundle.join("evolutivex-voice-engine.exe")).unwrap(),
             "MOTOR"
         );
         assert!(bundle.join("NOTICE").is_file());
 
         let incomplete = engine_bundle_dir(&root.path().join("otro"));
         std::fs::create_dir_all(&incomplete).unwrap();
-        write_zip(&[("qwen_tts.exe", "MOTOR"), ("LICENSE", "MPL")]);
+        write_zip(&[("evolutivex-voice-engine.exe", "MOTOR"), ("LICENSE", "MPL")]);
         let err = extract_engine_bundle(&archive, &incomplete, "x86_64-pc-windows-msvc")
             .unwrap_err()
             .to_string();

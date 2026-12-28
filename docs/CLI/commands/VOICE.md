@@ -207,9 +207,8 @@ Siempre local: no declara `--daemon` ni `--no-daemon`. Flujo
    que una interrupción entre ambos pasos nunca deja audios sintetizados de una voz
    inexistente. Es el mismo criterio de propiedad que `cleanup --voices`, que
    ubica `speech/<voz>` con el mismo `SpeechStore`. El borrado es
-   `remove_dir_all` incondicional (sin distinguir «archivo en uso»: en este
-   árbol no hay una rama de manejo específico para `PermissionError` de
-   Windows); un fallo de E/S sale con exit 1 `io_error`.
+   `remove_dir_all` incondicional, sin distinguir un archivo en uso; un fallo de
+   E/S sale con exit 1 `io_error`.
 6. Salida `--json`: `{ "status": "removed", "voice": "<nombre>", "removed_speech": ["<etiqueta>", ...] }`.
 
 ---
@@ -248,7 +247,7 @@ temporal y renombrado.
 
 ```
 <nombre>/
-└── reference.qvoice        ← perfil binario con solo la huella de timbre (speaker embedding, x-vector); único archivo persistido
+└── reference.qvoice        ← perfil binario con la huella de timbre (speaker embedding, x-vector) y el arranque de la voz; único archivo persistido
 ```
 
 El audio de entrada (`--speech-reference`) se consume
@@ -257,16 +256,14 @@ para producir el perfil y no se copia al almacén: `reference.qvoice` es lo
 (`VoiceStore::resolve`, `crates/avi-store/src/lib.rs`, que lo devuelve como
 `VoiceReference` con su huella sha256): sin él, `avi_tts::resolve_voice_engine`
 no encuentra la voz (`voice_not_found`). Toda voz se sintetiza con el modelo
-Base (`qwen3-tts-0.6b-base`), que aplica solo la huella de timbre y deja la
+Base (`qwen3-tts-0.6b-base`), que aplica la huella de timbre y el arranque de la voz y deja la
 prosodia al modelo. Sin el modelo Base provisionado, sintetizar con cualquier
 voz (`default` incluida) sale con `model_missing` (exit 4; en el daemon, como evento `error` del stream de
 `/synthesize` y `/dub`). `default` es una voz de fábrica *clonada*
 (trae su propio `reference.qvoice` embebido en el binario,
-`FACTORY_DEFAULT_QVOICE`, también con solo la huella de timbre). Se generó con la
-ruta de clonación del producto a partir de `assets/audios/Speech Sampler.wav`
-(~10 s), copiando al asset el `reference.qvoice` que deja en el almacén
-`ai-voice-interconnector voice clone --no-daemon --name fabrica --speech-reference "assets/audios/Speech Sampler.wav"`
-(con otro nombre porque `default` no se puede clonar).
+`FACTORY_DEFAULT_QVOICE`). Es el perfil de la voz `default` incorporada en el motor,
+clonada de `assets/audios/Speech Sampler.wav` (~10 s), sin idioma declarado. Clonar
+de nuevo esa grabación da el mismo timbre, pero no el mismo archivo.
 Toda voz habla `es` y `en`: el idioma viaja siempre en la petición.
 
 `avi_store::replace_voice` (`crates/avi-store/src/lib.rs`) prepara la referencia

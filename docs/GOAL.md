@@ -74,7 +74,7 @@ Implementar y validar la **superficie de voz completa** —síntesis en español
 ### Restricciones
 
 - **100% local**: Sin APIs externas ni conexiones a internet para la inferencia (síntesis, transcripción, traducción y doblaje)
-- **CPU, sin GPU**: toda la inferencia corre en CPU; el motor TTS usa BLAS (Accelerate en macOS, OpenBLAS en Linux y Windows) y la GPU no es un requisito
+- **CPU, sin GPU**: toda la inferencia corre en CPU; el motor TTS calcula las matrices densas con Accelerate en macOS y con un núcleo propio en Linux y Windows, y la GPU no es un requisito
 - **Instalador único por SO (canal nativo)**: Un archivo comprimido por plataforma (`tar.gz`/`.zip` con binario Rust); ver [docs/DISTRIBUTION.md](DISTRIBUTION.md)
 - **Ninguna instalación adicional (canal nativo)**: solo el sistema base de cada plataforma; el archivo aporta todo lo demás. Los mínimos por plataforma están en [Requisitos del README](../README.md#requisitos)
 - **Licencia**: El código propio se distribuye bajo MPL-2.0; todas las dependencias y los modelos usados deben tener licencias compatibles con MPL-2.0 (permisivas — MIT/BSD/Apache/ISC/PSF — o copyleft compatible a nivel de archivo o librería, como MPL-2.0/LGPL-2.1+). El par de traducción OPUS-MT tc-big (derivados int8 de Tatoeba-MT, ya convertidos a CTranslate2 y publicados) se distribuye bajo CC-BY-4.0, con atribución registrada en [THIRD-PARTY-LICENSES.md](../THIRD-PARTY-LICENSES.md)

@@ -4,8 +4,8 @@
 (`cargo build --release --features full`; CTranslate2 (ct2rs) compilado estático +
 Parakeet vía ort load-dynamic (sin enlace en build)) y se **empaqueta por SO en un
 archivo comprimido** (`tar.gz` en los 3 targets Unix, `.zip` en Windows) que
-agrupa el binario con el motor TTS, ONNX Runtime y los documentos de licencia
-MPL-2.0. El binario y el motor enlazan además librerías dinámicas que el archivo
+agrupa el binario con el motor TTS, ONNX Runtime y los documentos de licencia.
+El binario y el motor enlazan además librerías dinámicas que el archivo
 no trae: ver [Dependencias de runtime por plataforma](#dependencias-de-runtime-por-plataforma).
 
 Esta guía explica cómo se compila y por qué se compila así. Las versiones y los
@@ -204,16 +204,14 @@ no declara más librerías que las del sistema base:
   antemano que `gcc -print-file-name` las encuentra. Solo `libonnxruntime.so`, la librería
   oficial de Microsoft, usa la `libstdc++.so.6` del sistema, dentro del techo
   `GLIBCXX` del manifiesto.
-- El motor TTS (`qwen_tts`) es un binario ya compilado de su propio release
-  (2.1.2): enlaza de forma estática su OpenBLAS (BSD-3-Clause, sin OpenMP ni
-  Fortran) y los objetos de arranque de GCC y de glibc, así que no importa
-  ninguna librería que el sistema base no traiga; su `NOTICE` remite los
-  avisos de terceros a su `THIRD-PARTY-LICENSES.md`, que AVI reproduce en el
-  paquete. Además decodifica las referencias de clonado con symphonia 0.6.1
-  (MPL-2.0) y sus crates. Las variables de hilos de OpenBLAS
-  (`OPENBLAS_NUM_THREADS`, `GOTO_NUM_THREADS` y `OMP_NUM_THREADS`)
-  no se deben definir: el contrato del motor lo exige al cliente y la aplicación
-  las retira del entorno del motor en todos sus lanzamientos.
+- El motor TTS (`evolutivex-voice-engine`) es un binario ya compilado de su propio release
+  (la versión que fija `packaging/pins.json`), con licencia propietaria que
+  permite redistribuirlo sin modificar. Calcula las matrices densas con un núcleo
+  propio y solo enlaza de forma estática los objetos de arranque de GCC y de
+  glibc, así que no importa ninguna librería que el sistema base no traiga; su
+  `NOTICE` remite los avisos de terceros a su `THIRD-PARTY-LICENSES.md`, que AVI
+  reproduce en el paquete. Además decodifica las referencias de clonado con
+  symphonia 0.6.1 (MPL-2.0) y sus crates.
 
 En **macOS** el motor usa el framework Accelerate y el audio CoreAudio, que
 forman parte del sistema.
@@ -360,7 +358,7 @@ relojes no equivale al tiempo de Defender.
 #### Motor TTS desde el repo
 
 Al ejecutar desde la raíz del repo (`cargo run`, pruebas sin instalar), el
-motor `qwen_tts` vive en `engine-bundle/`, que `cargo xtask bootstrap`
+motor `evolutivex-voice-engine` vive en `engine-bundle/`, que `cargo xtask bootstrap`
 aprovisiona con el artefacto fijado en `packaging/pins.json`. La resolución lo
 halla por la capa `engine-bundle/` bajo el directorio de trabajo, sin
 `QWEN3_TTS_BIN`. Los pesos no viven junto al motor: los aprovisiona
@@ -414,7 +412,7 @@ antes de publicar el artefacto, ejecuta en este orden:
    - verifica el SHA-256 de ONNX Runtime y del motor TTS si los descarga,
      monta el bundle y audita sus dependencias contra el contrato del target
      (ver [Auditoría de dependencias](#auditoría-de-dependencias)).
-2. `qwen_tts --self-test` sobre el motor descargado en `engine-bundle/`: su
+2. `evolutivex-voice-engine --self-test` sobre el motor descargado en `engine-bundle/`: su
    oráculo de kernels, sin pesos del modelo.
 3. El humo de instalación: `self install --no-setup --no-modify-path --yes` del
    archivo empaquetado en un sandbox con las cuatro raíces reubicadas, y
@@ -427,7 +425,7 @@ antes de publicar el artefacto, ejecuta en este orden:
    modelos provisionados, por lo que se juzgan sus comprobaciones y no su código
    de salida.
 4. En Linux, la verificación de portabilidad del artefacto en salas limpias,
-   que ejecuta también `qwen_tts --self-test` del motor instalado y de la que
+   que ejecuta también `evolutivex-voice-engine --self-test` del motor instalado y de la que
    depende la publicación; ver [RELEASING.md](RELEASING.md#2-automático-lo-que-hace-el-ci).
 
 Los dos jobs de prueba con FFmpeg (`test-shared-process` y `test-macos`)

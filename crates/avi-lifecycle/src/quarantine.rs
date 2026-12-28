@@ -9,7 +9,7 @@
 //!
 //! Un bundle descargado con el navegador y extraído con el Finder llega con
 //! `com.apple.quarantine` puesto en **todos** sus archivos. Quitarlo solo del
-//! ejecutable no basta: el motor (`qwen_tts`) se **ejecuta** y la librería de ONNX
+//! ejecutable no basta: el motor (`evolutivex-voice-engine`) se **ejecuta** y la librería de ONNX
 //! Runtime se **carga**, así que ambos siguen heredando la cuarentena y macOS los
 //! bloquea igual. Por eso hay que quitarlo de forma recursiva en todo el directorio de
 //! programa, no solo del ejecutable.
@@ -135,7 +135,7 @@ fn walk(
                 continue;
             }
         };
-        // Al archivo o enlace sí se le pide el atributo por su ruta: un `qwen_tts`
+        // Al archivo o enlace sí se le pide el atributo por su ruta: un `evolutivex-voice-engine`
         // enlazado a un bundle real hay que limpiarlo igual que el resto.
         match attributes.clear(&path) {
             Ok(true) => outcome.cleared.push(path.clone()),

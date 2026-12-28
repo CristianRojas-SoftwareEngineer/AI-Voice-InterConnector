@@ -167,6 +167,8 @@ La CLI, el daemon y las herramientas de desarrollo comparten además la resoluci
 
 ### Corregido
 
+- Las frases ya no pierden ni apagan la última sílaba («listo», «casa», «proyecto»), y el español suena siempre latinoamericano, sin la «z» peninsular que aparecía a veces.
+- La voz empieza y termina con menos silencio, así que el primer audio llega antes.
 - La voz sintetizada suena más clara y sin una estática leve al oírla en la sesión en vivo y con `speech say`, `speech dub` y `speech play`. Adaptarla a la tarjeta de sonido le quitaba agudos y añadía otros falsos. Los archivos guardados y los vídeos exportados no tenían ese defecto.
 - La sesión en vivo ya no entrecorta la voz en cada trozo cuando otro programa ocupa el equipo: hace una pausa, reúne audio y sigue. Con el equipo libre suena sin cortes, como antes.
 - El reconocedor ya no se salta una frase entera cuando su arranque suena casi como un silencio, con ruido o sin él.
@@ -181,12 +183,16 @@ La CLI, el daemon y las herramientas de desarrollo comparten además la resoluci
 
 ### Cambiado
 
+- **Incompatible:** el motor de síntesis pasa a ser EvolutiveX Voice Engine 1.0.0, y su ejecutable, `evolutivex-voice-engine`. **`self update` no puede instalar esta versión desde la 0.53.2 o anteriores**, porque comprueban que el paquete traiga el nombre antiguo: hay que instalarla con el instalador.
+- **Incompatible:** hay que volver a clonar las voces. El perfil de voz cambia de formato, y las voces anteriores se eliminan al abrir el programa, con un aviso que las nombra.
+- **Incompatible:** la síntesis exige un procesador x86-64 con AVX2, FMA y F16C o ARM64 con `dotprod`. Sin ellos el motor no arranca.
+- El motor es ahora un programa con licencia propietaria que se puede redistribuir sin modificar. `SOURCE-OFFER.md` deja de ofrecer su código fuente.
 - **Incompatible:** `speech transcribe`, `speech dub` y `voice clone` ya no aceptan `--denoise`, y las peticiones al daemon ya no llevan el campo `denoise`: la limpieza se hace siempre. Si no está disponible, el comando falla y explica el motivo.
 - **Incompatible:** `speech denoise` pierde `--preset`, `--dry-blend`, `--pause-gate-db`, `--highpass`, `--normalize`, `--target-lufs`, `--audio-bitrate` y `--stereo`. Conserva los canales del archivo, nivela su volumen hacia −16 LUFS y elige el formato por la extensión de la salida.
 - **Incompatible:** el protocolo del daemon pasa a la versión 9. `/transcribe` y `/dub` reciben el audio a 48 kHz en lugar de 16 kHz, y desaparecen la etapa `denoise_queue` y el motivo `denoise_busy`. Tras actualizar, un daemon anterior en marcha se reinicia con `daemon restart`.
 - Transcribir y doblar archivos tarda un poco más: la limpieza añade unos 0,06 s por segundo de audio, unos 4 s por cada minuto. En la sesión en vivo se limpia mientras se habla.
 - El modelo de limpieza es otro, igual de eficaz y mucho más ligero, y lo ejecuta un motor propio en lugar de ONNX Runtime. Se descarga de nuevo, unos 5 MB, y el anterior se borra. `self update` lo hace solo; si instalas de otra forma, ejecuta `setup`. Ahora es obligatorio para arrancar el daemon.
-- En los procesadores x64 sin AVX2, FMA y F16C la limpieza funciona igual, pero tarda unas cuatro veces más. El programa lo detecta solo.
+- En los procesadores x64 sin AVX2, FMA y F16C, donde la síntesis no arranca, la limpieza sí funciona, unas cuatro veces más lenta. El programa lo detecta solo.
 - La muestra de voz que se graba en la interfaz se envía a 48 kHz y sin los procesos de sonido del navegador, que se sumaban a la limpieza del programa.
 - Las versiones de una sesión interrumpida se generan después de recuperarla.
 - La transcripción y el doblaje locales comprueban que estén todos los archivos exigidos por los modelos antes de cargarlos.

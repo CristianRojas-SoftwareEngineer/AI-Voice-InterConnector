@@ -1,6 +1,6 @@
 # Muestras de formatos de referencia
 
-Estas muestras sirven para probar el clonado de voces con cada formato que el motor de síntesis (qwen-tts-engine 2.1.2) acepta o rechaza como audio de referencia. Son archivos pequeños versionados: generarlos en cada ejecución haría depender las pruebas de FFmpeg y de su versión.
+Estas muestras sirven para probar el clonado de voces con cada formato que el motor de síntesis (`evolutivex-voice-engine`, en la versión que fija `packaging/pins.json`) acepta o rechaza como audio de referencia. Son archivos pequeños versionados: generarlos en cada ejecución haría depender las pruebas de FFmpeg y de su versión.
 
 ## Origen
 

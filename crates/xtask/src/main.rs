@@ -119,20 +119,18 @@ Alcance de las fuentes por plataforma:
 
 {ffmpeg_scope}
 
-## qwen-tts-engine {engine_version}
+## EvolutiveX Voice Engine {engine_version}
 
-El paquete incluye el motor de síntesis de voz **qwen-tts-engine
-{engine_version}** (`qwen_tts`) como ejecutable independiente bajo **MPL-2.0**:
-la aplicación lo invoca como proceso. Su código fuente correspondiente está
-disponible en:
-
-- **Tag del repositorio:** <https://github.com/{engine_repo}/tree/v{engine_version}>
-- **Archivo de fuentes de la release:**
-  <{engine_source_url}>,
-  con SHA-256 `{engine_source_sha256}` (fijado en `packaging/pins.json`)
+El paquete incluye el motor de síntesis de voz **EvolutiveX Voice Engine
+{engine_version}** (`evolutivex-voice-engine`) como ejecutable independiente: la
+aplicación lo invoca como proceso y no lo enlaza. No es software libre: su
+licencia permite usarlo y redistribuirlo sin modificar, y su código fuente no se
+publica ni forma parte de esta oferta. Sus binarios están en
+<https://github.com/{engine_repo}/releases/tag/v{engine_version}>.
 
 Su `LICENSE`, su `NOTICE` y su `THIRD-PARTY-LICENSES.md` se reproducen en
-`THIRD-PARTY-LICENSES.md`.
+`THIRD-PARTY-LICENSES.md`. El `NOTICE` indica dónde obtener el código fuente de
+los componentes MPL-2.0 que el motor incluye.
 
 ## Solicitud del código fuente
 
@@ -761,16 +759,8 @@ fn render_source_offer(
         .replace("{ffmpeg_version}", &pins.ffmpeg)
         .replace("{ffmpeg_btbn_build}", package::FFMPEG_BTBN_BUILD)
         .replace("{ffmpeg_btbn_tag}", package::FFMPEG_BTBN_TAG)
-        .replace(
-            "{engine_source_url}",
-            &package::engine_source_download(&pins.qwen_tts_engine).1,
-        )
-        .replace("{engine_version}", &pins.qwen_tts_engine)
+        .replace("{engine_version}", &pins.voice_engine)
         .replace("{engine_repo}", package::ENGINE_REPO)
-        .replace(
-            "{engine_source_sha256}",
-            &pins.qwen_tts_engine_source_sha256,
-        )
         .replace("{version}", version)
         .replace("{repo}", GITHUB_REPO))
 }
@@ -3493,8 +3483,8 @@ mod tests {
     }
 
     /// La oferta cita la versión y el build de FFmpeg fijados, los assets de fuentes y de
-    /// configuración, los crates MPL-2.0 de terceros, el archivo de fuentes del motor TTS
-    /// con su hash fijado y solo Issues como canal.
+    /// configuración, los crates MPL-2.0 de terceros, la release del motor TTS, sin prometer
+    /// su código, y solo Issues como canal.
     #[test]
     fn test_source_offer_is_derived_from_the_pins() {
         let pins = repo_pins();
@@ -3510,8 +3500,12 @@ mod tests {
             );
         }
         assert!(offer.contains("https://crates.io/crates/ejemplo-mpl/1.2.0"));
-        assert!(offer.contains(&package::engine_source_download(&pins.qwen_tts_engine).1));
-        assert!(offer.contains(&pins.qwen_tts_engine_source_sha256));
+        assert!(offer.contains(&format!(
+            "https://github.com/{}/releases/tag/v{}",
+            package::ENGINE_REPO,
+            pins.voice_engine
+        )));
+        assert!(offer.contains("su código fuente no se\npublica"));
         assert!(offer.contains(&format!("https://github.com/{GITHUB_REPO}/issues")));
         assert!(!offer.contains('{'), "marcador sin resolver en la oferta");
     }

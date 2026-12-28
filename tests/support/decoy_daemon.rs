@@ -40,7 +40,7 @@ impl DecoyPort {
 /// puerto reservado sin oyente durante toda la prueba y sus PID están fuera de
 /// rango. Así una orden que consulte o detenga el daemon recibe un rechazo de
 /// conexión, no cae a 127.0.0.1:8765 (el del usuario) ni barre por imagen los
-/// `qwen_tts` de la máquina, porque el `resident_pid` registrado no es 0.
+/// `evolutivex-voice-engine` de la máquina, porque el `resident_pid` registrado no es 0.
 ///
 /// Devuelve la guarda del puerto: el llamante la conserva mientras la prueba
 /// use el señuelo, porque al soltarla el puerto queda libre para cualquiera.

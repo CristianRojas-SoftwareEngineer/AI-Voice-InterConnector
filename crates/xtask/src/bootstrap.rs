@@ -199,8 +199,8 @@ pub fn run(system: bool, models: bool, yes: bool) -> Result<()> {
     }
     super::package::ensure_pinned_bundles(&root, triple, &pins)?;
     println!(
-        "Paso 3/5 (recursos fijados): ONNX Runtime {} en ort-bundle/, FFmpeg {} en ffmpeg-bundle/ y motor qwen-tts-engine {} en engine-bundle/ asegurados.",
-        pins.ort, pins.ffmpeg, pins.qwen_tts_engine
+        "Paso 3/5 (recursos fijados): ONNX Runtime {} en ort-bundle/, FFmpeg {} en ffmpeg-bundle/ y motor evolutivex-voice-engine {} en engine-bundle/ asegurados.",
+        pins.ort, pins.ffmpeg, pins.voice_engine
     );
 
     // Paso 4. Modelos solo con `--models`, vía `setup` del build local.

@@ -28,7 +28,7 @@ Cuando la voz cambie a menudo entre síntesis seguidas, por ejemplo si cada agen
 
 ### De qué depende
 
-De la entrada «Selección de voz por petición en el servidor HTTP» del backlog del motor (`docs/BACKLOG.md` de `qwen-tts-engine`): una opción `--voices-dir <carpeta>` y un campo `voice` con el nombre de la voz, que resuelve a `<carpeta>/<nombre>.qvoice`. AVI la usa cuando esté publicada en una versión del motor.
+De la entrada «Selección de voz por petición en el servidor HTTP» del backlog del motor (`docs/BACKLOG.md` de su repositorio, que es privado): una opción `--voices-dir <carpeta>` y un campo `voice` con el nombre de la voz, que resuelve a `<carpeta>/<nombre>.qvoice`. AVI la usa cuando esté publicada en una versión del motor.
 
 ### Lo que ya está decidido
 

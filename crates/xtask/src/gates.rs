@@ -33,14 +33,11 @@ pub(crate) fn run_gate_set() -> Result<()> {
 
 /// Gate de disponibilidad: comprueba con una petición `HEAD` cada descarga externa
 /// que consume el empaquetado o que promete la oferta de fuentes
-/// (`package::external_download_urls`) y, además, descarga el archivo de fuentes del
-/// motor para verificar su SHA-256 fijado, que es el que anuncia `SOURCE-OFFER.md`.
-/// Es de solo lectura sobre orígenes públicos.
+/// (`package::external_download_urls`). Es de solo lectura sobre orígenes públicos.
 pub(crate) fn check_download_sources_gate() -> Result<()> {
     let pins = doctor::load_pins(&std::env::current_dir()?)?;
     let urls = package::external_download_urls(&pins)?;
-    check_download_sources(&urls, &package::probe_https)?;
-    package::verify_engine_source(&pins)
+    check_download_sources(&urls, &package::probe_https)
 }
 
 /// Recorre todas las `urls` con `probe` y falla con la lista completa de las que
@@ -472,7 +469,7 @@ mod tests {
     fn resource_gate_preserves_ort_ffmpeg_and_target_env() {
         let command = resource_gate_command(
             std::path::Path::new("/ort/libonnxruntime.so"),
-            std::path::Path::new("/engine/qwen_tts"),
+            std::path::Path::new("/engine/evolutivex-voice-engine"),
             std::path::Path::new("/bundles/ffmpeg"),
         )
         .expect("el comando debe construirse");
@@ -494,7 +491,10 @@ mod tests {
             get("ORT_DYLIB_PATH").as_deref(),
             Some("/ort/libonnxruntime.so")
         );
-        assert_eq!(get("QWEN3_TTS_BIN").as_deref(), Some("/engine/qwen_tts"));
+        assert_eq!(
+            get("QWEN3_TTS_BIN").as_deref(),
+            Some("/engine/evolutivex-voice-engine")
+        );
         let path = get("PATH").expect("PATH debe estar presente");
         assert!(path.starts_with("/bundles/ffmpeg"), "PATH = {path}");
         assert!(
@@ -518,7 +518,7 @@ mod tests {
         let command = web_e2e_command(
             root,
             std::path::Path::new("/ort/libonnxruntime.so"),
-            std::path::Path::new("/engine/qwen_tts"),
+            std::path::Path::new("/engine/evolutivex-voice-engine"),
             std::path::Path::new("/bundles/ffmpeg"),
         )
         .expect("el comando debe construirse");
@@ -549,7 +549,10 @@ mod tests {
             get("ORT_DYLIB_PATH").as_deref(),
             Some("/ort/libonnxruntime.so")
         );
-        assert_eq!(get("QWEN3_TTS_BIN").as_deref(), Some("/engine/qwen_tts"));
+        assert_eq!(
+            get("QWEN3_TTS_BIN").as_deref(),
+            Some("/engine/evolutivex-voice-engine")
+        );
         assert!(get("PATH").is_some_and(|path| path.starts_with("/bundles/ffmpeg")));
     }
 

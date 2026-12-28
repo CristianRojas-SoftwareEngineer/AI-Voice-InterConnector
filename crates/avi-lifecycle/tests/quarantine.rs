@@ -248,11 +248,14 @@ impl Tree {
     }
 }
 
-/// `true` si entre lo preguntado está el motor (`qwen_tts`) del directorio de programa,
+/// `true` si entre lo preguntado está el motor (`evolutivex-voice-engine`) del directorio de programa,
 /// que es el caso que motiva que la limpieza sea sobre todo el directorio y no solo el
 /// ejecutable.
 fn asks_about_engine(asked: &BTreeSet<PathBuf>, program: &Path) -> bool {
-    let engine = program.join(format!("qwen_tts{}", std::env::consts::EXE_SUFFIX));
+    let engine = program.join(format!(
+        "evolutivex-voice-engine{}",
+        std::env::consts::EXE_SUFFIX
+    ));
     asked.contains(&engine)
 }
 
@@ -392,7 +395,11 @@ async fn install_strips_quarantine_from_whole_program_dir() {
     // El motor y la librería de ONNX Runtime están entre lo colocado, y son los dos que
     // la operación nombra como los que se ejecutan o se cargan.
     assert!(
-        outcome.receipt.files.iter().any(|f| f == "qwen_tts"),
+        outcome
+            .receipt
+            .files
+            .iter()
+            .any(|f| f == "evolutivex-voice-engine"),
         "el motor está entre los archivos colocados"
     );
     assert!(

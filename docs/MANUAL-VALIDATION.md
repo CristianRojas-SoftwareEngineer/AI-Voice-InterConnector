@@ -449,13 +449,13 @@ ai-voice-interconnector daemon status
 **Esperas de la síntesis.** En una terminal real, con el daemon en marcha: (1) lanza un `say --daemon` con un texto largo y, mientras suena, otro `say --daemon` en una segunda terminal: el segundo muestra `● Sintetizando…  <t> · esperando turno` y después la misma fila sin ese detalle, **sin** ninguna línea `✓ Audio sintetizado` intermedia, y su `primer audio` incluye la espera; (2) un `say --daemon -v <otra_voz_clonada>` tras haber usado `default` muestra `● Sintetizando…  <t> · cargando la voz` mientras el motor arranca con la otra voz.
 
 **Cero huérfanos tras `stop`** (comprobación a nivel de SO): sin procesos
-`ai-voice-interconnector` ni `qwen_tts` residuales, puerto `8765` y puerto del residente (el `resident_port` que anotaba `daemon.pid`) cerrados y
+`ai-voice-interconnector` ni `evolutivex-voice-engine` residuales, puerto `8765` y puerto del residente (el `resident_port` que anotaba `daemon.pid`) cerrados y
 `daemon.pid` sin PID vivo. El procedimiento usa los defaults (puerto 8765, `data_dir()` global);
 con `AVI_DAEMON_PORT=0` el puerto es efímero y con `AVI_DATA_DIR` el pidfile es por instancia
 (aislamiento de tests, no de este recorrido).
 
 **Kill duro del daemon con un clonado en curso** 🗣️ (una muestra de habla ≥10 s). El
-motor `qwen_tts` termina solo cuando muere quien lo lanzó, porque la entrada estándar
+motor `evolutivex-voice-engine` termina solo cuando muere quien lo lanzó, porque la entrada estándar
 que éste le mantiene abierta se cierra. Las pruebas automáticas cubren el kill duro del
 daemon sin clonado; el clonado interrumpido se verifica a mano, porque una prueba
 automática no distingue si el motor del clonado murió por el kill o terminó solo.
@@ -472,7 +472,7 @@ kill -9 <PID_DEL_DAEMON>
 
 # Pasados 10 s: no debe quedar ningún motor ni voz alguna con ese nombre
 sleep 10
-pgrep -x qwen_tts
+pgrep -f evolutivex-voice-engine
 ai-voice-interconnector voice list
 ```
 
@@ -483,11 +483,11 @@ ai-voice-interconnector daemon start --json
 ai-voice-interconnector voice clone --name voz_kill --speech-reference habla.wav --daemon
 Stop-Process -Id <PID_DEL_DAEMON> -Force   # sin /T: no se mata el árbol
 Start-Sleep -Seconds 10
-Get-Process qwen_tts -ErrorAction SilentlyContinue
+Get-Process evolutivex-voice-engine -ErrorAction SilentlyContinue
 ai-voice-interconnector voice list
 ```
 
-**Esperado**: en 10 s no queda ningún proceso `qwen_tts` y `voice list` no muestra
+**Esperado**: en 10 s no queda ningún proceso `evolutivex-voice-engine` y `voice list` no muestra
 `voz_kill`; tampoco existe un directorio `voz_kill` —ni vacío— dentro de `voices/` del
 almacén de datos. Un clonado que no llegó a terminar no deja una voz a medias: la
 referencia se prepara junto a `voices/` y se renombra de una vez. Si el motor tarda más

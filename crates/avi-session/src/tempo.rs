@@ -66,7 +66,7 @@ pub const RECOVERY_FACTOR: f64 = 0.5;
 pub const MIN_RATE: f32 = 1.0;
 
 /// Ritmo máximo que pide el control: el mayor valor medido que conservó la
-/// inteligibilidad de la voz `default` con el motor 2.1.2.
+/// inteligibilidad de la voz `default`.
 pub const MAX_RATE: f32 = 1.40;
 
 /// Duración objetivo máxima de una frase larga, en segundos. La

@@ -71,20 +71,18 @@ Alcance de las fuentes por plataforma:
 - Windows x64: el tarball upstream y la configuración de build como assets de este release. El proveedor del binario no publica sus scripts de build, y las bibliotecas que ese binario enlaza de forma estática no forman parte de estos assets: se ofrecen mediante la solicitud descrita al final de este documento.
 - Linux x64: el tarball upstream, los scripts de build del compilador y la configuración de build, todos como assets de este release.
 
-## qwen-tts-engine 2.1.2
+## EvolutiveX Voice Engine 1.0.0
 
-El paquete incluye el motor de síntesis de voz **qwen-tts-engine
-2.1.2** (`qwen_tts`) como ejecutable independiente bajo **MPL-2.0**:
-la aplicación lo invoca como proceso. Su código fuente correspondiente está
-disponible en:
-
-- **Tag del repositorio:** <https://github.com/CristianRojas-SoftwareEngineer/qwen-tts-engine/tree/v2.1.2>
-- **Archivo de fuentes de la release:**
-  <https://github.com/CristianRojas-SoftwareEngineer/qwen-tts-engine/releases/download/v2.1.2/qwen-tts-engine-v2.1.2-src.tar.gz>,
-  con SHA-256 `39da4b267bbdf02532dc50edea3dd878e9fed546af3bc901fdde6418ab0454c2` (fijado en `packaging/pins.json`)
+El paquete incluye el motor de síntesis de voz **EvolutiveX Voice Engine
+1.0.0** (`evolutivex-voice-engine`) como ejecutable independiente: la
+aplicación lo invoca como proceso y no lo enlaza. No es software libre: su
+licencia permite usarlo y redistribuirlo sin modificar, y su código fuente no se
+publica ni forma parte de esta oferta. Sus binarios están en
+<https://github.com/EvolutiveX/Voice-Engine-releases/releases/tag/v1.0.0>.
 
 Su `LICENSE`, su `NOTICE` y su `THIRD-PARTY-LICENSES.md` se reproducen en
-`THIRD-PARTY-LICENSES.md`.
+`THIRD-PARTY-LICENSES.md`. El `NOTICE` indica dónde obtener el código fuente de
+los componentes MPL-2.0 que el motor incluye.
 
 ## Solicitud del código fuente
 

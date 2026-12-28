@@ -55,13 +55,14 @@ construcción del motor y la descarga de modelos se documentan en `docs/BUILD.md
   Microsoft Visual C++ Redistributable, que su licencia permite desplegar junto
   a la aplicación
   (<https://learn.microsoft.com/cpp/windows/redistributing-visual-cpp-files>).
-- **Motor TTS `qwen_tts`** (`qwen_tts.exe`/`qwen_tts`): el ejecutable de la release
-  de `qwen-tts-engine` fijada en `packaging/pins.json`, bajo **MPL-2.0**. La
-  aplicación lo ejecuta como proceso. La región de avisos reproduce literales los
-  tres documentos de su paquete: `LICENSE`; `NOTICE`, con el aviso MIT del motor C
-  del que se portó y dónde están sus fuentes; y `THIRD-PARTY-LICENSES.md`, con la
-  licencia de todo lo que su binario enlaza en cada target. Sus fuentes se ofrecen
-  en `SOURCE-OFFER.md`.
+- **EvolutiveX Voice Engine** (`evolutivex-voice-engine.exe`/`evolutivex-voice-engine`):
+  el motor TTS, ejecutable de la release fijada en `packaging/pins.json`. No es
+  software libre: su licencia permite usarlo y redistribuirlo sin modificar, y su
+  código fuente no se publica. La aplicación lo ejecuta como proceso. La región de
+  avisos reproduce literales los tres documentos de su paquete: `LICENSE`;
+  `NOTICE`, con el aviso MIT del motor C del que se portó y dónde obtener el
+  código de los componentes MPL-2.0 que incluye; y `THIRD-PARTY-LICENSES.md`, con
+  la licencia de todo lo que su binario enlaza en cada target.
 - **Runtime de GCC en el binario de Linux**: el binario principal enlaza
   estáticamente `libgomp` (runtime OpenMP de CTranslate2 y oneDNN) y `libstdc++`
   (runtime C++ de CTranslate2, oneDNN, SentencePiece y `cxx`), del gcc-toolset de la imagen de
@@ -1229,7 +1230,7 @@ Generado desde los archivos de licencia de los crates distribuidos y de los comp
 | ONNX Runtime | todas | MIT | `onnxruntime.dll`, `libonnxruntime.so`, `libonnxruntime.dylib` | Librería oficial de Microsoft, con el aviso de terceros que ella misma publica. |
 | Runtime de Visual C++ | Windows x64 | LicenseRef-Microsoft-VC-Redistributable | `vcruntime140.dll`, `vcruntime140_1.dll`, `msvcp140.dll`, `msvcp140_1.dll`, `vcomp140.dll` | Archivos redistribuibles del Visual C++ Redistributable, propiedad de Microsoft, tomados del redist de la toolchain MSVC que compila el paquete; los términos de «Distributable Code» de la licencia de Visual Studio permiten desplegarlos junto a la aplicación y siguen aplicándose a estos archivos. |
 | FFmpeg | todas | GPL-3.0-or-later | `ffmpeg.exe`, `ffmpeg` | Ejecutable independiente que la aplicación invoca como proceso; sus fuentes se ofrecen en SOURCE-OFFER.md. |
-| qwen-tts-engine | todas | MPL-2.0 | `qwen_tts.exe`, `qwen_tts` | Motor TTS, ejecutable independiente que la aplicación invoca como proceso. Se reproducen literales los tres documentos del paquete de la release fijada en `packaging/pins.json`: su `LICENSE`, su `NOTICE`, con el aviso MIT del motor C del que se portó, y su `THIRD-PARTY-LICENSES.md`, con las licencias de todo lo que el binario de cada target enlaza. Sus fuentes se ofrecen en SOURCE-OFFER.md. |
+| EvolutiveX Voice Engine | todas | LicenseRef-EvolutiveX-Voice-Engine | `evolutivex-voice-engine.exe`, `evolutivex-voice-engine` | Motor TTS, ejecutable independiente que la aplicación invoca como proceso. Se reproducen literales los tres documentos del paquete de la release fijada en `packaging/pins.json`: su `LICENSE`, su `NOTICE`, con el aviso MIT del motor C del que se portó y dónde obtener el código de sus componentes MPL-2.0, y su `THIRD-PARTY-LICENSES.md`, con las licencias de todo lo que el binario de cada target enlaza. Su licencia permite redistribuirlo sin modificar, y su código no se publica. |
 | CTranslate2 y oneDNN (fuentes incluidas en crates vendorizados) | todas | MIT AND Apache-2.0 | `ai-voice-interconnector.exe`, `ai-voice-interconnector` | Enlazadas estáticamente en el ejecutable a través de `ct2rs` y `onednn-src`. |
 | Preact (interfaz gráfica) | todas | MIT | `ai-voice-interconnector.exe`, `ai-voice-interconnector` | Framework de la interfaz web: su código compilado viaja dentro del ejecutable principal con la feature `app` y el daemon lo sirve desde `/app/`. |
 | wavesurfer.js (línea temporal de la revisión) | todas | BSD-3-Clause | `ai-voice-interconnector.exe`, `ai-voice-interconnector` | Widget de forma de onda de la pantalla de revisión: su código compilado viaja dentro del ejecutable principal con la feature `app`. |
@@ -3815,7 +3816,87 @@ Aplica a: `untrusted` 0.9.0.
 // OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
 ```
 
-### Texto 23: MIT
+### Texto 23: LICENSE de EvolutiveX Voice Engine
+
+Aplica a: EvolutiveX Voice Engine.
+
+```text
+Licencia de uso de EvolutiveX Voice Engine
+==========================================
+
+Copyright (c) 2026 Cristián Rojas Arredondo (EvolutiveX).
+Todos los derechos reservados.
+
+1. Definiciones
+---------------
+
+«Titular» es Cristián Rojas Arredondo, que publica el software con el nombre
+EvolutiveX.
+
+«Software» son los paquetes de EvolutiveX Voice Engine que el Titular publica
+para su descarga: el programa ejecutable y los archivos que lo acompañan.
+
+«Código» es el código fuente del Software, sus herramientas y su documentación
+interna.
+
+«Componentes de terceros» son las partes del Software cuyos titulares son
+otros, relacionadas en NOTICE y en THIRD-PARTY-LICENSES.md.
+
+2. Lo que esta licencia permite
+-------------------------------
+
+El Titular concede a cualquier persona o entidad, sin coste, sin exclusividad y
+en todo el mundo, permiso para:
+
+a) usar el Software con cualquier fin, también comercial;
+b) copiarlo y redistribuirlo sin modificar, solo o como parte de otro producto,
+   siempre que lo acompañen LICENSE, NOTICE y THIRD-PARTY-LICENSES.md.
+
+El audio que se genera con el Software no queda sujeto a esta licencia.
+
+3. Lo que esta licencia no permite
+----------------------------------
+
+Salvo que la ley aplicable o la licencia de un Componente de terceros lo
+autoricen, o que el Titular lo permita por escrito, no se puede:
+
+a) modificar el Software ni distribuir versiones modificadas;
+b) descompilarlo, desensamblarlo ni tratar de obtener el Código;
+c) quitar o alterar los avisos de titularidad y de licencia;
+d) usar los nombres EvolutiveX o EvolutiveX Voice Engine para dar a entender
+   que el Titular respalda otro producto. Sí se puede decir que un producto usa
+   o incluye el Software.
+
+4. Código
+---------
+
+El Código no se publica ni se licencia. Esta licencia no da derecho a
+recibirlo, usarlo, copiarlo ni distribuirlo.
+
+5. Componentes de terceros
+--------------------------
+
+Cada Componente de terceros se rige por su propia licencia, que prevalece sobre
+esta en lo que se refiere a él. Nada de lo dicho aquí limita los derechos que
+esas licencias conceden. NOTICE indica dónde obtener el código fuente de los
+componentes que obligan a ofrecerlo.
+
+6. Fin de la licencia
+---------------------
+
+Los permisos de la sección 2 terminan para quien incumpla esta licencia y no lo
+corrija en los 30 días siguientes a saberlo.
+
+7. Ausencia de garantía y límite de responsabilidad
+---------------------------------------------------
+
+El Software se entrega «tal cual», sin garantías de ningún tipo, expresas ni
+implícitas, incluidas las de comerciabilidad, idoneidad para un fin concreto y
+ausencia de infracción. En la medida en que la ley lo permita, el Titular no
+responde de ningún daño derivado del Software o de su uso.
+```
+
+### Texto 24: MIT
 
 Titulares:
 
@@ -3878,7 +3959,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
-### Texto 24: MIT
+### Texto 25: MIT
 
 Titulares:
 
@@ -3912,7 +3993,7 @@ This software depends on the fmt lib (MIT License),
 and users must comply to its license: https://github.com/fmtlib/fmt/blob/master/LICENSE.rst
 ```
 
-### Texto 25: MIT
+### Texto 26: MIT
 
 Titulares:
 
@@ -3945,7 +4026,7 @@ FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR
 OTHER DEALINGS IN THE SOFTWARE.
 ```
 
-### Texto 26: MIT
+### Texto 27: MIT
 
 Titulares:
 
@@ -4002,7 +4083,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 ```
 
-### Texto 27: MIT
+### Texto 28: MIT
 
 Titulares:
 
@@ -4146,7 +4227,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 ```
 
-### Texto 28: MIT
+### Texto 29: MIT
 
 Titulares:
 
@@ -4197,7 +4278,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 ```
 
-### Texto 29: MIT
+### Texto 30: MIT
 
 Titulares:
 
@@ -4215,7 +4296,7 @@ The above copyright notice and this permission notice (including the next paragr
 THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 ```
 
-### Texto 30: MIT
+### Texto 31: MIT
 
 Titulares:
 
@@ -4461,7 +4542,7 @@ limitations under the License.
 ~~~~
 ```
 
-### Texto 31: MIT
+### Texto 32: MIT
 
 Titulares:
 
@@ -5062,7 +5143,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 ```
 
-### Texto 32: MIT
+### Texto 33: MIT
 
 Aplica a: `encode_unicode` 1.0.0.
 
@@ -5086,7 +5167,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE
 ```
 
-### Texto 33: MIT
+### Texto 34: MIT
 
 Titulares:
 
@@ -5120,7 +5201,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
-### Texto 34: MIT
+### Texto 35: MIT
 
 Titulares:
 
@@ -5150,7 +5231,7 @@ IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN
 CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 ```
 
-### Texto 35: MIT
+### Texto 36: MIT
 
 Titulares:
 
@@ -5187,7 +5268,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 ```
 
-### Texto 36: MIT
+### Texto 37: MIT
 
 Titulares:
 
@@ -5224,7 +5305,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 ```
 
-### Texto 37: MIT
+### Texto 38: MIT
 
 Aplica a: `ntapi` 0.4.3.
 
@@ -5248,7 +5329,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
-### Texto 38: MIT
+### Texto 39: MIT
 
 Aplica a: `onig_sys` 69.9.3.
 
@@ -5285,7 +5366,7 @@ information.
 > SOFTWARE.
 ```
 
-### Texto 39: MIT
+### Texto 40: MIT
 
 Aplica a: `onig` 6.5.3.
 
@@ -5321,7 +5402,7 @@ under the original license.
 > SOFTWARE.
 ```
 
-### Texto 40: MIT
+### Texto 41: MIT
 
 Titulares:
 
@@ -5351,7 +5432,7 @@ Aplica a: `windows-collections` 0.3.2, `windows-core` 0.62.2, `windows-future` 0
     SOFTWARE
 ```
 
-### Texto 41: MIT
+### Texto 42: MIT
 
 Titulares:
 
@@ -5384,7 +5465,7 @@ Some files in the "tests/data" subdirectory of this repository are under other
 licences; see files named LICENSE.*.txt for details.
 ```
 
-### Texto 42: MIT, Unicode-3.0
+### Texto 43: MIT, Unicode-3.0
 
 Titulares:
 
@@ -5431,7 +5512,7 @@ dealings in these Data Files or Software without prior written
 authorization of the copyright holder.
 ```
 
-### Texto 43: MIT y Zlib
+### Texto 44: MIT y Zlib
 
 Titulares:
 
@@ -5494,7 +5575,7 @@ freely, subject to the following restrictions:
 3. This notice may not be removed or altered from any source distribution.
 ```
 
-### Texto 44: MPL-2.0
+### Texto 45: MPL-2.0
 
 Titulares:
 
@@ -5877,7 +5958,7 @@ Exhibit B - "Incompatible With Secondary Licenses" Notice
   defined by the Mozilla Public License, v. 2.0.
 ```
 
-### Texto 45: MPL-2.0
+### Texto 46: MPL-2.0
 
 Titulares:
 
@@ -6260,9 +6341,654 @@ Exhibit B - "Incompatible With Secondary Licenses" Notice
   defined by the Mozilla Public License, v. 2.0.
 ```
 
-### Texto 46: MPL-2.0
+### Texto 47: NOTICE de EvolutiveX Voice Engine
 
-Aplica a: qwen-tts-engine.
+Aplica a: EvolutiveX Voice Engine.
+
+```text
+EvolutiveX Voice Engine — Copyright (c) 2026 Cristián Rojas Arredondo (EvolutiveX).
+Todos los derechos reservados.
+
+Licencia
+--------
+El programa se distribuye con la licencia del archivo LICENSE, que permite
+usarlo y redistribuirlo sin modificar. Su código fuente no se publica. Los
+componentes de terceros conservan sus propias licencias, que se relacionan a
+continuación y en `THIRD-PARTY-LICENSES.md`.
+
+Código fuente de los componentes MPL-2.0
+----------------------------------------
+El programa incluye, sin modificar, estos componentes con licencia Mozilla
+Public License 2.0. El código fuente de cada uno está en crates.io:
+
+- symphonia 0.6.1: https://crates.io/crates/symphonia/0.6.1
+- symphonia-bundle-flac 0.6.1: https://crates.io/crates/symphonia-bundle-flac/0.6.1
+- symphonia-bundle-mp3 0.6.1: https://crates.io/crates/symphonia-bundle-mp3/0.6.1
+- symphonia-codec-aac 0.6.1: https://crates.io/crates/symphonia-codec-aac/0.6.1
+- symphonia-codec-alac 0.6.1: https://crates.io/crates/symphonia-codec-alac/0.6.1
+- symphonia-codec-pcm 0.6.1: https://crates.io/crates/symphonia-codec-pcm/0.6.1
+- symphonia-codec-vorbis 0.6.1: https://crates.io/crates/symphonia-codec-vorbis/0.6.1
+- symphonia-common 0.6.1: https://crates.io/crates/symphonia-common/0.6.1
+- symphonia-core 0.6.1: https://crates.io/crates/symphonia-core/0.6.1
+- symphonia-format-isomp4 0.6.1: https://crates.io/crates/symphonia-format-isomp4/0.6.1
+- symphonia-format-ogg 0.6.1: https://crates.io/crates/symphonia-format-ogg/0.6.1
+- symphonia-format-riff 0.6.1: https://crates.io/crates/symphonia-format-riff/0.6.1
+- symphonia-metadata 0.6.1: https://crates.io/crates/symphonia-metadata/0.6.1
+
+Si alguno dejara de estar disponible allí, se puede pedir en
+https://github.com/EvolutiveX/Voice-Engine-releases/issues.
+
+Atribución
+----------
+El motor es una implementación en Rust portada a partir del motor en C
+`gabriele-mastrapasqua/qwen3-tts` (https://github.com/gabriele-mastrapasqua/qwen3-tts),
+distribuido bajo licencia MIT, cuyo aviso se reproduce a continuación:
+
+MIT License
+
+Copyright (c) 2025 Gabriele Mastrapasqua
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+Voz `default`
+-------------
+El programa incorpora un perfil de voz con un x-vector (huella de timbre)
+calculado con el codificador ECAPA-TDNN del modelo a partir de una grabación
+propia del titular, y el arranque de esa voz: 80 códigos de audio de su
+ambiente, sin habla, que el modelo genera con ese x-vector. Se distribuye con
+la licencia del programa.
+
+Pesos del modelo
+----------------
+Los pesos de Qwen3-TTS 0.6B Base no forman parte del programa y conservan su
+propia licencia: la del repositorio `Qwen/Qwen3-TTS-12Hz-0.6B-Base` en Hugging
+Face (Apache-2.0).
+
+El programa incluye un ajuste de rango bajo del Talker derivado de ese modelo,
+que modifica su comportamiento al cargarlo. El texto de la licencia Apache-2.0
+está en `THIRD-PARTY-LICENSES.md`. El ajuste se entrenó solo con audio
+sintetizado por el propio modelo, con la voz del titular y con voces clonadas
+de dos corpus públicos de lectura, los dos con licencia CC BY 4.0:
+- LibriSpeech: V. Panayotov, G. Chen, D. Povey y S. Khudanpur, «Librispeech: an
+  ASR corpus based on public domain audio books», ICASSP 2015.
+- Multilingual LibriSpeech: V. Pratap, Q. Xu, A. Sriram, G. Synnaeve y
+  R. Collobert, «MLS: A Large-Scale Multilingual Dataset for Speech Research»,
+  arXiv:2012.03411, 2020.
+Ni las grabaciones ni las voces de esos corpus forman parte del programa.
+
+Terceros
+--------
+Los avisos de copyright y las licencias de los componentes que entran en el
+programa están en `THIRD-PARTY-LICENSES.md`.
+```
+
+### Texto 48: THIRD-PARTY-LICENSES.md de EvolutiveX Voice Engine
+
+Aplica a: EvolutiveX Voice Engine.
+
+````text
+# Licencias de terceros
+
+Este documento reúne los avisos de copyright y los textos de licencia de los componentes de terceros que entran en el binario `evolutivex-voice-engine` de EvolutiveX Voice Engine.
+
+No cubre:
+
+- Los pesos del modelo Qwen3-TTS 0.6B Base, que no se distribuyen con el binario y conservan su propia licencia.
+- El código propio del proyecto, cuya licencia está en `LICENSE`.
+
+Los textos de licencia se reproducen literales, en su idioma original.
+
+## Componentes que no vienen de Cargo
+
+| Componente | Plataformas | Licencia | Nota |
+|---|---|---|---|
+| Runtime de mingw-w64 (CRT) | Windows | Ver `COPYING.MinGW-w64-runtime.txt` | Se enlaza en el binario: `crt2.o`, miembros de `libmingw32.a`, `libmingwex.a` y `libmsvcrt.a` (con sus objetos `ucrt_extra`) y las bibliotecas de importación (`libkernel32.a`, `libws2_32.a`, `libntdll.a`, `libapi-ms-win-crt-*.a`). |
+| Runtime de GCC (`libgcc.a`, `libgcc_eh.a`, `crtbegin.o`, `crtend.o`) | Windows | GPL-3.0-or-later con la GCC Runtime Library Exception 3.1 | Enlazado estáticamente. La excepción no impone condiciones al binario resultante. |
+| Objetos de arranque de GCC (`crtbeginS.o`, `crtendS.o`) | Linux | GPL-3.0-or-later con la GCC Runtime Library Exception 3.1 | Los aporta la cadena de herramientas del sistema de compilación (`gcc-toolset-14`). |
+| Objetos de arranque de glibc (`Scrt1.o`, `crti.o`, `crtn.o`) y `libc_nonshared.a` | Linux | LGPL-2.1-or-later con excepción de enlace (en aarch64, la copia 2.28 de `Scrt1.o` solo declara LGPL-2.1-or-later; ver la sección «glibc») | Enlazados por el sistema de compilación (glibc 2.28). Ver la sección «glibc» más abajo. La biblioteca C y `libgcc_s.so.1` se enlazan dinámicamente y no se distribuyen. |
+
+## Crates que entran en el binario
+
+Versiones del `Cargo.lock`. Los crates `serde_derive`, `syn`, `quote`, `proc-macro2` y `unicode-ident` son solo de compilación y no entran en el binario.
+
+| Crate | Versión | Plataformas | Licencia declarada | Licencia elegida |
+|---|---|---|---|---|
+| `itoa` | 1.0.19 | Todas | MIT OR Apache-2.0 | MIT |
+| `libc` | 0.2.191 | Linux y macOS (dependencia unix de `memmap2`) | MIT OR Apache-2.0 | MIT |
+| `memchr` | 2.8.3 | Todas | Unlicense OR MIT | MIT |
+| `memmap2` | 0.9.12 | Todas | MIT OR Apache-2.0 | MIT |
+| `safetensors` | 0.4.5 | Todas | Apache-2.0 | Apache-2.0 |
+| `serde` | 1.0.229 | Todas | MIT OR Apache-2.0 | MIT |
+| `serde_core` | 1.0.229 | Todas | MIT OR Apache-2.0 | MIT |
+| `serde_json` | 1.0.154 | Todas | MIT OR Apache-2.0 | MIT |
+| `zmij` | 1.0.23 | Todas | MIT | MIT |
+| `windowfunctions` | 0.1.1 | Todas | MIT | MIT |
+| `symphonia-metadata` | 0.6.1 | Todas | MPL-2.0 | MPL-2.0 |
+| `symphonia-format-riff` | 0.6.1 | Todas | MPL-2.0 | MPL-2.0 |
+| `symphonia-format-ogg` | 0.6.1 | Todas | MPL-2.0 | MPL-2.0 |
+| `symphonia-format-isomp4` | 0.6.1 | Todas | MPL-2.0 | MPL-2.0 |
+| `symphonia-core` | 0.6.1 | Todas | MPL-2.0 | MPL-2.0 |
+| `symphonia-common` | 0.6.1 | Todas | MPL-2.0 | MPL-2.0 |
+| `symphonia-codec-vorbis` | 0.6.1 | Todas | MPL-2.0 | MPL-2.0 |
+| `symphonia-codec-pcm` | 0.6.1 | Todas | MPL-2.0 | MPL-2.0 |
+| `symphonia-codec-alac` | 0.6.1 | Todas | MPL-2.0 | MPL-2.0 |
+| `symphonia-codec-aac` | 0.6.1 | Todas | MPL-2.0 | MPL-2.0 |
+| `symphonia-bundle-mp3` | 0.6.1 | Todas | MPL-2.0 | MPL-2.0 |
+| `symphonia-bundle-flac` | 0.6.1 | Todas | MPL-2.0 | MPL-2.0 |
+| `symphonia` | 0.6.1 | Todas | MPL-2.0 | MPL-2.0 |
+| `smallvec` | 1.16.6 | Todas | MIT OR Apache-2.0 | MIT |
+| `rubato` | 5.1.1 | Todas | MIT OR Apache-2.0 | MIT |
+| `regex-lite` | 0.1.9 | Todas | MIT OR Apache-2.0 | MIT |
+| `num-traits` | 0.2.19 | Todas | MIT OR Apache-2.0 | MIT |
+| `num-integer` | 0.1.47 | Todas | MIT OR Apache-2.0 | MIT |
+| `num-complex` | 0.4.6 | Todas | MIT OR Apache-2.0 | MIT |
+| `log` | 0.4.35 | Todas | MIT OR Apache-2.0 | MIT |
+| `lazy_static` | 1.5.1 | Todas | MIT OR Apache-2.0 | MIT |
+| `extended` | 0.1.0 | Todas | MIT | MIT |
+| `bytemuck` | 1.25.2 | Todas | Zlib OR Apache-2.0 OR MIT | MIT |
+| `bitflags` | 2.13.2 | Todas | MIT OR Apache-2.0 | MIT |
+| `audio-codec-algorithms` | 0.8.1 | Todas | 0BSD OR Apache-2.0 | 0BSD |
+| `audioadapter-sample` | 5.2.0 | Todas | MIT OR Apache-2.0 | MIT |
+| `audioadapter-buffers` | 5.2.0 | Todas | MIT OR Apache-2.0 | MIT |
+| `audioadapter` | 5.0.0 | Todas | MIT OR Apache-2.0 | MIT |
+
+## Biblioteca estándar de Rust
+
+La biblioteca estándar de Rust 1.96.0, la versión que fija `rust-toolchain.toml`, entra en el binario con sus propias dependencias, que no aparecen en el `Cargo.lock` del proyecto. Las versiones son las del `library/Cargo.lock` de Rust 1.96.0, resueltas para los cuatro targets con la feature de Cargo `backtrace`, con la que Rust compila la biblioteca estándar que distribuye. Al cambiar la versión de Rust, esta tabla se rehace con el `library/Cargo.lock` de la versión nueva.
+
+| Crate | Versión | Plataformas | Licencia declarada | Licencia elegida |
+|---|---|---|---|---|
+| `std`, `core`, `alloc`, `panic_abort`, `panic_unwind`, `unwind`, `std_detect`, `rustc-std-workspace-core` y `rustc-std-workspace-alloc` | Rust 1.96.0 | Todas | MIT OR Apache-2.0 | MIT |
+| `windows-link` (de la biblioteca de Rust) | Rust 1.96.0 | Windows | No declara; la del repositorio de Rust, MIT OR Apache-2.0 | MIT |
+| `compiler_builtins` (incluye el módulo `math`, tomado del crate `libm`) | 0.1.160 | Todas | MIT AND Apache-2.0 WITH LLVM-exception AND (MIT OR Apache-2.0); `libm`: MIT | MIT y Apache-2.0 WITH LLVM-exception (la expresión exige las dos) |
+| `addr2line` | 0.25.1 | Todas | Apache-2.0 OR MIT | MIT |
+| `adler2` | 2.0.1 | Todas | 0BSD OR MIT OR Apache-2.0 | 0BSD |
+| `cfg-if` | 1.0.4 | Todas | MIT OR Apache-2.0 | MIT |
+| `foldhash` | 0.2.0 | Todas | Zlib | Zlib |
+| `gimli` | 0.32.3 | Todas | MIT OR Apache-2.0 | MIT |
+| `hashbrown` | 0.16.1 | Todas | MIT OR Apache-2.0 | MIT |
+| `libc` | 0.2.183 | Todas | MIT OR Apache-2.0 | MIT |
+| `memchr` | 2.7.6 | Todas | Unlicense OR MIT | MIT |
+| `miniz_oxide` | 0.8.9 | Todas | MIT OR Zlib OR Apache-2.0 | MIT |
+| `object` | 0.37.3 | Todas | Apache-2.0 OR MIT | MIT |
+| `rustc-demangle` | 0.1.27 | Todas | MIT/Apache-2.0 | MIT |
+
+## Textos de licencia
+
+### MIT
+
+Aplica a: `audioadapter`, `audioadapter-buffers`, `audioadapter-sample`, `bitflags`, `bytemuck`, `extended`, `itoa`, `lazy_static`, `libc`, `log`, `memmap2`, `num-complex`, `num-integer`, `num-traits`, `regex-lite`, `rubato`, `serde`, `serde_core`, `serde_json`, `smallvec`, `windowfunctions`, `zmij` y, de la biblioteca estándar de Rust, a todos los crates de su tabla salvo `adler2`, `foldhash` y `memchr`. (`memchr` usa el texto de la sección siguiente.)
+
+Avisos de copyright:
+
+- `libc` (0.2.191 y 0.2.183): Copyright (c) The Rust Project Developers
+- `memmap2`: Copyright (c) 2020 Yevhenii Reizner; Copyright (c) 2015 Dan Burkert
+- `std`, `core`, `alloc`, `panic_abort`, `panic_unwind`, `unwind`, `std_detect`, `rustc-std-workspace-core`, `rustc-std-workspace-alloc` y `windows-link`: Copyright (c) The Rust Project Developers (ver https://thanks.rust-lang.org)
+- `compiler_builtins` y su módulo `math` (`libm`): sus avisos, los de compiler-rt de LLVM, musl y CORE-MATH incluidos, están en la sección «`compiler_builtins`»
+- `addr2line`: Copyright (c) 2016-2018 The gimli Developers
+- `gimli`: Copyright (c) 2015 The Rust Project Developers
+- `object`: Copyright (c) 2015 The Gimli Developers
+- `hashbrown`: Copyright (c) 2016 Amanieu d'Antras
+- `miniz_oxide`: Copyright 2013-2014 RAD Game Tools and Valve Software; Copyright 2010-2014 Rich Geldreich and Tenacious Software LLC; Copyright (c) 2017 Frommi; Copyright (c) 2017-2024 oyvindln
+- `rustc-demangle` y `cfg-if`: Copyright (c) 2014 Alex Crichton
+- `itoa` y `zmij`: sin aviso de copyright en el texto; autores: David Tolnay <dtolnay@gmail.com>
+- `serde` y `serde_core`: sin aviso de copyright en el texto; autores: Erick Tryzelaar <erick.tryzelaar@gmail.com>, David Tolnay <dtolnay@gmail.com>
+- `serde_json`: sin aviso de copyright en el texto; su `Cargo.toml` no declara autores
+
+- `audioadapter`, `audioadapter-buffers` y `audioadapter-sample`: Copyright (c) 2026 Henrik Enquist
+- `bitflags`, `log`, `num-complex`, `num-integer`, `num-traits` y `regex-lite`: Copyright (c) 2014 The Rust Project Developers
+- `bytemuck`: Copyright (c) 2019 Daniel "Lokathor" Gee
+- `extended`: Copyright 2022 Dietrich Epp (texto en la sección siguiente, «MIT (`extended`)»)
+- `lazy_static`: sin línea de copyright en su `LICENSE-MIT`; autor: Denis Kolodin
+- `rubato`: Copyright (c) 2020 Henrik Enquist
+- `smallvec`: Copyright (c) 2018 The Servo Project Developers
+- `windowfunctions`: Copyright (c) 2025 Henrik Enquist
+
+Texto (el de `LICENSE-MIT` de `itoa`; el de los demás crates de esta sección dice lo mismo salvo la línea de copyright y los saltos de línea):
+
+```text
+Permission is hereby granted, free of charge, to any
+person obtaining a copy of this software and associated
+documentation files (the "Software"), to deal in the
+Software without restriction, including without
+limitation the rights to use, copy, modify, merge,
+publish, distribute, sublicense, and/or sell copies of
+the Software, and to permit persons to whom the Software
+is furnished to do so, subject to the following
+conditions:
+
+The above copyright notice and this permission notice
+shall be included in all copies or substantial portions
+of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF
+ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED
+TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A
+PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT
+SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
+CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
+OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
+IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
+DEALINGS IN THE SOFTWARE.
+
+```
+
+### MIT (`extended`)
+
+Aplica a: `extended`.
+
+```text
+Copyright 2022 Dietrich Epp
+
+Permission is hereby granted, free of charge, to any person obtaining a copy of
+this software and associated documentation files (the "Software"), to deal in
+the Software without restriction, including without limitation the rights to
+use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies
+of the Software, and to permit persons to whom the Software is furnished to do
+so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+```
+
+### MIT (`memchr`)
+
+Aplica a: `memchr`, en sus dos versiones: la 2.8.3 del proyecto y la 2.7.6 de la biblioteca estándar, que traen el mismo texto.
+
+```text
+The MIT License (MIT)
+
+Copyright (c) 2015 Andrew Gallant
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in
+all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
+THE SOFTWARE.
+
+```
+
+### Apache-2.0
+
+Aplica a: `safetensors`, al ajuste del Talker derivado de Qwen3-TTS 0.6B Base (ver `NOTICE`) y, con la excepción de LLVM, a `compiler_builtins` (ver la sección «`compiler_builtins`»). Ninguno de los dos crates trae archivo `NOTICE`, así que la sección 4(d) de la licencia no añade nada.
+
+```text
+                                 Apache License
+                           Version 2.0, January 2004
+                        http://www.apache.org/licenses/
+
+   TERMS AND CONDITIONS FOR USE, REPRODUCTION, AND DISTRIBUTION
+
+   1. Definitions.
+
+      "License" shall mean the terms and conditions for use, reproduction,
+      and distribution as defined by Sections 1 through 9 of this document.
+
+      "Licensor" shall mean the copyright owner or entity authorized by
+      the copyright owner that is granting the License.
+
+      "Legal Entity" shall mean the union of the acting entity and all
+      other entities that control, are controlled by, or are under common
+      control with that entity. For the purposes of this definition,
+      "control" means (i) the power, direct or indirect, to cause the
+      direction or management of such entity, whether by contract or
+      otherwise, or (ii) ownership of fifty percent (50%) or more of the
+      outstanding shares, or (iii) beneficial ownership of such entity.
+
+      "You" (or "Your") shall mean an individual or Legal Entity
+      exercising permissions granted by this License.
+
+      "Source" form shall mean the preferred form for making modifications,
+      including but not limited to software source code, documentation
+      source, and configuration files.
+
+      "Object" form shall mean any form resulting from mechanical
+      transformation or translation of a Source form, including but
+      not limited to compiled object code, generated documentation,
+      and conversions to other media types.
+
+      "Work" shall mean the work of authorship, whether in Source or
+      Object form, made available under the License, as indicated by a
+      copyright notice that is included in or attached to the work
+      (an example is provided in the Appendix below).
+
+      "Derivative Works" shall mean any work, whether in Source or Object
+      form, that is based on (or derived from) the Work and for which the
+      editorial revisions, annotations, elaborations, or other modifications
+      represent, as a whole, an original work of authorship. For the purposes
+      of this License, Derivative Works shall not include works that remain
+      separable from, or merely link (or bind by name) to the interfaces of,
+      the Work and Derivative Works thereof.
+
+      "Contribution" shall mean any work of authorship, including
+      the original version of the Work and any modifications or additions
+      to that Work or Derivative Works thereof, that is intentionally
+      submitted to Licensor for inclusion in the Work by the copyright owner
+      or by an individual or Legal Entity authorized to submit on behalf of
+      the copyright owner. For the purposes of this definition, "submitted"
+      means any form of electronic, verbal, or written communication sent
+      to the Licensor or its representatives, including but not limited to
+      communication on electronic mailing lists, source code control systems,
+      and issue tracking systems that are managed by, or on behalf of, the
+      Licensor for the purpose of discussing and improving the Work, but
+      excluding communication that is conspicuously marked or otherwise
+      designated in writing by the copyright owner as "Not a Contribution."
+
+      "Contributor" shall mean Licensor and any individual or Legal Entity
+      on behalf of whom a Contribution has been received by Licensor and
+      subsequently incorporated within the Work.
+
+   2. Grant of Copyright License. Subject to the terms and conditions of
+      this License, each Contributor hereby grants to You a perpetual,
+      worldwide, non-exclusive, no-charge, royalty-free, irrevocable
+      copyright license to reproduce, prepare Derivative Works of,
+      publicly display, publicly perform, sublicense, and distribute the
+      Work and such Derivative Works in Source or Object form.
+
+   3. Grant of Patent License. Subject to the terms and conditions of
+      this License, each Contributor hereby grants to You a perpetual,
+      worldwide, non-exclusive, no-charge, royalty-free, irrevocable
+      (except as stated in this section) patent license to make, have made,
+      use, offer to sell, sell, import, and otherwise transfer the Work,
+      where such license applies only to those patent claims licensable
+      by such Contributor that are necessarily infringed by their
+      Contribution(s) alone or by combination of their Contribution(s)
+      with the Work to which such Contribution(s) was submitted. If You
+      institute patent litigation against any entity (including a
+      cross-claim or counterclaim in a lawsuit) alleging that the Work
+      or a Contribution incorporated within the Work constitutes direct
+      or contributory patent infringement, then any patent licenses
+      granted to You under this License for that Work shall terminate
+      as of the date such litigation is filed.
+
+   4. Redistribution. You may reproduce and distribute copies of the
+      Work or Derivative Works thereof in any medium, with or without
+      modifications, and in Source or Object form, provided that You
+      meet the following conditions:
+
+      (a) You must give any other recipients of the Work or
+          Derivative Works a copy of this License; and
+
+      (b) You must cause any modified files to carry prominent notices
+          stating that You changed the files; and
+
+      (c) You must retain, in the Source form of any Derivative Works
+          that You distribute, all copyright, patent, trademark, and
+          attribution notices from the Source form of the Work,
+          excluding those notices that do not pertain to any part of
+          the Derivative Works; and
+
+      (d) If the Work includes a "NOTICE" text file as part of its
+          distribution, then any Derivative Works that You distribute must
+          include a readable copy of the attribution notices contained
+          within such NOTICE file, excluding those notices that do not
+          pertain to any part of the Derivative Works, in at least one
+          of the following places: within a NOTICE text file distributed
+          as part of the Derivative Works; within the Source form or
+          documentation, if provided along with the Derivative Works; or,
+          within a display generated by the Derivative Works, if and
+          wherever such third-party notices normally appear. The contents
+          of the NOTICE file are for informational purposes only and
+          do not modify the License. You may add Your own attribution
+          notices within Derivative Works that You distribute, alongside
+          or as an addendum to the NOTICE text from the Work, provided
+          that such additional attribution notices cannot be construed
+          as modifying the License.
+
+      You may add Your own copyright statement to Your modifications and
+      may provide additional or different license terms and conditions
+      for use, reproduction, or distribution of Your modifications, or
+      for any such Derivative Works as a whole, provided Your use,
+      reproduction, and distribution of the Work otherwise complies with
+      the conditions stated in this License.
+
+   5. Submission of Contributions. Unless You explicitly state otherwise,
+      any Contribution intentionally submitted for inclusion in the Work
+      by You to the Licensor shall be under the terms and conditions of
+      this License, without any additional terms or conditions.
+      Notwithstanding the above, nothing herein shall supersede or modify
+      the terms of any separate license agreement you may have executed
+      with Licensor regarding such Contributions.
+
+   6. Trademarks. This License does not grant permission to use the trade
+      names, trademarks, service marks, or product names of the Licensor,
+      except as required for reasonable and customary use in describing the
+      origin of the Work and reproducing the content of the NOTICE file.
+
+   7. Disclaimer of Warranty. Unless required by applicable law or
+      agreed to in writing, Licensor provides the Work (and each
+      Contributor provides its Contributions) on an "AS IS" BASIS,
+      WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or
+      implied, including, without limitation, any warranties or conditions
+      of TITLE, NON-INFRINGEMENT, MERCHANTABILITY, or FITNESS FOR A
+      PARTICULAR PURPOSE. You are solely responsible for determining the
+      appropriateness of using or redistributing the Work and assume any
+      risks associated with Your exercise of permissions under this License.
+
+   8. Limitation of Liability. In no event and under no legal theory,
+      whether in tort (including negligence), contract, or otherwise,
+      unless required by applicable law (such as deliberate and grossly
+      negligent acts) or agreed to in writing, shall any Contributor be
+      liable to You for damages, including any direct, indirect, special,
+      incidental, or consequential damages of any character arising as a
+      result of this License or out of the use or inability to use the
+      Work (including but not limited to damages for loss of goodwill,
+      work stoppage, computer failure or malfunction, or any and all
+      other commercial damages or losses), even if such Contributor
+      has been advised of the possibility of such damages.
+
+   9. Accepting Warranty or Additional Liability. While redistributing
+      the Work or Derivative Works thereof, You may choose to offer,
+      and charge a fee for, acceptance of support, warranty, indemnity,
+      or other liability obligations and/or rights consistent with this
+      License. However, in accepting such obligations, You may act only
+      on Your own behalf and on Your sole responsibility, not on behalf
+      of any other Contributor, and only if You agree to indemnify,
+      defend, and hold each Contributor harmless for any liability
+      incurred by, or claims asserted against, such Contributor by reason
+      of your accepting any such warranty or additional liability.
+
+   END OF TERMS AND CONDITIONS
+
+   APPENDIX: How to apply the Apache License to your work.
+
+      To apply the Apache License to your work, attach the following
+      boilerplate notice, with the fields enclosed by brackets "[]"
+      replaced with your own identifying information. (Don't include
+      the brackets!)  The text should be enclosed in the appropriate
+      comment syntax for the file format. We also recommend that a
+      file or class name and description of purpose be included on the
+      same "printed page" as the copyright notice for easier
+      identification within third-party archives.
+
+   Copyright [yyyy] [name of copyright owner]
+
+   Licensed under the Apache License, Version 2.0 (the "License");
+   you may not use this file except in compliance with the License.
+   You may obtain a copy of the License at
+
+       http://www.apache.org/licenses/LICENSE-2.0
+
+   Unless required by applicable law or agreed to in writing, software
+   distributed under the License is distributed on an "AS IS" BASIS,
+   WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+   See the License for the specific language governing permissions and
+   limitations under the License.
+
+```
+
+### `compiler_builtins`
+
+Aplica a: `compiler_builtins` y su módulo `math`, tomado del crate `libm`. `compiler_builtins` se distribuye bajo MIT y Apache-2.0 con la excepción de LLVM a la vez: el texto MIT es el de la sección «MIT» y el de Apache-2.0, el de la sección «Apache-2.0». La excepción exime a las partes de `compiler_builtins` que la compilación incrusta en el binario de las condiciones 4(a), 4(b) y 4(d) de Apache-2.0. `libm` se distribuye bajo MIT, con el texto de la sección «MIT».
+
+Excepción de LLVM y avisos de terceros, literales del `LICENSE.txt` de `compiler_builtins`:
+
+```text
+---- LLVM Exceptions to the Apache 2.0 License ----
+
+As an exception, if, as a result of your compiling your source code, portions
+of this Software are embedded into an Object form of such source code, you
+may redistribute such embedded portions in such Object form without complying
+with the conditions of Sections 4(a), 4(b) and 4(d) of the License.
+
+In addition, if you combine or link compiled forms of this Software with
+software that is licensed under the GPLv2 ("Combined Software") and if a
+court of competent jurisdiction determines that the patent provision (Section
+3), the indemnity provision (Section 9) or other Section of the License
+conflicts with the conditions of the GPLv2, you may retroactively and
+prospectively choose to deem waived or otherwise exclude such Section(s) of
+the License, but only in their entirety and only with respect to the Combined
+Software.
+------------------------------------------------------------------------------
+
+Portions of this software are derived from third-party works licensed under
+terms compatible with the above Apache-2.0 WITH LLVM-exception AND MIT
+license:
+
+* compiler-builtins is derived from LLVM's compiler-rt (https://llvm.org/).
+  Work derived from compiler-rt prior to 2019-01-19 is usable under the MIT
+  license, with the following copyright:
+
+      Copyright (c) 2009-2016 by the contributors listed in CREDITS.TXT
+
+  The relevant CREDITS.TXT is located at
+  https://github.com/llvm/llvm-project/blob/main/compiler-rt/CREDITS.TXT.
+
+* Work derived from compiler-rt after 2019-01-19 is usable under the
+  Apache-2.0 license with the LLVM exception.
+
+* The bundled `math` module is from the libm crate, usable under the MIT
+  license. For further details and copyrights, see see libm/LICENSE.txt at
+  https://github.com/rust-lang/compiler-builtins.
+
+Additionally, some source files may contain comments with specific copyrights
+or licenses.
+```
+
+Avisos de copyright, literales del `LICENSE.txt` de `libm`:
+
+```text
+This Rust library contains the following copyrights:
+
+    Copyright (c) 2018 Jorge Aparicio
+
+Portions of this software are derived from third-party works licensed under
+terms compatible with the above MIT license:
+
+* musl libc https://www.musl-libc.org/. This library contains the following
+  copyright:
+
+      Copyright © 2005-2020 Rich Felker, et al.
+
+* The CORE-MATH project https://core-math.gitlabpages.inria.fr/. CORE-MATH
+  routines are available under the MIT license on a per-file basis.
+
+The musl libc COPYRIGHT file also includes the following notice relevant to
+math portions of the library:
+
+------------------------------------------------------------------------------
+Much of the math library code (src/math/* and src/complex/*) is
+Copyright © 1993,2004 Sun Microsystems or
+Copyright © 2003-2011 David Schultz or
+Copyright © 2003-2009 Steven G. Kargl or
+Copyright © 2003-2009 Bruce D. Evans or
+Copyright © 2008 Stephen L. Moshier or
+Copyright © 2017-2018 Arm Limited
+and labelled as such in comments in the individual source files. All
+have been licensed under extremely permissive terms.
+------------------------------------------------------------------------------
+
+Copyright notices are retained in src/* files where relevant.
+```
+
+### Zlib
+
+Aplica a: `foldhash`.
+
+```text
+Copyright (c) 2024 Orson Peters
+
+This software is provided 'as-is', without any express or implied warranty. In
+no event will the authors be held liable for any damages arising from the use of
+this software.
+
+Permission is granted to anyone to use this software for any purpose, including
+commercial applications, and to alter it and redistribute it freely, subject to
+the following restrictions:
+
+1. The origin of this software must not be misrepresented; you must not claim
+    that you wrote the original software. If you use this software in a product,
+    an acknowledgment in the product documentation would be appreciated but is
+    not required.
+
+2. Altered source versions must be plainly marked as such, and must not be
+    misrepresented as being the original software.
+
+3. This notice may not be removed or altered from any source distribution.
+```
+
+### 0BSD
+
+Aplica a: `adler2` y `audio-codec-algorithms`. `audio-codec-algorithms`: Copyright (c) 2024-2025 The Contributors of Audio Codec Algorithms (el aviso de la línea siguiente es el de `adler2`).
+
+```text
+Copyright (C) Jonas Schievink <jonasschievink@gmail.com>
+
+Permission to use, copy, modify, and/or distribute this software for
+any purpose with or without fee is hereby granted.
+
+THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES
+WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF
+MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR
+ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
+WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN
+AN ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT
+OF OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
+```
+
+### MPL-2.0
+
+Aplica a: todos los crates `symphonia*` de la tabla (decodificadores, formatos y núcleo). Se incluyen sin modificar; `NOTICE` indica dónde obtener su código fuente. El texto de la licencia es el que traen esos crates en su archivo `LICENSE`.
+
+Avisos de copyright:
+
+- Crates `symphonia*`: Copyright (c) 2019-2026 The Project Symphonia Developers
 
 ```text
 Mozilla Public License Version 2.0
@@ -6638,673 +7364,6 @@ Exhibit B - "Incompatible With Secondary Licenses" Notice
 
   This Source Code Form is "Incompatible With Secondary Licenses", as
   defined by the Mozilla Public License, v. 2.0.
-```
-
-### Texto 47: NOTICE de qwen-tts-engine
-
-Aplica a: qwen-tts-engine.
-
-```text
-qwen-tts-engine — Copyright (c) 2026 Cristián Rojas Arredondo y colaboradores de qwen-tts-engine.
-
-Licencia
---------
-El proyecto se distribuye bajo la Mozilla Public License, v. 2.0 (ver
-LICENSE). Cada archivo fuente lleva la cabecera del Exhibit A de la MPL-2.0,
-precedida de la línea `SPDX-License-Identifier: MPL-2.0`, con la sintaxis de
-comentario de su lenguaje y al principio del archivo (tras el shebang o la
-declaración XML, si los hay). Son archivos fuente el código Rust (incluidos los
-`build.rs`), los scripts de shell y PowerShell, los `Cargo.toml` y demás
-configuración TOML, la configuración de la CI y los recursos de Windows
-(`.rc` y `.manifest`). No la llevan la documentación (`.md`), los textos de
-licencia y avisos, `Cargo.lock`, los archivos de configuración de git y del
-editor, ni los recursos binarios, cuya licencia se declara aquí. No elimines ni
-alteres esos avisos (MPL-2.0 §3.4).
-
-Código fuente
--------------
-El código fuente está en
-https://github.com/CristianRojas-SoftwareEngineer/qwen-tts-engine. El de
-cada versión publicada está en su tag (por ejemplo, `v1.0.0`) y en el archivo
-`qwen-tts-engine-v<versión>-src.tar.gz` de su release. Quien redistribuya el
-binario debe conservar este aviso o indicar de otro modo dónde obtener el
-código fuente (MPL-2.0 §3.2).
-
-Atribución
-----------
-El motor es una implementación en Rust portada a partir del motor en C
-`gabriele-mastrapasqua/qwen3-tts` (https://github.com/gabriele-mastrapasqua/qwen3-tts),
-distribuido bajo licencia MIT, cuyo aviso se reproduce a continuación:
-
-MIT License
-
-Copyright (c) 2025 Gabriele Mastrapasqua
-
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the "Software"), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
-
-The above copyright notice and this permission notice shall be included in all
-copies or substantial portions of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-SOFTWARE.
-
-Voz `default`
--------------
-El binario incorpora `crates/qwen-engine/assets/default_voice.xvec`, un
-x-vector (huella de timbre) calculado con el codificador ECAPA-TDNN del modelo
-a partir de una grabación propia del autor. El autor lo cede bajo la licencia
-del proyecto (MPL-2.0).
-
-Pesos del modelo
-----------------
-Los pesos de Qwen3-TTS 0.6B Base no forman parte del repositorio ni del
-binario y conservan su propia licencia: la del repositorio
-`Qwen/Qwen3-TTS-12Hz-0.6B-Base` en Hugging Face (Apache-2.0).
-
-Terceros
---------
-Los avisos de copyright y las licencias de los componentes que entran en el
-binario están en `THIRD-PARTY-LICENSES.md`.
-```
-
-### Texto 48: THIRD-PARTY-LICENSES.md de qwen-tts-engine
-
-Aplica a: qwen-tts-engine.
-
-````text
-# Licencias de terceros
-
-Este documento reúne los avisos de copyright y los textos de licencia de los componentes de terceros que entran en el binario `qwen_tts` que se compila de este repositorio.
-
-No cubre:
-
-- Los pesos del modelo Qwen3-TTS 0.6B Base, que no se distribuyen con el repositorio ni con el binario y conservan su propia licencia.
-- El código propio del proyecto, que se distribuye bajo la Mozilla Public License 2.0 (ver `LICENSE`).
-
-Los textos de licencia se reproducen literales, en su idioma original.
-
-## Componentes que no vienen de Cargo
-
-| Componente | Plataformas | Licencia | Nota |
-|---|---|---|---|
-| OpenBLAS 0.3.34 | Linux y Windows | BSD-3-Clause | Enlazada estáticamente (`scripts/build-openblas.sh`). En macOS se usa Accelerate, que es del sistema. |
-| Runtime de mingw-w64 (CRT) | Windows | Ver `COPYING.MinGW-w64-runtime.txt` | Se enlaza en el binario: `crt2.o`, miembros de `libmingw32.a`, `libmingwex.a` y `libmsvcrt.a` (con sus objetos `ucrt_extra`) y las bibliotecas de importación (`libkernel32.a`, `libws2_32.a`, `libntdll.a`, `libapi-ms-win-crt-*.a`). |
-| Runtime de GCC (`libgcc.a`, `libgcc_eh.a`, `crtbegin.o`, `crtend.o`) | Windows | GPL-3.0-or-later con la GCC Runtime Library Exception 3.1 | Enlazado estáticamente. La excepción no impone condiciones al binario resultante. |
-| Objetos de arranque de GCC (`crtbeginS.o`, `crtendS.o`) | Linux | GPL-3.0-or-later con la GCC Runtime Library Exception 3.1 | Los aporta la cadena de herramientas del sistema de compilación (`gcc-toolset-14`). |
-| Objetos de arranque de glibc (`Scrt1.o`, `crti.o`, `crtn.o`) y `libc_nonshared.a` | Linux | LGPL-2.1-or-later con excepción de enlace (en aarch64, la copia 2.28 de `Scrt1.o` solo declara LGPL-2.1-or-later; ver la sección «glibc») | Enlazados por el sistema de compilación (glibc 2.28). Ver la sección «glibc» más abajo. La biblioteca C y `libgcc_s.so.1` se enlazan dinámicamente y no se distribuyen. |
-
-## Crates que entran en el binario
-
-Versiones del `Cargo.lock`. Los crates `serde_derive`, `syn`, `quote`, `proc-macro2` y `unicode-ident` son solo de compilación y no entran en el binario.
-
-| Crate | Versión | Plataformas | Licencia declarada | Licencia elegida |
-|---|---|---|---|---|
-| `itoa` | 1.0.19 | Todas | MIT OR Apache-2.0 | MIT |
-| `libc` | 0.2.191 | Linux y macOS (dependencia unix de `memmap2`) | MIT OR Apache-2.0 | MIT |
-| `memchr` | 2.8.3 | Todas | Unlicense OR MIT | MIT |
-| `memmap2` | 0.9.12 | Todas | MIT OR Apache-2.0 | MIT |
-| `safetensors` | 0.4.5 | Todas | Apache-2.0 | Apache-2.0 |
-| `serde` | 1.0.229 | Todas | MIT OR Apache-2.0 | MIT |
-| `serde_core` | 1.0.229 | Todas | MIT OR Apache-2.0 | MIT |
-| `serde_json` | 1.0.154 | Todas | MIT OR Apache-2.0 | MIT |
-| `zmij` | 1.0.23 | Todas | MIT | MIT |
-| `windowfunctions` | 0.1.1 | Todas | MIT | MIT |
-| `symphonia-metadata` | 0.6.1 | Todas | MPL-2.0 | MPL-2.0 |
-| `symphonia-format-riff` | 0.6.1 | Todas | MPL-2.0 | MPL-2.0 |
-| `symphonia-format-ogg` | 0.6.1 | Todas | MPL-2.0 | MPL-2.0 |
-| `symphonia-format-isomp4` | 0.6.1 | Todas | MPL-2.0 | MPL-2.0 |
-| `symphonia-core` | 0.6.1 | Todas | MPL-2.0 | MPL-2.0 |
-| `symphonia-common` | 0.6.1 | Todas | MPL-2.0 | MPL-2.0 |
-| `symphonia-codec-vorbis` | 0.6.1 | Todas | MPL-2.0 | MPL-2.0 |
-| `symphonia-codec-pcm` | 0.6.1 | Todas | MPL-2.0 | MPL-2.0 |
-| `symphonia-codec-alac` | 0.6.1 | Todas | MPL-2.0 | MPL-2.0 |
-| `symphonia-codec-aac` | 0.6.1 | Todas | MPL-2.0 | MPL-2.0 |
-| `symphonia-bundle-mp3` | 0.6.1 | Todas | MPL-2.0 | MPL-2.0 |
-| `symphonia-bundle-flac` | 0.6.1 | Todas | MPL-2.0 | MPL-2.0 |
-| `symphonia` | 0.6.1 | Todas | MPL-2.0 | MPL-2.0 |
-| `smallvec` | 1.16.6 | Todas | MIT OR Apache-2.0 | MIT |
-| `rubato` | 5.1.1 | Todas | MIT OR Apache-2.0 | MIT |
-| `regex-lite` | 0.1.9 | Todas | MIT OR Apache-2.0 | MIT |
-| `num-traits` | 0.2.19 | Todas | MIT OR Apache-2.0 | MIT |
-| `num-integer` | 0.1.47 | Todas | MIT OR Apache-2.0 | MIT |
-| `num-complex` | 0.4.6 | Todas | MIT OR Apache-2.0 | MIT |
-| `log` | 0.4.35 | Todas | MIT OR Apache-2.0 | MIT |
-| `lazy_static` | 1.5.1 | Todas | MIT OR Apache-2.0 | MIT |
-| `extended` | 0.1.0 | Todas | MIT | MIT |
-| `bytemuck` | 1.25.2 | Todas | Zlib OR Apache-2.0 OR MIT | MIT |
-| `bitflags` | 2.13.2 | Todas | MIT OR Apache-2.0 | MIT |
-| `audio-codec-algorithms` | 0.8.1 | Todas | 0BSD OR Apache-2.0 | 0BSD |
-| `audioadapter-sample` | 5.2.0 | Todas | MIT OR Apache-2.0 | MIT |
-| `audioadapter-buffers` | 5.2.0 | Todas | MIT OR Apache-2.0 | MIT |
-| `audioadapter` | 5.0.0 | Todas | MIT OR Apache-2.0 | MIT |
-
-## Biblioteca estándar de Rust
-
-La biblioteca estándar de Rust 1.96.0, la versión que fija `rust-toolchain.toml`, entra en el binario con sus propias dependencias, que no aparecen en el `Cargo.lock` del proyecto. Las versiones son las del `library/Cargo.lock` de Rust 1.96.0, resueltas para los cuatro targets con la feature de Cargo `backtrace`, con la que Rust compila la biblioteca estándar que distribuye. Al cambiar la versión de Rust, esta tabla se rehace con el `library/Cargo.lock` de la versión nueva.
-
-| Crate | Versión | Plataformas | Licencia declarada | Licencia elegida |
-|---|---|---|---|---|
-| `std`, `core`, `alloc`, `panic_abort`, `panic_unwind`, `unwind`, `std_detect`, `rustc-std-workspace-core` y `rustc-std-workspace-alloc` | Rust 1.96.0 | Todas | MIT OR Apache-2.0 | MIT |
-| `windows-link` (de la biblioteca de Rust) | Rust 1.96.0 | Windows | No declara; la del repositorio de Rust, MIT OR Apache-2.0 | MIT |
-| `compiler_builtins` (incluye el módulo `math`, tomado del crate `libm`) | 0.1.160 | Todas | MIT AND Apache-2.0 WITH LLVM-exception AND (MIT OR Apache-2.0); `libm`: MIT | MIT y Apache-2.0 WITH LLVM-exception (la expresión exige las dos) |
-| `addr2line` | 0.25.1 | Todas | Apache-2.0 OR MIT | MIT |
-| `adler2` | 2.0.1 | Todas | 0BSD OR MIT OR Apache-2.0 | 0BSD |
-| `cfg-if` | 1.0.4 | Todas | MIT OR Apache-2.0 | MIT |
-| `foldhash` | 0.2.0 | Todas | Zlib | Zlib |
-| `gimli` | 0.32.3 | Todas | MIT OR Apache-2.0 | MIT |
-| `hashbrown` | 0.16.1 | Todas | MIT OR Apache-2.0 | MIT |
-| `libc` | 0.2.183 | Todas | MIT OR Apache-2.0 | MIT |
-| `memchr` | 2.7.6 | Todas | Unlicense OR MIT | MIT |
-| `miniz_oxide` | 0.8.9 | Todas | MIT OR Zlib OR Apache-2.0 | MIT |
-| `object` | 0.37.3 | Todas | Apache-2.0 OR MIT | MIT |
-| `rustc-demangle` | 0.1.27 | Todas | MIT/Apache-2.0 | MIT |
-
-## Textos de licencia
-
-### MIT
-
-Aplica a: `audioadapter`, `audioadapter-buffers`, `audioadapter-sample`, `bitflags`, `bytemuck`, `extended`, `itoa`, `lazy_static`, `libc`, `log`, `memmap2`, `num-complex`, `num-integer`, `num-traits`, `regex-lite`, `rubato`, `serde`, `serde_core`, `serde_json`, `smallvec`, `windowfunctions`, `zmij` y, de la biblioteca estándar de Rust, a todos los crates de su tabla salvo `adler2`, `foldhash` y `memchr`. (`memchr` usa el texto de la sección siguiente.)
-
-Avisos de copyright:
-
-- `libc` (0.2.191 y 0.2.183): Copyright (c) The Rust Project Developers
-- `memmap2`: Copyright (c) 2020 Yevhenii Reizner; Copyright (c) 2015 Dan Burkert
-- `std`, `core`, `alloc`, `panic_abort`, `panic_unwind`, `unwind`, `std_detect`, `rustc-std-workspace-core`, `rustc-std-workspace-alloc` y `windows-link`: Copyright (c) The Rust Project Developers (ver https://thanks.rust-lang.org)
-- `compiler_builtins` y su módulo `math` (`libm`): sus avisos, los de compiler-rt de LLVM, musl y CORE-MATH incluidos, están en la sección «`compiler_builtins`»
-- `addr2line`: Copyright (c) 2016-2018 The gimli Developers
-- `gimli`: Copyright (c) 2015 The Rust Project Developers
-- `object`: Copyright (c) 2015 The Gimli Developers
-- `hashbrown`: Copyright (c) 2016 Amanieu d'Antras
-- `miniz_oxide`: Copyright 2013-2014 RAD Game Tools and Valve Software; Copyright 2010-2014 Rich Geldreich and Tenacious Software LLC; Copyright (c) 2017 Frommi; Copyright (c) 2017-2024 oyvindln
-- `rustc-demangle` y `cfg-if`: Copyright (c) 2014 Alex Crichton
-- `itoa` y `zmij`: sin aviso de copyright en el texto; autores: David Tolnay <dtolnay@gmail.com>
-- `serde` y `serde_core`: sin aviso de copyright en el texto; autores: Erick Tryzelaar <erick.tryzelaar@gmail.com>, David Tolnay <dtolnay@gmail.com>
-- `serde_json`: sin aviso de copyright en el texto; su `Cargo.toml` no declara autores
-
-- `audioadapter`, `audioadapter-buffers` y `audioadapter-sample`: Copyright (c) 2026 Henrik Enquist
-- `bitflags`, `log`, `num-complex`, `num-integer`, `num-traits` y `regex-lite`: Copyright (c) 2014 The Rust Project Developers
-- `bytemuck`: Copyright (c) 2019 Daniel "Lokathor" Gee
-- `extended`: Copyright 2022 Dietrich Epp (texto en la sección siguiente, «MIT (`extended`)»)
-- `lazy_static`: sin línea de copyright en su `LICENSE-MIT`; autor: Denis Kolodin
-- `rubato`: Copyright (c) 2020 Henrik Enquist
-- `smallvec`: Copyright (c) 2018 The Servo Project Developers
-- `windowfunctions`: Copyright (c) 2025 Henrik Enquist
-
-Texto (el de `LICENSE-MIT` de `itoa`; el de los demás crates de esta sección dice lo mismo salvo la línea de copyright y los saltos de línea):
-
-```text
-Permission is hereby granted, free of charge, to any
-person obtaining a copy of this software and associated
-documentation files (the "Software"), to deal in the
-Software without restriction, including without
-limitation the rights to use, copy, modify, merge,
-publish, distribute, sublicense, and/or sell copies of
-the Software, and to permit persons to whom the Software
-is furnished to do so, subject to the following
-conditions:
-
-The above copyright notice and this permission notice
-shall be included in all copies or substantial portions
-of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF
-ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED
-TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A
-PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT
-SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
-CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
-OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
-IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
-DEALINGS IN THE SOFTWARE.
-
-```
-
-### MIT (`extended`)
-
-Aplica a: `extended`.
-
-```text
-Copyright 2022 Dietrich Epp
-
-Permission is hereby granted, free of charge, to any person obtaining a copy of
-this software and associated documentation files (the "Software"), to deal in
-the Software without restriction, including without limitation the rights to
-use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies
-of the Software, and to permit persons to whom the Software is furnished to do
-so, subject to the following conditions:
-
-The above copyright notice and this permission notice shall be included in all
-copies or substantial portions of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-SOFTWARE.
-```
-
-### MIT (`memchr`)
-
-Aplica a: `memchr`, en sus dos versiones: la 2.8.3 del proyecto y la 2.7.6 de la biblioteca estándar, que traen el mismo texto.
-
-```text
-The MIT License (MIT)
-
-Copyright (c) 2015 Andrew Gallant
-
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the "Software"), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
-
-The above copyright notice and this permission notice shall be included in
-all copies or substantial portions of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
-THE SOFTWARE.
-
-```
-
-### Apache-2.0
-
-Aplica a: `safetensors` y, con la excepción de LLVM, a `compiler_builtins` (ver la sección «`compiler_builtins`»). Ninguno de los dos trae archivo `NOTICE`, así que la sección 4(d) de la licencia no añade nada.
-
-```text
-                                 Apache License
-                           Version 2.0, January 2004
-                        http://www.apache.org/licenses/
-
-   TERMS AND CONDITIONS FOR USE, REPRODUCTION, AND DISTRIBUTION
-
-   1. Definitions.
-
-      "License" shall mean the terms and conditions for use, reproduction,
-      and distribution as defined by Sections 1 through 9 of this document.
-
-      "Licensor" shall mean the copyright owner or entity authorized by
-      the copyright owner that is granting the License.
-
-      "Legal Entity" shall mean the union of the acting entity and all
-      other entities that control, are controlled by, or are under common
-      control with that entity. For the purposes of this definition,
-      "control" means (i) the power, direct or indirect, to cause the
-      direction or management of such entity, whether by contract or
-      otherwise, or (ii) ownership of fifty percent (50%) or more of the
-      outstanding shares, or (iii) beneficial ownership of such entity.
-
-      "You" (or "Your") shall mean an individual or Legal Entity
-      exercising permissions granted by this License.
-
-      "Source" form shall mean the preferred form for making modifications,
-      including but not limited to software source code, documentation
-      source, and configuration files.
-
-      "Object" form shall mean any form resulting from mechanical
-      transformation or translation of a Source form, including but
-      not limited to compiled object code, generated documentation,
-      and conversions to other media types.
-
-      "Work" shall mean the work of authorship, whether in Source or
-      Object form, made available under the License, as indicated by a
-      copyright notice that is included in or attached to the work
-      (an example is provided in the Appendix below).
-
-      "Derivative Works" shall mean any work, whether in Source or Object
-      form, that is based on (or derived from) the Work and for which the
-      editorial revisions, annotations, elaborations, or other modifications
-      represent, as a whole, an original work of authorship. For the purposes
-      of this License, Derivative Works shall not include works that remain
-      separable from, or merely link (or bind by name) to the interfaces of,
-      the Work and Derivative Works thereof.
-
-      "Contribution" shall mean any work of authorship, including
-      the original version of the Work and any modifications or additions
-      to that Work or Derivative Works thereof, that is intentionally
-      submitted to Licensor for inclusion in the Work by the copyright owner
-      or by an individual or Legal Entity authorized to submit on behalf of
-      the copyright owner. For the purposes of this definition, "submitted"
-      means any form of electronic, verbal, or written communication sent
-      to the Licensor or its representatives, including but not limited to
-      communication on electronic mailing lists, source code control systems,
-      and issue tracking systems that are managed by, or on behalf of, the
-      Licensor for the purpose of discussing and improving the Work, but
-      excluding communication that is conspicuously marked or otherwise
-      designated in writing by the copyright owner as "Not a Contribution."
-
-      "Contributor" shall mean Licensor and any individual or Legal Entity
-      on behalf of whom a Contribution has been received by Licensor and
-      subsequently incorporated within the Work.
-
-   2. Grant of Copyright License. Subject to the terms and conditions of
-      this License, each Contributor hereby grants to You a perpetual,
-      worldwide, non-exclusive, no-charge, royalty-free, irrevocable
-      copyright license to reproduce, prepare Derivative Works of,
-      publicly display, publicly perform, sublicense, and distribute the
-      Work and such Derivative Works in Source or Object form.
-
-   3. Grant of Patent License. Subject to the terms and conditions of
-      this License, each Contributor hereby grants to You a perpetual,
-      worldwide, non-exclusive, no-charge, royalty-free, irrevocable
-      (except as stated in this section) patent license to make, have made,
-      use, offer to sell, sell, import, and otherwise transfer the Work,
-      where such license applies only to those patent claims licensable
-      by such Contributor that are necessarily infringed by their
-      Contribution(s) alone or by combination of their Contribution(s)
-      with the Work to which such Contribution(s) was submitted. If You
-      institute patent litigation against any entity (including a
-      cross-claim or counterclaim in a lawsuit) alleging that the Work
-      or a Contribution incorporated within the Work constitutes direct
-      or contributory patent infringement, then any patent licenses
-      granted to You under this License for that Work shall terminate
-      as of the date such litigation is filed.
-
-   4. Redistribution. You may reproduce and distribute copies of the
-      Work or Derivative Works thereof in any medium, with or without
-      modifications, and in Source or Object form, provided that You
-      meet the following conditions:
-
-      (a) You must give any other recipients of the Work or
-          Derivative Works a copy of this License; and
-
-      (b) You must cause any modified files to carry prominent notices
-          stating that You changed the files; and
-
-      (c) You must retain, in the Source form of any Derivative Works
-          that You distribute, all copyright, patent, trademark, and
-          attribution notices from the Source form of the Work,
-          excluding those notices that do not pertain to any part of
-          the Derivative Works; and
-
-      (d) If the Work includes a "NOTICE" text file as part of its
-          distribution, then any Derivative Works that You distribute must
-          include a readable copy of the attribution notices contained
-          within such NOTICE file, excluding those notices that do not
-          pertain to any part of the Derivative Works, in at least one
-          of the following places: within a NOTICE text file distributed
-          as part of the Derivative Works; within the Source form or
-          documentation, if provided along with the Derivative Works; or,
-          within a display generated by the Derivative Works, if and
-          wherever such third-party notices normally appear. The contents
-          of the NOTICE file are for informational purposes only and
-          do not modify the License. You may add Your own attribution
-          notices within Derivative Works that You distribute, alongside
-          or as an addendum to the NOTICE text from the Work, provided
-          that such additional attribution notices cannot be construed
-          as modifying the License.
-
-      You may add Your own copyright statement to Your modifications and
-      may provide additional or different license terms and conditions
-      for use, reproduction, or distribution of Your modifications, or
-      for any such Derivative Works as a whole, provided Your use,
-      reproduction, and distribution of the Work otherwise complies with
-      the conditions stated in this License.
-
-   5. Submission of Contributions. Unless You explicitly state otherwise,
-      any Contribution intentionally submitted for inclusion in the Work
-      by You to the Licensor shall be under the terms and conditions of
-      this License, without any additional terms or conditions.
-      Notwithstanding the above, nothing herein shall supersede or modify
-      the terms of any separate license agreement you may have executed
-      with Licensor regarding such Contributions.
-
-   6. Trademarks. This License does not grant permission to use the trade
-      names, trademarks, service marks, or product names of the Licensor,
-      except as required for reasonable and customary use in describing the
-      origin of the Work and reproducing the content of the NOTICE file.
-
-   7. Disclaimer of Warranty. Unless required by applicable law or
-      agreed to in writing, Licensor provides the Work (and each
-      Contributor provides its Contributions) on an "AS IS" BASIS,
-      WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or
-      implied, including, without limitation, any warranties or conditions
-      of TITLE, NON-INFRINGEMENT, MERCHANTABILITY, or FITNESS FOR A
-      PARTICULAR PURPOSE. You are solely responsible for determining the
-      appropriateness of using or redistributing the Work and assume any
-      risks associated with Your exercise of permissions under this License.
-
-   8. Limitation of Liability. In no event and under no legal theory,
-      whether in tort (including negligence), contract, or otherwise,
-      unless required by applicable law (such as deliberate and grossly
-      negligent acts) or agreed to in writing, shall any Contributor be
-      liable to You for damages, including any direct, indirect, special,
-      incidental, or consequential damages of any character arising as a
-      result of this License or out of the use or inability to use the
-      Work (including but not limited to damages for loss of goodwill,
-      work stoppage, computer failure or malfunction, or any and all
-      other commercial damages or losses), even if such Contributor
-      has been advised of the possibility of such damages.
-
-   9. Accepting Warranty or Additional Liability. While redistributing
-      the Work or Derivative Works thereof, You may choose to offer,
-      and charge a fee for, acceptance of support, warranty, indemnity,
-      or other liability obligations and/or rights consistent with this
-      License. However, in accepting such obligations, You may act only
-      on Your own behalf and on Your sole responsibility, not on behalf
-      of any other Contributor, and only if You agree to indemnify,
-      defend, and hold each Contributor harmless for any liability
-      incurred by, or claims asserted against, such Contributor by reason
-      of your accepting any such warranty or additional liability.
-
-   END OF TERMS AND CONDITIONS
-
-   APPENDIX: How to apply the Apache License to your work.
-
-      To apply the Apache License to your work, attach the following
-      boilerplate notice, with the fields enclosed by brackets "[]"
-      replaced with your own identifying information. (Don't include
-      the brackets!)  The text should be enclosed in the appropriate
-      comment syntax for the file format. We also recommend that a
-      file or class name and description of purpose be included on the
-      same "printed page" as the copyright notice for easier
-      identification within third-party archives.
-
-   Copyright [yyyy] [name of copyright owner]
-
-   Licensed under the Apache License, Version 2.0 (the "License");
-   you may not use this file except in compliance with the License.
-   You may obtain a copy of the License at
-
-       http://www.apache.org/licenses/LICENSE-2.0
-
-   Unless required by applicable law or agreed to in writing, software
-   distributed under the License is distributed on an "AS IS" BASIS,
-   WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-   See the License for the specific language governing permissions and
-   limitations under the License.
-
-```
-
-### `compiler_builtins`
-
-Aplica a: `compiler_builtins` y su módulo `math`, tomado del crate `libm`. `compiler_builtins` se distribuye bajo MIT y Apache-2.0 con la excepción de LLVM a la vez: el texto MIT es el de la sección «MIT» y el de Apache-2.0, el de la sección «Apache-2.0». La excepción exime a las partes de `compiler_builtins` que la compilación incrusta en el binario de las condiciones 4(a), 4(b) y 4(d) de Apache-2.0. `libm` se distribuye bajo MIT, con el texto de la sección «MIT».
-
-Excepción de LLVM y avisos de terceros, literales del `LICENSE.txt` de `compiler_builtins`:
-
-```text
----- LLVM Exceptions to the Apache 2.0 License ----
-
-As an exception, if, as a result of your compiling your source code, portions
-of this Software are embedded into an Object form of such source code, you
-may redistribute such embedded portions in such Object form without complying
-with the conditions of Sections 4(a), 4(b) and 4(d) of the License.
-
-In addition, if you combine or link compiled forms of this Software with
-software that is licensed under the GPLv2 ("Combined Software") and if a
-court of competent jurisdiction determines that the patent provision (Section
-3), the indemnity provision (Section 9) or other Section of the License
-conflicts with the conditions of the GPLv2, you may retroactively and
-prospectively choose to deem waived or otherwise exclude such Section(s) of
-the License, but only in their entirety and only with respect to the Combined
-Software.
-------------------------------------------------------------------------------
-
-Portions of this software are derived from third-party works licensed under
-terms compatible with the above Apache-2.0 WITH LLVM-exception AND MIT
-license:
-
-* compiler-builtins is derived from LLVM's compiler-rt (https://llvm.org/).
-  Work derived from compiler-rt prior to 2019-01-19 is usable under the MIT
-  license, with the following copyright:
-
-      Copyright (c) 2009-2016 by the contributors listed in CREDITS.TXT
-
-  The relevant CREDITS.TXT is located at
-  https://github.com/llvm/llvm-project/blob/main/compiler-rt/CREDITS.TXT.
-
-* Work derived from compiler-rt after 2019-01-19 is usable under the
-  Apache-2.0 license with the LLVM exception.
-
-* The bundled `math` module is from the libm crate, usable under the MIT
-  license. For further details and copyrights, see see libm/LICENSE.txt at
-  https://github.com/rust-lang/compiler-builtins.
-
-Additionally, some source files may contain comments with specific copyrights
-or licenses.
-```
-
-Avisos de copyright, literales del `LICENSE.txt` de `libm`:
-
-```text
-This Rust library contains the following copyrights:
-
-    Copyright (c) 2018 Jorge Aparicio
-
-Portions of this software are derived from third-party works licensed under
-terms compatible with the above MIT license:
-
-* musl libc https://www.musl-libc.org/. This library contains the following
-  copyright:
-
-      Copyright © 2005-2020 Rich Felker, et al.
-
-* The CORE-MATH project https://core-math.gitlabpages.inria.fr/. CORE-MATH
-  routines are available under the MIT license on a per-file basis.
-
-The musl libc COPYRIGHT file also includes the following notice relevant to
-math portions of the library:
-
-------------------------------------------------------------------------------
-Much of the math library code (src/math/* and src/complex/*) is
-Copyright © 1993,2004 Sun Microsystems or
-Copyright © 2003-2011 David Schultz or
-Copyright © 2003-2009 Steven G. Kargl or
-Copyright © 2003-2009 Bruce D. Evans or
-Copyright © 2008 Stephen L. Moshier or
-Copyright © 2017-2018 Arm Limited
-and labelled as such in comments in the individual source files. All
-have been licensed under extremely permissive terms.
-------------------------------------------------------------------------------
-
-Copyright notices are retained in src/* files where relevant.
-```
-
-### Zlib
-
-Aplica a: `foldhash`.
-
-```text
-Copyright (c) 2024 Orson Peters
-
-This software is provided 'as-is', without any express or implied warranty. In
-no event will the authors be held liable for any damages arising from the use of
-this software.
-
-Permission is granted to anyone to use this software for any purpose, including
-commercial applications, and to alter it and redistribute it freely, subject to
-the following restrictions:
-
-1. The origin of this software must not be misrepresented; you must not claim
-    that you wrote the original software. If you use this software in a product,
-    an acknowledgment in the product documentation would be appreciated but is
-    not required.
-
-2. Altered source versions must be plainly marked as such, and must not be
-    misrepresented as being the original software.
-
-3. This notice may not be removed or altered from any source distribution.
-```
-
-### 0BSD
-
-Aplica a: `adler2` y `audio-codec-algorithms`. `audio-codec-algorithms`: Copyright (c) 2024-2025 The Contributors of Audio Codec Algorithms (el aviso de la línea siguiente es el de `adler2`).
-
-```text
-Copyright (C) Jonas Schievink <jonasschievink@gmail.com>
-
-Permission to use, copy, modify, and/or distribute this software for
-any purpose with or without fee is hereby granted.
-
-THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES
-WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF
-MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR
-ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
-WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN
-AN ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT
-OF OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
-```
-
-### MPL-2.0
-
-Aplica a: todos los crates `symphonia*` de la tabla (decodificadores, formatos y núcleo). Su texto es el de `LICENSE` de este repositorio, que es el mismo texto oficial de la Mozilla Public License 2.0 que traen esos crates en su archivo `LICENSE`.
-
-Avisos de copyright:
-
-- Crates `symphonia*`: Copyright (c) 2019-2026 The Project Symphonia Developers
-
-### BSD-3-Clause (OpenBLAS)
-
-Aplica a: OpenBLAS.
-
-```text
-Copyright (c) 2011-2014, The OpenBLAS Project
-All rights reserved.
-
-Redistribution and use in source and binary forms, with or without
-modification, are permitted provided that the following conditions are
-met:
-
-   1. Redistributions of source code must retain the above copyright
-      notice, this list of conditions and the following disclaimer.
-
-   2. Redistributions in binary form must reproduce the above copyright
-      notice, this list of conditions and the following disclaimer in
-      the documentation and/or other materials provided with the
-      distribution.
-   3. Neither the name of the OpenBLAS project nor the names of 
-      its contributors may be used to endorse or promote products 
-      derived from this software without specific prior written 
-      permission.
-
-THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS"
-AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
-IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE
-ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT OWNER OR CONTRIBUTORS BE
-LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL
-DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR
-SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER
-CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY,
-OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE
-USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
-
 ```
 
 ### Runtime de mingw-w64

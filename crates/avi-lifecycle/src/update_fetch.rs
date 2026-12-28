@@ -649,7 +649,7 @@ fn apply_permissions(triple: &str, staging: &Path) -> Result<(), LifecycleError>
         let section = manifest::target_section(triple)?;
         let entries = walk(staging);
         for relative in entries {
-            let mode = if relative == section.executable || relative == "qwen_tts" {
+            let mode = if relative == section.executable || relative == "evolutivex-voice-engine" {
                 0o755
             } else {
                 0o644

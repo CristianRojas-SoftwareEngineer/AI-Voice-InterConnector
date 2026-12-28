@@ -151,9 +151,9 @@ mod tests {
                     section.required
                 );
             }
-            // El motor lleva la extensión del target: `qwen_tts.exe` en Windows.
+            // El motor lleva la extensión del target: `evolutivex-voice-engine.exe` en Windows.
             let engine = format!(
-                "qwen_tts{}",
+                "evolutivex-voice-engine{}",
                 if section.executable.ends_with(".exe") {
                     ".exe"
                 } else {
@@ -225,7 +225,7 @@ mod tests {
         // Cada entrada obligatoria es imprescindible: se quitan el ejecutable
         // y el motor, y la validación falla nombrándolos.
         let engine = format!(
-            "qwen_tts{}",
+            "evolutivex-voice-engine{}",
             if section.executable.ends_with(".exe") {
                 ".exe"
             } else {

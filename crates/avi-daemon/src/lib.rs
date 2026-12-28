@@ -103,7 +103,7 @@ pub struct DaemonState {
     /// la observa para el graceful shutdown. Evita `process::exit` dentro del
     /// runtime tokio de `axum::serve`, que no termina fiablemente el proceso en
     /// Windows. Al cerrar de forma natural se
-    /// ejecutan los `Drop` (matando al `Qwen3TtsResident` y `qwen_tts.exe`).
+    /// ejecutan los `Drop` (matando al `Qwen3TtsResident` y `evolutivex-voice-engine.exe`).
     pub shutdown_notify: Arc<tokio::sync::Notify>,
     /// Registro en disco del daemon y de su residente: el daemon es el único
     /// escritor de `daemon.pid`. Se ancla en la raíz de datos vigente.
@@ -2348,7 +2348,7 @@ async fn drain_sessions(state: &DaemonState, stall_cap: std::time::Duration) {
 /// Notifica `state.shutdown_notify` en vez de llamar a `process::exit`: `exit`
 /// dentro del runtime tokio de `axum::serve` no termina fiablemente el proceso
 /// en Windows (la task async donde se dispara puede no completarse), y dejaría
-/// vivos al daemon y, con él, al `Qwen3TtsResident` y su hijo `qwen_tts.exe`.
+/// vivos al daemon y, con él, al `Qwen3TtsResident` y su hijo `evolutivex-voice-engine.exe`.
 /// Al notificar, `with_graceful_shutdown` cierra el runtime de forma natural y
 /// corre los `Drop` del `Arc<DaemonState>` compartido (que matan al residente)
 /// antes del exit.
@@ -2366,7 +2366,7 @@ async fn shutdown_handler(State(state): State<SharedState>) -> impl IntoResponse
         });
         return Json(with_sv(json!({ "status": "draining" })));
     }
-    // 1) Detener el residente qwen_tts. `Qwen3TtsEngine::shutdown` es NO BLOQUEANTE:
+    // 1) Detener el residente evolutivex-voice-engine. `Qwen3TtsEngine::shutdown` es NO BLOQUEANTE:
     //    mata el árbol del residente solo por su PID registrado con identidad (daemon
     //    y CLI comparten ejecutable, por lo que nunca se mata por nombre de imagen)
     //    y sin tomar el `Mutex<resident>` que el hilo `spawn_blocking(warmup)` retiene
@@ -2379,7 +2379,7 @@ async fn shutdown_handler(State(state): State<SharedState>) -> impl IntoResponse
     //    terminar el residente (paso 1), `serve().await` retorna y el runtime
     //    cierra naturalmente, ejecutando los `Drop` del `Arc<DaemonState>` (que
     //    hacen `kill+wait` sobre el `child` ya terminado) y dejando sin padre a
-    //    `qwen_tts` si quedaba vivo.
+    //    `evolutivex-voice-engine` si quedaba vivo.
     state.shutdown_notify.notify_one();
     Json(with_sv(json!({ "status": "shutting_down" })))
 }
@@ -4232,7 +4232,7 @@ mod tests {
             .unwrap();
         let resident = avi_process::ProcessIdentity {
             start: "1".to_string(),
-            image: "qwen_tts.exe".to_string(),
+            image: "evolutivex-voice-engine.exe".to_string(),
         };
         registry.register(4321, &resident, 40_000).unwrap();
         let PidFileObservation::Present(file) = observe_pid_file(dir.path()) else {

@@ -174,7 +174,7 @@ Son los datos que el sistema operativo guarda por su cuenta cuando se usa AVI: p
 - **Reglas del firewall.** AVI no crea reglas de firewall: el motor residente escucha solo en `127.0.0.1`. Si existe una regla para el ejecutable del motor, se elimina en un **Símbolo del sistema** abierto como administrador:
 
   ```text
-  netsh advfirewall firewall delete rule name=all program="%LOCALAPPDATA%\Programs\ai-voice-interconnector\vendor\qwen3-tts\qwen_tts.exe"
+  netsh advfirewall firewall delete rule name=all program="%LOCALAPPDATA%\Programs\ai-voice-interconnector\evolutivex-voice-engine.exe"
   ```
 
 - **Volumen y dispositivo por aplicación.** En Windows 11: Configuración → Sistema → Sonido → Mezclador de volumen → Restablecer. En Windows 10: Configuración → Sistema → Sonido → Opciones avanzadas de sonido → Preferencias de volumen y dispositivo de la aplicación → Restablecer. En los dos casos se devuelven **todas** las aplicaciones a los valores recomendados ([Microsoft Q&A](https://learn.microsoft.com/en-us/answers/questions/1337541/ap-volume-and-device-properties)).

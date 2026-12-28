@@ -335,7 +335,7 @@ fn fix_permissions(program_dir: &Path, placed: &[String]) -> anyhow::Result<()> 
         let path = program_dir.join(to_platform_path(relative));
         let permissions = if *relative == section.executable
             || (relative == "ffmpeg" && section.required.contains(relative))
-            || (relative == "qwen_tts" && section.required.contains(relative))
+            || (relative == "evolutivex-voice-engine" && section.required.contains(relative))
         {
             0o755
         } else {
@@ -588,7 +588,7 @@ mod tests {
         let triple = target::host_triple();
         let executable = manifest::target_section(triple).unwrap().executable;
         let engine = format!(
-            "qwen_tts{}",
+            "evolutivex-voice-engine{}",
             if executable.ends_with(".exe") {
                 ".exe"
             } else {
@@ -698,7 +698,7 @@ mod tests {
             assert!(
                 program
                     .join(format!(
-                        "qwen_tts{}",
+                        "evolutivex-voice-engine{}",
                         if executable.ends_with(".exe") {
                             ".exe"
                         } else {

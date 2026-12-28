@@ -20,7 +20,7 @@
 //!   propio con estado, caché de modelos y directorio de programa propios, y
 //!   siembra modelos falsos si los necesita. Un `daemon.pid` señuelo (puerto
 //!   cerrado y PID fuera de rango) o `--no-daemon` impiden que el cliente
-//!   contacte 127.0.0.1:8765 o barra procesos `qwen_tts` de la máquina.
+//!   contacte 127.0.0.1:8765 o barra procesos `evolutivex-voice-engine` de la máquina.
 //! - **Recursos** (`#[ignore = "requiere …"]`): necesitan modelos o motores
 //!   reales y se ejecutan con `cargo xtask resource-gate`, que corre
 //!   `cargo test --workspace --features full --locked -- --ignored --test-threads 1`
@@ -581,7 +581,7 @@ fn isolated_instance_removes_its_sandbox_on_panic() {
 /// `stdout` vía un **pipe** con `bInheritHandle=TRUE`). El archivo no tiene nombre en el
 /// sistema de ficheros: el SO lo libera al cerrarse el último handle, así que no deja
 /// residuo ni siquiera si la prueba entra en pánico. El comando `daemon start` lanza el daemon
-/// hijo (y este, a su vez, `qwen_tts.exe` vendido/precompilado) que heredan el pipe del
+/// hijo (y este, a su vez, `evolutivex-voice-engine.exe` vendido/precompilado) que heredan el pipe del
 /// test: `output()` no retorna hasta que **todos** los holders del write-end lo cierran —
 /// es decir, hasta el graceful shutdown del daemon (~10 s) — colgando el E2E en timeout
 /// (exit 124). El lanzamiento restringe la herencia a su lista explícita y
@@ -775,7 +775,7 @@ fn non_utf8_os() -> std::ffi::OsString {
 
 /// Crea un sandbox de contrato nuevo y único: datos, caché de modelos y
 /// programa propios, sin modelos y con un `daemon.pid` señuelo para que el
-/// binario no consulte 127.0.0.1:8765 ni barra los `qwen_tts` de la máquina.
+/// binario no consulte 127.0.0.1:8765 ni barra los `evolutivex-voice-engine` de la máquina.
 fn contract_sandbox(tag: &str) -> (ContractSandbox, Vec<(String, String)>) {
     let (dir, envs) = sandbox_unique_state(tag);
     let decoy = seed_decoy_daemon_pidfile(&dir.path().join("data"));
@@ -3230,7 +3230,7 @@ fn cleanup_model_real_run_reports_paths() {
     ];
 
     // `cleanup` detiene el daemon y, sin `resident_pid` registrado, barre por imagen
-    // los `qwen_tts` de la máquina. El pidfile señuelo (puerto cerrado, PID muertos,
+    // los `evolutivex-voice-engine` de la máquina. El pidfile señuelo (puerto cerrado, PID muertos,
     // `resident_pid` distinto de 0) evita ambos efectos; se resiembra antes de cada
     // ejecución porque la parada lo puede borrar.
     let _decoy_dry = seed_decoy_daemon_pidfile(&data);
@@ -3896,8 +3896,8 @@ mod tts {
             }
         }
         [
-            PathBuf::from("engine-bundle/qwen_tts.exe"),
-            PathBuf::from("target/release/qwen_tts.exe"),
+            PathBuf::from("engine-bundle/evolutivex-voice-engine.exe"),
+            PathBuf::from("target/release/evolutivex-voice-engine.exe"),
         ]
         .into_iter()
         .find(|path| path.is_file())
@@ -3916,15 +3916,15 @@ mod tts {
             .map(PathBuf::from)
             .filter(|path| !path.as_os_str().is_empty())
             .or_else(|| {
-                let bundled = PathBuf::from("engine-bundle/qwen_tts.exe");
+                let bundled = PathBuf::from("engine-bundle/evolutivex-voice-engine.exe");
                 bundled.is_file().then_some(bundled)
             })
             .or_else(|| {
-                let packaged = PathBuf::from("target/release/qwen_tts.exe");
+                let packaged = PathBuf::from("target/release/evolutivex-voice-engine.exe");
                 packaged.is_file().then_some(packaged)
             })
             .expect(
-                "falta el binario del motor (QWEN3_TTS_BIN o engine-bundle/qwen_tts.exe): \
+                "falta el binario del motor (QWEN3_TTS_BIN o engine-bundle/evolutivex-voice-engine.exe): \
                  aprovisiónalo con `cargo xtask bootstrap`",
             );
         assert!(
@@ -6310,17 +6310,18 @@ mod tts {
         );
     }
 
-    /// Un `.qvoice` clonado guarda solo la huella de timbre: un perfil
-    /// vigente de 4116 bytes justos (`QVCE`, versión vigente, `enc_dim` 1024,
-    /// la huella de 1024 f32, id de idioma y compensación de ritmo, todo
-    /// little-endian) con id de idioma 0, porque el clonado no pasa idioma.
+    /// Un `.qvoice` clonado guarda solo la huella de timbre y el arranque de la
+    /// voz: un perfil vigente de 4276 bytes justos (`QVCE`, versión vigente,
+    /// `enc_dim` 1024, la huella de 1024 f32, id de idioma, compensación de ritmo
+    /// y 80 códigos u16 del arranque, todo little-endian) con id de idioma 0,
+    /// porque el clonado no pasa idioma.
     /// El formato no guarda nombre, transcripción ni códigos de referencia.
     fn assert_timbre_only_qvoice(qvoice: &Path) {
         fn u32_at(bytes: &[u8], offset: usize) -> u32 {
             u32::from_le_bytes(bytes[offset..offset + 4].try_into().expect("4 bytes"))
         }
         let bytes = std::fs::read(qvoice).expect("el .qvoice debe poder leerse");
-        assert_eq!(bytes.len(), 4116, "tamaño del perfil vigente");
+        assert_eq!(bytes.len(), 4276, "tamaño del perfil vigente");
         assert_eq!(&bytes[..4], b"QVCE", "magic del .qvoice");
         assert_eq!(
             u32_at(&bytes, 4),
@@ -6337,7 +6338,7 @@ mod tts {
     }
 
     /// Clonar desde `Speech Sampler.wav` guarda solo la huella de timbre: un
-    /// perfil vigente de 4116 bytes con `enc_dim` 1024 y sin idioma. La voz
+    /// perfil vigente de 4276 bytes con `enc_dim` 1024 y sin idioma. La voz
     /// resultante sintetiza de forma inteligible.
     #[cfg(feature = "native-stt")]
     #[test]
@@ -7741,7 +7742,7 @@ mod tts {
         // lleva su propia etiqueta, para que el volcado separe una de otra.
         inst.enable_diag_trace("start_port_in_use");
         // Sin el modelo `start` saldría antes por `model_missing`; el pidfile
-        // señuelo evita que `start` consulte 127.0.0.1:8765 o barra `qwen_tts`.
+        // señuelo evita que `start` consulte 127.0.0.1:8765 o barra `evolutivex-voice-engine`.
         seed_pinned_models(&inst.cache_dir(), &["qwen3-tts-0.6b-base"]);
         let _decoy = seed_decoy_daemon_pidfile(&inst.dir);
         let holder = occupy_instance_port(&mut inst);
@@ -7961,7 +7962,7 @@ mod tts {
         // correlacionan las marcas del lanzador y de su hijo.
         let trace = inst.enable_diag_trace("start_missing_warm_voice");
         // Sin el modelo `start` saldría antes por `model_missing`; el pidfile
-        // señuelo evita que `start` consulte 127.0.0.1:8765 o barra `qwen_tts`.
+        // señuelo evita que `start` consulte 127.0.0.1:8765 o barra `evolutivex-voice-engine`.
         seed_pinned_models(&inst.cache_dir(), &["qwen3-tts-0.6b-base"]);
         let _decoy = seed_decoy_daemon_pidfile(&inst.dir);
         let pidfile_before = std::fs::read(inst.dir.join("daemon.pid")).ok();
@@ -10238,7 +10239,7 @@ fn help_subcommand_is_disabled() {
 /// El programa sin subcomando muestra la ayuda de la raíz: exit 0 y stdout
 /// idéntico al de `--help`.
 #[test]
-fn no_subcommand_showsroot_help() {
+fn no_subcommand_shows_root_help() {
     let (code, bare, _) = run_text_with_stderr(&[]);
     let (help_code, help, _) = run_text_with_stderr(&["--help"]);
     assert_eq!(code, 0, "sin subcomando debe salir 0");
@@ -10262,7 +10263,7 @@ fn root_help_shows_package_description() {
 /// Con `--json`, la ayuda de la raíz (sin subcomando, `--help` o `-h`) sale
 /// como un único objeto `{"help"}` idéntico entre invocaciones.
 #[test]
-fn jsonroot_help_is_payload() {
+fn json_root_help_is_payload() {
     let (code, bare) = run_json(&["--json"]);
     assert_eq!(code, 0);
     assert_eq!(

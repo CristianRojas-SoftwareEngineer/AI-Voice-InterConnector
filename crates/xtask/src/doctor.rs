@@ -28,7 +28,7 @@ pub(crate) const ROW_IDS: &[&str] = &[
     "cmake",
     "onnx",
     "ffmpeg",
-    "qwen-tts-engine",
+    "evolutivex-voice-engine",
     "sccache",
     "target-hygiene",
 ];
@@ -578,9 +578,9 @@ fn check_ffmpeg(root: &Path, pins: &Pins) -> Row {
 /// `bootstrap`.
 fn check_engine_bundle(root: &Path, pins: &Pins) -> Row {
     check_pinned_bundle(
-        "qwen-tts-engine",
-        "Motor TTS qwen-tts-engine (bundle fijado)",
-        &pins.qwen_tts_engine,
+        "evolutivex-voice-engine",
+        "Motor TTS evolutivex-voice-engine (bundle fijado)",
+        &pins.voice_engine,
         &super::package::engine_bundle_dir(root),
         |bundle, triple| {
             let sha = super::package::pinned_engine_sha256(pins, triple)?;
@@ -897,7 +897,7 @@ pub fn verify_resources(json: bool) -> Result<()> {
     let engine_ok = match engine {
         Ok(ok) => ok,
         Err(error) => {
-            errors.push(format!("Motor TTS qwen-tts-engine: {error}"));
+            errors.push(format!("Motor TTS evolutivex-voice-engine: {error}"));
             false
         }
     };
@@ -933,7 +933,7 @@ pub fn verify_resources(json: bool) -> Result<()> {
                 "models": { "ok": models.is_empty(), "missing": models },
                 "onnx_runtime": { "ok": ort_ok, "version": pins.ort },
                 "ffmpeg": { "ok": ffmpeg_ok, "version": pins.ffmpeg },
-                "qwen_tts_engine": { "ok": engine_ok, "version": pins.qwen_tts_engine },
+                "voice_engine": { "ok": engine_ok, "version": pins.voice_engine },
                 "incomplete": incomplete,
                 "pending": pending,
                 "errors": errors,
@@ -961,7 +961,7 @@ pub fn verify_resources(json: bool) -> Result<()> {
             }
         );
         println!(
-            "  Motor TTS qwen-tts-engine: {}",
+            "  Motor TTS evolutivex-voice-engine: {}",
             if engine_ok {
                 "correcto"
             } else {
@@ -1124,9 +1124,8 @@ mod tests {
             ffmpeg: "9.0.2".to_string(),
             ffmpeg_sha256: std::collections::BTreeMap::new(),
             ffmpeg_source_sha256: std::collections::BTreeMap::new(),
-            qwen_tts_engine: "1.0.0".to_string(),
-            qwen_tts_engine_sha256: std::collections::BTreeMap::new(),
-            qwen_tts_engine_source_sha256: "b".repeat(64),
+            voice_engine: "1.0.0".to_string(),
+            voice_engine_sha256: std::collections::BTreeMap::new(),
             sccache: "0.8.2".to_string(),
             ninja: "1.13.2".to_string(),
             bats: "1.14.0".to_string(),
@@ -1150,9 +1149,9 @@ mod tests {
             [
                 "c-compiler",
                 "cmake",
+                "evolutivex-voice-engine",
                 "ffmpeg",
                 "onnx",
-                "qwen-tts-engine",
                 "rust",
                 "sccache",
                 "target-hygiene"
@@ -1431,7 +1430,7 @@ mod tests {
     fn engine_fixture_pins(sha: &str) -> Pins {
         let mut pins = fixture_pins();
         let triple = super::super::package::host_triple().unwrap();
-        pins.qwen_tts_engine_sha256
+        pins.voice_engine_sha256
             .insert(triple.to_string(), sha.to_string());
         pins
     }
@@ -1442,7 +1441,7 @@ mod tests {
         std::fs::create_dir_all(&bundle).unwrap();
         let triple = super::super::package::host_triple().unwrap();
         let name = super::super::package::engine_binary_name(triple).unwrap();
-        std::fs::write(bundle.join(name), b"qwen_tts").unwrap();
+        std::fs::write(bundle.join(name), b"evolutivex-voice-engine").unwrap();
         std::fs::write(bundle.join(super::super::package::ENGINE_MARKER), marker).unwrap();
     }
 
@@ -1455,7 +1454,7 @@ mod tests {
         let pins = engine_fixture_pins(&sha);
         let root = tempfile::tempdir().unwrap();
         let row = check_engine_bundle(root.path(), &pins);
-        assert_eq!(row.id, "qwen-tts-engine");
+        assert_eq!(row.id, "evolutivex-voice-engine");
         assert!(row.mandatory);
         assert_eq!(row.status, Status::Missing);
         assert_eq!(row.want, Some("1.0.0".to_string()));
@@ -1478,7 +1477,7 @@ mod tests {
         write_engine_bundle(root.path(), &"a".repeat(64));
         let row = check_engine_bundle(root.path(), &fixture_pins());
         assert_eq!(row.status, Status::Error);
-        assert!(row.found.unwrap().contains("qwen-tts-engine"));
+        assert!(row.found.unwrap().contains("evolutivex-voice-engine"));
     }
 
     /// Un programa inexistente es «no instalado»; uno que no se puede ejecutar

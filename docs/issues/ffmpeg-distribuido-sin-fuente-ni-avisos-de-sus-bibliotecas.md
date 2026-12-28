@@ -57,7 +57,7 @@ Tener los assets de un release (`ai-voice-interconnector-X.Y.Z-<target>.zip`/`.t
 
 - **Bibliotecas que enlaza BtbN.** Evaluando la función `ffbuild_enabled` de cada script de `BtbN/FFmpeg-Builds` en el commit fijado (`5031c6f1082414e53688d39e521849905071070d`, el de `ffmpeg-builds-autobuild-2026-10-31-12-59.tar.gz` en `packaging/pins.json`), la variante LGPL activa 91 componentes con fuente externa en `win64`, 110 en `linux64` y 109 en `linuxarm64`. La variante GPL, que es la que se usa hoy en Linux, activa además x264, x265, xvid, rubberband, vidstab, frei0r, avisynth y la pila de DVD.
 - **Los scripts de BtbN fijan cada dependencia por commit o revisión**, por ejemplo `opus`, `vorbis` y `ogg` por commit de git y `lame` por revisión de SVN. Los descargan en tiempo de build, pero esas fuentes no se archivan en ningún asset.
-- **Códecs que necesita el proyecto.** Son seis, y ninguno es exclusivo de GPL: `smoke_ffmpeg` (`crates/xtask/src/package.rs`) exige `libmp3lame`, `libvorbis`, `libopus`, `aac`, `flac` y `pcm_s16le`. `audio_codec_for` (`crates/denoise/src/ffmpeg_io.rs`) elige entre esos mismos, y `remux_video` copia el vídeo sin recodificarlo.
+- **Códecs que necesita el proyecto.** Son seis, y ninguno es exclusivo de GPL: `smoke_ffmpeg` (`crates/xtask/src/package.rs`) exige `libmp3lame`, `libvorbis`, `libopus`, `aac`, `flac` y `pcm_s16le`. `audio_encoding_for` (`crates/denoise/src/ffmpeg_io.rs`) elige entre esos mismos, y `remux_video` copia el vídeo sin recodificarlo.
 - **Variantes LGPL disponibles.** BtbN publica en el mismo tag `win64-lgpl`, `linux64-lgpl` y `linuxarm64-lgpl`, que compila con `--enable-version3` y es, por tanto, LGPL-3.0. No publica builds de macOS.
 
 ## Análisis de causa
@@ -75,7 +75,7 @@ La causa está confirmada.
 **Corrección decidida: un FFmpeg mínimo propio, con una sola receta para los cuatro targets.**
 
 1. **Receta.** FFmpeg 9.0.2 con `--disable-autodetect`, `--disable-network`, sin `ffplay` ni `ffprobe`, y con solo `--enable-libmp3lame --enable-libopus --enable-libvorbis` además de los codificadores nativos. Las dependencias (`lame`, `opus`, `vorbis` y `ogg`) se fijan por URL y SHA-256. La licencia resultante es LGPL-2.1-or-later.
-2. **Pipeline en un repositorio aparte**, con el mismo patrón que `qwen-tts-engine`. Compila los cuatro binarios y, en el mismo job, el archivo de fuentes: FFmpeg, las cuatro dependencias, la receta y los registros de `configure`. Publica una release por pin.
+2. **Pipeline en un repositorio aparte**, con el mismo patrón que `evolutivex-voice-engine`. Compila los cuatro binarios y, en el mismo job, el archivo de fuentes: FFmpeg, las cuatro dependencias, la receta y los registros de `configure`. Publica una release por pin.
 3. **Integración en AVI.**
    - `ffmpeg_download` apunta a esa release, y `packaging/pins.json` fija los hashes de los binarios y del archivo de fuentes.
    - Desaparecen `ffmpeg_build_scripts_published`, los assets de configuración de build por target y la oferta por solicitud.

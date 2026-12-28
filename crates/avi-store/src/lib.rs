@@ -25,7 +25,7 @@ pub const QVOICE_MAGIC: &[u8; 4] = b"QVCE";
 /// Versión de perfil de voz vigente: la única que carga el motor de síntesis
 /// fijado en `packaging/pins.json`. Cambia cuando el motor cambia su formato
 /// de perfil; es la declaración única y ningún otro sitio la repite.
-pub const QVOICE_VERSION: u32 = 7;
+pub const QVOICE_VERSION: u32 = 8;
 
 /// Dice si el perfil de `path` es compatible con el motor fijado: sus ocho
 /// primeros bytes son [`QVOICE_MAGIC`] seguidos de [`QVOICE_VERSION`] en
@@ -51,22 +51,21 @@ pub fn sha256_hex(bytes: &[u8]) -> String {
 }
 
 /// Voces de fábrica: `default` es una voz clonada de fábrica (`.qvoice` con
-/// solo la huella de timbre, x-vector, que se sintetiza con el modelo Base)
+/// la huella de timbre, x-vector, y su arranque, que se sintetiza con el modelo Base)
 /// para garantizar una tasa de error de palabras ≤ 0.25 en texto corto. Toda
 /// voz de AVI, también esta, se identifica por su `reference.qvoice`.
 pub const FACTORY_VOICES: &[&str] = &["default"];
 
-/// Asset embebido: perfil de voz vigente de fábrica para `default` (4116
+/// Asset embebido: perfil de voz vigente de fábrica para `default` (4276
 /// bytes: [`QVOICE_MAGIC`], [`QVOICE_VERSION`], `enc_dim` 1024, el x-vector de
-/// 1024 `f32`, `lang_id` 0 —sin idioma— y la compensación de ritmo que fija el
-/// motor), una voz clonada con solo la huella de timbre que se sintetiza con
-/// el modelo Base. Su x-vector es el mismo que el de la voz `default`
-/// integrada en el motor. `ensure_initialized` lo materializa si falta y lo
-/// reinstala si la `default` del almacén difiere de él. Se regenera copiando
-/// aquí el `reference.qvoice` que deja en el almacén de voces la orden
-/// `ai-voice-interconnector voice clone --no-daemon --name fabrica
-/// --speech-reference "assets/audios/Speech Sampler.wav"`, sin limpiar el
-/// ruido de la referencia; `default` no se puede clonar.
+/// 1024 `f32`, `lang_id` 0 —sin idioma—, la compensación de ritmo que fija el
+/// motor y el arranque de la voz, 80 códigos `u16` de su ambiente), una voz
+/// clonada que se sintetiza con el modelo Base. Su x-vector y su arranque son
+/// los de la voz `default` integrada en el motor. `ensure_initialized` lo
+/// materializa si falta y lo reinstala si la `default` del almacén difiere de
+/// él. Se regenera copiando aquí el perfil incorporado en el motor de la
+/// versión fijada con `lang_id` 0.
+/// Clonar de nuevo su grabación da el mismo timbre, pero otro arranque.
 const FACTORY_DEFAULT_QVOICE: &[u8] = include_bytes!("../assets/default/reference.qvoice");
 
 pub fn is_factory_name(name: &str) -> bool {
@@ -2424,14 +2423,15 @@ impl VideoAppender {
 pub mod test_support {
     use super::*;
 
-    /// Perfil de voz sintético válido para pruebas: 4116 bytes con la cabecera
+    /// Perfil de voz sintético válido para pruebas: 4276 bytes con la cabecera
     /// vigente, `enc_dim` 1024, un x-vector derivado de `seed` (dos semillas
-    /// dan contenidos distintos), `lang_id` 0 y compensación de ritmo 0,75.
+    /// dan contenidos distintos), `lang_id` 0, compensación de ritmo 0,75 y un
+    /// arranque de 80 códigos a cero.
     /// Es el único generador de perfiles de prueba: toda prueba que siembra un
     /// `reference.qvoice` y abre el almacén debe usarlo, para que la purga de
     /// voces incompatibles no borre sus propias voces sembradas.
     pub fn profile_bytes(seed: u8) -> Vec<u8> {
-        let mut profile = vec![0u8; 4116];
+        let mut profile = vec![0u8; 4276];
         profile[0..4].copy_from_slice(QVOICE_MAGIC);
         profile[4..8].copy_from_slice(&QVOICE_VERSION.to_le_bytes());
         profile[8..12].copy_from_slice(&1024u32.to_le_bytes());
@@ -3793,7 +3793,7 @@ mod tests {
         );
 
         let mut other_version = test_support::profile_bytes(1);
-        other_version[4..8].copy_from_slice(&6u32.to_le_bytes());
+        other_version[4..8].copy_from_slice(&(QVOICE_VERSION - 1).to_le_bytes());
         std::fs::write(&path, &other_version).unwrap();
         assert!(
             !is_supported_profile(&path),
@@ -3814,12 +3814,12 @@ mod tests {
         );
     }
 
-    /// `profile_bytes` produce un perfil de 4116 bytes con la cabecera
+    /// `profile_bytes` produce un perfil de 4276 bytes con la cabecera
     /// vigente, `lang_id` 0 y compensación 0,75; dos semillas difieren.
     #[test]
     fn test_profile_bytes_has_current_layout() {
         let profile = test_support::profile_bytes(3);
-        assert_eq!(profile.len(), 4116);
+        assert_eq!(profile.len(), 4276);
         assert_eq!(&profile[..4], QVOICE_MAGIC);
         assert_eq!(profile[4..8], QVOICE_VERSION.to_le_bytes());
         assert_eq!(profile[8..12], 1024u32.to_le_bytes());
@@ -3840,11 +3840,11 @@ mod tests {
         );
     }
 
-    /// El asset embebido de `default` es un perfil vigente de 4116 bytes cuyo
+    /// El asset embebido de `default` es un perfil vigente de 4276 bytes cuyo
     /// x-vector es el de la voz `default` del motor fijado.
     #[test]
     fn factory_default_asset_is_current_profile() {
-        assert_eq!(FACTORY_DEFAULT_QVOICE.len(), 4116);
+        assert_eq!(FACTORY_DEFAULT_QVOICE.len(), 4276);
         assert_eq!(&FACTORY_DEFAULT_QVOICE[..4], QVOICE_MAGIC);
         assert_eq!(
             FACTORY_DEFAULT_QVOICE[4..8],

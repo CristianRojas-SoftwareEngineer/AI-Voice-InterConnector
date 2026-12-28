@@ -253,7 +253,7 @@ mod tests {
             Path::new("/home/ana/.local/opt/ai-voice-interconnector"),
             vec![
                 "ai-voice-interconnector".to_string(),
-                "qwen_tts".to_string(),
+                "evolutivex-voice-engine".to_string(),
             ],
             PathIntegration::unix(
                 PathBuf::from("/home/ana/.local/bin/ai-voice-interconnector"),

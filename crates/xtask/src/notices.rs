@@ -410,7 +410,7 @@ const GCC_EXCEPTION: ComponentText = ComponentText {
     source: TextSource::File("packaging/notices/gcc-exception-3.1.txt"),
 };
 
-const QWEN_BINARIES: &[&str] = &["qwen_tts.exe", "qwen_tts"];
+const ENGINE_BINARIES: &[&str] = &["evolutivex-voice-engine.exe", "evolutivex-voice-engine"];
 const MAIN_BINARIES: &[&str] = &["ai-voice-interconnector.exe", "ai-voice-interconnector"];
 
 /// Atribución de cada archivo no documental del paquete. Una prueba exige que toda entrada
@@ -476,25 +476,25 @@ const COMPONENTS: &[Component] = &[
         note: "Ejecutable independiente que la aplicación invoca como proceso; sus fuentes se ofrecen en SOURCE-OFFER.md.",
     },
     Component {
-        name: "qwen-tts-engine",
+        name: "EvolutiveX Voice Engine",
         platforms: ALL_TARGETS,
-        spdx: "MPL-2.0",
+        spdx: "LicenseRef-EvolutiveX-Voice-Engine",
         texts: &[
             ComponentText {
-                license: "MPL-2.0",
+                license: "LICENSE de EvolutiveX Voice Engine",
                 source: TextSource::Document("engine-bundle/LICENSE"),
             },
             ComponentText {
-                license: "NOTICE de qwen-tts-engine",
+                license: "NOTICE de EvolutiveX Voice Engine",
                 source: TextSource::Document("engine-bundle/NOTICE"),
             },
             ComponentText {
-                license: "THIRD-PARTY-LICENSES.md de qwen-tts-engine",
+                license: "THIRD-PARTY-LICENSES.md de EvolutiveX Voice Engine",
                 source: TextSource::Document("engine-bundle/THIRD-PARTY-LICENSES.md"),
             },
         ],
-        covers: QWEN_BINARIES,
-        note: "Motor TTS, ejecutable independiente que la aplicación invoca como proceso. Se reproducen literales los tres documentos del paquete de la release fijada en `packaging/pins.json`: su `LICENSE`, su `NOTICE`, con el aviso MIT del motor C del que se portó, y su `THIRD-PARTY-LICENSES.md`, con las licencias de todo lo que el binario de cada target enlaza. Sus fuentes se ofrecen en SOURCE-OFFER.md.",
+        covers: ENGINE_BINARIES,
+        note: "Motor TTS, ejecutable independiente que la aplicación invoca como proceso. Se reproducen literales los tres documentos del paquete de la release fijada en `packaging/pins.json`: su `LICENSE`, su `NOTICE`, con el aviso MIT del motor C del que se portó y dónde obtener el código de sus componentes MPL-2.0, y su `THIRD-PARTY-LICENSES.md`, con las licencias de todo lo que el binario de cada target enlaza. Su licencia permite redistribuirlo sin modificar, y su código no se publica.",
     },
     Component {
         name: "CTranslate2 y oneDNN (fuentes incluidas en crates vendorizados)",

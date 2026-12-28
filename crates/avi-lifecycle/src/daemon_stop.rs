@@ -1419,7 +1419,10 @@ mod tests {
         .unwrap();
         let control = Observed::new(
             &[unregistered],
-            &[(unregistered, identity_of("222", "qwen_tts.exe"))],
+            &[(
+                unregistered,
+                identity_of("222", "evolutivex-voice-engine.exe"),
+            )],
         );
 
         let outcome = stop(&data, &dead_port(), &control).await;
@@ -1629,7 +1632,7 @@ mod tests {
     async fn stop_waits_for_registered_resident_death() {
         let data = scratch("resident-wait");
         let resident = 888_889;
-        let resident_id = identity_of("222", "qwen_tts.exe");
+        let resident_id = identity_of("222", "evolutivex-voice-engine.exe");
         set_pid_file(
             &data,
             999_999,
@@ -1704,7 +1707,7 @@ mod tests {
     async fn surviving_resident_prevents_complete_stop() {
         let data = scratch("resident-alive");
         let resident = 888_888;
-        let resident_id = identity_of("222", "qwen_tts.exe");
+        let resident_id = identity_of("222", "evolutivex-voice-engine.exe");
         set_pid_file(
             &data,
             999_999,
@@ -1812,7 +1815,7 @@ mod tests {
                 started_at: None,
                 resident_pid: resident,
                 identity: Some(identity_of("111", "daemon.exe")),
-                resident_identity: Some(identity_of("222", "qwen_tts.exe")),
+                resident_identity: Some(identity_of("222", "evolutivex-voice-engine.exe")),
                 resident_port: None,
             },
         )
@@ -1863,7 +1866,10 @@ mod tests {
     fn observe_orphan_resident() {
         let data = scratch("observe-orphan-resident");
         set_pid_file_with_resident(&data, 10, 20);
-        let control = Observed::new(&[20], &[(20, identity_of("222", "qwen_tts.exe"))]);
+        let control = Observed::new(
+            &[20],
+            &[(20, identity_of("222", "evolutivex-voice-engine.exe"))],
+        );
 
         assert_eq!(
             observe(&data, &control, false),
@@ -2044,7 +2050,7 @@ mod tests {
         )
         .unwrap();
         let mut file = read_pid_file(&data).unwrap();
-        file.resident_identity = Some(identity_of("222", "qwen_tts.exe"));
+        file.resident_identity = Some(identity_of("222", "evolutivex-voice-engine.exe"));
         write_pid_file(&data, &file).unwrap();
         let control = Observed::new(&[resident], &[(resident, identity_of("999", "other.exe"))]);
 

@@ -47,7 +47,7 @@ Es la fuente de verdad funcional del ciclo de vida: la guía de usuario, el cont
 
 | Término | Definición |
 |---|---|
-| **Bundle** | Contenido completo de un release para un target: ejecutable, motor TTS (`qwen_tts`), librería de ONNX Runtime (más las cinco DLL del runtime de VC++ en Windows: las cuatro que necesita ONNX Runtime y `vcomp140.dll`, que importa el ejecutable) y documentos de licencia. Se instala siempre entero. |
+| **Bundle** | Contenido completo de un release para un target: ejecutable, motor TTS (`evolutivex-voice-engine`), librería de ONNX Runtime (más las cinco DLL del runtime de VC++ en Windows: las cuatro que necesita ONNX Runtime y `vcomp140.dll`, que importa el ejecutable) y documentos de licencia. Se instala siempre entero. |
 | **Archivo de release** | El bundle comprimido (`.tar.gz` o `.zip`) publicado en GitHub Releases y listado en `SHA256SUMS.txt`. |
 | **Bootstrap** | Script mínimo de primer contacto (`install.sh`, `install.ps1`) que obtiene y verifica el bundle y delega la instalación en el propio binario. |
 | **Directorio de programa** | Directorio donde vive el bundle instalado. Propiedad exclusiva de la aplicación; nunca contiene datos del usuario. |
@@ -298,7 +298,7 @@ El recibo `install-receipt.json` vive en el directorio de programa y se escribe 
   "files": [
     "ai-voice-interconnector",
     "libonnxruntime.so",
-    "qwen_tts",
+    "evolutivex-voice-engine",
     "LICENSE",
     "NOTICE",
     "THIRD-PARTY-LICENSES.md",
@@ -662,7 +662,7 @@ Es **convergente**: la misma orden prepara el entorno la primera vez y lo pone a
 
 1. Ejecuta `doctor`. Para los requisitos del sistema que falten, imprime los comandos de instalación. Con `--system`, los ejecuta, y es la única operación de toda la especificación que puede pedir `sudo` o UAC, y solo por petición explícita.
 2. Asegura los componentes de Rust necesarios (clippy, rustfmt y, si se usa cobertura, las herramientas LLVM). La versión de Rust ya la aplica `rust-toolchain.toml`.
-3. Asegura los recursos fijados para el target del host, reutilizando los que ya estén completos y descargando los demás por HTTPS (TLS ≥ 1.2): ONNX Runtime en `ort-bundle/`, cuyo paquete NuGet debe tener el SHA-256 que fija `packaging/pins.json` (clave `ort_nupkg_sha256`) y traer la librería esperada con tamaño mayor que cero, con el marcador `.ort-sha256` con el hash del paquete; y FFmpeg en `ffmpeg-bundle/`, cuyo artefacto debe tener el SHA-256 fijado (clave `ffmpeg_sha256`) y superar la prueba de humo, con el marcador de ese hash; y el motor TTS en `engine-bundle/`, cuyo paquete debe tener el SHA-256 fijado (clave `qwen_tts_engine_sha256`), con el marcador `.qwen-tts-engine-sha256`. Falla si alguna comprobación no se cumple. La puerta de pruebas con recursos y `package` aseguran los recursos con la misma función, de modo que tras `bootstrap` no vuelven a descargar nada y `cargo xtask verify-resources` los da por completos.
+3. Asegura los recursos fijados para el target del host, reutilizando los que ya estén completos y descargando los demás por HTTPS (TLS ≥ 1.2): ONNX Runtime en `ort-bundle/`, cuyo paquete NuGet debe tener el SHA-256 que fija `packaging/pins.json` (clave `ort_nupkg_sha256`) y traer la librería esperada con tamaño mayor que cero, con el marcador `.ort-sha256` con el hash del paquete; y FFmpeg en `ffmpeg-bundle/`, cuyo artefacto debe tener el SHA-256 fijado (clave `ffmpeg_sha256`) y superar la prueba de humo, con el marcador de ese hash; y el motor TTS en `engine-bundle/`, cuyo paquete debe tener el SHA-256 fijado (clave `voice_engine_sha256`), con el marcador `.evolutivex-voice-engine-sha256`. Falla si alguna comprobación no se cumple. La puerta de pruebas con recursos y `package` aseguran los recursos con la misma función, de modo que tras `bootstrap` no vuelven a descargar nada y `cargo xtask verify-resources` los da por completos.
 4. Con `--models`, provisiona los modelos ejecutando `setup` con el build local.
 5. Imprime un resumen del estado alcanzado.
 

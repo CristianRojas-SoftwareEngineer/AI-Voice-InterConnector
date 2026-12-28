@@ -131,7 +131,7 @@ El motor ya cuenta con los componentes necesarios:
 
 | Término | Definición |
 | --- | --- |
-| **`voice clone`** | Subcomando del motor que extrae el x-vector de timbre de un locutor y lo guarda en `reference.qvoice`. |
+| **`voice clone`** | Subcomando del motor que extrae el x-vector de timbre de un locutor y lo guarda en `reference.qvoice` con el arranque de la voz, que calcula con él. |
 | **`reference.qvoice`** | Huella de timbre derivada y persistida en `<data_dir>/voices/<nombre>/`; el WAV de entrada no se almacena en `VoiceStore`. |
 | **`speech_reference`** | Archivo WAV de entrada, cuya ruta se conserva en CLI al clonar. |
 | **Push-to-talk** | Modo de grabación interactiva donde el sistema graba desde el micrófono hasta que el usuario pulsa Enter en la terminal. |
@@ -192,7 +192,7 @@ En terminales interactivas (TTY), la omisión de `--duration` activa el modo pus
 
 ### 6.4 Duración de la referencia
 
-La voz clonada no guarda el audio de referencia: `reference.qvoice` contiene un x-vector de 1024 valores, una huella del locutor de tamaño fijo que el motor usa en cada síntesis. Por eso la duración de la referencia afecta a la calidad de la huella y al coste de la clonación, pero no a la latencia de la síntesis. La documentación del modelo Qwen3-TTS no fija una duración mínima para el modo x-vector, así que el mínimo recomendado se midió con datos propios. La validación por decodificación mide esa duración en cualquier formato admitido (WAV, FLAC, MP3, Ogg Vorbis o M4A) antes de clonar.
+La voz clonada no guarda el audio de referencia: `reference.qvoice` contiene un x-vector de 1024 valores, una huella del locutor de tamaño fijo que el motor usa en cada síntesis, y el arranque de la voz, que el motor calcula con esa huella. Por eso la duración de la referencia afecta a la calidad de la huella y al coste de la clonación, pero no a la latencia de la síntesis. La documentación del modelo Qwen3-TTS no fija una duración mínima para el modo x-vector, así que el mínimo recomendado se midió con datos propios. La validación por decodificación mide esa duración en cualquier formato admitido (WAV, FLAC, MP3, Ogg Vorbis o M4A) antes de clonar.
 
 **Método.** La fuente es una grabación continua de la voz del autor, la misma de la que procede la voz `default`, mono, a 48 kHz y clonada sin limpiar el ruido, como la voz de fábrica vigente. Se midieron dos series de fragmentos, la A desde el inicio del habla y la B 15 s más tarde. Cada serie tiene 39 duraciones: de 0,1 a 1 s en pasos de 0,1 s y de 1 a 30 s en pasos de 1 s. Cada fragmento se clonó y su x-vector se comparó, por similitud coseno, con el de la referencia de 30 s de su serie. Tres puntos repetidos (0,5, 3 y 30 s) dieron archivos `.qvoice` idénticos byte a byte, así que la clonación es determinista y cada punto es una medida única.
 
@@ -431,7 +431,7 @@ async fn clone_via_daemon(
 | Captura vacía (0 muestras) | `avi-audio` | `2` | `empty_audio` | «No se capturaron muestras de audio; el micrófono no entregó datos» |
 | Modelo Base no provisionado | `avi-tts` | `4` | `model_missing` | «El modelo Base de clonado TTS no está provisionado. Ejecuta 'setup'.» |
 | Daemon inalcanzable (vía daemon) | IPC client | `5` | `daemon_unreachable` | «El daemon no responde.» |
-| Error interno de clonado | `qwen-tts-engine` | `1` | `voice_clone_failed` | «Fallo al clonar la voz: ...» |
+| Error interno de clonado | `evolutivex-voice-engine` | `1` | `voice_clone_failed` | «Fallo al clonar la voz: ...» |
 
 ---
 

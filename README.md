@@ -53,7 +53,7 @@ No están soportados los Mac Intel ni Windows ARM64. En Linux, la reproducción 
 
 Toda la inferencia corre en CPU:
 
-- **CPU**: x86-64 o ARM64 moderna; en procesadores antiguos la síntesis es más lenta y, en los x86-64 sin AVX2, FMA y F16C, también la limpieza de ruido.
+- **CPU**: x86-64 con AVX2, FMA y F16C (Intel Haswell, AMD Zen o posterior) o ARM64 con `dotprod` (ARMv8.2, Apple Silicon). Sin esas instrucciones el motor de síntesis no arranca.
 - **RAM**: 8 GB recomendados, 4 GB mínimo. Con menos memoria funciona, pero los textos largos se ralentizan. `doctor` no comprueba la CPU ni la RAM.
 - **Disco**: unos 3,7 GB para los modelos que descarga `setup` (el Base de Qwen3-TTS, Parakeet, el par OPUS-MT tc-big, DPDFNet y Silero VAD) y entre 150 y 320 MB para el programa, según la plataforma. En sistemas de archivos sin enlaces duros (FAT32, exFAT y algunos recursos de red), el espacio de los modelos se duplica.
 
@@ -261,7 +261,7 @@ Detalle en [USAGE.md](USAGE.md#ciclo-de-vida-de-la-instalación-self).
 
 ## Arquitectura
 
-Un único binario Rust expone la CLI. La síntesis la hace el motor Qwen3-TTS, un binario propio (`qwen-tts-engine`) que el programa distribuye fijado por versión y hash y resuelve con `QWEN3_TTS_BIN`, la raíz del bundle o `engine-bundle/`; corre como proceso residente y se comunica por HTTP en loopback. La transcripción (Parakeet, ONNX Runtime) y la traducción (CTranslate2) corren dentro del proceso. Un daemon opcional mantiene los motores cargados entre invocaciones. Detalle en [docs/DESIGN.md](docs/DESIGN.md#arquitectura).
+Un único binario Rust expone la CLI. La síntesis la hace el motor Qwen3-TTS, un binario propio (`evolutivex-voice-engine`) que el programa distribuye fijado por versión y hash y resuelve con `QWEN3_TTS_BIN`, la raíz del bundle o `engine-bundle/`; corre como proceso residente y se comunica por HTTP en loopback. La transcripción (Parakeet, ONNX Runtime) y la traducción (CTranslate2) corren dentro del proceso. Un daemon opcional mantiene los motores cargados entre invocaciones. Detalle en [docs/DESIGN.md](docs/DESIGN.md#arquitectura).
 
 ## Documentación
 

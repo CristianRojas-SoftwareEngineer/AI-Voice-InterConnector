@@ -85,17 +85,14 @@ la integridad se verifica cotejando los checksums SHA-256.
   exige fijar también `bats_commit` (el commit al que apunta el tag, desreferenciado
   con `git ls-remote`).
 - **Versión del motor TTS.** El motor es el binario publicado de
-  `qwen-tts-engine`, fijado por versión y SHA-256 en `packaging/pins.json`. Para
+  `evolutivex-voice-engine`, fijado por versión y SHA-256 en `packaging/pins.json`. Para
   subirlo:
-  1. editar `qwen_tts_engine` con la versión nueva, sin la `v` del tag, y
-     `qwen_tts_engine_sha256` con el hash de cada archivo del `SHA256SUMS` de la
+  1. editar `voice_engine` con la versión nueva, sin la `v` del tag, y
+     `voice_engine_sha256` con el hash de cada archivo del `SHA256SUMS` de la
      release, por triple de AVI: el artefacto público de Windows es el de
      `x86_64-pc-windows-gnu`, que corresponde a la clave `x86_64-pc-windows-msvc`
      de AVI;
-  2. actualizar `qwen_tts_engine_source_sha256` con el hash del
-     `qwen-tts-engine-<versión>-src.tar.gz` de la release, que es el que
-     `SOURCE-OFFER.md` ofrece al receptor;
-  3. `cargo xtask pins --check` y `cargo xtask bootstrap`, que vuelve a
+  2. `cargo xtask pins --check` y `cargo xtask bootstrap`, que vuelve a
      aprovisionar `engine-bundle/` con el paquete verificado.
 - **La publicación es irreversible.** El Release se publica directamente sobre
   el tag. La versión y el CHANGELOG deben estar correctos **antes** de crear el
@@ -265,11 +262,9 @@ orden:
 1. La disponibilidad de las descargas externas: una petición `HEAD` a cada una
    de las que consume el empaquetado o promete la oferta de fuentes (los
    binarios de FFmpeg de los cuatro targets y sus fuentes, el paquete de ONNX
-   Runtime y el motor de los cuatro targets con su archivo de fuentes). Si un
+   Runtime y el motor de los cuatro targets). Si un
    proveedor retiró un build, el corte falla aquí, con la lista de las que no
-   responden, antes de escribir nada y no con el tag ya empujado. Después
-   descarga el archivo de fuentes del motor y verifica su SHA-256 contra el
-   fijado en `packaging/pins.json`, que es el que anuncia `SOURCE-OFFER.md`.
+   responden, antes de escribir nada y no con el tag ya empujado.
 2. `cargo xtask licenses --check` (inventario y avisos de
    `THIRD-PARTY-LICENSES.md` en sincronía con las dependencias distribuidas).
 3. `cargo fmt --all --check` y `cargo clippy --all-targets -- -D warnings`, sin
@@ -404,7 +399,7 @@ en `.circleci/config.yml`. Con el tag publicado, ejecuta sin intervención:
      rechazo de `denoise`, en un estado temporal), descarga ORT y el motor TTS
      fijado validando su SHA-256 y audita dependencias/ABI del target. El
      informe de tiempos de la compilación se publica como artefacto;
-   - ejecutan `qwen_tts --self-test` sobre el motor descargado en `engine-bundle/`;
+   - ejecutan `evolutivex-voice-engine --self-test` sobre el motor descargado en `engine-bundle/`;
    - ejecutan el smoke de instalación `self install --no-setup --no-modify-path`
      en sandbox, que además exige las comprobaciones `onnx_runtime` y `ffmpeg`
      de `doctor --json` del binario instalado, y persisten el artefacto en el

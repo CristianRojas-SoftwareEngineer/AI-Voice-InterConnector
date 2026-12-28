@@ -683,8 +683,8 @@ function Assert-Profile {
     try {
         $reader = New-Object IO.BinaryReader($stream)
         $magic = [Text.Encoding]::ASCII.GetString($reader.ReadBytes(4)); $version = $reader.ReadUInt32()
-        Assert-True ($magic -eq 'QVCE' -and $version -eq 7) ('El perfil debe abrir con QVCE y versión 7: {0}' -f $Path)
-        Assert-True ($stream.Length -eq 4116) 'El perfil vigente debe medir 4116 B (solo huella de timbre).'
+        Assert-True ($magic -eq 'QVCE' -and $version -eq 8) ('El perfil debe abrir con QVCE y versión 8: {0}' -f $Path)
+        Assert-True ($stream.Length -eq 4276) 'El perfil vigente debe medir 4276 B (huella de timbre y arranque de la voz).'
     } finally { $stream.Dispose() }
 }
 

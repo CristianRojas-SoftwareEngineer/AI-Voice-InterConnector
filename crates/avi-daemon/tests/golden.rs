@@ -113,7 +113,7 @@ fn prepare_shared_env() {
 
 /// Estado de contrato único, reutilizable entre tests. Los almacenes de voces y
 /// de habla se anclan en un directorio temporal propio del proceso. Su motor TTS
-/// no tiene binario (`binary_path = None`) aunque exista vendor, `qwen_tts` en
+/// no tiene binario (`binary_path = None`) aunque exista vendor, `evolutivex-voice-engine` en
 /// el `PATH` o `QWEN3_TTS_BIN`, así que ninguna prueba de contrato puede lanzar
 /// el motor real. No carga Parakeet ni CT2. `warm` nace en `Warming` porque aquí no corre `run_daemon_server`
 /// (sin bind ni warmup real); los tests de contrato leen el estado tal cual.
@@ -289,9 +289,9 @@ fn require_base_model() {
 /// Binario del motor en `engine-bundle/` del workspace.
 fn bundled_binary() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(if cfg!(windows) {
-        "../../engine-bundle/qwen_tts.exe"
+        "../../engine-bundle/evolutivex-voice-engine.exe"
     } else {
-        "../../engine-bundle/qwen_tts"
+        "../../engine-bundle/evolutivex-voice-engine"
     })
 }
 

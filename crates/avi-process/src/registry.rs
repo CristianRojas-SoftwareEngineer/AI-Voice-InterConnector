@@ -264,7 +264,7 @@ mod tests {
         assert_eq!(back.resident_identity, None);
         assert_eq!(back.resident_port, None);
 
-        file.resident_identity = Some(identity_of("222", "qwen_tts.exe"));
+        file.resident_identity = Some(identity_of("222", "evolutivex-voice-engine.exe"));
         file.resident_port = Some(40_123);
         write_pid_file(dir.path(), &file).unwrap();
         let PidFileObservation::Present(back) = observe_pid_file(dir.path()) else {

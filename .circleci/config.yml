@@ -155,7 +155,7 @@ parameters:
 #     C:\pwsh; la versión se comprueba contra el pin tras restaurar.
 #   - engine (v1): cambia con packaging/pins.json (los 4 builds, clave por
 #     triple). Guarda `engine-bundle/`, que `xtask` reutiliza solo si su
-#     marcador `.qwen-tts-engine-sha256` coincide con el pin.
+#     marcador `.evolutivex-voice-engine-sha256` coincide con el pin.
 commands:
   cargo_lock_cachekey:
     description: Genera Cargo.lock.cachekey, el Cargo.lock con la versión del propio crate en 0.0.0
@@ -932,7 +932,7 @@ commands:
   # la misma clave que la de FFmpeg: raíz del job y checksum de
   # packaging/pins.json, donde viven la versión y el SHA-256 de cada paquete del
   # motor. La aprovisiona `xtask package`, que solo reutiliza un bundle cuyo
-  # marcador `.qwen-tts-engine-sha256` coincide con el SHA-256 fijado; si no, lo
+  # marcador `.evolutivex-voice-engine-sha256` coincide con el SHA-256 fijado; si no, lo
   # descarga y verifica de nuevo.
   engine_restore_cache:
     description: Restaura engine-bundle/ por raíz del job, triple y packaging/pins.json
@@ -959,17 +959,17 @@ commands:
   # 0. `shell: bash` existe en los tres executors; en Windows el ejecutable lleva
   # `.exe`.
   engine_self_test:
-    description: Ejecuta qwen_tts --self-test sobre el motor de engine-bundle/
+    description: Ejecuta evolutivex-voice-engine --self-test sobre el motor de engine-bundle/
     steps:
       - run:
-          name: Autoprueba del motor TTS (qwen_tts --self-test)
+          name: Autoprueba del motor TTS (evolutivex-voice-engine --self-test)
           shell: bash
           command: |
             echo "[STEP] Autoprueba del motor TTS - INICIO"
             set -euo pipefail
-            engine_bin="engine-bundle/qwen_tts"
+            engine_bin="engine-bundle/evolutivex-voice-engine"
             if [ -f "$engine_bin.exe" ]; then engine_bin="$engine_bin.exe"; fi
-            echo "SHA-256 fijado y verificado: $(cat engine-bundle/.qwen-tts-engine-sha256)"
+            echo "SHA-256 fijado y verificado: $(cat engine-bundle/.evolutivex-voice-engine-sha256)"
             "./$engine_bin" --self-test
             echo "[STEP] Autoprueba del motor TTS - FIN"
   # Instalación de gh CLI desde el repo apt oficial firmado. `extra_packages`
@@ -2072,7 +2072,7 @@ jobs:
             # El motor TTS instalado desde el artefacto arranca en la imagen mínima
             # y pasa su autoprueba de kernels, que no necesita modelos: con
             # `set -e`, un código de salida distinto de 0 hace fallar el paso.
-            "$AVI_INSTALL_DIR/qwen_tts" --self-test
+            "$AVI_INSTALL_DIR/evolutivex-voice-engine" --self-test
             # `doctor` falla sin modelos provisionados; lo que se exige aquí es su
             # comprobación `onnx_runtime`, que carga la librería empaquetada. El
             # JSON sale con sangría y las claves de cada comprobación ordenadas

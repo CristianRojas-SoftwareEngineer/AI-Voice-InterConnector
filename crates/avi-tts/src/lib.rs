@@ -17,7 +17,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-/// Defaults de muestreo del motor `qwen-tts-engine` en la versión fijada en
+/// Defaults de muestreo del motor `evolutivex-voice-engine` en la versión fijada en
 /// `packaging/pins.json`; deben coincidir con los suyos para que omitir un campo
 /// en la petición sea idéntico a enviarlo. La temperatura 0,45 es la que menos
 /// voz crujiente añade al cierre de las frases.
@@ -32,13 +32,13 @@ pub const DEFAULT_REP_PENALTY: f32 = 1.05;
 /// que el cliente le habla, de modo que servidor y cliente no puedan divergir.
 pub const RESIDENT_HOST: std::net::Ipv4Addr = std::net::Ipv4Addr::LOCALHOST;
 
-/// Nombre de imagen del proceso residente (`qwen_tts`). Fuente única para la
+/// Nombre de imagen del proceso residente (`evolutivex-voice-engine`). Fuente única para la
 /// resolución del binario del residente. Nunca se usa para matar por imagen: el
 /// residente muere con su daemon y se reclama por PID registrado.
 #[cfg(windows)]
-pub const RESIDENT_IMAGE_NAME: &str = "qwen_tts.exe";
+pub const RESIDENT_IMAGE_NAME: &str = "evolutivex-voice-engine.exe";
 #[cfg(unix)]
-pub const RESIDENT_IMAGE_NAME: &str = "qwen_tts";
+pub const RESIDENT_IMAGE_NAME: &str = "evolutivex-voice-engine";
 
 /// Familia de logs del motor, compartida por el residente y el clonado: ambos
 /// escriben `qwen3-tts_<pid>_<ms>.log` en `logs_dir()`.
@@ -252,8 +252,8 @@ fn validated_env_path(
 
 /// Resolución del binario del motor por capas:
 /// 1. `QWEN3_TTS_BIN` (si está definida debe ser un archivo existente);
-/// 2. `<directorio real del programa>/qwen_tts(.exe)`, la raíz del bundle;
-/// 3. `engine-bundle/qwen_tts(.exe)` bajo el directorio de trabajo, donde lo
+/// 2. `<directorio real del programa>/evolutivex-voice-engine(.exe)`, la raíz del bundle;
+/// 3. `engine-bundle/evolutivex-voice-engine(.exe)` bajo el directorio de trabajo, donde lo
 ///    deja `cargo xtask bootstrap` en desarrollo. `Ok(None)` indica que
 ///    ninguna capa lo halló.
 fn resolve_binary() -> Result<Option<PathBuf>> {
@@ -319,7 +319,7 @@ pub struct Qwen3TtsEngine {
     pub binary_path: Option<PathBuf>,
     pub base_model_dir: Option<PathBuf>,
     resident: Mutex<Option<ResidentState>>,
-    /// PID e identidad del proceso `qwen_tts` arrancado (`None` si no hay),
+    /// PID e identidad del proceso `evolutivex-voice-engine` arrancado (`None` si no hay),
     /// observados al nacer. `shutdown` los usa para matar solo al proceso que
     /// sigue siendo el registrado, SIN tomar el `Mutex<resident>` que el hilo
     /// `spawn_blocking(warmup)` retiene durante el spawn + `wait_health`.
@@ -1084,20 +1084,9 @@ fn parse_http_url(url: &str) -> Result<(String, u16, String)> {
     Ok((host, port, path.to_string()))
 }
 
-/// Variables de hilos de OpenBLAS que el motor hijo no debe heredar. El
-/// contrato del motor exige al cliente no definirlas en Linux y macOS, porque
-/// OpenBLAS las lee antes de `main` y limitaría sus hilos por debajo del `-j`
-/// que fija el motor. En Windows no tienen efecto, pero se retiran igual.
-const OPENBLAS_THREAD_VARS: &[&str] = &[
-    "OPENBLAS_NUM_THREADS",
-    "GOTO_NUM_THREADS",
-    "OMP_NUM_THREADS",
-];
-
 /// Lanza el motor hijo con `TMP`, `TEMP` y `TMPDIR` apuntando al scratch del
 /// proceso padre: así los temporales del motor mueren con el scratch y no
-/// quedan en el temporal del sistema. Las variables de hilos de OpenBLAS se
-/// retiran del entorno heredado en las dos plataformas.
+/// quedan en el temporal del sistema.
 fn spawn_engine(
     request: avi_process::RestrictedSpawnRequest,
 ) -> Result<avi_process::RestrictedChild> {
@@ -1107,11 +1096,7 @@ fn spawn_engine(
         ("TEMP", scratch.as_os_str()),
         ("TMPDIR", scratch.as_os_str()),
     ];
-    Ok(avi_process::spawn_with_allowlist_env(
-        request,
-        &env,
-        OPENBLAS_THREAD_VARS,
-    )?)
+    Ok(avi_process::spawn_with_allowlist_env(request, &env, &[])?)
 }
 
 /// Construye el argv del clonado, sin I/O real: programa más argumentos
@@ -1119,8 +1104,8 @@ fn spawn_engine(
 /// motor recibe la ruta de la referencia original, en cualquier formato que
 /// admita: la decodificación y la conversión quedan en el motor, así la
 /// huella de timbre coincide con la que produciría el propio motor. El motor
-/// guarda solo la huella de timbre (x-vector): sin transcripción ni códigos
-/// ICL. No lleva idioma: la huella sale del audio y cada petición de síntesis
+/// guarda la huella de timbre (x-vector) y el arranque de la voz: sin
+/// transcripción ni códigos ICL. No lleva idioma: la huella sale del audio y cada petición de síntesis
 /// fija el suyo. Fija `-j` con `ENGINE_THREADS`, el mismo número de hilos que
 /// el residente.
 fn build_clone_command(
@@ -1144,8 +1129,8 @@ fn build_clone_command(
 }
 
 /// Clona una voz desde `ref_audio` a `out_qvoice`
-/// (`.qvoice` con solo la huella de timbre, x-vector, que se sintetiza con el
-/// modelo Base) vía subprocess: `<bin> -d <model_dir> --ref-audio <ref>
+/// (`.qvoice` con la huella de timbre, x-vector, y el arranque de la voz, que
+/// se sintetiza con el modelo Base) vía subprocess: `<bin> -d <model_dir> --ref-audio <ref>
 /// --save-voice <out> --watch-stdin`.
 /// El motor recibe el archivo de referencia original en cualquier formato que
 /// admita (WAV, FLAC, MP3, Ogg Vorbis o M4A): AVI no lo convierte, así la
@@ -1364,9 +1349,9 @@ pub mod resident {
             // termina; así, si el daemon muere de forma abrupta, el sistema
             // cierra el extremo de escritura y el residente muere con él. El
             // stdout va al mismo fichero de registro que el stderr.
-            // Windows: `qwen_tts.exe` NO debe heredar handles del padre salvo
+            // Windows: `evolutivex-voice-engine.exe` NO debe heredar handles del padre salvo
             // los declarados. `DETACHED_PROCESS` lo deja sin consola:
-            // `qwen_tts` no lanza procesos de consola, así que no necesita
+            // `evolutivex-voice-engine` no lanza procesos de consola, así que no necesita
             // una propia, y va sin grupo propio para que `taskkill /T` lo
             // alcance. La herencia queda restringida a la lista explícita
             // (tubería de entrada y fichero de registro): el pipe del abuelo
@@ -1447,7 +1432,7 @@ pub mod resident {
             })
         }
 
-        /// PID del proceso `qwen_tts.exe` (0 si no hay). Permite matar el residente
+        /// PID del proceso `evolutivex-voice-engine.exe` (0 si no hay). Permite matar el residente
         /// por PID durante `shutdown` sin tomar el `Mutex<resident>` del engine,
         /// evitando el deadlock con el warmup que lo retiene.
         pub fn pid(&self) -> u32 {
@@ -1601,7 +1586,7 @@ pub mod resident {
     /// terminación real de un árbol de procesos; nunca reproduce `panic!` con
     /// lock retenido ni aborto externo (solo el harness lo cubre) ni crash con
     /// puerto ocupado (solo `run_supervised` lo cubre); no corre bajo la imagen
-    /// real `qwen_tts`, así que queda ciego al reclamo por PID del
+    /// real `evolutivex-voice-engine`, así que queda ciego al reclamo por PID del
     /// residente huérfano. La ausencia real de huérfanos a nivel SO —verificada
     /// por `resident_pid` muerto— solo la comprueba la
     /// serie pesada de extremo a extremo.
@@ -2075,17 +2060,16 @@ mod tests {
         }
     }
 
-    /// El argv de clonado guarda solo la huella de timbre y no lleva transcripción
-    /// ni idioma.
+    /// El argv de clonado no lleva transcripción ni idioma.
     #[test]
     fn build_clone_command_omits_transcription_and_language() {
         let (program, args) = build_clone_command(
-            Path::new("qwen_tts.exe"),
+            Path::new("evolutivex-voice-engine.exe"),
             Path::new("base"),
             Path::new("reference.wav"),
             Path::new("out.qvoice"),
         );
-        assert_eq!(program, PathBuf::from("qwen_tts.exe"));
+        assert_eq!(program, PathBuf::from("evolutivex-voice-engine.exe"));
         assert_eq!(
             args,
             vec![
@@ -2138,12 +2122,12 @@ mod tests {
     #[test]
     fn build_resident_command_has_threads_and_loads_the_voice() {
         let (program, args) = resident::build_resident_command(
-            Path::new("qwen_tts.exe"),
+            Path::new("evolutivex-voice-engine.exe"),
             Path::new("models/qwen3-tts-0.6b-base"),
             45123,
             Path::new("voice.qvoice"),
         );
-        assert_eq!(program, PathBuf::from("qwen_tts.exe"));
+        assert_eq!(program, PathBuf::from("evolutivex-voice-engine.exe"));
         assert_eq!(
             args,
             vec![
@@ -2200,7 +2184,7 @@ mod tests {
     }
 
     /// Mata y recoge al motor al soltarse, también si la prueba falla, para no
-    /// dejar procesos `qwen_tts` vivos.
+    /// dejar procesos `evolutivex-voice-engine` vivos.
     struct EngineGuard(std::process::Child);
 
     impl Drop for EngineGuard {
@@ -2230,15 +2214,15 @@ mod tests {
     /// raíz del repositorio. Si falta, falla de forma explícita.
     fn real_engine_binary() -> PathBuf {
         let bundled = Path::new(env!("CARGO_MANIFEST_DIR")).join(if cfg!(windows) {
-            "../../engine-bundle/qwen_tts.exe"
+            "../../engine-bundle/evolutivex-voice-engine.exe"
         } else {
-            "../../engine-bundle/qwen_tts"
+            "../../engine-bundle/evolutivex-voice-engine"
         });
         let bin = std::env::var_os("QWEN3_TTS_BIN")
             .map(PathBuf::from)
             .or_else(|| bundled.is_file().then_some(bundled))
             .expect(
-                "falta el binario del motor (QWEN3_TTS_BIN o engine-bundle/qwen_tts[.exe]): \
+                "falta el binario del motor (QWEN3_TTS_BIN o engine-bundle/evolutivex-voice-engine[.exe]): \
              aprovisiónalo con `cargo xtask bootstrap`",
             );
         assert!(bin.is_file(), "falta {}", bin.display());
@@ -2423,7 +2407,7 @@ const HOLD: bool = __HOLD__;
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     std::fs::write(format!("{DIR}/args.txt"), args.join(" ")).unwrap();
-    let keys = ["TMP", "TEMP", "TMPDIR", "OPENBLAS_NUM_THREADS", "GOTO_NUM_THREADS", "OMP_NUM_THREADS"];
+    let keys = ["TMP", "TEMP", "TMPDIR"];
     let values: Vec<_> = keys.iter().map(|key| format!("{key}={}", std::env::var(key).unwrap_or_default())).collect();
     std::fs::write(format!("{DIR}/env.txt"), values.join("\n")).unwrap();
     let (tx, rx) = mpsc::channel();
@@ -2514,79 +2498,37 @@ fn main() {
         (child, cleanup)
     }
 
-    /// El residente no hereda del padre las variables de hilos de OpenBLAS: se
-    /// retiran del entorno del hijo y el del padre no cambia.
+    /// El residente recibe el scratch del proceso padre como carpeta temporal.
     #[test]
-    fn resident_removes_openblas_thread_variables_from_the_child() {
-        const MARKER: &str = "AVI_TEST_THREAD_ENV_CHILD";
-        let keys = OPENBLAS_THREAD_VARS;
-        if std::env::var_os(MARKER).is_none() {
-            let mut command = Command::new(std::env::current_exe().unwrap());
-            command.args([
-                "--exact",
-                "tests::resident_removes_openblas_thread_variables_from_the_child",
-                "--nocapture",
-            ]);
-            command.env(MARKER, "1");
-            for key in keys {
-                command.env(key, "conflict");
-            }
-            assert!(command.status().unwrap().success());
-            return;
-        }
-        let (bin, dir) = write_engine_double("thread-env", false);
-        let log = std::fs::File::create(dir.path().join("engine.log")).unwrap();
-        let child = resident::launch_resident_process(
-            &bin,
-            Path::new("model"),
-            45123,
-            Path::new("voice.qvoice"),
-            log,
-        )
-        .unwrap();
-        let cleanup = DoubleCleanup {
-            pid: child.id(),
-            dir,
-        };
+    fn resident_uses_the_scratch_as_temporary_folder() {
+        let (bin, dir) = write_engine_double("temp-env", false);
+        let (_child, cleanup) = launch_double(&bin, dir);
         // El marcador de entrada se escribe después de completar el entorno.
         let _ = wait_for_marker(&cleanup.dir.path().join("stdin.txt"));
         let output = wait_for_marker(&cleanup.dir.path().join("env.txt"));
-        let env: std::collections::HashMap<_, _> = output
-            .lines()
-            .map(|line| line.split_once('=').unwrap())
-            .collect();
         let scratch = avi_process::scratch::dir().unwrap();
         for key in ["TMP", "TEMP", "TMPDIR"] {
-            assert_eq!(env[key], scratch.to_str().unwrap());
-        }
-        for key in keys {
-            assert_eq!(
-                env[*key], "",
-                "el residente no debe heredar {key}: {output:?}"
-            );
-            assert_eq!(std::env::var(key).unwrap(), "conflict");
+            let line = format!("{key}={}", scratch.display());
+            assert!(output.lines().any(|l| l == line), "falta {line}: {output}");
         }
     }
 
-    /// El clonado tampoco hereda las variables de hilos de OpenBLAS del padre.
+    /// El clonado también recibe el scratch como carpeta temporal, y pasa al
+    /// motor solo las opciones vigentes.
     #[test]
-    fn clone_voice_removes_openblas_thread_variables_from_the_child() {
+    fn clone_voice_uses_the_scratch_and_the_current_options() {
         const MARKER: &str = "AVI_TEST_CLONE_ENV_CHILD";
-        let keys = OPENBLAS_THREAD_VARS;
         if std::env::var_os(MARKER).is_none() {
             let (bin, dir) = write_engine_double("clone-env", false);
             let mut command = Command::new(std::env::current_exe().unwrap());
             command.args([
                 "--exact",
-                "tests::clone_voice_removes_openblas_thread_variables_from_the_child",
+                "tests::clone_voice_uses_the_scratch_and_the_current_options",
                 "--nocapture",
             ]);
             command.env(MARKER, dir.path());
             command.env("AVI_DATA_DIR", dir.path());
             command.env("QWEN3_TTS_BIN", bin);
-            for key in keys {
-                command.env(key, "conflict");
-            }
             assert!(command.status().unwrap().success());
             return;
         }
@@ -2612,10 +2554,6 @@ fn main() {
             .lines()
             .map(|line| line.split_once('=').unwrap())
             .collect();
-        for key in keys {
-            assert_eq!(env[key], "", "el clonado no debe heredar {key}");
-            assert_eq!(std::env::var(key).unwrap(), "conflict");
-        }
         let scratch = avi_process::scratch::dir().unwrap();
         for key in ["TMP", "TEMP", "TMPDIR"] {
             assert_eq!(env[key], scratch.to_str().unwrap());
@@ -2802,7 +2740,7 @@ fn main() {
     #[test]
     fn validated_env_path_requires_existing_path_naming_the_variable() {
         let tmp = tempfile::tempdir().unwrap();
-        let file = tmp.path().join("qwen_tts");
+        let file = tmp.path().join("evolutivex-voice-engine");
         std::fs::write(&file, b"bin").unwrap();
 
         assert_eq!(validated_env_path("VAR", None, true).unwrap(), None);
@@ -3403,11 +3341,11 @@ fn main() {
     /// Proceso que duerme para simular el hijo del residente en tests, lanzado
     /// con herencia restringida como el producto. Hijo directo bien portado
     /// (recolectable vía `RestrictedChild`): no reproduce el
-    /// desacoplo del `qwen_tts` real ni la daemonización, así que queda ciego
+    /// desacoplo del `evolutivex-voice-engine` real ni la daemonización, así que queda ciego
     /// a ese escenario; nunca reproduce `panic!` con lock retenido ni aborto
     /// externo (solo el harness lo cubre) ni la ventana spawn→write ni señales
     /// (solo harness/producto lo cubren); no corre bajo la imagen real
-    /// `qwen_tts`; el cierre preciso por árbol se cubre en
+    /// `evolutivex-voice-engine`; el cierre preciso por árbol se cubre en
     /// `resident_kill_tree_by_pid_terminates_child`.
     fn sleeping_process() -> avi_process::RestrictedChild {
         let log_file = tempfile::tempfile().expect("log del proceso durmiente");
@@ -3473,7 +3411,7 @@ fn main() {
     }
 
     /// La terminación por PID mata un hijo real a nivel SO, sin
-    /// daemonización (hijo directo, no el `qwen_tts` desacoplado). Cubre
+    /// daemonización (hijo directo, no el `evolutivex-voice-engine` desacoplado). Cubre
     /// `kill_tree_resident_by_pid` + `resident_pid_alive` con recolección
     /// determinista del estado (como el `Drop`). Verificación SIN sondeo sobre
     /// el singleton de PID del SO: un SIGKILL/`taskkill /F` es imparable, así
