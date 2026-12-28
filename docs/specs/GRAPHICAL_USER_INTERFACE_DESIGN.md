@@ -188,15 +188,17 @@ El lector de la puerta emula ese navegador: al llegar el primer bloque de un seg
 
 Con el modelo de reconocimiento vigente, la puerta en habla continua cumple en las doce repeticiones (tres por configuración) con cero incidencias: Δ de −0,80 a +1,57 s, ocupación máxima de 0,926 y p95 máximo del atraso de 8,27 s, con palabras afectadas entre el 0 % y el 0,62 % según la configuración. Repetido el caso con menos margen (inglés→español continua), cumple con Δ −0,16 s, ocupación 0,927, p95 7,98 s y cero incidencias. En vivo, con dos lecturas reales y seis minutos de habla continua con Edge grabando, cumple con cero incidencias, Δ +0,30 s y p95 de 5,20 s, con un 0,77 % de palabras afectadas en inglés→español (una palabra) y ninguna en español→inglés.
 
-Lo que suma al atraso limpiar la entrada se mide aparte, con cinco sesiones seguidas a ritmo real y el navegador grabando: las de inglés→español con limpieza van entre dos sin ella, para que un cambio lento del equipo afecte igual a los dos casos. El audio va desplazado 10,7 ms, donde limpiar no cambia ningún corte entre frases, y así solo cuenta su gasto. En inglés→español la limpieza suma 0,43 s a la mediana del atraso, con un máximo admitido de 0,5 s, y las cinco sesiones cumplen los tres límites sin incidencias ni audio perdido:
+Lo que suma al atraso limpiar la entrada se mide aparte, con cinco sesiones seguidas a ritmo real y el navegador grabando: las de inglés→español con limpieza van entre dos sin ella, para que un cambio lento del equipo afecte igual a los dos casos. El audio va desplazado 10,7 ms, donde limpiar no cambia ningún corte entre frases, y así solo cuenta su gasto. Medido con EvolutiveX Voice Engine 1.0.0, en inglés→español la limpieza suma 0,05 s a la mediana del atraso, con un máximo admitido de 0,5 s, y las cinco sesiones cumplen los tres límites sin incidencias ni audio perdido:
 
 | Sesión | Mediana del atraso | Δ atraso | Ocupación | p95 |
 |---|---|---|---|---|
-| Inglés→español, sin limpiar | 5,46 s | −0,08 s | 0,902 | 7,67 s |
-| Inglés→español, limpiando | 5,28 s | +0,80 s | 0,904 | 7,16 s |
-| Español→inglés, limpiando | 3,12 s | +1,45 s | 0,848 | 7,71 s |
-| Inglés→español, limpiando | 5,75 s | +2,53 s | 0,903 | 7,69 s |
-| Inglés→español, sin limpiar | 4,70 s | −0,22 s | 0,925 | 6,78 s |
+| Inglés→español, sin limpiar | 3,38 s | −0,49 s | 0,935 | 6,25 s |
+| Inglés→español, limpiando | 3,42 s | −0,51 s | 0,933 | 6,36 s |
+| Español→inglés, limpiando | 2,66 s | +1,81 s | 0,826 | 7,15 s |
+| Inglés→español, limpiando | 3,42 s | −0,49 s | 0,933 | 6,35 s |
+| Inglés→español, sin limpiar | 3,36 s | −0,44 s | 0,935 | 6,25 s |
+
+Lo más justo es la ocupación en inglés→español, 0,935 de 0,95. Con ese motor, los cortes entre frases afectan al 0,00 % de las palabras en español y al 0,11 % en inglés.
 
 ### Validación en Windows
 
