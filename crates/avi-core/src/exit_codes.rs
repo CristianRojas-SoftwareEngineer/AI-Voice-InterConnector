@@ -210,7 +210,10 @@ pub const REASON_SOLUTIONS: &[(&str, Option<&str>)] = &[
         Some("Repite la orden con `--yes` para confirmarla: `{cmd} --yes`."),
     ),
     ("usage_error", None),
-    ("empty_text", Some("Escribe un texto que no esté vacío.")),
+    (
+        "empty_text",
+        Some("Escribe un texto con alguna letra o cifra."),
+    ),
     (
         "text_too_long",
         Some("Acorta el texto o divídelo en varias órdenes."),

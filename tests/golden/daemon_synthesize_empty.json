@@ -2,5 +2,5 @@
   "schema_version": "9",
   "error": "empty_text",
   "reason": "empty_text",
-  "message": "El texto a sintetizar no puede estar vacío."
+  "message": "El texto a sintetizar no tiene letras ni cifras."
 }

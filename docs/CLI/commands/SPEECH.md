@@ -234,7 +234,7 @@ ai-voice-interconnector speech synthesize --text <texto> --label <etiqueta> [--v
 
 | Flag | Tipo | Default | Descripción |
 |---|---|---|---|
-| `--text`, `-t` | string | — | Obligatorio. Texto a sintetizar; no vacío y de hasta 1000 caracteres Unicode (si no, exit 2 `empty_text` / `text_too_long`, antes de cualquier despacho) |
+| `--text`, `-t` | string | — | Obligatorio. Texto a sintetizar; con alguna letra o cifra y de hasta 1000 caracteres Unicode (si no, exit 2 `empty_text` / `text_too_long`, antes de cualquier despacho) |
 | `--voice`, `-v` | string | `default` | Voz a usar |
 | `--label`, `-l` | string | — | Obligatorio. Etiqueta bajo la que se persiste el audio sintetizado (se normaliza a minúsculas) |
 | `--force`, `-f` | flag | `false` | Sobrescribe un audio sintetizado existente con la misma etiqueta |
@@ -369,7 +369,7 @@ ai-voice-interconnector speech say --text <texto> [--voice <nombre>] [--source-l
 ```
 
 Sintetiza y reproduce a la vez, en streaming, sin persistir en `SpeechStore` (no tiene `--label`): la voz empieza a sonar en cuanto hay audio suficiente, sin esperar a que termine la síntesis.
-El texto debe ser no vacío y de hasta 1000 caracteres Unicode (exit 2
+El texto debe tener alguna letra o cifra y hasta 1000 caracteres Unicode (exit 2
 `empty_text` / `text_too_long`, validado antes de cualquier despacho). La
 síntesis directa se acota al presupuesto `synthesis_budget` ([`limits.rs`](../../../crates/avi-core/src/limits.rs)); al vencer, exit 1
 `synthesis_timeout`. Mismas reglas de `--source-language`/`--target-language`/`--temperature` que
@@ -682,7 +682,7 @@ Las esperas de la síntesis no son etapas propias, sino detalles de la fila de s
 | Reason | Exit | Origen |
 |---|---|---|
 | `usage_error` | 2 | `--skip-existing` con `--force` o con `--play`, falta `--audio`/`--mic`, `--audio` y `--mic` a la vez, `--duration` sin `--mic`, `--duration 0`, `--mic` sin `--duration` y sin TTY, `--temperature` fuera de rango, `--daemon` junto a `--no-daemon`, `--daemon`/`--no-daemon` en un subcomando que no los declara (`list`/`play`/`remove`) |
-| `empty_text` | 2 | Texto a sintetizar vacío |
+| `empty_text` | 2 | El texto a sintetizar no tiene letras ni cifras |
 | `empty_transcript` | 2 | La transcripción (`transcribe`) o el doblaje (`dub`), directos o por el daemon, no reconocieron voz: la transcripción resultante está vacía |
 | `text_too_long` | 2 | El texto a sintetizar (o el traducido en `dub`) supera `MAX_TEXT_LENGTH` caracteres Unicode ([`limits.rs`](../../../crates/avi-core/src/limits.rs)) |
 | `audio_too_long` | 2 | El audio de `dub` supera `MAX_DUB_AUDIO_SECS`, o `--duration` lo supera; el de `transcribe` supera `MAX_TRANSCRIBE_AUDIO_SECS`, o `--duration` o `AVI_PUSH_TO_TALK_MAX_SECS` lo superan ([`limits.rs`](../../../crates/avi-core/src/limits.rs)) |

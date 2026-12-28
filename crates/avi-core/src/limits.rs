@@ -55,23 +55,24 @@ const SYNTHESIS_PER_CHAR_MS: u64 = 300;
 /// para cubrir el calentamiento del motor, la transcripción y la traducción del dub.
 const FAILSAFE_MARGIN_MS: u64 = 60_000;
 
-/// Valida el texto a sintetizar: no puede quedar vacío tras `trim` ni superar
-/// `MAX_TEXT_LENGTH` caracteres. Es la única fuente de esta regla para la CLI y el
-/// daemon, de modo que ambas vías devuelven el mismo `reason`.
+/// Valida el texto a sintetizar: debe tener alguna letra o cifra, porque el motor
+/// pronuncia un signo suelto como un golpe de voz, y no superar `MAX_TEXT_LENGTH`
+/// caracteres. Es la única fuente de esta regla para la CLI, el daemon y el
+/// doblaje, de modo que todas las vías devuelven el mismo `reason`.
 pub fn validate_synthesis_text(text: &str) -> Result<(), CliError> {
-    if text.trim().is_empty() {
-        return Err(CliError::new(
-            ExitCode::InvalidInput,
-            "empty_text",
-            "El texto a sintetizar no puede estar vacío.",
-        ));
-    }
     let length = text.chars().count();
     if length > MAX_TEXT_LENGTH {
         return Err(CliError::new(
             ExitCode::InvalidInput,
             "text_too_long",
             format!("El texto tiene {length} caracteres y el máximo es {MAX_TEXT_LENGTH}."),
+        ));
+    }
+    if !text.contains(char::is_alphanumeric) {
+        return Err(CliError::new(
+            ExitCode::InvalidInput,
+            "empty_text",
+            "El texto a sintetizar no tiene letras ni cifras.",
         ));
     }
     Ok(())
@@ -111,6 +112,18 @@ mod tests {
         let (code, reason) = reason_of(validate_synthesis_text("  \t\n "));
         assert_eq!(code, ExitCode::InvalidInput);
         assert_eq!(reason, "empty_text");
+    }
+
+    #[test]
+    fn text_without_letters_or_digits_is_rejected() {
+        for text in [".", "…", "¿?", "—", "%", "😀"] {
+            let (code, reason) = reason_of(validate_synthesis_text(text));
+            assert_eq!(code, ExitCode::InvalidInput, "{text}");
+            assert_eq!(reason, "empty_text", "{text}");
+        }
+        for text in ["7", "¿Y?", "ñ"] {
+            assert!(validate_synthesis_text(text).is_ok(), "{text}");
+        }
     }
 
     #[test]

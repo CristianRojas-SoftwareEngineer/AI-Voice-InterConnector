@@ -174,6 +174,7 @@ La CLI, el daemon y las herramientas de desarrollo comparten además la resoluci
 - La voz empieza y termina con menos silencio, así que el primer audio llega antes.
 - La voz sintetizada suena más clara y sin una estática leve al oírla en la sesión en vivo y con `speech say`, `speech dub` y `speech play`. Adaptarla a la tarjeta de sonido le quitaba agudos y añadía otros falsos. Los archivos guardados y los vídeos exportados no tenían ese defecto.
 - La sesión en vivo ya no entrecorta la voz en cada trozo cuando otro programa ocupa el equipo: hace una pausa, reúne audio y sigue. Con el equipo libre suena sin cortes, como antes.
+- Un texto sin letras ni cifras, como «.», se rechaza con `empty_text` en lugar de sonar como un golpe, en `speech say`, `speech synthesize` y `speech dub`.
 - El reconocedor ya no se salta una frase entera cuando su arranque suena casi como un silencio, con ruido o sin él.
 - El vídeo de la revisión y el exportado se sincronizan mejor: se ignoraba que el sonido puede empezar después que la imagen, 30 ms en la sesión medida.
 - Una sesión que empieza o termina con un silencio largo también se sincroniza.

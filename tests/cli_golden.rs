@@ -3051,7 +3051,7 @@ fn a_path_that_fails_with_question_mark_leaves_no_open_phase() {
         .unwrap_or_else(|e| panic!("stdout no es JSON válido ({}): {:?}", e, stdout));
     assert_eq!(
         envelope["error"],
-        Value::String("El texto a sintetizar no puede estar vacío.".to_string())
+        Value::String("El texto a sintetizar no tiene letras ni cifras.".to_string())
     );
     assert_eq!(envelope["reason"], Value::String("empty_text".to_string()));
     assert_eq!(
