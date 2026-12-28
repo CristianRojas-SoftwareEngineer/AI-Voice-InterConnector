@@ -1891,6 +1891,15 @@ async fn run_main() {
             .init();
     }
 
+    // Un procesador sin las instrucciones exigidas se rechaza aquí, con su causa,
+    // en vez de dejar que el motor de voz se cierre al arrancar.
+    if uses_engines(&cli.command) {
+        if let Err(e) = avi_shared::cpu::ensure_supported() {
+            let error = lifecycle::LifecycleError::from(e);
+            exit_with_error(json_mode, lifecycle_error_to_cli(error.into()));
+        }
+    }
+
     // Los comandos de uso toman el bloqueo de ciclo de vida compartido antes de
     // tocar datos o modelos y lo retienen toda su vida. Si hay una operación de
     // ciclo de vida en curso, terminan aquí con `lifecycle_locked` sin lanzar nada.
@@ -2086,6 +2095,35 @@ fn takes_usage_lock(command: &Option<Commands>) -> bool {
             DaemonCommands::Start { .. } | DaemonCommands::Restart | DaemonCommands::Serve { .. }
         ),
         _ => false,
+    }
+}
+
+/// Indica si el comando usa los motores o los prepara (`setup`), y por eso exige un
+/// procesador compatible. Los demás funcionan en cualquier equipo, para que
+/// siempre se pueda consultar, limpiar y desinstalar. `self install` lo comprueba
+/// por su cuenta, y `self update` lo delega en la versión nueva.
+fn uses_engines(command: &Option<Commands>) -> bool {
+    match command {
+        Some(Commands::App | Commands::Translate { .. } | Commands::Setup { .. }) => true,
+        Some(Commands::Voice { action }) => matches!(action, VoiceCommands::Clone { .. }),
+        Some(Commands::Speech { action }) => !matches!(
+            action,
+            SpeechCommands::List { .. }
+                | SpeechCommands::Play { .. }
+                | SpeechCommands::Remove { .. }
+        ),
+        Some(Commands::Daemon { action }) => matches!(
+            action,
+            DaemonCommands::Start { .. } | DaemonCommands::Restart | DaemonCommands::Serve { .. }
+        ),
+        Some(
+            Commands::Version
+            | Commands::Devices
+            | Commands::Cleanup { .. }
+            | Commands::SelfCmd { .. }
+            | Commands::Doctor { .. },
+        )
+        | None => false,
     }
 }
 
@@ -6411,6 +6449,7 @@ fn doctor_check_label(name: &str) -> &str {
         "path_resolves" => "Comando en el PATH",
         "path_duplicates" => "PATH sin duplicados",
         "pending_artifacts" => "Restos pendientes",
+        "cpu" => "Procesador",
         "models_provisioned" => "Modelos",
         "models_intact" => "Modelos íntegros",
         "onnx_runtime" => "ONNX Runtime",
@@ -8461,6 +8500,74 @@ mod tests {
         };
         assert!(takes_usage_lock(&setup(false)));
         assert!(!takes_usage_lock(&setup(true)));
+    }
+
+    /// En un procesador sin las instrucciones exigidas solo se rechazan los
+    /// comandos que usan los motores; consultar, limpiar y desinstalar funciona
+    /// siempre.
+    #[test]
+    fn only_the_commands_that_use_the_engines_require_a_supported_processor() {
+        let uses = |line: &str| {
+            let args = std::iter::once(APP_NAME).chain(line.split_whitespace());
+            let cli = Cli::try_parse_from(args).unwrap_or_else(|e| panic!("{line}: {e}"));
+            uses_engines(&cli.command)
+        };
+        let mut engines = vec![
+            "app",
+            "setup",
+            "setup --force-update --yes",
+            "translate --text hola",
+            "voice clone --name ana --mic",
+            "speech synthesize --text hola --label a",
+            "speech say --text hola",
+            "speech transcribe --mic --source-language es",
+            "speech dub --mic --source-language es",
+            "daemon start",
+            "daemon restart",
+            "daemon serve",
+        ];
+        if cfg!(feature = "native-denoise") {
+            engines.push("speech denoise a.wav");
+        }
+        for line in engines {
+            assert!(uses(line), "{line} usa los motores");
+        }
+        for line in [
+            "",
+            "version",
+            "devices",
+            "voice list",
+            "voice remove --name ana",
+            "speech list",
+            "speech play --label a",
+            "speech remove --label a",
+            "daemon stop",
+            "daemon status",
+            "cleanup --all",
+            "self install",
+            "self uninstall",
+            "self update --check",
+            "doctor",
+            "doctor --repair",
+        ] {
+            assert!(!uses(line), "{line} funciona en cualquier equipo");
+        }
+    }
+
+    /// El rechazo por procesador sale con el `reason` y el código de un equipo no
+    /// compatible, y nombra lo que falta. Su solución no manda compilar: el motor
+    /// de voz solo existe ya compilado.
+    #[test]
+    fn an_unsupported_processor_is_an_unsupported_platform() {
+        let missing = avi_shared::cpu::UnsupportedCpu {
+            missing: vec!["AVX2", "FMA"],
+        };
+        let error = lifecycle_error_to_cli(lifecycle::LifecycleError::from(missing).into());
+        assert_eq!(error.reason, "unsupported_platform");
+        assert_eq!(error.code, ExitCode::UnsupportedPlatform);
+        assert!(error.message.contains("AVX2 y FMA"), "{}", error.message);
+        let solution = avi_core::exit_codes::solution_for(&error.reason).unwrap();
+        assert!(solution.contains("procesador"), "{solution}");
     }
 
     /// Ctrl+C solo mata el daemon que lanzó este proceso: sin PID en memoria,

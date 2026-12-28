@@ -75,6 +75,11 @@ const SETUP_FAILED_CODE: i32 = 11;
 /// falló con la versión instalada restaurada (`rolled_back`, código de salida 13).
 const ROLLED_BACK_CODE: i32 = 13;
 
+/// Código que el `self install` del traspaso devuelve cuando este equipo no puede
+/// usar la versión nueva (`unsupported_platform`, código de salida 18). Lo
+/// comprueba antes de tocar nada.
+const UNSUPPORTED_PLATFORM_CODE: i32 = 18;
+
 /// Entrada del traspaso: el ejecutable nuevo ya verificado en staging y las
 /// banderas que se heredan o propagan.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -129,7 +134,8 @@ pub fn handover_args(request: &HandoverRequest) -> Vec<String> {
 /// Interpreta el estado de salida del `self install` interno. Función pura
 /// para que el mapeo se pueda afirmar sin lanzar procesos: 0 es éxito, 11 es
 /// el éxito parcial de `setup_failed`, 13 es `rolled_back` con la versión
-/// anterior restaurada, y cualquier otro estado es un fallo del traspaso.
+/// anterior restaurada, 18 es `unsupported_platform` con la instalada intacta, y
+/// cualquier otro estado es un fallo del traspaso.
 pub fn interpret_handover_status(code: Option<i32>) -> anyhow::Result<HandoverOutcome> {
     match code {
         Some(0) => Ok(HandoverOutcome::Installed),
@@ -140,6 +146,13 @@ pub fn interpret_handover_status(code: Option<i32>) -> anyhow::Result<HandoverOu
             "el traspaso al binario nuevo falló y restauró la versión anterior \
              (código {ROLLED_BACK_CODE})"
         ))
+        .into()),
+        // El hijo ya escribió qué le falta al equipo: aquí solo se dice en qué
+        // estado queda la instalación.
+        Some(UNSUPPORTED_PLATFORM_CODE) => Err(LifecycleError::unsupported_platform(
+            "este equipo no puede usar la versión nueva; la versión instalada sigue en su \
+             sitio, sin cambios",
+        )
         .into()),
         other => Err(anyhow::anyhow!(
             "el traspaso al binario nuevo terminó con estado {}: la instalación \
@@ -483,8 +496,8 @@ mod tests {
         );
     }
 
-    /// El mapeo de estados de salida: 0 éxito, 11 parcial, 13 `rolled_back`
-    /// (código 13 de la tabla), y el resto fallo del traspaso.
+    /// El mapeo de estados de salida: 0 éxito, 11 parcial, 13 `rolled_back`, 18
+    /// `unsupported_platform`, y el resto fallo del traspaso.
     #[test]
     fn update_handover_status_mapping() {
         assert_eq!(
@@ -492,12 +505,26 @@ mod tests {
             HandoverOutcome::Installed
         );
         assert!(interpret_handover_status(Some(11)).is_err());
-        let rolled = interpret_handover_status(Some(13)).unwrap_err();
-        let failure = rolled
-            .downcast_ref::<LifecycleError>()
-            .expect("`rolled_back` viaja como `LifecycleError`");
-        assert_eq!(failure.reason, "rolled_back");
-        assert_eq!(ExitCode::from_reason(failure.reason).code(), 13);
+        for (code, reason, installation) in [
+            (13, "rolled_back", "restauró la versión anterior"),
+            (
+                18,
+                "unsupported_platform",
+                "la versión instalada sigue en su sitio",
+            ),
+        ] {
+            let error = interpret_handover_status(Some(code)).unwrap_err();
+            let failure = error
+                .downcast_ref::<LifecycleError>()
+                .expect("un estado con `reason` viaja como `LifecycleError`");
+            assert_eq!(failure.reason, reason);
+            assert_eq!(ExitCode::from_reason(failure.reason).code(), code);
+            assert!(
+                failure.message.contains(installation),
+                "{}",
+                failure.message
+            );
+        }
         for code in [Some(1), Some(2), Some(101), None] {
             assert!(
                 interpret_handover_status(code).is_err(),

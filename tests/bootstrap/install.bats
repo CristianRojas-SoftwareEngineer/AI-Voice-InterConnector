@@ -275,7 +275,7 @@ EOF
     [ "$status" -ne 0 ]
     [[ "$output" == *"binary_incompatible"* ]]
     [[ "$output" == *"glibc"* ]]
-    [[ "$output" == *"BUILD.md"* ]]
+    [[ "$output" == *"no se ha modificado"* ]]
     [ "$(cat "$AVI_INSTALL_DIR/sentinel")" = "instalación previa" ]
     assert_no_staging_left
 }

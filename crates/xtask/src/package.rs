@@ -132,7 +132,7 @@ pub(crate) fn host_triple() -> Result<&'static str> {
     let (arch, os) = (std::env::consts::ARCH, std::env::consts::OS);
     avi_shared::target::triple_for_platform(arch, os).ok_or_else(|| {
         anyhow!(
-            "la plataforma de este host ({arch}-{os}) no está soportada: compila desde el código fuente (docs/BUILD.md)"
+            "la plataforma de este host ({arch}-{os}) no está soportada: no existe el motor de voz para ella"
         )
     })
 }

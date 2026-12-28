@@ -336,8 +336,7 @@ fn boot_timeout_expired(staging: &Path, triple: &str, timeout: Duration) -> Life
     }
     LifecycleError::binary_incompatible(format!(
         "el binario descargado ({triple}) no terminó `--version` en {} s (timeout): \
-         se terminó y se retiró el staging. Compila {APP} desde el código fuente \
-         (docs/BUILD.md)",
+         se terminó y se retiró el staging",
         timeout.as_secs()
     ))
 }
@@ -345,8 +344,7 @@ fn boot_timeout_expired(staging: &Path, triple: &str, timeout: Duration) -> Life
 /// Arranca `<staging>/… --version` y exige que informe `version`.
 ///
 /// Un binario que no ejecuta, falla o informa otra versión es
-/// `binary_incompatible`, con el diagnóstico que nombra el triple y remite a la
-/// documentación de compilación.
+/// `binary_incompatible`, con el diagnóstico que nombra el triple.
 pub async fn verify_boot(
     staging: &Path,
     triple: &str,
@@ -359,15 +357,13 @@ pub async fn verify_boot(
     if triple.contains("windows") {
         let bytes = std::fs::read(&exe).map_err(|e| {
             LifecycleError::binary_incompatible(format!(
-                "no se pudo leer el binario descargado ({triple}) en {}: {e}. \
-                 Compila {APP} desde el código fuente (docs/BUILD.md)",
+                "no se pudo leer el binario descargado ({triple}) en {}: {e}",
                 exe.display(),
             ))
         })?;
         validate_pe_image(&bytes, triple).map_err(|reason| {
             LifecycleError::binary_incompatible(format!(
-                "el binario descargado ({triple}) no es un ejecutable válido ({reason}): \
-                 compila {APP} desde el código fuente (docs/BUILD.md)"
+                "el binario descargado ({triple}) no es un ejecutable válido ({reason})"
             ))
         })?;
     }
@@ -407,8 +403,7 @@ pub async fn verify_boot(
     })?
     .map_err(|e| {
         LifecycleError::binary_incompatible(format!(
-            "el binario descargado ({triple}) no se puede ejecutar ({}): {e}. \
-             Compila {APP} desde el código fuente (docs/BUILD.md)",
+            "el binario descargado ({triple}) no se puede ejecutar ({}): {e}",
             exe.display(),
         ))
     })?;
@@ -433,8 +428,7 @@ pub async fn verify_boot(
     }
     if !status.success() {
         return Err(LifecycleError::binary_incompatible(format!(
-            "el binario descargado ({triple}) terminó con estado {} al comprobar \
-             `--version`: compila {APP} desde el código fuente (docs/BUILD.md)",
+            "el binario descargado ({triple}) terminó con estado {} al comprobar `--version`",
             status.code().unwrap_or(-1),
         )));
     }
@@ -450,8 +444,7 @@ pub async fn verify_boot(
         .take(200)
         .collect();
     Err(LifecycleError::binary_incompatible(format!(
-        "el binario descargado ({triple}) informa '{first}' en vez de {version}: \
-         compila {APP} desde el código fuente (docs/BUILD.md)"
+        "el binario descargado ({triple}) informa '{first}' en vez de {version}"
     )))
 }
 
@@ -724,9 +717,6 @@ fn restrict_staging(staging: &Path) {
         let _ = staging;
     }
 }
-
-/// Nombre del producto para los diagnósticos, sin acoplar el módulo a `avi-store`.
-const APP: &str = "ai-voice-interconnector";
 
 #[cfg(test)]
 mod tests {

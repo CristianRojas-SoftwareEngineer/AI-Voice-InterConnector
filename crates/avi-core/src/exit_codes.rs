@@ -24,9 +24,12 @@ use thiserror::Error;
 ///   `self update`) y `release_unavailable` (`self update` y los instaladores): el
 ///   servidor rechaza el modelo fijado o el release pedido, y reintentar no lo
 ///   resuelve.
-/// - 18 al 21: la red y la integridad de `self update`: `unsupported_platform`,
-///   `binary_incompatible`, `network_error` (transporte, servidor o respuesta del
-///   asset sin longitud declarada) y `checksum_mismatch`.
+/// - 18: `unsupported_platform`: el sistema, o el procesador, no puede usar el
+///   programa. Lo dan la instalación, la actualización y los comandos que usan los
+///   motores.
+/// - 19 al 21: la red y la integridad de `self update`: `binary_incompatible`,
+///   `network_error` (transporte, servidor o respuesta del asset sin longitud
+///   declarada) y `checksum_mismatch`.
 /// - 22: `program_dir_kept`, de `self uninstall`.
 /// - 23: `cleanup_incomplete`, de `cleanup`: borró lo que pudo y quedaron rutas sin
 ///   borrar.
@@ -71,7 +74,7 @@ pub enum ExitCode {
     DaemonStopFailed = 16,
     #[error("Hay otra operación de ciclo de vida en curso")]
     LifecycleLocked = 17,
-    #[error("Plataforma no soportada (compilar desde el código fuente)")]
+    #[error("Equipo no compatible: sistema o procesador no soportados")]
     UnsupportedPlatform = 18,
     #[error("Binario descargado incompatible")]
     BinaryIncompatible = 19,
@@ -331,7 +334,7 @@ pub const REASON_SOLUTIONS: &[(&str, Option<&str>)] = &[
     ),
     (
         "unsupported_platform",
-        Some("Compila el programa desde el código fuente para esta plataforma."),
+        Some("Usa un equipo que cumpla los requisitos de sistema y procesador, descritos en el README del programa."),
     ),
     (
         "binary_incompatible",

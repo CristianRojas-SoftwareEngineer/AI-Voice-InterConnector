@@ -166,14 +166,14 @@ main() {
             case "$machine" in
                 x86_64|amd64) target="x86_64-unknown-linux-gnu"; asset_arch="x86_64"; asset_os="linux" ;;
                 aarch64|arm64) target="aarch64-unknown-linux-gnu"; asset_arch="arm64"; asset_os="linux" ;;
-                *) fail "[unsupported_platform] arquitectura no soportada: Linux/$machine (solo x86_64 y arm64). Alternativa: compila desde la fuente (docs/BUILD.md)." ;;
+                *) fail "[unsupported_platform] arquitectura no soportada: Linux/$machine (solo x86_64 y arm64)." ;;
             esac
             ;;
         Darwin)
             if [ "$(sysctl -n hw.optional.arm64 2>/dev/null || printf '0')" = "1" ]; then
                 target="aarch64-apple-darwin"; asset_arch="arm64"; asset_os="macos"
             else
-                fail "[unsupported_platform] Mac Intel no soportado (solo Apple Silicon). Alternativa: compila desde la fuente (docs/BUILD.md)."
+                fail "[unsupported_platform] Mac Intel no soportado (solo Apple Silicon)."
             fi
             ;;
         *) fail "[unsupported_platform] sistema no soportado: $os (solo Linux y macOS; en Windows usa install.ps1)." ;;
@@ -265,7 +265,7 @@ main() {
         else
             log "Causa probable en Linux: glibc insuficiente (se requiere glibc >= 2.28), musl (Alpine) o userland de 32 bits."
         fi
-        log "Alternativa: compila desde la fuente siguiendo docs/BUILD.md. La instalación existente no se ha modificado."
+        log "La instalación existente no se ha modificado."
         exit 1
     fi
 

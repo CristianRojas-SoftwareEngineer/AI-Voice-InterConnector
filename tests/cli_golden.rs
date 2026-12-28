@@ -3400,6 +3400,16 @@ fn doctor_json_emits_exactly_one_object_even_on_failure() {
         Value::String(avi_core::json_emitter::CLI_SCHEMA_VERSION.to_string()),
         "el envelope de la CLI lleva la versión de esquema vigente"
     );
+    // Los motores de las demás pruebas exigen un procesador compatible, así que
+    // esta comprobación está siempre y siempre pasa.
+    assert!(
+        value["checks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|check| check["name"] == "cpu" && check["ok"] == true),
+        "falta la comprobación del procesador: {value}"
+    );
     // Unmanaged carece de receipt e integración PATH: doctor integral debe fallar.
     assert_eq!(value["channel"], "unmanaged");
     assert!(value["failed"]

@@ -146,6 +146,7 @@ impl Env {
     ) -> anyhow::Result<Self> {
         let target = target::host_triple();
         target::ensure_supported(target)?;
+        avi_shared::cpu::ensure_supported().map_err(LifecycleError::from)?;
         let program_dir = crate::install_dir().map_err(path_error)?;
         let bin_dir = crate::bin_dir().map_err(path_error)?;
         let registry_subkey = registry_subkey_default();

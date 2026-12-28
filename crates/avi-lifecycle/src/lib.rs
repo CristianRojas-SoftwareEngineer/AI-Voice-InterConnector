@@ -84,7 +84,7 @@ impl LifecycleError {
         Self { reason, message }
     }
 
-    /// Target no soportado.
+    /// Target o procesador no soportados.
     pub fn unsupported_platform(message: impl Into<String>) -> Self {
         Self::new("unsupported_platform", message.into())
     }
@@ -196,6 +196,12 @@ impl std::fmt::Display for LifecycleError {
 }
 
 impl std::error::Error for LifecycleError {}
+
+impl From<avi_shared::cpu::UnsupportedCpu> for LifecycleError {
+    fn from(error: avi_shared::cpu::UnsupportedCpu) -> Self {
+        Self::unsupported_platform(error.to_string())
+    }
+}
 
 /// Direcciones de red de las pruebas, compartidas con las de integración: la
 /// única definición del puerto muerto y del endpoint que cierra. Va en la raíz

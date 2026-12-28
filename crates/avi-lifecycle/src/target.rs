@@ -41,7 +41,7 @@ pub fn host_triple() -> &'static str {
 }
 
 /// Exige que el triple esté soportado, y si no emite `unsupported_platform` con
-/// un mensaje que remite a compilar desde el código fuente, como manda la regla.
+/// un mensaje que lo nombra.
 pub fn ensure_supported(triple: &str) -> Result<(), LifecycleError> {
     if is_supported(triple) {
         return Ok(());
@@ -57,13 +57,12 @@ pub fn release_arch(triple: &str) -> Result<&'static str, LifecycleError> {
     avi_shared::target::release_arch(triple).ok_or_else(|| unsupported(triple))
 }
 
-/// Mensaje de `unsupported_platform`: nombra el triple y remite a compilar
-/// desde el código fuente. La ruta que lleva el mensaje es la real
-/// —`docs/BUILD.md`—, y no una relativa al sitio donde vive el enunciado.
+/// Mensaje de `unsupported_platform`: nombra el triple y las plataformas
+/// soportadas. No remite a compilar, porque el motor de voz solo existe para ellas.
 fn unsupported(triple: &str) -> LifecycleError {
     LifecycleError::unsupported_platform(format!(
-        "la plataforma de este binario ({triple}) no está soportada: compila \
-         {APP_NAME} desde el código fuente (docs/BUILD.md)"
+        "{APP_NAME} no admite la plataforma de este binario ({triple}); solo Windows x64, \
+         Linux x64, Linux ARM64 y macOS con Apple Silicon"
     ))
 }
 
@@ -152,8 +151,8 @@ mod tests {
                 "con variante propia, el código es el 18"
             );
             assert!(
-                err.message.contains(triple) && err.message.contains("docs/BUILD.md"),
-                "el mensaje nombra el triple y remite a compilar desde el código: {}",
+                err.message.contains(triple) && err.message.contains("Apple Silicon"),
+                "el mensaje nombra el triple y las plataformas soportadas: {}",
                 err.message
             );
             // El nombre de release tampoco se deriva de un target no soportado.

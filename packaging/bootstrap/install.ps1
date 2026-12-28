@@ -199,10 +199,10 @@ $env:AVI_NO_SETUP = "1"; irm <url> | iex
         $osArch = [Environment]::GetEnvironmentVariable("PROCESSOR_ARCHITEW6432")
         if ([string]::IsNullOrWhiteSpace($osArch)) { $osArch = [Environment]::GetEnvironmentVariable("PROCESSOR_ARCHITECTURE") }
         if ([string]::IsNullOrWhiteSpace($osArch)) {
-            throw "ERROR [unsupported_platform]: no se pudo detectar la arquitectura del sistema. Alternativa: compila desde la fuente (docs/BUILD.md)."
+            throw "ERROR [unsupported_platform]: no se pudo detectar la arquitectura del sistema."
         }
         if ($osArch -eq "AMD64") { return @{ Target = "x86_64-pc-windows-msvc"; Arch = "x86_64" } }
-        throw "ERROR [unsupported_platform]: arquitectura no soportada: $osArch (solo Windows x64; ARM64 no soportado). Alternativa: compila desde la fuente (docs/BUILD.md)."
+        throw "ERROR [unsupported_platform]: arquitectura no soportada: $osArch (solo Windows x64; ARM64 no soportado)."
     }
 
     function Invoke-BootstrapInstall {
@@ -318,7 +318,7 @@ $env:AVI_NO_SETUP = "1"; irm <url> | iex
             }
             $exe = Join-Path $staging "$App.exe"
             if (-not (Test-Path $exe)) { throw "ERROR [bundle_invalid]: el archivo no contiene el ejecutable esperado: $App.exe." }
-            $incompatible = "ERROR [binary_incompatible]: el binario descargado ($target) no arranca en este sistema. Alternativa: compila desde la fuente siguiendo docs/BUILD.md. La instalaci${o}n existente no se ha modificado."
+            $incompatible = "ERROR [binary_incompatible]: el binario descargado ($target) no arranca en este sistema. La instalaci${o}n existente no se ha modificado."
             try {
                 & $exe --version | Out-Null
             } catch {

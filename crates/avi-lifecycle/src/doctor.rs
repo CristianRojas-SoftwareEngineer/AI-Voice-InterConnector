@@ -37,6 +37,7 @@ use crate::channel::{self, Channel};
 use crate::cleanup;
 use crate::receipt::{self, InstallReceipt, PathIntegration};
 use crate::recovery::{self, Roots as RecoveryRoots};
+use avi_shared::cpu::UnsupportedCpu;
 use serde::Serialize;
 use std::path::{Path, PathBuf};
 
@@ -270,6 +271,7 @@ pub fn report(env: &Env, exe: &Path, product_version: &str) -> Report {
             pending,
             path,
             models,
+            cpu: avi_shared::cpu::ensure_supported(),
         },
     )
 }
@@ -281,6 +283,7 @@ struct ReportState {
     pending: Pending,
     path: PathState,
     models: Models,
+    cpu: Result<(), UnsupportedCpu>,
 }
 
 fn report_from_state(product_version: &str, roots: &cleanup::Roots, state: ReportState) -> Report {
@@ -291,6 +294,7 @@ fn report_from_state(product_version: &str, roots: &cleanup::Roots, state: Repor
         pending,
         path,
         models,
+        cpu,
     } = state;
     let install = Install {
         // El directorio de programa es el del **entorno**, que ya es el de la
@@ -358,6 +362,16 @@ fn report_from_state(product_version: &str, roots: &cleanup::Roots, state: Repor
             "sin residuos de operaciones anteriores".to_string()
         } else {
             pending_detail(&pending)
+        },
+    );
+    // Falla si al procesador le falta alguna instrucción exigida: sin ellas el
+    // motor de voz no arranca.
+    check(
+        "cpu",
+        cpu.is_ok(),
+        match &cpu {
+            Ok(()) => format!("tiene {}", avi_shared::cpu::required_names()),
+            Err(error) => error.to_string(),
         },
     );
     // Falla si falta algún repo de la selección, el modelo Base de clonado incluido.
@@ -799,7 +813,7 @@ mod tests {
         assert!(report.pending.is_clean());
         assert_eq!(report.models.root, env.roots.models_dir);
         assert!(!report.models.shared_root);
-        assert_eq!(report.checks.len(), 6, "seis comprobaciones");
+        assert_eq!(report.checks.len(), 7, "siete comprobaciones");
         assert!(
             report.is_failure(),
             "el canal unmanaged no exime de receipt/PATH en el veredicto integral"
@@ -823,10 +837,35 @@ mod tests {
         assert_eq!(failed_checks, failed_names);
     }
 
-    /// Un reporte instalado solo pasa cuando receipt, PATH, residuos y modelos pasan.
+    /// Un reporte instalado solo pasa cuando receipt, PATH, residuos, modelos y
+    /// procesador pasan. En un procesador sin las instrucciones exigidas falla solo
+    /// `cpu`, y su detalle nombra las que faltan.
     #[test]
     fn doctor_passes_only_for_a_complete_registered_install() {
-        let (_scratch, mut env) = env("complete-install");
+        let report = complete_install_report("complete-install", Ok(()));
+        assert_eq!(report.channel, Channel::Script);
+        assert_eq!(report.install.receipt, "valid");
+        assert!(
+            report.failed.is_empty(),
+            "fallos inesperados: {:?}; modelos faltantes: {:?}; detalle: {:?}",
+            report.failed,
+            report.models.missing,
+            models_check(&report).detail
+        );
+        assert!(!report.is_failure());
+
+        let old = UnsupportedCpu {
+            missing: vec!["AVX2", "F16C"],
+        };
+        let report = complete_install_report("old-processor", Err(old));
+        assert_eq!(report.failed, vec!["cpu".to_string()]);
+        let check = report.checks.iter().find(|c| c.name == "cpu").unwrap();
+        assert!(check.detail.contains("AVX2 y F16C"), "{}", check.detail);
+    }
+
+    /// Reporte de una instalación registrada y completa en un equipo con `cpu`.
+    fn complete_install_report(tag: &str, cpu: Result<(), UnsupportedCpu>) -> Report {
+        let (_scratch, mut env) = env(tag);
         let executable = env.roots.program_dir.join(exe_name());
         write_file(&executable, "binario");
         env.path_env = env.roots.program_dir.to_string_lossy().to_string();
@@ -845,13 +884,12 @@ mod tests {
         );
         receipt::write_to(&receipt, &env.roots.program_dir).expect("recibo válido en fixture");
 
-        let receipt_for_report = receipt.clone();
-        let report = report_from_state(
+        report_from_state(
             "0.24.0",
             &env.roots,
             ReportState {
                 channel: Channel::Script,
-                receipt: Some(receipt_for_report),
+                receipt: Some(receipt),
                 receipt_error: None,
                 pending: Pending::default(),
                 path: PathState {
@@ -871,19 +909,9 @@ mod tests {
                     corrupt: Vec::new(),
                     size_bytes: 0,
                 },
+                cpu,
             },
-        );
-
-        assert_eq!(report.channel, Channel::Script);
-        assert_eq!(report.install.receipt, "valid");
-        assert!(
-            report.failed.is_empty(),
-            "fallos inesperados: {:?}; modelos faltantes: {:?}; detalle: {:?}",
-            report.failed,
-            report.models.missing,
-            models_check(&report).detail
-        );
-        assert!(!report.is_failure());
+        )
     }
 
     /// Un recibo ilegible no se informa como ausente: el estado es `invalid` y la
