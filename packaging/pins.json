@@ -15,10 +15,10 @@
   },
   "voice_engine": "1.0.0",
   "voice_engine_sha256": {
-    "x86_64-pc-windows-msvc": "710a19657c315deb19d60796282af73ea682e12d34b48bf92fcced5a715f9115",
-    "x86_64-unknown-linux-gnu": "59516b0323cd331d1cf5164122afe2c3533d2ab538d7a08548e272ef49b9ef9a",
-    "aarch64-unknown-linux-gnu": "bddad289e1f0b39efbb2944ee447f9d07880b25e4f244671b846079bc31981e2",
-    "aarch64-apple-darwin": "b66c196301e8cc407d02cf44f235ca5a5e66016c7ad923e8dd4441fd5ad7a595"
+    "x86_64-pc-windows-msvc": "eb2a9a6fae07fd1ba603569c4cd4f5cf00deb92c5310e71372f32e263081cbee",
+    "x86_64-unknown-linux-gnu": "8967746501d42ae745882916e372d650835e5c873868e70b8abff1684f4abede",
+    "aarch64-unknown-linux-gnu": "cc7218f9561e6fc57ab5dd9de3b1247d3183025e3be7d5508e1f5b4d28660f00",
+    "aarch64-apple-darwin": "d101c9a2a36b7a21622cf0f0879b8faea11353ad1276ff8c4391f8822055a04e"
   },
   "sccache": "0.8.2",
   "ninja": "1.13.2",

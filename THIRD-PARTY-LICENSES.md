@@ -6465,7 +6465,7 @@ Los textos de licencia se reproducen literales, en su idioma original.
 
 ## Crates que entran en el binario
 
-Versiones del `Cargo.lock`. Los crates `serde_derive`, `syn`, `quote`, `proc-macro2` y `unicode-ident` son solo de compilación y no entran en el binario.
+Versiones del `Cargo.lock`. Los crates `autocfg`, `proc-macro2`, `quote`, `serde_derive`, `syn`, `unicode-ident` y `visibility` son solo de compilación y no entran en el binario.
 
 | Crate | Versión | Plataformas | Licencia declarada | Licencia elegida |
 |---|---|---|---|---|
@@ -6550,7 +6550,6 @@ Avisos de copyright:
 - `itoa` y `zmij`: sin aviso de copyright en el texto; autores: David Tolnay <dtolnay@gmail.com>
 - `serde` y `serde_core`: sin aviso de copyright en el texto; autores: Erick Tryzelaar <erick.tryzelaar@gmail.com>, David Tolnay <dtolnay@gmail.com>
 - `serde_json`: sin aviso de copyright en el texto; su `Cargo.toml` no declara autores
-
 - `audioadapter`, `audioadapter-buffers` y `audioadapter-sample`: Copyright (c) 2026 Henrik Enquist
 - `bitflags`, `log`, `num-complex`, `num-integer`, `num-traits` y `regex-lite`: Copyright (c) 2014 The Rust Project Developers
 - `bytemuck`: Copyright (c) 2019 Daniel "Lokathor" Gee
