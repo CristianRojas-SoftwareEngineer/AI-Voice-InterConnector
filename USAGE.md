@@ -762,7 +762,7 @@ un único nivel.
 - `--no-daemon`: Forzar modo directo, sin sondear el daemon
 
 `--daemon` y `--no-daemon` son **mutuamente excluyentes**: combinarlos produce
-un error en stderr y exit 2 (`INVALID_INPUT`), antes de cualquier trabajo.
+un error en stderr y exit 2 (`usage_error`), antes de cualquier trabajo.
 
 **Ejemplos:**
 ```bash
@@ -985,7 +985,7 @@ pedirlo: el reconocedor se equivoca menos. Añade unos 0,06 s por segundo de
 audio, así que una grabación de un minuto tarda unos 4 s más; en un procesador
 x64 sin AVX2, unos 15.
 
-`--duration` sin `--mic` sale con exit **2** (`EXIT_INVALID_INPUT`). Sin
+`--duration` sin `--mic` sale con exit **2** (`usage_error`). Sin
 terminal interactiva (no TTY) y sin `--duration`, `--mic` también sale con
 exit **2**, porque no hay forma de detectar la pulsación de Enter. Un archivo
 de audio inexistente (ruta `--audio`) sale con exit **3**. Si el modelo de
