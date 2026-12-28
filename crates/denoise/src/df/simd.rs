@@ -287,11 +287,14 @@ mod portable {
         fn mul_add(self, factor: Self, term: Self) -> Self {
             self.mul(factor).add(term)
         }
+        /// Conserva un valor no válido, como ARM64. AVX2 lo cambia por el otro, y sin
+        /// esto una cuenta mala solo se vería al probar en ARM64.
         fn max(self, other: Self) -> Self {
-            self.zip(other, |a, b| if a > b { a } else { b })
+            self.zip(other, |a, b| if a > b || a.is_nan() { a } else { b })
         }
+        /// Conserva un valor no válido, como `max`.
         fn min(self, other: Self) -> Self {
-            self.zip(other, |a, b| if a < b { a } else { b })
+            self.zip(other, |a, b| if a < b || a.is_nan() { a } else { b })
         }
     }
 }

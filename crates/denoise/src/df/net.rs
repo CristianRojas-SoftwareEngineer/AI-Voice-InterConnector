@@ -1431,8 +1431,13 @@ mod tests {
         fn full(&self, name: &str, shape: &[usize]) -> Result<Vec<f32>, String> {
             let mut random = Self::random(name);
             let size = shape.iter().product();
-            // La desviación de cada banda divide: no puede acercarse a cero.
-            let offset = if name == "erb_norm.std" { 10.0 } else { 0.0 };
+            let offset = match name {
+                // La desviación de cada banda divide: no puede acercarse a cero.
+                "erb_norm.std" => 10.0,
+                // De la amplitud media se saca la raíz: no puede ser negativa.
+                "spec_norm.init" => 0.5,
+                _ => 0.0,
+            };
             Ok((0..size).map(|_| random.next() * 0.3 + offset).collect())
         }
     }
