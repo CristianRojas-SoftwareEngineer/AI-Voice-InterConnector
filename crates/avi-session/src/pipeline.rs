@@ -475,6 +475,24 @@ fn apply_sign_rules(source: &str, mut continuation: String) -> String {
     continuation
 }
 
+/// Texto de una unidad con el signo final que decide su entonación. El motor
+/// entona según ese signo y cierra con punto lo que llega sin ninguno, así que
+/// una unidad a medias sonaría a frase terminada. Si el texto acaba sin signo,
+/// lleva el de la fuente —el traductor a veces lo omite— y, si la fuente
+/// tampoco tiene, una coma, que deja la frase abierta.
+fn with_final_sign(source: &str, mut text: String) -> String {
+    if !text.ends_with(char::is_alphanumeric) {
+        return text;
+    }
+    let source_sign = source.trim_end().chars().last();
+    text.push(
+        source_sign
+            .filter(|sign| ['.', ',', ';', ':', '…', '?', '!'].contains(sign))
+            .unwrap_or(','),
+    );
+    text
+}
+
 /// Trozos de una unidad que se traducen por separado: el modelo trabaja por
 /// oración y descarta lo que siga a la primera. Corta tras «. ? !» seguido de
 /// espacio. Un punto seguido de minúscula no cierra la oración: es una pausa
@@ -647,7 +665,7 @@ impl Confirmer {
         let final_text = if target == self.config.input_language {
             // Unidad no traducida: el contexto se vacía.
             self.clear_context();
-            text
+            text.clone()
         } else {
             let pair = translation_pair_for(self.config.input_language);
             if self.context_pair != Some(pair) {
@@ -689,7 +707,12 @@ impl Confirmer {
         }
         // El motor pronuncia mal las cifras: el texto que se sintetiza, y que
         // cuenta el control de tempo, va con ellas en palabras.
-        let final_text = spoken_text(&final_text, token);
+        let mut final_text = spoken_text(&final_text, token);
+        // Un segmento suelto trae el audio entero; las unidades con contexto son
+        // trozos del discurso y conservan cómo acaba cada uno.
+        if self.config.translation_mode == TranslationMode::WithContext {
+            final_text = with_final_sign(&text, final_text);
+        }
         if let Err(e) = validate_synthesis_text(&final_text) {
             self.fail(id, IncidentStage::Synthesis, e.reason, e.message);
             return;
@@ -1743,6 +1766,96 @@ mod tests {
             apply_sign_rules("la casa queda en silencio,", "the house goes quiet,".into()),
             "the house goes quiet,"
         );
+    }
+
+    #[test]
+    fn a_text_without_final_sign_takes_the_one_of_its_source() {
+        let cases = [
+            // La fuente deja la frase a medias: queda abierta con una coma.
+            ("la casa queda en", "the house is in", "the house is in,"),
+            // El traductor omitió el signo de la fuente.
+            (
+                "la casa queda lejos.",
+                "the house is far",
+                "the house is far.",
+            ),
+            ("¿queda lejos?", "is it far", "is it far?"),
+            ("queda lejos:", "it is far", "it is far:"),
+            // El texto ya trae su signo, aunque la fuente tenga otro.
+            (
+                "la casa queda lejos",
+                "the house is far!",
+                "the house is far!",
+            ),
+            (
+                "la casa queda lejos.",
+                "the house is far…",
+                "the house is far…",
+            ),
+        ];
+        for (source, text, expected) in cases {
+            assert_eq!(with_final_sign(source, text.into()), expected, "{source:?}");
+        }
+    }
+
+    /// Las unidades del discurso llegan al motor con su signo, traducidas o no; un
+    /// segmento suelto se envía como está. La traducción emitida no cambia.
+    #[test]
+    fn only_speech_units_reach_the_engine_with_a_final_sign() {
+        struct TextSynth(Arc<Mutex<Vec<String>>>);
+        impl SpeechSynthesizer for TextSynth {
+            fn synthesize_streaming(
+                &self,
+                request: &SynthesisRequest,
+                _cancel: &AtomicBool,
+                sink: &mut dyn FnMut(&[i16]) -> anyhow::Result<()>,
+                _on_step: &mut dyn FnMut(avi_core::SynthesisStep),
+            ) -> anyhow::Result<()> {
+                self.0.lock().unwrap().push(request.text.clone());
+                sink(&loud(1000))
+            }
+
+            fn sample_rate(&self) -> u32 {
+                avi_core::ENGINE_SAMPLE_RATE
+            }
+        }
+        for (mode, expected) in [
+            (
+                TranslationMode::WithContext,
+                ["EN:uno dos,", "tres cuatro,"],
+            ),
+            (TranslationMode::BySentences, ["EN:uno dos", "tres cuatro"]),
+        ] {
+            let sent = Arc::new(Mutex::new(Vec::new()));
+            let collector = Arc::new(Collector::default());
+            let mut pipeline = SegmentPipeline::start(
+                PipelineConfig {
+                    input_language: InputLanguage::Es,
+                    voice: voice(),
+                    translation_mode: mode,
+                    natural_rate: false,
+                },
+                SessionEngines {
+                    synthesizer: Arc::new(TextSynth(sent.clone())),
+                    ..engines(ScriptedStt::new(&[]))
+                },
+                Arc::new(crate::timeline::NoQueue),
+                collector.clone(),
+            )
+            .unwrap();
+            pipeline
+                .submit(job_transcribed(0, OutputMode::En, "uno dos"))
+                .unwrap();
+            pipeline
+                .submit(job_transcribed(1, OutputMode::Es, "tres cuatro"))
+                .unwrap();
+            pipeline.finish().unwrap();
+            assert_eq!(*sent.lock().unwrap(), expected, "{mode:?}");
+            assert!(collector.events().iter().any(|event| matches!(
+                event,
+                PipelineEvent::Translated { text, .. } if text == "EN:uno dos"
+            )));
+        }
     }
 
     #[test]
