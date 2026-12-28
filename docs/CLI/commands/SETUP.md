@@ -31,7 +31,8 @@ El conjunto provisionado es fijo: `parakeet-tdt-v3` y el modelo Base de clonado 
 5. **Descargar** repo a repo, en la revisión fijada, con una etapa `downloading` por modelo (ver «Progreso» más abajo): lo pendiente o, con `--force-update`, toda la selección, el modelo de clonado incluido. Con `--force-update` no se borra nada antes: cada fichero se vuelve a descargar sobre el existente, se escribe aparte y solo sustituye al anterior al terminar, de modo que un fallo de red o del disco a mitad deja los modelos previos utilizables. La excepción es un fichero que baja completo pero no coincide con el nombre de su blob en la caché (`checksum_mismatch`): esa comprobación ocurre después de sustituir la copia previa, y el modelo se descarta para que el siguiente intento lo descargue de nuevo.
 
    **Espacio libre.** Antes de transferir nada, la provisión comprueba que el volumen de la carpeta de modelos tenga espacio para lo pendiente: la suma de los tamaños fijados de los modelos que faltan y, con `--force-update`, además el mayor fichero presente de la selección. Es una cota inferior, sin margen: solo rechaza lo que fallaría de todos modos. Si no cabe, sale con `io_error` y un mensaje que nombra el volumen, el espacio necesario y el disponible y pide liberar espacio; con `--force-update` la comprobación ocurre tras la confirmación y la parada del daemon. No cubre el sobrecoste temporal de `xet`, que sigue saliendo como `io_error` a mitad de la descarga. Después se **podan** las revisiones propias obsoletas. En la carpeta de modelos **exclusiva** la poda retira además todo repo `models--*` que la versión ya no fija, con su carpeta de `.locks`.
-6. **Cierre y envelope `--json`**: separador y cierre por stderr, y con `--json` el envelope por stdout.
+6. **Cierre**: separador y cierre por stderr.
+7. **Medir la [velocidad de la voz](#la-velocidad-de-la-voz)**, salvo si se canceló, y con `--json` escribir el envelope por stdout.
 
 La traducción es **obligatoria**: `setup` siempre provisiona `opus-mt-tc-big-es-en` y `opus-mt-tc-big-en-es`, que son modelos CTranslate2 int8 ya convertidos y publicados, sin pasos locales de conversión. Cada uno se lee directo del snapshot de HuggingFace y se valida por presencia de sus cinco ficheros (`config.json`, `model.bin`, `shared_vocabulary.json`, `source.spm`, `target.spm`), todos con tamaño mayor que cero.
 
@@ -65,7 +66,7 @@ Solo cuando algo ya existe en disco, una línea más indica lo pendiente: `Falta
 
 **Progreso.** Cada modelo pendiente es una etapa numerada `downloading` cuya fila lleva el nombre del modelo desde que se abre y hasta que termina, falla o se interrumpe (y con `--force-update` y el daemon en marcha la etapa `stopping` va antes, como `[1/N]`). Con una terminal suficientemente ancha, las etapas `downloading` se pintan como una tabla viva (ver «Tabla de descarga»); en el resto de modos, la fila de la etapa en curso (`●`) es `[n/N] ● <modelo>  <duración> · descargando · <porcentaje> % · <hecho>/<total> · <velocidad>/s`: el porcentaje y el tamaño siguen los bytes recibidos por la red y la velocidad es la de los últimos 3 s. Al terminar, la etapa pasa a `✓` con su duración y la nota `<tamaño> · <velocidad>/s`, con la velocidad media de toda la descarga. Si falla, la etapa queda en `✗ <modelo>`; si se interrumpe con Ctrl+C, en `✗ <modelo>  <duración> · interrumpido`. Sin terminal no hay fila viva: cada etapa se anuncia una vez como `[n/N] ● <modelo> · descargando` y, si dura más, deja un latido cada 10 s con el mismo detalle de la fila viva. Con `--json`, cada etapa lleva el nombre del modelo en `name`. Las muestras de la sección «Muestras de salida» recogen ambas formas.
 
-El cierre es `✓ Setup completado en <duración> · N modelos, <tamaño> de espacio en disco`, donde `<tamaño>` es la suma de los tamaños fijados (`approx_bytes`) de los modelos descargados en esa ejecución —no los bytes de red ni la caché—, por lo que es determinista. Con todo ya descargado, `setup` escribe el párrafo de apertura y a continuación `✓ Los N modelos ya estaban descargados.`, sin tabla, sin pregunta y sin etapas. El cierre lo escribe el comando (`setup` o `self install`), no la provisión.
+El cierre es `✓ Setup completado en <duración> · N modelos, <tamaño> de espacio en disco`, donde `<tamaño>` es la suma de los tamaños fijados (`approx_bytes`) de los modelos descargados en esa ejecución —no los bytes de red ni la caché—, por lo que es determinista. Con todo ya descargado, `setup` escribe el párrafo de apertura y a continuación `✓ Los N modelos ya estaban descargados.`, sin tabla, sin pregunta y sin etapas de descarga. El cierre lo escribe el comando (`setup` o `self install`), no la provisión.
 
 **Tabla de descarga.** En una terminal, las etapas `downloading` de los modelos se pintan como un único bloque que se repinta en el sitio, con marco redondeado (`╭╮╰╯│├┼┤┬┴`) y siete columnas: `N°`, `MODELO`, `ESTADO`, `PROGRESO`, `VELOCIDAD`, `TIEMPO` y `DESCARGA`. Los encabezados y las celdas del cuerpo van centrados salvo `MODELO`, que va a la izquierda en ambos. Una celda sin dato se muestra como `—`. `ESTADO` es `-` (pendiente), `…` (en curso), `✓` (terminado) o `✗` (fallido). `PROGRESO` es solo el porcentaje; `DESCARGA` es `<hecho> / <total>` mientras descarga y el tamaño final al terminar. No hay estimación del tiempo restante. `N°` es el número `n/N` que la etapa de ese modelo tiene en el recorrido, el mismo de sus líneas de etapa: de `1/6` a `6/6`, o de `2/7` a `7/7` cuando `--force-update` detiene antes el daemon, porque la parada ocupa el primer paso. Con el catálogo actual la tabla mide 99 columnas (79 más el nombre de modelo más largo, de 20) y se muestra cuando la terminal tiene al menos 100 columnas. Una línea en blanco la separa de la pregunta y otra del cierre, y su borde inferior hace de separador: tras la tabla el cierre no lleva la regla de 50 `─`.
 
@@ -79,6 +80,28 @@ El espacio en disco coincide con la descarga: `hf-hub` publica cada archivo de `
 **Dónde se descargan.** A la **caché exclusiva de la aplicación**, no a la caché HF del usuario: `models_cache_dir()` ([`paths.rs`](../../../crates/avi-shared/src/paths.rs)); la ruta por sistema operativo está en la [arquitectura](../../DESIGN.md#arquitectura). La razón es que el borrado pueda ser de directorio entero sin tocar nada ajeno. **Si el usuario define `HF_HUB_CACHE` o `HF_HOME`, esa raíz pasa a ser compartida** y se respeta su elección: entonces `cleanup --model` limita el alcance a lo atribuible a la aplicación (solo los repos fijados y sus bloqueos, nunca `xet` ni el `.locks` completo) y `doctor` lo dice con `models.shared_root`.
 
 **Caché de Xet.** En una raíz exclusiva, `ModelStore::new()` fija `HF_XET_CACHE` al subdirectorio `xet` de esa raíz antes de construir el cliente. `AVI_CACHE_DIR` mantiene ese aislamiento aun con `HF_HOME` o `HF_HUB_CACHE` definidos. Si se usa una raíz compartida, la aplicación no cambia `HF_XET_CACHE`.
+
+---
+
+## La velocidad de la voz
+
+Tener el procesador que exige el programa no garantiza que genere la voz en tiempo real: depende también de los núcleos y de lo que haga el equipo. Por eso, con los modelos listos, `setup` genera una frase fija con la voz `default` y cuenta cuántos segundos de cálculo cuesta cada segundo de voz, sin la carga del motor. Tarda unos segundos, en la etapa transitoria `measuring` (`Midiendo la velocidad…`).
+
+Solo escribe algo si hay un problema, como aviso tras el cierre y en `warnings`:
+
+| Medida | Aviso |
+|---|---|
+| Menos de 0,8 s | Ninguno |
+| Desde 0,8 s | `Este equipo tarda 0,92 s en generar cada segundo de voz: el doblaje en vivo tendrá pausas cuando trabaje otro programa a la vez.` |
+| Desde 1 s | El mismo, terminado en `el doblaje en vivo tendrá pausas siempre.` |
+| No se pudo medir | ``No se pudo medir la velocidad de la voz; compruébala con `ai-voice-interconnector doctor`.`` |
+
+- **No cambia el resultado:** `setup` termina igual y con el mismo código. El resto del programa funciona en un equipo lento.
+- **Si la primera medida llega a 0,8 s se repite una vez** y cuenta la menor, porque otro programa pudo frenarla.
+- **Durante una sesión en vivo no se mide**, para no frenarla.
+- `self install` mide y avisa igual al terminar, si los modelos están completos. En el traspaso de `self update` no se mide.
+
+Se puede repetir cuando se quiera con [`doctor`](DOCTOR.md#la-velocidad-de-la-voz), que además enseña la cifra.
 
 ---
 
@@ -129,7 +152,7 @@ La selección es siempre la tabla de pines completa: no hay modelos opcionales, 
 | `status` | string | `"completed"`; `"already_provisioned"` si los modelos ya estaban todos descargados; o `"cancelled"` si el usuario cancela la confirmación (exit 0, `models_provisioned` vacío, sin detener el daemon y sin descargar nada) |
 | `models_provisioned` | array de strings | Los modelos de la selección disponibles tras la ejecución |
 | `context` | objeto | `models` (número de modelos de la selección) y `force_update` |
-| `total_ms`, `stages`, `warnings` | número, array, array | Las claves comunes del envelope; solo cuando hay etapas: `already_provisioned` no las lleva y `cancelled` lleva `stages: []` |
+| `total_ms`, `stages`, `warnings` | número, array, array | Las claves comunes del envelope. `stages` termina con `measuring`, que en `already_provisioned` es la única; falta si había una sesión en vivo. `cancelled` lleva `stages: []` |
 
 No hay clave `language`. La cabecera, las etapas, los avisos y el cierre van a stderr, igual con y sin `--json`, reservando stdout para el JSON; `schema_version` lo inyecta el emisor ([las dos versiones de esquema](../CONTRACT.md#las-dos-versiones-de-esquema)).
 
@@ -139,6 +162,7 @@ No hay clave `language`. La cabecera, las etapas, los avisos y el cierre van a s
 
 | Situación | `reason` | Código |
 |---|---|---|
+| Al procesador le faltan instrucciones exigidas; no se descarga nada | `unsupported_platform` | 18 |
 | `--force-update` sin terminal y sin `--yes`: la re-descarga destructiva exige confirmación | `confirmation_required` | 2 |
 | `--force-update` con un daemon que no se deja detener (no se descarga nada) | `daemon_stop_failed` | 16 |
 | No se pudo inicializar el registro de voces | `voice_store_init_failed` | 1 |

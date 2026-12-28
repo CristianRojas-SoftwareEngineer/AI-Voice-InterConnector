@@ -457,8 +457,8 @@ ai-voice-interconnector X.Y.Z
 
 ### `doctor`
 
-Verifica el entorno local sin tocar el daemon ni el audio: el directorio de
-datos, los modelos provisionados y el almacén de voces.
+Verifica la instalación, el procesador y los modelos, y mide si este equipo genera
+la voz a tiempo para el doblaje en vivo. No reproduce ni graba nada.
 
 ```bash
 ai-voice-interconnector doctor
@@ -470,9 +470,17 @@ ai-voice-interconnector doctor --json
 ```
 Diagnóstico:
   ✓ Recibo de instalación: recibo válido en <directorio-de-programa>
+  ✓ Procesador: tiene AVX2, FMA y F16C
   ✓ Modelos: todos los modelos de la selección están provisionados
+  ✓ Velocidad: genera cada segundo de voz en 0,45 s
 ✓ Diagnóstico sin problemas.
 ```
+
+La **velocidad** es lo que tarda el equipo en generar un segundo de voz. Desde 0,8 s,
+el doblaje en vivo tendrá pausas cuando trabaje otro programa a la vez; desde 1 s,
+siempre. La línea lo avisa con `⚠`, pero no cuenta como fallo: el resto del programa
+funciona igual. Mídela sin otros programas pesados en marcha. Con `--json` no se mide,
+para responder enseguida.
 
 Las comprobaciones salen por stdout con etiquetas en español (los identificadores
 internos solo salen en `--json`); la línea final sale por stderr. Los chequeos que
@@ -488,6 +496,7 @@ Diagnóstico:
   ✗ Comando en el PATH: el comando no resuelve a la instalación registrada
   ✓ PATH sin duplicados: sin entradas duplicadas en el PATH
   ✓ Restos pendientes: sin residuos de operaciones anteriores
+  ✓ Procesador: tiene AVX2, FMA y F16C
   ✗ Modelos: faltan: opus-mt-tc-big-es-en, opus-mt-tc-big-en-es, parakeet-tdt-v3, dpdfnet2, qwen3-tts-0.6b-base, silero-vad-v6.3 → ejecuta `ai-voice-interconnector setup`
   ✓ Modelos íntegros: los modelos provisionados coinciden con sus blobs
   ✓ ONNX Runtime: ONNX Runtime cargada desde %LOCALAPPDATA%\Programs\ai-voice-interconnector\onnxruntime.dll
@@ -985,8 +994,7 @@ las dos rutas requiere preparación previa.
 
 Antes de transcribir se elimina siempre el ruido de fondo, sin que haya que
 pedirlo: el reconocedor se equivoca menos. Añade unos 0,06 s por segundo de
-audio, así que una grabación de un minuto tarda unos 4 s más; en un procesador
-x64 sin AVX2, unos 15.
+audio, así que una grabación de un minuto tarda unos 4 s más.
 
 `--duration` sin `--mic` sale con exit **2** (`usage_error`). Sin
 terminal interactiva (no TTY) y sin `--duration`, `--mic` también sale con
@@ -1859,8 +1867,8 @@ Rocky y Alma 8+, Fedora 29+ o equivalente): se compila contra glibc 2.28 y
 `crt-static` no enlaza glibc estáticamente. En una distro más antigua (p. ej.
 CentOS 7, Debian 9) el binario no arranca — el bootstrap comprueba que el binario arranca
 antes de delegar y aborta con `binary_incompatible` (lo instalado queda intacto).
-Actualiza la distro o compila desde código fuente en tu distro actual (ver
-[docs/BUILD.md](docs/BUILD.md)).
+Actualiza la distro. Compilar el programa en la actual no lo resuelve: el motor
+de voz se distribuye ya compilado y exige la misma glibc.
 
 Sin ALSA el binario arranca igual: solo `devices` y las órdenes que reproducen
 o capturan audio fallan, con un error que nombra la librería de ALSA ausente,

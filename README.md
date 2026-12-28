@@ -54,8 +54,9 @@ No están soportados los Mac Intel ni Windows ARM64. En Linux, la reproducción 
 
 Toda la inferencia corre en CPU:
 
-- **CPU**: x86-64 con AVX2, FMA y F16C (Intel Haswell, AMD Zen o posterior) o ARM64 con `dotprod` (ARMv8.2, Apple Silicon). Sin esas instrucciones el motor de síntesis no arranca.
-- **RAM**: 8 GB recomendados, 4 GB mínimo. Con menos memoria funciona, pero los textos largos se ralentizan. `doctor` no comprueba la CPU ni la RAM.
+- **CPU**: x86-64 con AVX2, FMA y F16C (Intel Haswell, AMD Zen o posterior) o ARM64 con `dotprod` (ARMv8.2, Apple Silicon). Sin esas instrucciones la instalación se rechaza y explica cuáles faltan, porque el motor de voz no arranca.
+- **Velocidad**: el doblaje en vivo necesita generar la voz más deprisa de lo que se escucha. Al instalar, el programa lo mide y avisa si habrá pausas; `ai-voice-interconnector doctor` repite la medida cuando quieras. Un equipo lento sirve para todo lo demás.
+- **RAM**: 8 GB recomendados, 4 GB mínimo. Con menos memoria funciona, pero los textos largos se ralentizan. `doctor` comprueba el procesador, pero no la RAM.
 - **Disco**: unos 3,7 GB para los modelos que descarga `setup` (el Base de Qwen3-TTS, Parakeet, el par OPUS-MT tc-big, DPDFNet y Silero VAD) y entre 150 y 320 MB para el programa, según la plataforma. En sistemas de archivos sin enlaces duros (FAT32, exFAT y algunos recursos de red), el espacio de los modelos se duplica.
 
 Detalle por plataforma en [docs/BUILD.md](docs/BUILD.md#dependencias-de-runtime-por-plataforma).

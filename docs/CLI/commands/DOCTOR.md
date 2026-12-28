@@ -1,6 +1,6 @@
 # `doctor`
 
-Diagnóstico integral del sistema y del estado del ciclo de vida, **sin efectos secundarios salvo `--repair`**: sin flags no descarga, no instala, no borra y no inicia procesos. No es un checker de recursos para bootstrap: incluye precondiciones de instalación, receipt, `PATH`, residuos y modelos, también en canal `unmanaged`. Por eso, en ese canal, los fallos de receipt/PATH son parte del veredicto y producen exit 1; la gate de bootstrap debe validar recursos por separado.
+Diagnóstico integral del sistema y del estado del ciclo de vida, **sin efectos secundarios salvo `--repair`**: no descarga, no instala y no borra. Sin `--json` arranca además el motor de voz unos segundos para [medir la velocidad](#la-velocidad-de-la-voz). No es un checker de recursos para bootstrap: incluye precondiciones de instalación, receipt, `PATH`, residuos, procesador y modelos, también en canal `unmanaged`. Por eso, en ese canal, los fallos de receipt/PATH son parte del veredicto y producen exit 1; la gate de bootstrap debe validar recursos por separado.
 
 Emite un **veredicto** —texto o JSON— y termina con exit code **1** si algún chequeo falla.
 
@@ -16,7 +16,7 @@ Emite un **veredicto** —texto o JSON— y termina con exit code **1** si algú
 ai-voice-interconnector doctor [--repair] [--json]
 ```
 
-`Doctor` admite un solo flag propio, `--repair`: ejecuta la recuperación tomando el bloqueo (completa o revierte la transacción pendiente y barre los residuos de dueño muerto: aparcados, stagings, scratch, temporales y registros de borrado resueltos) y vuelve a evaluar el informe sobre lo que quedó. Lo que la recuperación conserva a propósito —residuos de dueño no observable y borrados diferidos sin completar— sigue en `pending` tras `--repair` y mantiene fallando `pending_artifacts` hasta que se resuelva por otra vía. Sin flags no admite subcomandos. Hereda el flag global `--json`. `doctor` no declara `--daemon` ni `--no-daemon` (el parser los rechaza como argumento desconocido) porque nunca dialoga con el daemon.
+`Doctor` admite un solo flag propio, `--repair`: ejecuta la recuperación tomando el bloqueo (completa o revierte la transacción pendiente y barre los residuos de dueño muerto: aparcados, stagings, scratch, temporales y registros de borrado resueltos) y vuelve a evaluar el informe sobre lo que quedó. Lo que la recuperación conserva a propósito —residuos de dueño no observable y borrados diferidos sin completar— sigue en `pending` tras `--repair` y mantiene fallando `pending_artifacts` hasta que se resuelva por otra vía. Sin flags no admite subcomandos. Hereda el flag global `--json`. `doctor` no declara `--daemon` ni `--no-daemon` (el parser los rechaza como argumento desconocido) porque ninguna comprobación pasa por el daemon; sin `--json` solo le pregunta si hay una sesión en vivo.
 
 ---
 
@@ -50,8 +50,9 @@ ai-voice-interconnector doctor [--repair] [--json]
 | `path_resolves` | La **primera** entrada del `PATH` que apunta a una instalación no es la registrada | Orden de precedencia |
 | `path_duplicates` | Más de una entrada del `PATH` apunta a una instalación | Coexistencia (Cask + `script`) |
 | `pending_artifacts` | Hay diario de transacción, o alguna lista de `pending` no está vacía (residuos de dueño muerto, de dueño no observable, borrados diferidos sin completar o directorios sin poder listar) | Transacción interrumpida y residuos por identidad |
+| `cpu` | Al procesador le falta alguna instrucción exigida: AVX2, FMA o F16C en x64, o `dotprod` en ARM64 (el detalle nombra las que faltan) | La misma comprobación que rechaza la instalación y los comandos que usan los motores, `avi_shared::cpu` |
 | `models_provisioned` | Falta algún repo de la selección, el modelo Base de clonado incluido | Integridad mínima definida por `avi_store::ModelStore`, incluidos los ficheros críticos del pin |
-| `models_intact` | Algún modelo presente tiene un fichero cuyo contenido no coincide con el nombre de su blob en la caché de HuggingFace (el detalle lista los `corruptos`) | `avi_store::ModelStore::verify_integrity`: hashea cada fichero del pin y exige un blob con ese sha256 (ficheros LFS) o sha1 de git (el resto). Lee los modelos enteros, así que es lo único lento del diagnóstico |
+| `models_intact` | Algún modelo presente tiene un fichero cuyo contenido no coincide con el nombre de su blob en la caché de HuggingFace (el detalle lista los `corruptos`) | `avi_store::ModelStore::verify_integrity`: hashea cada fichero del pin y exige un blob con ese sha256 (ficheros LFS) o sha1 de git (el resto). Lee los modelos enteros, así que es la comprobación más lenta |
 | `onnx_runtime` | La librería de ONNX Runtime del directorio real del programa (o la de `ORT_DYLIB_PATH`) no existe o no carga; el detalle nombra la ruta buscada | Solo en binarios con STT (`native-stt`): carga la librería, sin modelos |
 | `ffmpeg` | El FFmpeg que trae el paquete no está junto al ejecutable, no se puede ejecutar, o la primera línea de `ffmpeg -version` declara una versión anterior a la 6 o ninguna reconocible; el detalle nombra la ruta buscada o lo que encontró | Solo en binarios con `native-denoise`: localiza el FFmpeg empaquetado (nunca el del `PATH`) y exige la versión mínima. Si pasa, el detalle es la línea de versión y la ruta |
 
@@ -59,7 +60,25 @@ ai-voice-interconnector doctor [--repair] [--json]
 
 **Silero VAD tampoco tiene un chequeo propio.** `silero-vad-v6.3` es el detector de actividad vocal de la sesión en vivo. Es `startup_optional` (el daemon arranca sin él y la sesión en vivo falla con `model_missing`), pero forma parte de la selección de `setup`, así que su ausencia o alteración aparece igual en `models.missing`/`models.corrupt`.
 
-**Nada de esto escribe en disco, salvo `--repair`.** La recuperación de las [reglas transversales](../../specs/LIFECYCLE.md#81-reglas-transversales) se ejecuta aquí en **modo informe**: `doctor` **calcula** lo que la recuperación haría —con la misma decisión que usa el barrido real— y lo publica en `pending`, sin tomar el bloqueo y sin modificar nada. Barrer de verdad desde un diagnóstico convertiría el comando más inocuo del producto en uno que borra temporales de la máquina que lo invoca. La excepción es `--repair`, que toma el bloqueo, ejecuta ese mismo barrido y reevalúa: su alcance es exactamente lo que el barrido recoge, ni más ni menos.
+### La velocidad de la voz
+
+Sin `--json`, el informe termina con la línea `Velocidad`: cuántos segundos tarda el equipo en generar un segundo de voz. `doctor` genera una frase fija con la voz `default`, muestra mientras tanto `Midiendo la velocidad…` por stderr y cuenta solo la síntesis, sin la carga del motor.
+
+| Medida | Línea |
+|---|---|
+| Menos de 0,8 s | `✓ Velocidad: genera cada segundo de voz en 0,50 s` |
+| Desde 0,8 s | `⚠ Velocidad: Este equipo tarda 0,92 s en generar cada segundo de voz: el doblaje en vivo tendrá pausas cuando trabaje otro programa a la vez` |
+| Desde 1 s | La misma, terminada en `el doblaje en vivo tendrá pausas siempre` |
+| No se pudo medir | `⚠ Velocidad: no se pudo medir: <motivo>` |
+| Hay una sesión en vivo | `⚠ Velocidad: sin medir, porque hay una sesión en vivo` |
+
+- **No es una comprobación:** no entra en `checks` ni en `failed`, y no cambia el código de salida. Un equipo lento sigue sirviendo para todo lo demás.
+- **Si la primera medida llega a 0,8 s se repite una vez** y cuenta la menor, porque otro programa pudo frenarla.
+- **Con `--json` no se mide.** Un programa que consulta el diagnóstico necesita una respuesta rápida.
+- **Sin un procesador compatible o sin los modelos completos la línea no sale:** no hay voz que medir, y la comprobación correspondiente ya lo dice.
+- La voz sale de una carpeta temporal, así que medir no toca las voces del usuario. El motor deja su registro en la carpeta de logs, como en cualquier síntesis.
+
+**Ninguna comprobación escribe en disco, salvo con `--repair`.** La recuperación de las [reglas transversales](../../specs/LIFECYCLE.md#81-reglas-transversales) se ejecuta aquí en **modo informe**: `doctor` **calcula** lo que la recuperación haría —con la misma decisión que usa el barrido real— y lo publica en `pending`, sin tomar el bloqueo y sin modificar nada. Barrer de verdad desde un diagnóstico convertiría el comando más inocuo del producto en uno que borra temporales de la máquina que lo invoca. La excepción es `--repair`, que toma el bloqueo, ejecuta ese mismo barrido y reevalúa: su alcance es exactamente lo que el barrido recoge, ni más ni menos.
 
 ---
 
@@ -71,7 +90,7 @@ Este es el punto donde el contrato es más estricto y donde el comportamiento se
 - Si algún chequeo falla, el código de salida es **1** y **no se adjunta el objeto `error` detrás**. Es una **salida por veredicto** (`Outcome::Verdict`), no un error: el comando corrió sin error y su resultado es negativo.
 - Devolver `Err(CliError)` desde aquí haría que `main` escribiera un segundo objeto `error` detrás del reporte y el envelope sería ilegible, que es exactamente el defecto que «cada invocación emite exactamente un objeto JSON» prohíbe.
 
-Sin `--json`, todas las comprobaciones salen por stdout, bajo la cabecera `Diagnóstico:`, una por línea: `  ✓ <etiqueta>: <detalle>` si pasa y `  ✗ <etiqueta>: <detalle> → <indicación>` si falla. Las etiquetas están en español (`Recibo de instalación`, `Comando en el PATH`, `PATH sin duplicados`, `Restos pendientes`, `Modelos`, `Modelos íntegros`, `ONNX Runtime`, `FFmpeg`) y los identificadores internos (`install_receipt`, `path_resolves`…) solo salen en `--json`. La indicación de una comprobación fallida lleva la orden concreta: ``ejecuta `ai-voice-interconnector setup` `` para los modelos ausentes, ``ejecuta `ai-voice-interconnector setup --force-update` `` para los corruptos, ``ejecuta `ai-voice-interconnector doctor --repair` `` para los restos pendientes y `reinstala el paquete con el instalador de una línea` para un FFmpeg ausente o no admitido. No hay una línea «Pista» aparte.
+Sin `--json`, todas las comprobaciones salen por stdout, bajo la cabecera `Diagnóstico:`, una por línea: `  ✓ <etiqueta>: <detalle>` si pasa y `  ✗ <etiqueta>: <detalle> → <indicación>` si falla. Las etiquetas están en español (`Recibo de instalación`, `Comando en el PATH`, `PATH sin duplicados`, `Restos pendientes`, `Procesador`, `Modelos`, `Modelos íntegros`, `ONNX Runtime`, `FFmpeg`) y los identificadores internos (`install_receipt`, `path_resolves`…) solo salen en `--json`. La indicación de una comprobación fallida lleva la orden concreta: ``ejecuta `ai-voice-interconnector setup` `` para los modelos ausentes, ``ejecuta `ai-voice-interconnector setup --force-update` `` para los corruptos, ``ejecuta `ai-voice-interconnector doctor --repair` `` para los restos pendientes y `reinstala el paquete con el instalador de una línea` para un FFmpeg ausente o no admitido. No hay una línea «Pista» aparte.
 
 El veredicto sale por **stderr** en los dos modos, y `--json` solo cambia stdout. Sin fallos escribe `✓ Diagnóstico sin problemas.` (solo sin `--repair`). Con fallos escribe `Error: N comprobaciones fallan.` seguido de `Solución:`, que reúne las órdenes de las comprobaciones fallidas que tienen indicación (sin repetirlas y en el orden del informe), por ejemplo ``Solución: Ejecuta `ai-voice-interconnector doctor --repair`; ejecuta `ai-voice-interconnector setup`.``; si ninguna trae orden, la solución es `Revisa las comprobaciones marcadas con ✗ en el diagnóstico.`. En `--json` stdout lleva solo el reporte, y en los dos modos el comando sale con 1.
 
@@ -166,6 +185,7 @@ Diagnóstico:
   ✗ Comando en el PATH: el comando no resuelve a la instalación registrada
   ✓ PATH sin duplicados: sin entradas duplicadas en el PATH
   ✓ Restos pendientes: sin residuos de operaciones anteriores
+  ✓ Procesador: tiene AVX2, FMA y F16C
   ✗ Modelos: faltan: opus-mt-tc-big-es-en, opus-mt-tc-big-en-es, parakeet-tdt-v3, dpdfnet2, qwen3-tts-0.6b-base → ejecuta `ai-voice-interconnector setup`
   ✓ Modelos íntegros: los modelos provisionados coinciden con sus blobs
   ✓ ONNX Runtime: ONNX Runtime cargada desde %LOCALAPPDATA%\Programs\ai-voice-interconnector\onnxruntime.dll
@@ -198,6 +218,11 @@ Solución: Ejecuta `ai-voice-interconnector setup`.
     {
       "detail": "sin residuos de operaciones anteriores",
       "name": "pending_artifacts",
+      "ok": true
+    },
+    {
+      "detail": "tiene AVX2, FMA y F16C",
+      "name": "cpu",
       "ok": true
     },
     {
@@ -298,6 +323,7 @@ Diagnóstico:
   ✗ Comando en el PATH: el comando no resuelve a la instalación registrada
   ✓ PATH sin duplicados: sin entradas duplicadas en el PATH
   ✓ Restos pendientes: sin residuos de operaciones anteriores
+  ✓ Procesador: tiene AVX2, FMA y F16C
   ✗ Modelos: faltan: opus-mt-tc-big-es-en, opus-mt-tc-big-en-es, parakeet-tdt-v3, dpdfnet2, qwen3-tts-0.6b-base → ejecuta `ai-voice-interconnector setup`
   ✓ Modelos íntegros: los modelos provisionados coinciden con sus blobs
   ✓ ONNX Runtime: ONNX Runtime cargada desde %LOCALAPPDATA%\Programs\ai-voice-interconnector\onnxruntime.dll
@@ -331,6 +357,11 @@ Solución: Ejecuta `ai-voice-interconnector setup`.
     {
       "detail": "sin residuos de operaciones anteriores",
       "name": "pending_artifacts",
+      "ok": true
+    },
+    {
+      "detail": "tiene AVX2, FMA y F16C",
+      "name": "cpu",
       "ok": true
     },
     {

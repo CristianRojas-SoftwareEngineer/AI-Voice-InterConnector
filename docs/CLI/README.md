@@ -57,7 +57,7 @@ La CLI Rust (clap) expone los comandos de nivel superior que listan las dos tabl
 | Comando | Propósito |
 |---|---|
 | `devices` | Lista las salidas de audio del sistema y la entrada y la salida predeterminadas |
-| `doctor` | Diagnóstico del sistema y del estado del ciclo de vida (recibo, canal, `PATH`, pendientes, modelos) |
+| `doctor` | Diagnóstico del sistema y del estado del ciclo de vida (recibo, canal, `PATH`, pendientes, procesador, modelos) y velocidad de la voz |
 | `setup` | Descarga los modelos pinneados vía HuggingFace Hub (sin índice: solo presencia de snapshot) |
 | `cleanup` | Borra el estado por categorías (`--voices`/`--sessions`/`--synthetic-speech`/`--model`/`--all`, `--dry-run`, `--yes/-y`; sin categoría → exit 2) sin tocar el programa ni el `PATH` |
 | `app` | Abre la interfaz gráfica en el navegador, arrancando el daemon si hace falta |
@@ -84,7 +84,7 @@ La CLI Rust (clap) expone los comandos de nivel superior que listan las dos tabl
 | 15 | `ExitCode::BundleInvalid` | Falta un archivo obligatorio del bundle alrededor del ejecutable |
 | 16 | `ExitCode::DaemonStopFailed` | No se pudo detener el daemon; nada modificado |
 | 17 | `ExitCode::LifecycleLocked` | Hay otra operación de ciclo de vida en curso |
-| 18 | `ExitCode::UnsupportedPlatform` | Plataforma no soportada (triple del host fuera de la tabla); compilar desde el código fuente |
+| 18 | `ExitCode::UnsupportedPlatform` | Equipo no compatible: plataforma no soportada, o procesador sin las instrucciones exigidas |
 | 19 | `ExitCode::BinaryIncompatible` | El binario descargado no arranca en este sistema o no informa de su versión |
 | 20 | `ExitCode::NetworkError` | Fallo de red al resolver o descargar la versión objetivo |
 | 21 | `ExitCode::ChecksumMismatch` | El archivo descargado no coincide con el hash de `SHA256SUMS.txt` |

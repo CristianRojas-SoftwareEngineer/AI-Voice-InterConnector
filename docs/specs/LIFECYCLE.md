@@ -73,7 +73,9 @@ Es la fuente de verdad funcional del ciclo de vida: la guía de usuario, el cont
 - **Linux**: `uname -m` ∈ {`x86_64`, `amd64`} → x86_64; ∈ {`aarch64`, `arm64`} → arm64; cualquier otro valor → no soportado.
 - **macOS**: `sysctl -n hw.optional.arm64` = `1` → arm64, aunque la terminal corra bajo Rosetta (en ese caso `uname -m` devuelve `x86_64`); en otro caso (Mac Intel) → no soportado.
 
-**Plataformas no soportadas**: Windows ARM64, macOS Intel, Linux con musl (Alpine), Linux de 32 bits y userland de 32 bits sobre kernel de 64 bits. Terminan con `unsupported_platform` (o con `binary_incompatible` si la incompatibilidad solo se detecta al ejecutar el binario) y un mensaje que remite a compilar desde el código fuente ([BUILD.md](../BUILD.md)).
+**Plataformas no soportadas**: Windows ARM64, macOS Intel, Linux con musl (Alpine), Linux de 32 bits y userland de 32 bits sobre kernel de 64 bits. Terminan con `unsupported_platform` (o con `binary_incompatible` si la incompatibilidad solo se detecta al ejecutar el binario). Ninguno de los dos mensajes aconseja compilar desde el código fuente: el motor de voz se distribuye ya compilado, solo para estos targets y con sus mismos mínimos.
+
+**Procesador.** En los cuatro targets, el motor de voz y la limpieza de ruido exigen AVX2, FMA y F16C (x86_64) o `dotprod` (arm64). `self install` lo comprueba antes de tocar nada y, si falta alguna, termina con `unsupported_platform` y la nombra. Los comandos que usan los motores hacen la misma comprobación; consultar, limpiar y desinstalar funciona en cualquier procesador.
 
 **Compatibilidad comprobada, no inferida.** No se parsean versiones de glibc para decidir si se instala: se ejecuta el binario descargado (`--version`) y, si no arranca, el mensaje enumera las causas probables de su SO sin averiguar cuál es: en Linux, glibc insuficiente (se requiere glibc ≥ 2.28), musl o userland de 32 bits; en macOS, una versión anterior a la mínima (macOS 26). Una sola comprobación cubre todas las incompatibilidades de ABI, incluidas las que un parseo no detecta.
 
@@ -357,7 +359,7 @@ Los dos prompts terminan con un espacio, para que la respuesta no quede pegada. 
 | `already_up_to_date` | `self update` | Ya se está en la versión objetivo | Éxito |
 | `not_installed` | `self update`, `self uninstall` | No hay instalación registrada: ni recibo en el directorio de programa de la convención (el que `AVI_INSTALL_DIR` desvía) ni junto al ejecutable que corre | `uninstall`: éxito (idempotente); `update`: error, con el one-liner |
 | `externally_managed` | `self *` | La copia la gestiona otra herramienta | Error, con el comando correcto |
-| `unsupported_platform` | Bootstrap, `self install` | Target no soportado; en el bootstrap de Windows, también un entorno de PowerShell sin los cmdlets estándar requeridos | Error |
+| `unsupported_platform` | Bootstrap, `self install`, `self update`, `setup` | Target no soportado, o procesador sin las instrucciones exigidas (salvo en el bootstrap, que delega en `self install`); en el bootstrap de Windows, también un entorno de PowerShell sin los cmdlets estándar requeridos | Error (código 18); la versión instalada no cambia |
 | `binary_incompatible` | Bootstrap, `self update` | El binario descargado no arranca en este sistema | Error, con diagnóstico |
 | `network_error` | Bootstrap, `self update`, `setup` | Fallo de transporte o del servidor en la descarga tras reintentos (sin red, 5xx, límite de peticiones), o asset de `self update` sin longitud declarada | Error (código 20) |
 | `io_error` | Bootstrap, `self install`, `self update`, `setup` | Espacio insuficiente o fallo local de E/S; en la provisión de modelos de `self install` y `self update` la causa viaja anidada en `models_cause` | Error (código 1); liberar espacio o corregir el disco |
@@ -457,7 +459,7 @@ Ejemplos: `curl -fsSL <url> | sh -s -- --no-setup` y `$env:AVI_NO_SETUP = "1"; i
 - **Dentro del directorio de programa**: reparación. Se vuelven a aplicar la integración de PATH, los permisos, la limpieza de cuarentena y el recibo, sin copiar archivos.
 - **Ejecutable sin bundle alrededor** (por ejemplo, `target/release`): `bundle_invalid`, con la indicación de usar `cargo xtask install`.
 
-**Flujo de instalación:**
+**Flujo de instalación.** Antes del primer paso se comprueban el target y el procesador ([§3](#3-targets-soportados)); si no son compatibles → `unsupported_platform`, sin tocar nada.
 
 1. **Recuperación y bloqueo** ([§8.1](#81-reglas-transversales)).
 2. **Validar el bundle** contra la lista de archivos de su target, fijada en compilación. Es la misma lista que usa `cargo xtask package`, de modo que empaquetado e instalación no pueden divergir. Si falta un archivo → `bundle_invalid`.
@@ -622,6 +624,7 @@ Solo se especifican los aspectos de `setup` que afectan al ciclo de vida:
 - `setup --force-update` es una operación de ciclo de vida: toma el bloqueo exclusivo, pide una confirmación destructiva y detiene el daemon antes de volver a descargar la selección sobre la copia existente, sin borrarla antes.
 - Tras provisionar con éxito, **poda las revisiones obsoletas** de los repos propios, es decir, las que ya no corresponden al pin vigente, y el contenido de `blobs/` que ya no usa ninguna. `self install` y `self update` podan igual. En la carpeta de modelos **exclusiva** retira además todo repo `models--*` que `MODEL_REVISIONS` ya no fija, con su carpeta de `.locks` (la carpeta es de la aplicación y solo contiene modelos fijados); en una caché compartida no cambia (R3).
 - Es idempotente: si todo está provisionado, no descarga nada.
+- Al terminar mide la velocidad de la voz y avisa si el doblaje en vivo tendrá pausas, sin cambiar el resultado. `self install` también, salvo en el traspaso de `self update`.
 - Las **migraciones de estado** entre versiones son responsabilidad del `setup` de la versión nueva, idempotentes y solo hacia delante.
 
 ### 8.8 `doctor`
@@ -636,6 +639,8 @@ Solo se especifican los aspectos de `setup` que afectan al ciclo de vida:
 | PATH (`path`) | Si el comando resuelve a esta instalación, si hay duplicados en el PATH (Cask + `script`) y el estado del enlace o de la entrada de registro |
 | Pendientes (`pending`) | Diario de transacción, residuos de dueño muerto por familia (aparcados, stagings, scratch, temporales y registros de borrado resueltos), residuos de dueño no observable, borrados diferidos sin completar y directorios que no se pudieron listar |
 | Modelos (`models`) | Provisionados, faltantes (evaluados contra el conjunto completo de pines), corruptos (presentes con algún fichero que no coincide con el nombre de su blob; comprobación `models_intact`) y revisiones obsoletas, con tamaños |
+| Procesador (comprobación `cpu`) | Si tiene las instrucciones exigidas |
+| Velocidad de la voz | Solo en texto: segundos de cálculo por segundo de voz. Es un aviso, no una comprobación |
 
 ## 9. Entorno del desarrollador
 
@@ -818,7 +823,7 @@ Las interrupciones se simulan con un punto de inyección de fallos que solo exis
 1. En una máquina limpia de cada target, el one-liner deja el comando disponible en una terminal nueva, `doctor --json` en estado correcto y un recibo válido.
 2. Repetir el one-liner con la misma versión termina con éxito y deja el mismo estado, sin entradas de PATH ni bloques de perfil duplicados.
 3. Un checksum incorrecto termina con `checksum_mismatch` sin modificar nada fuera del staging, y el staging se borra.
-4. En un target no soportado, el bootstrap termina con `unsupported_platform` antes de descargar el archivo.
+4. En un target no soportado, el bootstrap termina con `unsupported_platform` antes de descargar el archivo. En un procesador sin las instrucciones exigidas, `self install` termina igual, sin alterar la versión que ya hubiera.
 5. En Linux con glibc < 2.28 o con musl, el bootstrap termina con `binary_incompatible` y un diagnóstico, sin tocar la instalación existente.
 6. Con `--no-setup` no se descarga ningún modelo. Sin esa opción, un fallo de `setup` deja el programa instalado y termina con `setup_failed`.
 7. En Windows, el tipo del valor `Path` de HKCU y sus entradas `%VAR%` quedan intactos después de instalar y de desinstalar.

@@ -189,9 +189,9 @@ Con `--word-timestamps`, el resultado conserva además `words: [{word, start_sec
 
 - **Seis tramas juntas (60 ms).** Cada capa pasa las seis antes de la siguiente, así que sus pesos se traen de memoria una vez y no seis. A cambio hay que esperar a juntarlas, que son hasta 50 de los 100 ms de retraso.
 - **Pesos en 16 bits,** tal como se descargan, y compartidos por todos los limpiadores del mismo modelo. Se convierten a 32 al entrar en cada cuenta.
-- **Tres formas de las mismas cuentas,** que `df::simd` elige por sí solo al cargar el modelo: AVX2 (con FMA y F16C), NEON y ninguna instrucción especial. La red se escribe una sola vez sobre un tipo de ocho números. Solo cambia el redondeo: frente al modelo original, la diferencia queda más de 70 dB por debajo de la señal en las tres.
+- **Dos formas de las mismas cuentas,** una por procesador: AVX2 (con FMA y F16C) en x64 y NEON en ARM64. La red se escribe una sola vez sobre un tipo de ocho números. Solo cambia el redondeo: frente al modelo original, la diferencia queda más de 70 dB por debajo de la señal en las dos. Las pruebas las comparan con una tercera, sin instrucciones especiales, que el programa no incluye.
 
-Limpiar cuesta unos 0,06 s de un núcleo por segundo de audio en el equipo de referencia (AMD Ryzen 7 5825U) y unos 0,25 s en un procesador x64 sin AVX2. Si la limpieza no está disponible, la operación falla con su motivo y nunca sigue con el audio sin limpiar. `avi-core` declara el contrato (`DenoiseModel` y `NoiseCleaner`), de modo que `avi-session` no depende del modelo.
+Limpiar cuesta unos 0,06 s de un núcleo por segundo de audio en el equipo de referencia (AMD Ryzen 7 5825U). Si la limpieza no está disponible, la operación falla con su motivo y nunca sigue con el audio sin limpiar. `avi-core` declara el contrato (`DenoiseModel` y `NoiseCleaner`), de modo que `avi-session` no depende del modelo.
 
 ### Archivos de audio y vídeo por CLI
 

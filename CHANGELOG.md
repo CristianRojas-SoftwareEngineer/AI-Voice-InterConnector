@@ -165,6 +165,8 @@ La CLI, el daemon y las herramientas de desarrollo comparten además la resoluci
 - La transcripción, el doblaje de archivos y la clonación de voces eliminan siempre el ruido antes de trabajar. Con ruido fuerte (0 dB), las palabras erróneas bajan de 15,4 % a 12,6 % en español y de 6,0 % a 4,1 % en inglés, medido con 24 personas y 8 ruidos reales; con audio ya limpio el resultado no cambia más de un punto. Una voz creada desde una muestra ruidosa se parece más a la original y no arrastra el ruido: sus pausas quedan en silencio.
 - Una voz creada con un micrófono que suena apagado sale clara en lugar de velada y áspera. El programa lo detecta solo, y una muestra que ya suena clara no cambia. Las voces ya creadas no mejoran: hay que volver a grabar la muestra.
 - La interfaz avisa mientras prepara la sesión recién grabada y abre la revisión sola. Mientras tanto se puede empezar otra sesión.
+- `self install` y `setup` miden al terminar si el equipo genera la voz a tiempo para el doblaje en vivo, y avisan si habrá pausas. No bloquean: el resto funciona en un equipo lento. `doctor` repite la medida y enseña la cifra; con `--json` no mide.
+- `doctor` comprueba el procesador (`cpu`).
 
 ### Corregido
 
@@ -181,19 +183,19 @@ La CLI, el daemon y las herramientas de desarrollo comparten además la resoluci
 - La recuperación recoge los temporales del recibo y del diario de instalación que deja un proceso terminando de forma inesperada.
 - En Windows, la desinstalación conserva los separadores del `PATH` ajenos a la entrada del programa y no reescribe el valor si esa entrada no está.
 - La grabación de una muestra para clonar una voz cierra el contexto de audio al terminar.
+- En un equipo no compatible, los mensajes ya no aconsejan compilar el programa: el motor de voz solo existe compilado para las plataformas publicadas, así que no servía.
 
 ### Cambiado
 
 - **Incompatible:** el motor de síntesis pasa a ser EvolutiveX Voice Engine 1.0.0, y su ejecutable, `evolutivex-voice-engine`. **`self update` no puede instalar esta versión desde la 0.53.2 o anteriores**, porque comprueban que el paquete traiga el nombre antiguo: hay que instalarla con el instalador.
 - **Incompatible:** hay que volver a clonar las voces. El perfil de voz cambia de formato, y las voces anteriores se eliminan al abrir el programa, con un aviso que las nombra.
-- **Incompatible:** la síntesis exige un procesador x86-64 con AVX2, FMA y F16C o ARM64 con `dotprod`. Sin ellos el motor no arranca.
+- **Incompatible:** el programa exige un procesador x86-64 con AVX2, FMA y F16C o ARM64 con `dotprod`, porque el motor no arranca sin ellos. En otro procesador, la instalación y la actualización se rechazan con `unsupported_platform` (18) y nombran lo que falta, sin alterar la versión que ya hubiera. Los comandos que usan los motores responden lo mismo; consultar, limpiar y desinstalar sigue funcionando.
 - El motor es ahora un programa con licencia propietaria que se puede redistribuir sin modificar. `SOURCE-OFFER.md` deja de ofrecer su código fuente.
 - **Incompatible:** `speech transcribe`, `speech dub` y `voice clone` ya no aceptan `--denoise`, y las peticiones al daemon ya no llevan el campo `denoise`: la limpieza se hace siempre. Si no está disponible, el comando falla y explica el motivo.
 - **Incompatible:** `speech denoise` pierde `--preset`, `--dry-blend`, `--pause-gate-db`, `--highpass`, `--normalize`, `--target-lufs`, `--audio-bitrate` y `--stereo`. Conserva los canales del archivo, nivela su volumen hacia −16 LUFS y elige el formato por la extensión de la salida.
 - **Incompatible:** el protocolo del daemon pasa a la versión 9. `/transcribe` y `/dub` reciben el audio a 48 kHz en lugar de 16 kHz, y desaparecen la etapa `denoise_queue` y el motivo `denoise_busy`. Tras actualizar, un daemon anterior en marcha se reinicia con `daemon restart`.
 - Transcribir y doblar archivos tarda un poco más: la limpieza añade unos 0,06 s por segundo de audio, unos 4 s por cada minuto. En la sesión en vivo se limpia mientras se habla.
 - El modelo de limpieza es otro, igual de eficaz y mucho más ligero, y lo ejecuta un motor propio en lugar de ONNX Runtime. Se descarga de nuevo, unos 5 MB, y el anterior se borra. `self update` lo hace solo; si instalas de otra forma, ejecuta `setup`. Ahora es obligatorio para arrancar el daemon.
-- En los procesadores x64 sin AVX2, FMA y F16C, donde la síntesis no arranca, la limpieza sí funciona, unas cuatro veces más lenta. El programa lo detecta solo.
 - La muestra de voz que se graba en la interfaz se envía a 48 kHz y sin los procesos de sonido del navegador, que se sumaban a la limpieza del programa.
 - Las versiones de una sesión interrumpida se generan después de recuperarla.
 - La transcripción y el doblaje locales comprueban que estén todos los archivos exigidos por los modelos antes de cargarlos.
@@ -201,6 +203,7 @@ La CLI, el daemon y las herramientas de desarrollo comparten además la resoluci
 
 ### Notas de release
 
+- **Desde la 0.53.2 o anteriores:** usa el instalador, no `self update`; vuelve a crear tus voces, y comprueba que tu procesador es un Intel Haswell, un AMD Zen o posterior, o un Apple Silicon. El instalador lo verifica antes de tocar nada.
 - Las fichas de sesión deben incluir todos los campos vigentes. Las fichas incompletas de compilaciones de desarrollo no se cargan ni se migran. El cambio no borra sus archivos ni los MP4 exportados.
 
 ## [0.53.2] — 2026-12-24
