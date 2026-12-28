@@ -30,6 +30,9 @@ pub enum E {
     EFfmpegNotFound(String),
     #[error("{0}")]
     EModelMissing(String),
+    /// Al procesador le faltan instrucciones exigidas.
+    #[error("{0}")]
+    EUnsupportedCpu(#[from] avi_shared::cpu::UnsupportedCpu),
     #[error("{0}")]
     EFfmpegFailed(String),
     /// El texto del error del sistema no sale en el mensaje: va al detalle.
@@ -46,6 +49,7 @@ impl E {
     pub fn reason(&self) -> &'static str {
         match self {
             E::EModelMissing(_) => "model_missing",
+            E::EUnsupportedCpu(_) => "unsupported_platform",
             E::EInputNotFound(_) => "audio_not_found",
             E::EInvalidInput(_) | E::ENoAudio => "invalid_audio",
             E::EOutputExists(_) => "output_exists",
@@ -65,8 +69,9 @@ impl E {
 
     /// Error de la CLI equivalente: su `reason` es el de `reason()` y su código
     /// el que la tabla común asigna a ese `reason` (2 para entrada y destino, 3
-    /// para la entrada inexistente, 4 para el modelo ausente y 1 para el
-    /// resto). Es la única fuente del código de salida de `speech denoise`.
+    /// para la entrada inexistente, 4 para el modelo ausente, 18 para un
+    /// procesador incompatible y 1 para el resto). Es la única fuente del código
+    /// de salida de `speech denoise`.
     pub fn to_cli_error(&self) -> CliError {
         let reason = self.reason();
         let error = CliError::new(ExitCode::from_reason(reason), reason, self.to_string());
@@ -87,8 +92,12 @@ mod tests {
     #[test]
     fn every_variant_maps_to_its_reason_and_exit_code() {
         let io = || E::EIo(std::io::Error::other("fallo"));
+        let old_cpu = avi_shared::cpu::UnsupportedCpu {
+            missing: vec!["AVX2"],
+        };
         let table: Vec<(E, &str, i32)> = vec![
             (E::EModelMissing("x".into()), "model_missing", 4),
+            (E::from(old_cpu), "unsupported_platform", 18),
             (E::EInputNotFound("x".into()), "audio_not_found", 3),
             (E::EInvalidInput("x".into()), "invalid_audio", 2),
             (E::ENoAudio, "invalid_audio", 2),

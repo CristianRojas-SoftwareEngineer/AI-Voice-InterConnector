@@ -28,9 +28,10 @@ pub struct DpdfModel(Arc<Network>);
 
 impl DpdfModel {
     fn load(path: &Path) -> Result<Self, E> {
+        let kernel = Kernel::detect()?;
         let network = std::fs::read(path)
             .map_err(|e| e.to_string())
-            .and_then(|file| read_network(&file))
+            .and_then(|file| read_network(kernel, &file))
             .map_err(|e| E::EModelMissing(format!("No se pudo cargar {}: {e}", path.display())))?;
         Ok(Self(Arc::new(network)))
     }
@@ -41,7 +42,7 @@ impl DpdfModel {
 }
 
 /// Lee los pesos y comprueba que el modelo es el que espera la STFT.
-fn read_network(file: &[u8]) -> Result<Network, String> {
+fn read_network(kernel: Kernel, file: &[u8]) -> Result<Network, String> {
     let weights = WeightsFile::parse(file)?;
     for (key, expected) in [
         ("sample_rate", SR),
@@ -51,7 +52,7 @@ fn read_network(file: &[u8]) -> Result<Network, String> {
     ] {
         weights.expect(key, expected)?;
     }
-    Network::load(Kernel::detect(), &weights)
+    Network::load(kernel, &weights)
 }
 
 /// Resuelve el modelo en la caché de AVI, comprueba su integridad y lo carga. No

@@ -7,9 +7,11 @@
 //! Módulo `df::simd` — Cuentas sobre ocho números a la vez, según el procesador.
 //!
 //! Las cuentas de cada capa se escriben una sola vez, como una [`Task`] sobre
-//! [`Simd`]. [`Kernel::run`] las ejecuta con AVX2 o con NEON si el procesador los
-//! tiene y, si no, sin instrucciones especiales: más despacio, pero con el mismo
-//! resultado salvo el redondeo.
+//! [`Simd`]. [`Kernel::run`] las ejecuta con AVX2 en x64 y con NEON en ARM64. Las
+//! pruebas tienen además una forma sin instrucciones especiales, que es la
+//! referencia con la que se comparan las otras.
+
+use avi_shared::cpu::{ensure_supported, UnsupportedCpu};
 
 /// Números que se tratan a la vez.
 pub const LANES: usize = 8;
@@ -53,24 +55,21 @@ pub enum Kernel {
     Avx2,
     #[cfg(target_arch = "aarch64")]
     Neon,
+    /// Referencia de las otras formas.
+    #[cfg(test)]
     Portable,
 }
 
 impl Kernel {
-    /// La más rápida que admite este procesador.
-    pub fn detect() -> Self {
+    /// La de este procesador, o el rechazo si le faltan las instrucciones que exige
+    /// el programa.
+    pub fn detect() -> Result<Self, UnsupportedCpu> {
+        ensure_supported()?;
         #[cfg(target_arch = "x86_64")]
-        if is_x86_feature_detected!("avx2")
-            && is_x86_feature_detected!("fma")
-            && is_x86_feature_detected!("f16c")
-        {
-            return Self::Avx2;
-        }
+        let kernel = Self::Avx2;
         #[cfg(target_arch = "aarch64")]
-        if std::arch::is_aarch64_feature_detected!("neon") {
-            return Self::Neon;
-        }
-        Self::Portable
+        let kernel = Self::Neon;
+        Ok(kernel)
     }
 
     #[inline]
@@ -80,10 +79,12 @@ impl Kernel {
             // extensiones.
             #[cfg(target_arch = "x86_64")]
             Self::Avx2 => unsafe { x86::run(task) },
-            // SAFETY: `detect` solo da esta forma si el procesador tiene NEON.
+            // SAFETY: todo procesador ARM64 con las instrucciones que exige `detect`
+            // tiene NEON.
             #[cfg(target_arch = "aarch64")]
             Self::Neon => unsafe { arm::run(task) },
-            Self::Portable => task.run::<Portable>(),
+            #[cfg(test)]
+            Self::Portable => task.run::<portable::Portable>(),
         }
     }
 }
@@ -229,77 +230,69 @@ mod arm {
     }
 }
 
-/// Diferencia entre los exponentes de 32 y de 16 bits: 127 − 15.
-const TWO_TO_112: f32 = f32::from_bits((127 + 112) << 23);
+/// Cuentas corrientes, sin instrucciones especiales.
+#[cfg(test)]
+mod portable {
+    use super::{Simd, LANES};
 
-/// Cuentas corrientes, que el compilador traduce a lo que tenga todo procesador
-/// de la plataforma.
-#[derive(Clone, Copy)]
-struct Portable([f32; LANES]);
+    /// Diferencia entre los exponentes de 32 y de 16 bits: 127 − 15.
+    const TWO_TO_112: f32 = f32::from_bits((127 + 112) << 23);
 
-impl Portable {
-    #[inline(always)]
-    fn zip(self, other: Self, operation: impl Fn(f32, f32) -> f32) -> Self {
-        let mut result = self;
-        for (value, other) in result.0.iter_mut().zip(other.0) {
-            *value = operation(*value, other);
+    #[derive(Clone, Copy)]
+    pub struct Portable([f32; LANES]);
+
+    impl Portable {
+        fn zip(self, other: Self, operation: impl Fn(f32, f32) -> f32) -> Self {
+            let mut result = self;
+            for (value, other) in result.0.iter_mut().zip(other.0) {
+                *value = operation(*value, other);
+            }
+            result
         }
-        result
     }
-}
 
-impl Simd for Portable {
-    #[inline(always)]
-    fn splat(value: f32) -> Self {
-        Self([value; LANES])
-    }
-    #[inline(always)]
-    fn load(from: &[f32; LANES]) -> Self {
-        Self(*from)
-    }
-    /// Mueve el exponente y la mantisa a su sitio y corrige el exponente con un
-    /// producto exacto. Vale para todo número finito, también los más pequeños.
-    #[inline(always)]
-    fn load_half(from: &[u16; LANES]) -> Self {
-        let mut result = [0.0; LANES];
-        for (value, half) in result.iter_mut().zip(from) {
-            let half = u32::from(*half);
-            let magnitude = f32::from_bits((half & 0x7fff) << 13) * TWO_TO_112;
-            *value = f32::from_bits(magnitude.to_bits() | (half & 0x8000) << 16);
+    impl Simd for Portable {
+        fn splat(value: f32) -> Self {
+            Self([value; LANES])
         }
-        Self(result)
-    }
-    #[inline(always)]
-    fn store(self, to: &mut [f32; LANES]) {
-        *to = self.0;
-    }
-    #[inline(always)]
-    fn add(self, other: Self) -> Self {
-        self.zip(other, |a, b| a + b)
-    }
-    #[inline(always)]
-    fn sub(self, other: Self) -> Self {
-        self.zip(other, |a, b| a - b)
-    }
-    #[inline(always)]
-    fn mul(self, other: Self) -> Self {
-        self.zip(other, |a, b| a * b)
-    }
-    #[inline(always)]
-    fn div(self, other: Self) -> Self {
-        self.zip(other, |a, b| a / b)
-    }
-    #[inline(always)]
-    fn mul_add(self, factor: Self, term: Self) -> Self {
-        self.mul(factor).add(term)
-    }
-    #[inline(always)]
-    fn max(self, other: Self) -> Self {
-        self.zip(other, |a, b| if a > b { a } else { b })
-    }
-    #[inline(always)]
-    fn min(self, other: Self) -> Self {
-        self.zip(other, |a, b| if a < b { a } else { b })
+        fn load(from: &[f32; LANES]) -> Self {
+            Self(*from)
+        }
+        /// Mueve el exponente y la mantisa a su sitio y corrige el exponente con un
+        /// producto exacto. Vale para todo número finito, también los más pequeños.
+        fn load_half(from: &[u16; LANES]) -> Self {
+            let mut result = [0.0; LANES];
+            for (value, half) in result.iter_mut().zip(from) {
+                let half = u32::from(*half);
+                let magnitude = f32::from_bits((half & 0x7fff) << 13) * TWO_TO_112;
+                *value = f32::from_bits(magnitude.to_bits() | (half & 0x8000) << 16);
+            }
+            Self(result)
+        }
+        fn store(self, to: &mut [f32; LANES]) {
+            *to = self.0;
+        }
+        fn add(self, other: Self) -> Self {
+            self.zip(other, |a, b| a + b)
+        }
+        fn sub(self, other: Self) -> Self {
+            self.zip(other, |a, b| a - b)
+        }
+        fn mul(self, other: Self) -> Self {
+            self.zip(other, |a, b| a * b)
+        }
+        fn div(self, other: Self) -> Self {
+            self.zip(other, |a, b| a / b)
+        }
+        fn mul_add(self, factor: Self, term: Self) -> Self {
+            self.mul(factor).add(term)
+        }
+        fn max(self, other: Self) -> Self {
+            self.zip(other, |a, b| if a > b { a } else { b })
+        }
+        fn min(self, other: Self) -> Self {
+            self.zip(other, |a, b| if a < b { a } else { b })
+        }
     }
 }
 
@@ -343,11 +336,9 @@ impl std::ops::DerefMut for Buffer {
 pub(crate) mod tests {
     use super::*;
 
-    /// Las formas que admite este procesador; la última es siempre [`Portable`].
-    pub(crate) fn available() -> Vec<Kernel> {
-        let mut kernels = vec![Kernel::detect(), Kernel::Portable];
-        kernels.dedup();
-        kernels
+    /// La forma de este procesador y la de referencia.
+    pub(crate) fn available() -> [Kernel; 2] {
+        [Kernel::detect().unwrap(), Kernel::Portable]
     }
 
     /// Valor exacto de un número de 16 bits.
