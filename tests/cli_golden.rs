@@ -7483,8 +7483,9 @@ mod tts {
     }
 
     /// `setup` sin nada que descargar abre con su cabecera, cierra con
-    /// `✓ Los N modelos ya estaban descargados.` y no abre etapas; su stderr es el
-    /// mismo con y sin `--json`, y el envelope lleva el `context`.
+    /// `✓ Los N modelos ya estaban descargados.` y solo mide la velocidad. Con estos
+    /// modelos de mentira no puede medirla: lo avisa y termina bien igualmente. Su
+    /// stderr es el mismo con y sin `--json`, y el envelope lleva el `context`.
     #[test]
     fn setup_already_provisioned_renders_header_and_keeps_stderr_with_json() {
         let names: Vec<&str> = avi_shared::paths::MODEL_REVISIONS
@@ -7535,14 +7536,75 @@ mod tts {
                 assert_eq!(envelope["status"], "already_provisioned", "{envelope}");
                 assert_eq!(envelope["context"]["models"], names.len(), "{envelope}");
                 assert_eq!(envelope["context"]["force_update"], false, "{envelope}");
+                let stages: Vec<&Value> = envelope["stages"]
+                    .as_array()
+                    .expect("la medida es una etapa")
+                    .iter()
+                    .map(|stage| &stage["stage"])
+                    .collect();
+                assert_eq!(stages, ["measuring"], "sin descargas: {envelope}");
+                let warnings = envelope["warnings"].as_array().expect("avisos");
                 assert!(
-                    envelope.get("stages").is_none(),
-                    "sin descargas no hay etapas: {envelope}"
+                    warnings.len() == 1
+                        && warnings[0]
+                            .as_str()
+                            .is_some_and(|w| w.contains("No se pudo medir la velocidad")),
+                    "{envelope}"
                 );
             }
             stderrs.push(stderr);
         }
         assert_eq!(stderrs[0], stderrs[1], "--json no cambia stderr");
+    }
+
+    /// Con el motor real, `setup` mide la velocidad sin fallar ni avisar de que no
+    /// pudo, y `doctor` la enseña en texto. `doctor --json` no la mide: responde sin
+    /// arrancar el motor, que no deja ningún registro. Solo el modelo de voz es de
+    /// verdad: comprobar los demás aquí tardaría minutos y no mide nada.
+    #[test]
+    #[ignore = "requiere el modelo Qwen3-TTS y el binario del motor"]
+    fn setup_and_doctor_measure_the_voice_speed() {
+        require_tts_base_model();
+        require_tts_binary();
+        let _tts = lock_tts();
+        hit_start_heavy("tts::setup_and_doctor_measure_the_voice_speed");
+        let voice_model = avi_store::ModelStore::new()
+            .expect("raíz de modelos")
+            .model_dir(avi_shared::paths::CLONING_MODEL);
+        let inst = IsolatedInstance::new("voice_speed");
+        let names: Vec<&str> = avi_shared::paths::MODEL_REVISIONS
+            .iter()
+            .map(|pin| pin.name)
+            .collect();
+        seed_pinned_models(&inst.cache_dir(), &names);
+        let mut envs = inst.contract_args();
+        envs.push((
+            "QWEN3_TTS_BASE_MODEL_DIR",
+            voice_model.to_str().expect("ruta UTF-8"),
+        ));
+        let engine_ran =
+            || std::fs::read_dir(inst.dir.join("logs")).is_ok_and(|mut logs| logs.next().is_some());
+
+        run_json_env(&["--json", "doctor"], &envs);
+        assert!(!engine_ran(), "`doctor --json` no arranca el motor");
+
+        let (code, envelope) = run_json_env(&["--json", "setup"], &envs);
+        assert_eq!(code, 0, "{envelope}");
+        assert!(engine_ran(), "`setup` genera la frase de medida");
+        assert_eq!(envelope["stages"][0]["stage"], "measuring", "{envelope}");
+        assert!(
+            !envelope["warnings"].to_string().contains("No se pudo"),
+            "{envelope}"
+        );
+
+        let (_, stdout, _) = run_text_env(&["doctor"], &envs);
+        let speed = stdout
+            .lines()
+            .find(|line| line.contains("Velocidad:"))
+            .unwrap_or_else(|| panic!("falta la velocidad: {stdout}"));
+        assert!(speed.contains(" s"), "la línea lleva la cifra: {speed}");
+        assert!(!speed.contains("no se pudo"), "{speed}");
+        hit_end("tts::setup_and_doctor_measure_the_voice_speed");
     }
 
     #[test]

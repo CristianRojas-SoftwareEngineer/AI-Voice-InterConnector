@@ -1967,7 +1967,7 @@ async fn run_main() {
             handle_cleanup(json_mode, options).await
         }
         Some(Commands::SelfCmd { action }) => handle_self(json_mode, action).await,
-        Some(Commands::Doctor { repair }) => handle_doctor(json_mode, repair),
+        Some(Commands::Doctor { repair }) => handle_doctor(json_mode, repair).await,
         None => {
             // Mismo nombre de binario que deriva clap de `argv[0]`, para que el
             // texto coincida byte a byte con el de `--help`.
@@ -5244,24 +5244,10 @@ async fn handle_daemon(
             let data_dir = effective_data_dir()?;
             let client = daemon_client()?;
             let client_addr = lifecycle::daemon_stop::resolve_client_addr(&data_dir);
-            let health = if !lifecycle::daemon_stop::probe(&client_addr).await {
-                None
+            let health = if lifecycle::daemon_stop::probe(&client_addr).await {
+                fetch_health(&client, &client_addr).await
             } else {
-                match tokio::time::timeout(
-                    std::time::Duration::from_millis(500),
-                    client.get(format!("http://{}/health", client_addr)).send(),
-                )
-                .await
-                {
-                    Ok(Ok(resp)) if resp.status().is_success() => tokio::time::timeout(
-                        std::time::Duration::from_millis(800),
-                        resp.json::<Value>(),
-                    )
-                    .await
-                    .ok()
-                    .and_then(Result::ok),
-                    _ => None,
-                }
+                None
             };
             let state =
                 lifecycle::daemon_stop::observe(&data_dir, &ProductProcesses, health.is_some());
@@ -5502,8 +5488,11 @@ async fn handle_setup(json_mode: bool, force_update: bool, yes: bool) -> Result<
     .await
     .map_err(lifecycle_error_to_cli)?;
 
-    // En texto no queda nada por escribir: la librería, dueña del indicador,
-    // pinta el cierre (o la cancelación) por stderr.
+    // La librería, dueña del indicador, ya pintó el cierre (o la cancelación). El
+    // aviso de velocidad va antes del envelope para que viaje en `warnings`.
+    if outcome.status != "cancelled" {
+        warn_if_voice_is_slow().await;
+    }
     if json_mode {
         let mut body = json!({
             "status": outcome.status,
@@ -5515,6 +5504,91 @@ async fn handle_setup(json_mode: bool, force_update: bool, yes: bool) -> Result<
         emit_raw_json(body);
     }
     Ok(())
+}
+
+/// Resultado de comprobar la velocidad de la voz.
+enum VoiceSpeed {
+    /// Segundos de cálculo por segundo de voz.
+    Measured(f64),
+    /// Hay una sesión en vivo: medir la frenaría y daría una cifra falsa.
+    LiveSession,
+    /// No se pudo medir.
+    Failed(anyhow::Error),
+}
+
+/// Mide la velocidad de la voz en este equipo, salvo durante una sesión en vivo.
+async fn check_voice_speed() -> VoiceSpeed {
+    match live_session_active().await {
+        Ok(true) => return VoiceSpeed::LiveSession,
+        Ok(false) => {}
+        Err(e) => return VoiceSpeed::Failed(e.into()),
+    }
+    let progress = PhaseProgress::new();
+    progress.phase(&stage::MEASURING);
+    let measured = progress.while_running(measure_voice_speed);
+    progress.close();
+    match measured {
+        Ok(speed) => VoiceSpeed::Measured(speed),
+        Err(e) => VoiceSpeed::Failed(e),
+    }
+}
+
+/// Genera la frase de medida con la voz `default`. La voz sale de un almacén
+/// temporal, para no tocar las del usuario al medir.
+fn measure_voice_speed() -> anyhow::Result<f64> {
+    let dir = avi_process::scratch::tempdir("avi_speed_")?;
+    let store = VoiceStore::at(dir.path().join("voices"));
+    store.ensure_initialized()?;
+    let voice = VoiceName::parse("default")?;
+    let profile = avi_tts::VoiceProfile {
+        name: voice.to_string(),
+        reference: store.resolve(&voice)?,
+    };
+    Qwen3TtsEngine::new(None)?.measure_speed(&profile)
+}
+
+/// Aviso que corresponde a una velocidad, en segundos de cálculo por segundo de
+/// voz, o `None` si deja margen para el doblaje en vivo.
+fn voice_speed_warning(speed: f64) -> Option<String> {
+    // Se compara la cifra que se muestra.
+    let speed = (speed * 100.0).round() / 100.0;
+    let when = if speed >= avi_tts::TOO_SLOW_SPEED {
+        "siempre"
+    } else if speed >= avi_tts::TIGHT_SPEED {
+        "cuando trabaje otro programa a la vez"
+    } else {
+        return None;
+    };
+    Some(format!(
+        "Este equipo tarda {} s en generar cada segundo de voz: el doblaje en vivo tendrá \
+         pausas {when}",
+        decimal(speed)
+    ))
+}
+
+/// Número con dos decimales y coma.
+fn decimal(value: f64) -> String {
+    format!("{value:.2}").replace('.', ",")
+}
+
+/// Mide la velocidad de la voz al terminar una instalación y avisa si el doblaje en
+/// vivo tendrá pausas. No cambia el desenlace del comando.
+async fn warn_if_voice_is_slow() {
+    match check_voice_speed().await {
+        VoiceSpeed::Measured(speed) => {
+            if let Some(warning) = voice_speed_warning(speed) {
+                avi_term::line::warn(warning);
+            }
+        }
+        VoiceSpeed::LiveSession => {}
+        VoiceSpeed::Failed(e) => {
+            tracing::debug!(detail = %format!("{e:#}"), "no se pudo medir la velocidad");
+            avi_term::line::warn(
+                "No se pudo medir la velocidad de la voz; compruébala con \
+                 `ai-voice-interconnector doctor`",
+            );
+        }
+    }
 }
 
 /// `cleanup`: delega íntegro en el motor y compone el envelope `--json`.
@@ -5805,6 +5879,15 @@ async fn handle_self(json_mode: bool, action: SelfSub) -> Result<Outcome, CliErr
             // existe para eso —el comando emitió su payload y solo queda fijar el código—,
             // y es el mismo que usa `doctor` para su envelope único.
             let partial = outcome.lifecycle_error();
+            // Antes del envelope, para que el aviso viaje en `warnings`.
+            let models_ready = matches!(
+                outcome.models,
+                lifecycle::install::ModelsState::AlreadyProvisioned
+                    | lifecycle::install::ModelsState::Provisioned
+            );
+            if models_ready && !handover {
+                warn_if_voice_is_slow().await;
+            }
             if json_mode {
                 let mut on = json!({
                     "status": outcome.status,
@@ -6353,7 +6436,10 @@ async fn handle_self(json_mode: bool, action: SelfSub) -> Result<Outcome, CliErr
 /// `checks` y `failed`, y la salida es 1. Devolver `Err` aquí haría que `main` adjuntara
 /// detrás el objeto `error` y el envelope sería ilegible, que es el defecto que el
 /// contrato prohíbe con «cada invocación emite exactamente un objeto JSON».
-fn handle_doctor(json_mode: bool, repair: bool) -> Result<Outcome, CliError> {
+///
+/// Sin `--json` añade la velocidad de la voz, que hay que generar para medirla; con
+/// `--json` responde enseguida, porque los programas que lo consultan no esperan.
+async fn handle_doctor(json_mode: bool, repair: bool) -> Result<Outcome, CliError> {
     let exe = std::env::current_exe()
         .map_err(|e| CliError::new(ExitCode::Error, "doctor_failed", e.to_string()))?;
     let env = lifecycle::doctor::Env::resolve()
@@ -6408,8 +6494,21 @@ fn handle_doctor(json_mode: bool, repair: bool) -> Result<Outcome, CliError> {
         }
         emit_raw_json(value);
     } else {
+        // Sin un procesador compatible o sin los modelos no hay voz que medir, y sus
+        // comprobaciones ya lo dicen.
+        let measurable = !["cpu", "models_provisioned", "models_intact"]
+            .iter()
+            .any(|check| report.failed.iter().any(|failed| failed == check));
+        let speed = if measurable {
+            Some(check_voice_speed().await)
+        } else {
+            None
+        };
         // Todas las comprobaciones salen por stdout.
         avi_term::line::write_out_line(&doctor_checks_text(&report));
+        if let Some(speed) = &speed {
+            avi_term::line::write_out_line(&doctor_speed_text(speed));
+        }
     }
     // El veredicto sale por stderr en los dos modos. El reporte ya está en
     // stdout: el error se escribe sin segundo documento, lleva la solución de
@@ -6512,6 +6611,24 @@ fn doctor_checks_text(report: &lifecycle::doctor::Report) -> String {
         lines.push(format!("  No se puede listar {path}"));
     }
     lines.join("\n")
+}
+
+/// Línea de la velocidad en el texto de `doctor`. No es una comprobación: un equipo
+/// lento lleva `⚠` y no cuenta como fallo.
+fn doctor_speed_text(speed: &VoiceSpeed) -> String {
+    match speed {
+        VoiceSpeed::Measured(speed) => match voice_speed_warning(*speed) {
+            Some(warning) => format!("  ⚠ Velocidad: {warning}"),
+            None => format!(
+                "  ✓ Velocidad: genera cada segundo de voz en {} s",
+                decimal(*speed)
+            ),
+        },
+        VoiceSpeed::LiveSession => {
+            "  ⚠ Velocidad: sin medir, porque hay una sesión en vivo".to_string()
+        }
+        VoiceSpeed::Failed(e) => format!("  ⚠ Velocidad: no se pudo medir: {e:#}"),
+    }
 }
 
 /// Añade al reporte de `doctor` la comprobación `onnx_runtime`: carga la
@@ -7086,25 +7203,43 @@ async fn await_daemon_ready(
     )
 }
 
-/// Etiqueta `warm` que informa `GET /health`, o `None` si el daemon no
-/// responde o no la trae. Es la misma que `daemon status` traduce a «motor
-/// listo» o «motor calentándose».
-async fn fetch_warm_label(client: &reqwest::Client, addr: &str) -> Option<String> {
+/// Cuerpo de `GET /health`, o `None` si el daemon no responde a tiempo o no es
+/// JSON.
+async fn fetch_health(client: &reqwest::Client, addr: &str) -> Option<Value> {
     let resp = tokio::time::timeout(
         std::time::Duration::from_millis(500),
-        client.get(format!("http://{}/health", addr)).send(),
+        client.get(format!("http://{addr}/health")).send(),
     )
     .await
     .ok()?
     .ok()?;
-    let body: Value =
-        tokio::time::timeout(std::time::Duration::from_millis(800), resp.json::<Value>())
-            .await
-            .ok()?
-            .ok()?;
+    if !resp.status().is_success() {
+        return None;
+    }
+    tokio::time::timeout(std::time::Duration::from_millis(800), resp.json::<Value>())
+        .await
+        .ok()?
+        .ok()
+}
+
+/// Etiqueta `warm` que informa `GET /health`, o `None` si el daemon no
+/// responde o no la trae. Es la misma que `daemon status` traduce a «motor
+/// listo» o «motor calentándose».
+async fn fetch_warm_label(client: &reqwest::Client, addr: &str) -> Option<String> {
+    let body = fetch_health(client, addr).await?;
     body.get("warm")
         .and_then(|v| v.as_str())
         .map(str::to_string)
+}
+
+/// ¿Hay una sesión en vivo en el daemon del usuario?
+async fn live_session_active() -> Result<bool, CliError> {
+    let addr = lifecycle::daemon_stop::resolve_client_addr(&effective_data_dir()?);
+    if !lifecycle::daemon_stop::probe(&addr).await {
+        return Ok(false);
+    }
+    let health = fetch_health(&daemon_client()?, &addr).await;
+    Ok(health.is_some_and(|body| body["session"].as_str().is_some_and(|s| s != "idle")))
 }
 
 /// Espera, repintando la etapa, a que `/health` informe el motor como `warm`
@@ -8551,6 +8686,54 @@ mod tests {
             "doctor --repair",
         ] {
             assert!(!uses(line), "{line} funciona en cualquier equipo");
+        }
+    }
+
+    /// Hay dos avisos de velocidad, desde 0,8 y desde 1 segundos por segundo de voz,
+    /// y ninguno por debajo. La cifra que se compara es la que se muestra.
+    #[test]
+    fn a_slow_voice_is_warned_about_with_its_figure() {
+        for fast in [0.3, 0.5, 0.794] {
+            assert_eq!(voice_speed_warning(fast), None);
+        }
+        for (speed, figure, when) in [
+            (0.796, "0,80 s", "cuando trabaje otro programa a la vez"),
+            (0.92, "0,92 s", "cuando trabaje otro programa a la vez"),
+            (0.996, "1,00 s", "siempre"),
+            (1.4, "1,40 s", "siempre"),
+        ] {
+            let warning = voice_speed_warning(speed).unwrap();
+            assert!(
+                warning.contains(figure) && warning.ends_with(when),
+                "{warning}"
+            );
+        }
+    }
+
+    /// `doctor` da la cifra cuando el equipo va sobrado y, si no, explica por qué
+    /// avisa o por qué no midió.
+    #[test]
+    fn doctor_shows_the_voice_speed_or_why_it_is_missing() {
+        for (speed, expected) in [
+            (
+                VoiceSpeed::Measured(0.5),
+                "  ✓ Velocidad: genera cada segundo de voz en 0,50 s",
+            ),
+            (
+                VoiceSpeed::Measured(1.2),
+                "  ⚠ Velocidad: Este equipo tarda 1,20 s en generar cada segundo de voz: el \
+                 doblaje en vivo tendrá pausas siempre",
+            ),
+            (
+                VoiceSpeed::LiveSession,
+                "  ⚠ Velocidad: sin medir, porque hay una sesión en vivo",
+            ),
+            (
+                VoiceSpeed::Failed(anyhow::anyhow!("sin motor")),
+                "  ⚠ Velocidad: no se pudo medir: sin motor",
+            ),
+        ] {
+            assert_eq!(doctor_speed_text(&speed), expected);
         }
     }
 

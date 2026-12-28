@@ -106,13 +106,15 @@ pub const LOCKS: Stage = permanent("locks", "Borrando los bloqueos…", Some("Bl
 pub const CLEANING: Stage = permanent("cleaning", "Borrando los datos…", Some("Datos borrados"));
 pub const REPAIRING: Stage =
     permanent("repairing", "Borrando los restos…", Some("Restos borrados"));
+/// Transitoria: solo deja algo escrito si el equipo es lento, y es un aviso.
+pub const MEASURING: Stage = transient("measuring", "Midiendo la velocidad…", None);
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
     /// Todas las etapas del catálogo.
-    fn all() -> [Stage; 30] {
+    fn all() -> [Stage; 31] {
         [
             VALIDATING,
             STARTED,
@@ -144,6 +146,7 @@ mod tests {
             LOCKS,
             CLEANING,
             REPAIRING,
+            MEASURING,
         ]
     }
 
@@ -184,8 +187,8 @@ mod tests {
         assert_eq!(SAVING_AUDIO.label, SAVING_VOICE.label);
     }
 
-    /// Solo las ocho entradas transitorias del catálogo lo son, y solo seis
-    /// etapas carecen de participio.
+    /// Solo estas etapas del catálogo son transitorias, y solo estas otras carecen
+    /// de participio.
     #[test]
     fn catalog_transient_flags_and_done_texts() {
         let transients: Vec<&str> = all()
@@ -202,7 +205,8 @@ mod tests {
                 "saving",
                 "checking",
                 "stopping",
-                "draining"
+                "draining",
+                "measuring"
             ]
         );
         let without_done: Vec<&str> = all()
@@ -212,7 +216,14 @@ mod tests {
             .collect();
         assert_eq!(
             without_done,
-            ["validating", "started", "checking", "removing", "draining"]
+            [
+                "validating",
+                "started",
+                "checking",
+                "removing",
+                "draining",
+                "measuring"
+            ]
         );
     }
 

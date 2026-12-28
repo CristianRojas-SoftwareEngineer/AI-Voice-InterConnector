@@ -639,6 +639,65 @@ impl Qwen3TtsEngine {
         std::fs::write(output_path, wav)?;
         Ok(())
     }
+
+    /// Segundos que tarda este equipo en generar un segundo de voz, sin contar la
+    /// carga del motor: por debajo de 1 habla en tiempo real.
+    ///
+    /// Una medida lenta puede deberse a otro programa, así que desde
+    /// [`TIGHT_SPEED`] se repite una vez y cuenta la menor.
+    pub fn measure_speed(&self, profile: &VoiceProfile) -> Result<f64> {
+        best_speed(|| self.time_speed_sentence(profile))
+    }
+
+    /// Una medida de [`Self::measure_speed`].
+    fn time_speed_sentence(&self, profile: &VoiceProfile) -> Result<f64> {
+        let mut started = Instant::now();
+        let mut finished = started;
+        let mut samples = 0;
+        self.synthesize_streaming(
+            SPEED_SENTENCE,
+            profile,
+            &GenerationOptions::production("es"),
+            &AtomicBool::new(false),
+            &mut |chunk| {
+                samples += chunk.len();
+                finished = Instant::now();
+                Ok(())
+            },
+            // Con el motor recién cargado, la síntesis empieza en este aviso.
+            &mut |step| {
+                if step == SynthesisStep::Synthesizing {
+                    started = Instant::now();
+                }
+            },
+        )?;
+        if samples == 0 {
+            return Err(anyhow!("El motor no entregó audio al medir la velocidad."));
+        }
+        let voice = samples as f64 / f64::from(ENGINE_SAMPLE_RATE);
+        Ok(finished.duration_since(started).as_secs_f64() / voice)
+    }
+}
+
+/// Frase con la que se mide la velocidad: unos seis segundos de voz.
+const SPEED_SENTENCE: &str = "Esta frase sirve para saber si este equipo genera la voz más \
+                              deprisa de lo que se tarda en escucharla.";
+
+/// Segundos de cálculo por segundo de voz desde los que el doblaje en vivo se queda
+/// atrás en cuanto trabaja otro programa a la vez.
+pub const TIGHT_SPEED: f64 = 0.8;
+
+/// Segundos de cálculo por segundo de voz desde los que el doblaje en vivo se queda
+/// atrás siempre.
+pub const TOO_SLOW_SPEED: f64 = 1.0;
+
+/// La primera medida o, si llega a [`TIGHT_SPEED`], la menor de dos.
+fn best_speed(mut measure: impl FnMut() -> Result<f64>) -> Result<f64> {
+    let first = measure()?;
+    if first < TIGHT_SPEED {
+        return Ok(first);
+    }
+    Ok(first.min(measure()?))
 }
 
 /// Convierte la petición neutral del núcleo en el perfil de voz y las opciones
@@ -2358,7 +2417,27 @@ mod tests {
             vec![SynthesisStep::LoadingVoice, SynthesisStep::Synthesizing]
         );
         assert_eq!(synthesize_recording_steps(), Vec::<SynthesisStep>::new());
+        let speed = engine
+            .measure_speed(&profile)
+            .expect("la velocidad debe poder medirse");
+        assert!((0.05..20.0).contains(&speed), "{speed}");
         engine.close();
+    }
+
+    /// Una medida rápida vale por sí sola; desde el umbral se repite una vez y
+    /// cuenta la menor, y un fallo se propaga.
+    #[test]
+    fn a_slow_speed_measurement_is_repeated_once() {
+        for (readings, best, taken) in [
+            (vec![0.5, 0.1], 0.5, 1),
+            (vec![0.8, 0.6], 0.6, 2),
+            (vec![0.9, 1.3], 0.9, 2),
+        ] {
+            let mut next = readings.iter().copied();
+            assert_eq!(best_speed(|| Ok(next.next().unwrap())).unwrap(), best);
+            assert_eq!(readings.len() - next.len(), taken, "{readings:?}");
+        }
+        assert!(best_speed(|| Err(anyhow!("sin motor"))).is_err());
     }
 
     /// Limpieza del motor doble: mata su árbol por PID y borra su directorio
